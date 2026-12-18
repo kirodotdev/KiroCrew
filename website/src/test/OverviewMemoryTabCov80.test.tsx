@@ -945,6 +945,65 @@ describe('MemoryTab — lesson search and edit (#17982)', () => {
       expect(within(rowOf(rule)).getByRole('button', { name: /^Delete/ })).toBeInTheDocument()
     }
   })
+
+  // Line breaks in a stored rule (#52238): the edit box holds them, and Save sends them.
+  const openMultiLineEdit = async (rule: string) => {
+    api.createLesson.mockResolvedValue({ ok: true, outcome: 'replaced', reason: null, superseded: [] })
+    api.lessons.mockResolvedValue({ lessons: [{ ...ROW, rule }] })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    const row = (await screen.findByText(/^zzq-line-one/)).closest('tr') as HTMLElement
+    await userEvent.click(within(row).getByRole('button', { name: /^Edit$/ }))
+    return screen.getByRole('textbox', { name: /^Edit rule$/ })
+  }
+  const saveRow = (box: HTMLElement) =>
+    userEvent.click(within(box.closest('tr') as HTMLElement).getByRole('button', { name: /^Save$/ }))
+
+  it('keeps a multi-line rule\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    const box = await openMultiLineEdit('zzq-line-one\nzzq-line-two')
+    expect(box).toHaveValue('zzq-line-one\nzzq-line-two')
+    await userEvent.type(box, '{Enter}zzq-line-three')
+    await saveRow(box)
+
+    await waitFor(() => expect(api.createLesson).toHaveBeenCalledWith('zzq-line-one\nzzq-line-two\nzzq-line-three', 'tool', expect.objectContaining({
+      replaces: { rule: 'zzq-line-one\nzzq-line-two', repo_scope: 'src/pkg' },
+    })))
+  })
+
+  it('keeps a Windows line break through an edit, and still names the stored row', async () => {
+    const box = await openMultiLineEdit('zzq-line-one\r\nzzq-line-two')
+    await userEvent.type(box, '-zzq-edit')
+    await saveRow(box)
+
+    // A browser's text box reads "\r\n" back as "\n" (the HTML standard) and the test
+    // DOM keeps it, so either spelling is the line break kept. `replaces` carries the
+    // stored bytes, so the server still finds the row.
+    await waitFor(() => expect(api.createLesson).toHaveBeenCalledWith(expect.stringMatching(/^zzq-line-one\r?\nzzq-line-two-zzq-edit$/), 'tool', expect.objectContaining({
+      replaces: { rule: 'zzq-line-one\r\nzzq-line-two', repo_scope: 'src/pkg' },
+    })))
+  })
+
+  it('shows a multi-line rule on its own lines in the table', async () => {
+    api.lessons.mockResolvedValue({ lessons: [{ ...ROW, rule: 'zzq-line-one\nzzq-line-two' }] })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    const cell = (await screen.findByText(/^zzq-line-one/)).closest('td') as HTMLElement
+
+    // The test DOM lays nothing out, so the cell's white-space rule is what keeps the lines apart.
+    expect(cell.textContent).toBe('zzq-line-one\nzzq-line-two')
+    expect(cell).toHaveClass('whitespace-pre-wrap')
+  })
+
+  it('offers no Save for a draft of only line breaks', async () => {
+    api.lessons.mockResolvedValue({ lessons: [ROW] })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByText('zzq-old-rule')
+    await userEvent.click(within(rowOf('zzq-old-rule')).getByRole('button', { name: /^Edit$/ }))
+    const box = screen.getByRole('textbox', { name: /^Edit rule$/ })
+    await userEvent.clear(box)
+    await userEvent.type(box, '{Enter}{Enter}')
+
+    expect(box).toHaveValue('\n\n')
+    expect(within(box.closest('tr') as HTMLElement).getByRole('button', { name: /^Save$/ })).toBeDisabled()
+  })
 })
 
 describe('MemoryTab — manual consolidation', () => {

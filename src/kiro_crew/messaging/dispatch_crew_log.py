@@ -211,6 +211,7 @@ def open_turn_crew_log(
     # flag-off launch must not load the crew-log storage package.
     # ``test_crew_log_routes.py::test_this_module_does_not_load_the_storage_package_at_import``
     # fails if these move to module scope.
+    from kiro_crew import kas_record_retirement
     from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.crew_log import session_tree_projection as crew_log_tree
 
@@ -246,6 +247,7 @@ def open_turn_crew_log(
             # The conversation's own key, which its ledger callers are keyed by while
             # the slot is its filename fold; the slot carry joins it.
             session_key=session_key,
+            minted=kas_record_retirement.minted_session(provider, session_id),
         )
     except Exception:
         logger.debug("crew log: opener skipped for %s", session_key, exc_info=True)

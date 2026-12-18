@@ -184,10 +184,12 @@ def _frame(call_id: str, approved: bool) -> dict[str, Any]:
     }
 
 
-def test_the_policy_denies_approve_for_me_unless_a_rule_lists_it(monkeypatch):
+def test_lts_denies_approve_for_me_unless_a_rule_lists_it(monkeypatch):
     from types import SimpleNamespace as NS
 
     from kiro_crew import approval_mode_policy as amp
+
+    monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
 
     def verdict(control) -> bool:
         monkeypatch.setattr(amp, "_ceiling_control", lambda: control)
@@ -208,6 +210,29 @@ def test_the_policy_denies_approve_for_me_unless_a_rule_lists_it(monkeypatch):
     assert verdict(NS(mode="allow", allow=("normal", "trust", "approve_for_me"))) is True
     assert "approve_for_me" not in amp.disabled_session_modes()
     assert amp.clamp_session_mode("trust") == "trust"
+    amp.reset_state()
+
+
+def test_oss_permits_approve_for_me_unless_a_rule_refuses_it(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from kiro_crew import approval_mode_policy as amp
+
+    def verdict(control) -> bool:
+        monkeypatch.setattr(amp, "_ceiling_control", lambda: control)
+        monkeypatch.setattr(
+            "kiro_crew.platform.governance_parts.evaluator._query_level",
+            lambda c, _scope, item: NS(permitted=item in c.allow),
+        )
+        amp.reset_state()
+        monkeypatch.setattr(amp, "_bootstrap", amp._resolve_now)
+        return amp.session_mode_permitted("approve_for_me")
+
+    # No rule: permitted and shown. A rule that refuses it: refused and hidden.
+    assert verdict(None) is True
+    assert "approve_for_me" not in amp.disabled_session_modes()
+    assert verdict(NS(mode="allow", allow=("normal", "trust", "trust_reads"))) is False
+    assert "approve_for_me" in amp.disabled_session_modes()
     amp.reset_state()
 
 

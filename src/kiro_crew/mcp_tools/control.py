@@ -40,6 +40,7 @@ from kiro_crew.mcp_tools.control_parts.directive import (
     chat_tag,
     nothing_to_do,
     reset_conversation,
+    section_marker,
     set_project,
     suggest_followup,
 )
@@ -57,7 +58,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
-from kiro_crew.session_surface import has_dashboard_surface
+from kiro_crew.session_surface import has_dashboard_surface, is_task_review_session_key
 from kiro_crew.validation import (
     ASK_QUESTION_SCHEMA,
     ASK_WAIT_SLICE_SECS,
@@ -140,7 +141,13 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # to the original `{}` touch: the session still cannot be reaped
     # mid-sleep, and the countdown simply never appears.
     identified = bool(mcp_core.require_strict_session_key("the wait keepalive ping")[0])
-    return _WaitStep(seconds=seconds, reason_safe=reason_safe, identified=identified)
+    until_pid = args.get("until_pid")
+    return _WaitStep(
+        seconds=seconds,
+        reason_safe=reason_safe,
+        identified=identified,
+        until_pid=int(until_pid) if until_pid is not None else None,
+    )
 
 
 class _WaitStep(DeferredTool):
@@ -149,10 +156,13 @@ class _WaitStep(DeferredTool):
     #: The word its heartbeat carries (the keepalive and the MCP progress note).
     phase = "waiting"
 
-    def __init__(self, *, seconds: int, reason_safe: str, identified: bool) -> None:
+    def __init__(
+        self, *, seconds: int, reason_safe: str, identified: bool, until_pid: int | None = None
+    ) -> None:
         self.seconds = seconds
         self.reason_safe = reason_safe
         self.identified = identified
+        self.until_pid = until_pid
         self.started = mcp_core.time.monotonic()
         self.deadline = self.started + seconds
         # Identity for THIS sleep. The dashboard's "end wait now" button echoes
@@ -185,13 +195,31 @@ class _WaitStep(DeferredTool):
             mcp_core.WAIT_PING_SECS if identified else mcp_core.WAIT_STALENESS_PING_SECS
         )
         self.next_ping = mcp_core.time.monotonic()
+        # The watched process is checked on the 5s cadence even when the
+        # keepalive runs at 60s: the check is a local syscall, not a POST.
+        self.next_pid_check = self.next_ping
 
     def due_at(self) -> float:
-        return min(self.next_ping, self.deadline)
+        due = min(self.next_ping, self.deadline)
+        if self.until_pid is not None:
+            due = min(due, self.next_pid_check)
+        return due
+
+    def _watched_process_exited(self) -> bool:
+        pid = self.until_pid
+        if pid is None:
+            return False
+        # A zombie has exited and only waits for its parent to reap it, but
+        # pid_exists still reaches it.
+        return not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid) is True
 
     def step(self) -> str | None:
         now = mcp_core.time.monotonic()
         remaining = self.deadline - now
+        if self.until_pid is not None and (now >= self.next_pid_check or remaining <= 0):
+            if self._watched_process_exited():
+                return self._finish(ended_early=False, ended_by="", process_exited=True)
+            self.next_pid_check = now + mcp_core.WAIT_PING_SECS
         if remaining <= 0:
             return self._finish(ended_early=False, ended_by="")
         if now < self.next_ping:
@@ -237,7 +265,9 @@ class _WaitStep(DeferredTool):
             # read from a reply that named this wait, so it cannot describe
             # someone else's sleep.
             return self._finish(
-                ended_early=True, ended_by=str(reply.get("end_wait_by") or "")[:128]
+                ended_early=True,
+                ended_by=str(reply.get("end_wait_by") or "")[:128],
+                queued=reply.get("end_wait_reason") == "queued",
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -278,7 +308,14 @@ class _WaitStep(DeferredTool):
             outcome="success",
         )
 
-    def _finish(self, *, ended_early: bool, ended_by: str) -> str:
+    def _finish(
+        self,
+        *,
+        ended_early: bool,
+        ended_by: str,
+        process_exited: bool = False,
+        queued: bool = False,
+    ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
         waited = max(0.0, mcp_core.time.monotonic() - self.started)
@@ -293,8 +330,21 @@ class _WaitStep(DeferredTool):
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
+        if ended_early and queued:
+            return (
+                f"Wait ended early after {elapsed}: a message is queued for this session. "
+                "It reaches you only after this turn ends, so end the turn instead of "
+                f"waiting again. Was waiting for: {self.reason_safe}"
+            )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
+        if process_exited:
+            return f"Process {self.until_pid} exited after {elapsed}. Resuming: {self.reason_safe}"
+        if self.until_pid is not None:
+            return (
+                f"Waited {elapsed}; process {self.until_pid} is still running. "
+                f"Resuming: {self.reason_safe}"
+            )
         return f"Waited {elapsed}. Resuming: {self.reason_safe}"
 
 
@@ -429,8 +479,10 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # user's authority. When no card can be shown the tool says so in its result
     # and the agent asks in plain text instead.
     sk, _ = mcp_core.require_strict_session_key("ask_question")
-    # Dashboard-born sessions only: a surfaced channel session is steered by its channel's members, not the owner.
-    if not sk or not sk.startswith("dashboard:") or not has_dashboard_surface(sk):
+    # Sessions the owner steers only: a dashboard-born chat, or a Task Runner result chat, whose
+    # tab the dashboard checks. A surfaced channel session is steered by its channel's members.
+    dashboard_born = bool(sk) and sk.startswith("dashboard:") and has_dashboard_surface(sk)
+    if not (dashboard_born or (sk and is_task_review_session_key(sk))):
         return (
             "ask_question only works from a dashboard chat session with its tab "
             "open. Ask in plain text instead, or end your turn with an "
@@ -655,6 +707,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "reset_conversation": reset_conversation,
     "chat_tag": chat_tag,
     "chat_rename": chat_rename,
+    "section_marker": section_marker,
     "suggest_followup": suggest_followup,
 }
 
@@ -716,6 +769,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
         _ARMING_STEER_STRUCTURED_ON_CONDITION,
+        _FOLLOWUP_CARD_BUDGET_CHARS,
         _MONITOR_MESSAGE_BUDGET_CHARS,
         _WATCH_STEER_STRUCTURED_DEFAULT,
         _WATCH_WORK_LEDGER,
@@ -754,6 +808,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
         MIN_MONITOR_CADENCE_SECS,
         PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
+        agent_stop_admits_rearm,
         retained_outcome_blocks_rearm,
     )
     from kiro_crew.monitoring.registry import (  # noqa: F401
@@ -774,6 +829,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MONITOR_WATCH_SCHEMA,
         NOTHING_TO_DO_SCHEMA,
         RESET_CONVERSATION_SCHEMA,
+        SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         validate_judge_spec,

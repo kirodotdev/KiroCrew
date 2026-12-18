@@ -109,12 +109,13 @@ Response body fields (`application/json`), [OwnerApproval](schemas.md#ownerappro
 | `client_id` | string or null | no | The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk). |
 | `tool` | string | no |  |
 | `reason` | string | no | Redacted and cut short. |
-| `arguments` | object | no |  |
+| `arguments` | object | no | input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted. |
 | `state` | [OwnerApprovalState](schemas.md#ownerapprovalstate) | yes |  |
 | `created_at` | integer | yes | When the gateway gave the id. |
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
 | `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
+| `background_request` | object or null | no | Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 
@@ -178,12 +179,13 @@ Response body fields (`application/json`), [OwnerApproval](schemas.md#ownerappro
 | `client_id` | string or null | no | The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk). |
 | `tool` | string | no |  |
 | `reason` | string | no | Redacted and cut short. |
-| `arguments` | object | no |  |
+| `arguments` | object | no | input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted. |
 | `state` | [OwnerApprovalState](schemas.md#ownerapprovalstate) | yes |  |
 | `created_at` | integer | yes | When the gateway gave the id. |
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
 | `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
+| `background_request` | object or null | no | Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
 

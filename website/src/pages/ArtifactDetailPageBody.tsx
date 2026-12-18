@@ -427,7 +427,7 @@ export function ArtifactDetailPageBody({
     setSendToSessionError, showPublish, setShowPublish,
   } = stateRead
   const {
-    iframeScrollTarget, previewRef, bodyRef, iframeBodyRef, detailQuery, eventsQuery, effectiveVersion,
+    iframeScrollTarget, previewRef, scrollRef, previewScrollRef, bodyRef, iframeBodyRef, detailQuery, eventsQuery, effectiveVersion,
     isCurrent, dirty, usesIframe, contentWidthStyle, compareKey, compareArtifact, compareVersionQuery, shownKey,
   } = documentRead
   const { flushLiveEdits, editorRef } = editorRead
@@ -441,7 +441,7 @@ export function ArtifactDetailPageBody({
     openThread, setOpenThread, lastPosted,
   } = composerRead
   const {
-    sendNav, boundSlot, chatCreating, connected, newCompanionChat, pendingComments, pendingCommentIds,
+    sendNav, boundSlot, chatCreating, connected, gatewayConnecting, newCompanionChat, pendingComments, pendingCommentIds,
     submittingComments, submitCommentsToChat, openChatFull,
   } = companionRead
   const {
@@ -471,7 +471,7 @@ export function ArtifactDetailPageBody({
   const showCronWarning = editing && artifact.source === 'cron'
   const hasPublishPanel = artifact.kind !== 'webapp' && artifact.kind !== 'image'
   return (
-    <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
+    <div ref={scrollRef} className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
       {artifact.description && (
         <div className="mb-3 text-sm text-muted italic">{artifact.description}</div>
       )}
@@ -634,6 +634,7 @@ export function ArtifactDetailPageBody({
                   editing={editing && (artifact.kind === 'svg' || !previewDuringEdit)}
                   onChange={setEditedContent}
                   previewRef={previewRef}
+                  scrollRef={previewScrollRef}
                   editorRef={editorRef}
                   comments={overlayComments}
                   activeCommentId={activeCommentId}
@@ -690,6 +691,7 @@ export function ArtifactDetailPageBody({
                 submitting={submittingComments}
                 onSubmit={submitCommentsToChat}
                 connected={connected}
+                connecting={gatewayConnecting}
                 stacked
               />
             ) : undefined}

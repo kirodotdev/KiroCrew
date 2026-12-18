@@ -28,6 +28,7 @@ from kiro_crew.apps import host_exec_grants, manager
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_checks import widening_refusal
 from kiro_crew.apps.context import build_app_context
+from kiro_crew.apps.github_cli_ownership import OWNED_PULL_COMMANDS
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
@@ -169,6 +170,34 @@ def test_the_catalog_matches_the_shapes_the_copies_ran() -> None:
         matched = catalog.match(args, catalog.COMMAND_IDS)
         assert matched is not None, args
         assert (matched[0].id, matched[1]) == (command_id, host)
+
+
+def test_the_issue_list_takes_a_labels_filter_of_encoded_names_only() -> None:
+    issues = "GET repos/{owner}/{repo}/issues"
+    updated = "repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=100"
+    created = "repos/o/r/issues?state=open&sort=created&direction=desc&per_page=30"
+    for args in (
+        ["api", updated + "&labels=bug", "--jq", catalog._ISSUE_LIST_JQ, "--paginate"],
+        ["api", updated + "&labels=tier%3AT1,bug"],
+        ["api", created + "&labels=area%2Fui%20x", "--jq", catalog._ISSUE_POLL_JQ],
+        ["api", updated + "&labels=" + "%E6%A0%87" * 50 + ",bug"],
+    ):
+        matched = catalog.match(args, catalog.COMMAND_IDS)
+        assert matched is not None and matched.command.id == issues, args
+        assert not matched.command.writes
+    for endpoint in (
+        updated + "&labels=",
+        updated + "&labels=tier:T1",
+        updated + "&labels=:owner",
+        updated + "&labels={owner}",
+        updated + "&labels=a+b",
+        updated + "&labels=%2",
+        updated + "&labels=bug&assignee=me",
+        updated + "&labels=bug&per_page=5",
+        updated + "&labels=bug;per_page=5",
+        "repos/o/r/issues?labels=bug&state=open&sort=updated&direction=desc&per_page=100",
+    ):
+        assert catalog.match(["api", endpoint], catalog.COMMAND_IDS) is None, endpoint
 
 
 def test_a_declaration_keeps_only_catalog_ids_once_in_catalog_order() -> None:
@@ -593,6 +622,10 @@ _ENDPOINTS = {
     "POST repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs": (
         "repos/o/r/actions/runs/99/rerun-failed-jobs"
     ),
+    "POST repos/{owner}/{repo}/pulls": "repos/o/r/pulls",
+    "POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers": (
+        "repos/o/r/pulls/7/requested_reviewers"
+    ),
 }
 _REPOSITORY = ["-F", "owner=o", "-F", "name=r"]
 _GRAPHQL = {
@@ -630,6 +663,12 @@ _GRAPHQL = {
     "GRAPHQL mutation disablePullRequestAutoMerge": [
         "-f",
         "query=" + catalog._DISABLE_AUTO_MERGE,
+        "-F",
+        "pr=PR_kwDOAbc",
+    ],
+    "GRAPHQL mutation markPullRequestReadyForReview": [
+        "-f",
+        "query=" + catalog._MARK_READY,
         "-F",
         "pr=PR_kwDOAbc",
     ],
@@ -681,8 +720,12 @@ def test_every_shape_has_a_sample() -> None:
     )
 
 
-@pytest.mark.parametrize("command_id", catalog.COMMAND_IDS)
+@pytest.mark.parametrize(
+    "command_id", [c for c in catalog.COMMAND_IDS if c not in OWNED_PULL_COMMANDS]
+)
 def test_gh_runs_the_argv_the_check_accepted(granted, rows, spawned, command_id) -> None:
+    # The pull request writes run only after their ownership check, which
+    # test_app_github_cli_ownership.py drives end to end.
     command = catalog.COMMANDS[command_id]
     args = _sample(command_id)
     matched = catalog.match(args, [command_id])

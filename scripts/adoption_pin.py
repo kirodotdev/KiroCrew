@@ -31,6 +31,10 @@ also refuses one whose pinned ``minKiroCrewVersion`` is newer than this checkout
 ``kiro_crew.__version__``, compared as E3 compares it (``check_min_version``): a
 release cut from this tree would refuse the pin ``host_too_old`` and lose the app.
 
+``compute`` also prints ``disclosure``, the pinned ``app.json`` read the way the store's
+trust card reads a catalog row (``official_catalog.pin_disclosure``); ``verify`` checks
+it for each row that carries one.
+
 ``minAppSdkLevel`` is ``--min-sdk-level`` (default 1); the tool never raises it on
 its own. The tree is scanned for the App Kit seams above level 1 it uses
 (``_seam_level_uses``), and a level below the highest one found is refused by both
@@ -80,6 +84,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    DISCLOSURE_KEY,
     LEGACY_LOG_ENTRY_TYPES_KEY,
     LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
@@ -87,6 +92,8 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     parse_adoption_pins,
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.apps.host_data_grants import EXPORT_SESSIONS_ATTACHMENTS  # noqa: E402
+from kiro_crew.apps.official_catalog import pin_disclosure  # noqa: E402
 from kiro_crew.apps.version import check_min_version  # noqa: E402
 from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
@@ -128,6 +135,8 @@ _CONTEXT_SEAMS = {
     "sealed_record": 54,
     "checkout_start_reservation": 57,
     "seams": 66,
+    "pods": 79,
+    "source": 97,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -143,14 +152,16 @@ _HOST_ROUTE_LEVELS = {
 
 #: Methods of a context seam published after the seam, with the level that publishes
 #: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
-#: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57) and
-#: ``ctx.spawn.can_require`` (level 64). They count
+#: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57),
+#: ``ctx.spawn.can_require`` (level 64) and ``ctx.lifecycle.request_host_exec_grant``
+#: (§40). They count
 #: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
     "aws_cli.harden_bucket": 51,
     "slack.link_thread": 58,
     "spawn.can_require": 64,
+    "lifecycle.request_host_exec_grant": 74,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -286,8 +297,10 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
     level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
-    39, 41 with an ``export.*`` entry, ``permissions.unattended`` at level 44,
-    ``permissions.slack`` at level 50 and ``ownerCeilings`` at level 59), the context
+    39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
+    ``permissions.unattended`` at level 44,
+    ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59,
+    ``permissions.pods`` at level 79 and ``permissions.pullRequests`` at level 97), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
@@ -378,9 +391,16 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.slack"] = 50
     if raw.get("ownerCeilings"):
         uses["app.json ownerCeilings"] = 59
+    if permissions.get("pods") is True:
+        uses["app.json permissions.pods"] = 79
+    if permissions.get("pullRequests") is True:
+        uses["app.json permissions.pullRequests"] = 97
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
-        exports = any(str(e).startswith("export.") for e in permissions["hostData"])
-        uses["app.json permissions.hostData"] = 41 if exports else 39
+        entries = {str(e) for e in permissions["hostData"]}
+        exports = any(e.startswith("export.") for e in entries)
+        uses["app.json permissions.hostData"] = (
+            67 if EXPORT_SESSIONS_ATTACHMENTS in entries else 41 if exports else 39
+        )
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)
@@ -646,6 +666,11 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
+    # Read from the extracted tree whose digest is `treeSha256`: what the store's
+    # trust card shows when a catalog row takes this pin.
+    row[DISCLOSURE_KEY] = pin_disclosure(
+        json.loads((extracted / "app.json").read_text(encoding="utf-8"))
+    )
     current = _current_pin(pin.name)
     prefixes = pin.legacy_slot_key_prefixes or (
         current.legacy_slot_key_prefixes if current is not None else ()
@@ -751,6 +776,9 @@ def _row_failures(name: str, pin: AdoptionPin) -> list[str]:
             # ships and that carries one differs here.
             DELETED_COPY_KEY: json.loads(pin.deleted_copy) if pin.deleted_copy else None,
         }
+        if pin.disclosure:
+            # Optional: a row without it is never taken by a store row.
+            expected[DISCLOSURE_KEY] = json.loads(pin.disclosure)
         actual = {key: row.get(key) for key in expected}
         if actual == expected and row.get(DELETED_COPY_KEY) is not None:
             # What the row froze must be the copy the deletion removed, no wider.

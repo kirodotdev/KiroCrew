@@ -31,7 +31,7 @@ import re
 import secrets
 import sys as _sys
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.credential_patterns import (  # noqa: F401
     _HTML_REF_AMP,
@@ -158,6 +158,13 @@ _TOKEN_PARAM_EXEMPT_SUSPENDED: contextvars.ContextVar[bool] = contextvars.Contex
 #: The readers of control codes: a terminal, a renderer that knows only the marked codes,
 #: and a page. The plan and a stream's hold (``compat.stream_read``) read with each.
 _CONTROL_READERS = (_TERMINAL_CODE_RE, _MARKED_CODE_RE, _CONTROL_RUN_RE)
+
+
+def _fold_readers() -> tuple[Callable[[str], tuple], ...]:
+    """The plan's other readings of a text, as functions (``redaction_structured.readings``)."""
+    from kiro_crew.security.redaction_structured import readings
+
+    return readings.nfkc_reading, readings.joined_reading
 
 
 def _token_param_exempt_prefixes() -> tuple[str, ...]:
@@ -570,7 +577,15 @@ def _credential_redaction_plan(
         _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context) or _IGNORABLE_RE.search(ahead)
     )
     controls = _holds_control(text) or _holds_control(context)
-    if not ignorable and not kept and not controls:
+    readers: list[Any] = list(_CONTROL_READERS) if controls else []
+    if not (text.isascii() and context.isascii() and ahead.isascii()):
+        readers.append(_fold_readers()[0])
+    # shortcut: the readings do not compose. A credential that is both spelled in
+    # compatibility-form characters and broken across lines is read by neither; compose
+    # the join over the folded view when the fold reads runs shorter than 40 characters.
+    if "eyJ" in context + text + ahead:
+        readers.append(_fold_readers()[1])
+    if not ignorable and not kept and not readers:
         return plan
     unavailable = [(0, len(text), REDACTION_UNAVAILABLE_TAG)]
     view_context, view, view_armour_from = (
@@ -592,16 +607,24 @@ def _credential_redaction_plan(
             if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
                 return unavailable, view_plan[1], view_plan[2]
             plan = _with_view_plan(text, plan, view_plan)
-    if controls:
+    if readers:
         # Control codes are read past as each reader takes them: a terminal, a renderer
         # that knows only the marked codes, and a page. A printable character can
-        # belong to a control code for one reader and to the text for another.
+        # belong to a control code for one reader and to the text for another. The NFKC
+        # and joined readings (``_fold_readers``) run the same way.
         # A stream's window is read between its context and look-ahead in the same reading.
         seen = {(context, text)}
-        for reader in _CONTROL_READERS:
-            view_context, reading, view_armour_from, view_ahead = _control_view(
-                reader, context, text, armour_from, ahead
-            )
+        for reader in readers:
+            try:
+                view_context, reading, view_armour_from, view_ahead = _control_view(
+                    reader, context, text, armour_from, ahead
+                )
+            except Exception as exc:
+                return compat._fail_closed(text, exc)
+            for start, end in reading.unexamined:
+                # Only the stretch the reader did not read is replaced.
+                stop = compat._fail_closed(text, ValueError(), start, end)
+                plan = _with_view_plan(text, plan, stop, lambda offset: offset)
             if not reading.view or (view_context, reading.view) in seen:
                 continue
             seen.add((view_context, reading.view))
@@ -631,7 +654,7 @@ def _ignorable_view(context: str, text: str, armour_from: int) -> tuple[str, str
 
 
 def _control_view(
-    reader: re.Pattern[str], context: str, text: str, armour_from: int, ahead: str = ""
+    reader: Any, context: str, text: str, armour_from: int, ahead: str = ""
 ) -> tuple[str, _ControlReading, int, str]:
     """``(context, reading of text, armour_from, ahead)`` in *reader*'s reading of a
     look-behind, *text* and a look-ahead read as one text, so a code that starts in the
@@ -646,7 +669,14 @@ def _control_view(
         at = max(0, n + armour_from)
         armour_from = bisect.bisect_left(range(len(whole.view)), at, key=whole.to_text) - k
     struck = {end - n: start - n for end, start in whole.struck.items() if start >= n}
-    reading = _ControlReading(whole.view[k:j], lambda offset: whole.to_text(k + offset) - n, struck)
+    stop = tuple(
+        (max(0, a - n), min(len(text), b - n))
+        for a, b in whole.unexamined
+        if a < n + len(text) and b > n
+    )
+    reading = _ControlReading(
+        whole.view[k:j], lambda offset: whole.to_text(k + offset) - n, struck, stop
+    )
     return whole.view[:k], reading, armour_from, whole.view[j:]
 
 
@@ -687,11 +717,15 @@ class _ControlReading(NamedTuple):
     view: str
     to_text: Callable[[int], int]
     struck: dict[int, int]
+    #: The ``(start, end)`` of each stretch of the text the reader did not read.
+    unexamined: tuple[tuple[int, int], ...] = ()
 
 
-def _control_reading(reader: re.Pattern[str], text: str) -> _ControlReading:
+def _control_reading(reader: Any, text: str) -> _ControlReading:
     """*reader*'s view of *text*: the view, the offset map and the struck pairs all come
     from the same matches, read once."""
+    if callable(reader):
+        return _ControlReading(*reader(text))
     parts, runs, struck, at = [], [], {}, 0
     for run in reader.finditer(text):
         parts.append(text[at : run.start()])

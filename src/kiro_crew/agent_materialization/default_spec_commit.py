@@ -88,7 +88,7 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
 
     resolved = resolve_oauth_client(
         provider,
-        config=agent_mod._load_json(agent_mod._mc_config_path()) or {},
+        config=agent_mod._load_crew_config(agent_mod._mc_config_path()),
         vault=SecretVault(config_dir()),
     )
     if resolved is None:

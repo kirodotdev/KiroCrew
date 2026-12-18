@@ -192,7 +192,18 @@ export interface SlackSharedUser {
   /** "listed" | "ok" | "user_not_found" | "bot_user" | "deactivated" |
    *  "other_workspace" | "owner" | "unverifiable" | "malformed_id" */
   reason: string
+  /** The role the owner stored; absent for the owner's own ID and on an older gateway. */
+  role?: SlackSharedRole
+  /** The name the owner stored for this person; "" when none. */
+  stored_name?: string
+  /** The person's own permission lines; empty when the list does not load whole. */
+  lines?: string[]
+  /** False when the person's list is over a size limit or holds a line that cannot be used. */
+  lines_ok?: boolean
 }
+
+/** A listed person's role. The owner has none. */
+export type SlackSharedRole = 'member' | 'guest'
 
 /** GET /api/slack/shared-access. */
 export interface SlackSharedAccessData {
@@ -202,6 +213,10 @@ export interface SlackSharedAccessData {
   users: SlackSharedUser[]
   /** True on a remote session: writes are accepted from this machine only. */
   read_only: boolean
+  /** The lines for every listed person; `ok` is false when the list does not load whole. Absent on an older gateway. */
+  everyone?: { lines: string[]; ok: boolean }
+  /** Size limits of a name and of each list of lines. Absent on an older gateway. */
+  limits?: { name: number; person_lines: number; person_chars: number; everyone_lines: number; everyone_chars: number }
 }
 
 /** Writable Slack config fields sent to PUT /api/slack/config. Each registered
@@ -654,6 +669,10 @@ export function createMessagingEndpoints({ get, post, put, del, j }: ClientTrans
     /** Add one person by Slack member ID or by email (the server looks the email up and keeps the ID). */
     addSlackSharedUser: (target: { user_id: string } | { email: string }) => post('/api/slack/shared-access/users', target).then(j) as Promise<{ ok: boolean; user: SlackSharedUser }>,
     removeSlackSharedUser: (userId: string) => del('/api/slack/shared-access/users/' + encodeURIComponent(userId)).then(j) as Promise<{ ok: boolean }>,
+    /** Set one listed person's role or name. `member` carries the confirm the server asks for: call it only after the page's confirm dialog. */
+    setSlackSharedPerson: (userId: string, change: { role: SlackSharedRole } | { name: string }) =>
+      put('/api/slack/shared-access/users/' + encodeURIComponent(userId), 'role' in change && change.role === 'member' ? { ...change, confirm: true } : change)
+        .then(j) as Promise<{ ok: boolean; user_id: string; role: SlackSharedRole; stored_name: string }>,
     // Discord integration config
     getDiscordConfig: () => get('/api/discord/config').then(j) as Promise<DiscordConfigData>,
     getDiscordIntents: () => get('/api/discord/intents').then(j) as Promise<DiscordIntentsData>,

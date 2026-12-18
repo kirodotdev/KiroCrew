@@ -9,9 +9,9 @@ unless the caller passes ``record=False``, as the ``getUpdates`` long poll does.
 whose first parameter is ``self`` is bound as the ``TelegramClient`` attribute of the
 same name in :mod:`kiro_crew.telegram.client`, which keeps the client's state, so
 ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
-method defined in the class body. They read ``_proxy``, ``_session_lock`` and
-``_token``, and read and write ``_session``. New transport work goes here; the Bot API
-methods themselves stay on :class:`~kiro_crew.telegram.client.TelegramClient`.
+method defined in the class body. They read ``_closed``, ``_proxy``, ``_session_lock``
+and ``_token``, and read and write ``_session``. New transport work goes here; the Bot
+API methods themselves stay on :class:`~kiro_crew.telegram.client.TelegramClient`.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import aiohttp
 
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.outbound_files import OutboundFile, upload_filename
 from kiro_crew.metrics.provider import get_recorder
 
@@ -179,11 +180,14 @@ def _proxy_for(self: TelegramClient, url: str) -> str | None:
     A loopback destination must never traverse a remote forward proxy: the
     request URL carries the bot token, so routing a ``http://127.0.0.1``
     call through ``HTTPS_PROXY`` would leak the token off-box in plaintext.
-    For every non-loopback host the configured proxy is used unchanged.
+    Every other host is checked as the other channel clients check theirs
+    (:func:`kiro_crew.http_proxy.proxy_for_url`): a ``NO_PROXY`` host is reached
+    directly, and a proxy the client cannot use (SOCKS) raises the
+    credential-redacted ``ProxyUnavailable`` instead of connecting around it.
     """
     if _url_is_loopback(url):
         return None
-    return self._proxy
+    return proxy_for_url(self._proxy, url)
 
 
 async def _call_raw(self: TelegramClient, method: str, params: dict, timeout: int = 15) -> Any:
@@ -240,11 +244,12 @@ async def _api(
     *,
     record: bool = True,
     err_out: dict | None = None,
+    max_retry_after: float = 5.0,
 ) -> Any:
     """Call a Bot API method with a JSON body. Returns 'result' or None.
 
     Thin wrapper over :meth:`_api_request` with a JSON body; see there for
-    the 429 back-off and ``err_out`` semantics.
+    the 429 back-off, ``max_retry_after`` and ``err_out`` semantics.
     """
     return await self._api_request(
         method,
@@ -252,6 +257,7 @@ async def _api(
         timeout=timeout,
         record=record,
         err_out=err_out,
+        max_retry_after=max_retry_after,
     )
 
 
@@ -325,6 +331,7 @@ async def _api_request(
     *,
     record: bool = True,
     err_out: dict | None = None,
+    max_retry_after: float = 5.0,
 ) -> Any:
     """Call a Bot API method. Returns the 'result' field or None on error.
 
@@ -332,6 +339,10 @@ async def _api_request(
     we simply dropped would freeze the streaming bubble until the next
     chunk, which reads as a stutter -- so we wait out the (usually short)
     cool-down once and retry instead.
+
+    ``max_retry_after`` caps that one wait. The 5 s default keeps a streaming
+    edit from stalling behind flood control; the renderer's segment seal passes
+    a higher ceiling, because a call refused there loses that part of the answer.
 
     ``err_out``, when supplied, is populated with ``error_code`` and
     ``description`` on a Telegram-level failure, and with ``transport_error``
@@ -390,13 +401,13 @@ async def _api_request(
                         "error_code": resp.status,
                         "description": "response body is not a Bot API reply",
                     }
-                if data and data.get("ok"):
+                if data.get("ok"):
                     if record:
                         _record_api_duration(method, _elapsed_ms(), ok=True, err_code=None)
                     return data.get("result")
                 # Log Telegram API errors.
-                err_code = data.get("error_code") if data else None
-                err_desc = data.get("description") if data else None
+                err_code = data.get("error_code")
+                err_desc = data.get("description")
                 # 400 "message is not modified" is benign during streaming.
                 if err_code == 400 and "not modified" in (err_desc or "").lower():
                     if record:
@@ -415,7 +426,7 @@ async def _api_request(
                     if not math.isfinite(retry_after):
                         # JSON NaN parses, survives the clamp and would sleep forever.
                         retry_after = 1.0
-                    await asyncio.sleep(min(max(retry_after, 0.5), 5.0))
+                    await asyncio.sleep(min(max(retry_after, 0.5), max_retry_after))
                     continue
                 if record:
                     _record_api_duration(method, _elapsed_ms(), ok=False, err_code=err_code)
@@ -454,9 +465,5 @@ async def _api_request(
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve outbound proxy from environment."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """The outbound proxy: a proxy variable, else the OS settings (a blocking read)."""
+    return env_or_system_proxy()

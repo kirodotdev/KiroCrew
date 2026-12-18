@@ -501,6 +501,11 @@ def fresh_windows_gateway(fresh_windows_home, tmp_path):
         # Embeddings are default-on; never let a test kick the ~610MB download.
         "KIROCREW_SKIP_MODEL_DOWNLOAD": "1",
         "PYTHONUTF8": "1",
+        # A test-owned adoption pin table, absent so empty, as the harness gateway
+        # gets (``harness_environment``): the boot fetches no shipped pin from
+        # GitHub, so teardown never ends the gateway inside a clone that holds
+        # temp directories under this run's temp base.
+        "KIROCREW_HARNESS_ADOPTION_PINS": str(fresh_windows_home / "harness-adoption-pins.json"),
     }
     cmd = [
         sys.executable,

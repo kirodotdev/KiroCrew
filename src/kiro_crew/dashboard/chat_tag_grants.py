@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.board_tag_grammar import DEFAULT_TAG_IDS, is_grantable_tag_id
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard import token_secret
@@ -689,7 +689,7 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
         document = dict(document)
         document["provenance"] = _provenance_mac(grants)
     payload = json.dumps(document, indent=2, sort_keys=True) + "\n"
-    atomic_write(path, payload, restrict_to_owner=True)
+    atomic_write(path, payload, restrict_to_owner=True, fsync=True)
     # Install the fresh snapshot directly: the resolver is cache-only (it
     # never reloads), so a bare invalidation here would
     # leave every grant resolving ("none", False) until the next off-thread
@@ -702,6 +702,7 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
             # A document this process just wrote and re-parsed is a healthy
             # store; a "missing"/"unreadable" flag from an earlier read is over.
             _degraded = None
+    fsync_dir(path.parent)
 
 
 def mint_grant(tag_id: str, *, policy: str, status: bool) -> None:

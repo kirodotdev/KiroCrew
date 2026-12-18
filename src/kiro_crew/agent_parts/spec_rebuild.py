@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         _MAIN_AGENT_NAME,
         AGENT_FILENAME,
         AmbiguousAgentSpecError,
+        CrewConfigUnreadable,
         ForkGovernanceUnresolved,
         _AgentSpecUnreadable,
         _atomic_json_write,
@@ -695,7 +696,11 @@ def rebuild_agent_config(
             config, fresh_install = _load_existing_config(
                 path, gated_off=gated_off, _raw_out=base_raw_out
             )
-        except _AgentSpecUnreadable as exc:
+        except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
+            # A config.json that cannot be read keeps the spec too: rebuilt without
+            # it, the spec would lose the user's hooks. The skip still re-filters the
+            # kept spec and runs the sibling and fork passes, so a tightened ceiling
+            # reaches what is on disk.
             return _skip_unreadable_main_spec(
                 path, exc, refresh_forks, clean=clean, wrote_out=_wrote_out, held_out=_held_out
             )
@@ -882,7 +887,7 @@ def rebuild_agent_config(
     # that interleave and is not the gate: when it cannot be taken (an on-loop
     # caller under contention) the re-check still runs and the write proceeds
     # unserialized, because refusing would leave a fresh install with no spec.
-    unreadable: _AgentSpecUnreadable | None = None
+    unreadable: _AgentSpecUnreadable | CrewConfigUnreadable | None = None
     with contextlib.ExitStack() as spec_lock:
         try:
             spec_lock.enter_context(agents_spec_lock(kiro_agents_dir_path()))
@@ -919,10 +924,11 @@ def rebuild_agent_config(
                 },
                 unused_own=mcp_sources.unused_own_entries(config, sources, mounted),
             )
-        except _AgentSpecUnreadable as exc:
+        except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
             # The commit re-reads the spec inside its write lock
-            # (``mcp_aliases._durable_tool_aliases``); a failure there is the same
-            # unreadable file, found later, and nothing was written yet. The skip
+            # (``mcp_aliases._durable_tool_aliases``) and the crew config for an
+            # operator OAuth client; a failure there is the same unreadable file,
+            # found later, and nothing was written yet. The skip
             # runs once the agent-spec lock is released, because it still writes
             # the sibling specs.
             unreadable = exc

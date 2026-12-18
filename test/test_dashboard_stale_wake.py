@@ -87,7 +87,7 @@ def world(tmp_path, monkeypatch):
         return ""
 
     monkeypatch.setattr(goal_reminder, "_load_thread", _no_load)
-    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda: "")
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda *a: "")
 
     def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
         assert sound_automation is True

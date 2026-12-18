@@ -19,6 +19,7 @@ import pytest
 from consolidation_lease_helpers import lease_aware_log
 
 from kiro_crew.history import HistoryConsolidator, _is_plausible_memory_file
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 
 _PREFS_HEADER = "# User Preferences"
 _PROJECTS_HEADER = "# Active Projects"
@@ -107,8 +108,9 @@ class TestIsPlausibleMemoryFile:
 
 def _make_consolidator(memory: MagicMock) -> HistoryConsolidator:
     log = lease_aware_log()
+    # A person's turn: the fact origin gate keeps the preferences file update.
     log.snapshot_for_consolidation.return_value = (
-        [{"role": "user", "content": "hi"}],
+        [{"role": "user", "content": "hi", "meta": {HUMAN_TURN_META_KEY: True}}],
         1,
         0,
         0,

@@ -100,7 +100,9 @@ async def _record_turn(
     # Both copies need the SAME body, both halves; own hop.
     safe_text = await asyncio.to_thread(_redact_at_write_boundary, "user", user_text)
     safe_reply = await asyncio.to_thread(_redact_at_write_boundary, "assistant", reply)
-    mirror_mids = project_channel_turn_live(dashboard_state, key, safe_text, safe_reply)
+    mirror_mids = project_channel_turn_live(
+        dashboard_state, key, safe_text, safe_reply, broadcast_user=True
+    )
     extra_row: tuple[str, str, str, str | None] | None = None
     if record.kind == "failed":
         exc = record.error

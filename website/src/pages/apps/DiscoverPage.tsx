@@ -37,10 +37,11 @@ import { sourceKey, sourceRowKey, type RegistryApp } from '../../components/apps
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
 import { exploreSeed, rankByUsage } from '../../components/appstore/usageRank'
 import { api } from '../../api/client'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
+import { compareRecentlyUpdated } from '../../components/appstore/updatedOrder'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -52,6 +53,7 @@ import { cardDataKey } from './cardDataKey'
 import {
   registryListingFailureMessage, registryRefreshFailureMessage,
 } from '../../components/appstore/registryRefreshMessage'
+import { getRegistryFetchNoticeFooter } from '../../components/appstore/registryFetchNoticeFooter'
 
 /**
  * Which app in a featured card has an action in flight, or null.
@@ -133,7 +135,7 @@ const UPDATES_PATH = '/apps/-/updates'
 
 type DiscoverTab = 'featured' | 'updates'
 /** All apps order: usage with explore picks (default), or an explicit sort. */
-type SortKey = 'recommended' | 'name' | 'category'
+type SortKey = 'recommended' | 'name' | 'category' | 'updated'
 
 /** URL → sub-tab. Anything that is not the Updates path is Featured — `/apps`
  *  is the default mount and stays the canonical Featured URL. */
@@ -168,6 +170,7 @@ function DiscoverPageBody() {
   // The store refresh, Enable and the Updates tab write to the gateway, so each
   // is refused while it is offline (offlineProps names why), as on the Library.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
 
   /* Sub-tab state (V1 mockup: Featured | Updates). Component-internal state
@@ -323,6 +326,10 @@ function DiscoverPageBody() {
     registryListingFailureMessage(registryFetchFailures ?? []),
   ].filter(Boolean).join('\n')
   const showFetchNotice = fetchNotice !== '' && fetchNotice !== dismissedFetchNotice
+  // An edition's own line under the notice (registryFetchNoticeFooter), inside it
+  // so it closes and returns with it. None in the stock build.
+  const fetchNoticeFooter = getRegistryFetchNoticeFooter()
+  const FetchNoticeFooter = fetchNoticeFooter?.component
   const handleRefresh = async () => {
     if (refreshing || !connected) return
     setRefreshing(true)
@@ -413,7 +420,9 @@ function DiscoverPageBody() {
     if (sort === 'recommended' && !query.trim()) return rankByUsage(list, { seed, scores: usageScores, compare: compareText })
     return list.sort((a, b) => sort === 'category'
       ? compareText(categoryFor(a.tags), categoryFor(b.tags)) || compareText(a.displayName, b.displayName)
-      : compareText(a.displayName, b.displayName))
+      : sort === 'updated'
+        ? compareRecentlyUpdated(a, b)
+        : compareText(a.displayName, b.displayName))
   }, [categoryBrowse, installedBrowse, installedOnly, sort, query, seed, usageScores])
 
   /* Editorial placements survive category picks, but not a search or source
@@ -479,7 +488,7 @@ function DiscoverPageBody() {
             // drops a keyboard user's focus to the page for the whole refresh.
             aria-label={refreshing ? i18nT('pages.appsPage.refreshing_store') : i18nT('pages.appsPage.refresh_store')}
             title={refreshing ? i18nT('pages.appsPage.refreshing_store') : i18nT('pages.appsPage.refresh_store')}
-            {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.refresh_store'))}
+            {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.refresh_store'), connecting)}
             onClick={handleRefresh}
             aria-disabled={refreshing || !connected || undefined}
             className="aria-disabled:opacity-30 aria-disabled:cursor-default"
@@ -564,6 +573,11 @@ function DiscoverPageBody() {
             onDismiss={() => setDismissedFetchNotice(fetchNotice)}
             className="mb-4 animate-rise"
             testId="registry-fetch-notice"
+            footer={fetchNoticeFooter && FetchNoticeFooter ? (
+              <ErrorBoundary scope={`registry-fetch-notice-footer:${fetchNoticeFooter.id}`} fallback={null}>
+                <FetchNoticeFooter failures={registryFetchFailures ?? []} />
+              </ErrorBoundary>
+            ) : undefined}
           />
         )}
         <StatusNotice
@@ -649,7 +663,7 @@ function DiscoverPageBody() {
                     <button
                       type="button"
                       className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer aria-disabled:opacity-30 aria-disabled:cursor-default"
-                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'))}
+                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'), connecting)}
                       onClick={handleRefresh}
                       aria-disabled={refreshing || !connected || undefined}
                     >
@@ -679,6 +693,7 @@ function DiscoverPageBody() {
               updatingAll={updatingAll}
               updatePending={updatePending}
               connected={connected}
+              connecting={connecting}
               onUpdate={runUpdate}
               onUpdateAll={updateAll}
             />
@@ -770,6 +785,7 @@ function DiscoverPageBody() {
                       featuredBusyName(actionLoading, section.apps)
                     }
                     connected={connected}
+                    connecting={connecting}
                     onGet={name => getApp(name)}
                     onEnable={name => enableApp(name)}
                     onOpenApp={(name, e) => openDetail(name, e)}
@@ -816,8 +832,8 @@ function DiscoverPageBody() {
                   <span className="flex items-center gap-1.5">
                     <span>{i18nT('pages.appsPage.sort')}</span>
                     <SimpleSelect
-                      options={['recommended', 'name', 'category']}
-                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
+                      options={['recommended', 'name', 'category', 'updated']}
+                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category'), i18nT('pages.appsPage.recently_updated')]}
                       value={sort}
                       onChange={v => setSort(v as SortKey)}
                       // The trigger hugs the picked label, so the list must not
@@ -863,6 +879,7 @@ function DiscoverPageBody() {
                            `|| !!updatingAll` freeze no longer applies here. */
                         busy={actionLoading === `${app.name}:enable`}
                         connected={connected}
+                        connecting={connecting}
                         onOpen={e => openDetail(app.name, e)}
                         onGet={() => getApp(app.name)}
                         onUpdate={() => updateApp(app.name)}

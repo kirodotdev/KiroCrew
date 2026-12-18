@@ -100,7 +100,13 @@ OUTCOME_NON_CONGESTION = "non_congestion"
 
 
 def classify_run_outcome(info: Any) -> str:
-    """Bucket a finished run for the controller. Conservative by default."""
+    """Bucket a finished run for the controller. Conservative by default.
+
+    A stopped run (a person's Stop, or its parent's end) is a cancellation. A
+    stop leaves ``error`` unset, so the record's own ``outcome`` is what names
+    it, and a stop wins over any error text there too."""
+    if getattr(info, "outcome", None) == "stopped":
+        return OUTCOME_NON_CONGESTION
     error = str(getattr(info, "error", "") or "")
     if not error:
         return OUTCOME_SUCCESS
@@ -287,7 +293,11 @@ class AdaptiveController:
         self._evidence = _Evidence()
         #: The last id ``record_start`` handed out.
         self._start_samples = 0
-        self._seen_done: dict[str, bool] = {}
+        #: Each run's ``done`` as last read. Seeded from the run table as it
+        #: stands, so a run that ended before this controller watched is not a
+        #: completion of its first tick (the lane's first reading, below, seeds
+        #: its base by the same rule).
+        self._seen_done: dict[str, bool] = self._done_by_run()
         self._seen_activity: dict[str, float] = {}
         #: The runner lane's cumulative ``settled_ok`` as of the previous tick.
         #: Lane completions are the delta against this; ``-1`` means no lane has
@@ -383,6 +393,12 @@ class AdaptiveController:
             self._apply_exec(None)
             self._gate_pending = self._gate_bounds[0]
         elif not was_enabled:
+            # A disabled tick reads nothing, so what the runs did since the last
+            # enabled tick's reading is history: read the table and the lane
+            # afresh, as a new controller would.
+            self._seen_done = self._done_by_run()
+            self._seen_activity = {}
+            self._lane_completions_base = -1
             self._apply_exec(self._policy.exec_cap)
             self._gate_pending = self._policy.gate_cap
         logger.info(
@@ -590,6 +606,10 @@ class AdaptiveController:
             if isinstance(admission, dict):
                 gate_snap = admission.get("spawn_gate") or {}
                 budget_snap = admission.get("host_budget") or {}
+        if not self._enabled:
+            # Turned off while this tick waited: it reads the runs no more than
+            # a disabled tick does.
+            return await self.step(Sample(t=self._clock()))
         sample = self.build_sample(
             loop_lag_ms=loop_lag_ms,
             host=host,
@@ -768,7 +788,8 @@ class AdaptiveController:
         )
         if decision.action in self._counts:
             self._counts[decision.action] += 1
-        if decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED):
+        announced = decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED)
+        if announced:
             emit_counter(ADAPTIVE_DECISIONS, {"action": decision.action})
             # gateway.log keeps WARNING and above, and a cap reduction, and
             # the resume that closes a pause, are the events an operator later
@@ -797,7 +818,7 @@ class AdaptiveController:
                 busy,
             )
         self._track_throttled_period(decision)
-        if moved or (decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED)):
+        if moved or announced:
             # Any confirmed move belongs in the history, whatever the decision
             # said: a hold after a live ``agent.max_subagents`` drop clamps the
             # cap, a fixed-mode hot-reload from a reduced AIMD cap restores it,
@@ -910,6 +931,16 @@ class AdaptiveController:
 
     # -- manager observation -------------------------------------------------
 
+    def _done_by_run(self) -> dict[str, bool]:
+        """Each run in the manager's table with its ``done`` state."""
+        agents = getattr(self._manager, "_agents", None)
+        if not isinstance(agents, dict):
+            return {}
+        return {
+            str(agent_id): bool(getattr(info, "done", False))
+            for agent_id, info in list(agents.items())
+        }
+
     def _ingest_manager_runs(self, now: float) -> int:
         agents = getattr(self._manager, "_agents", None)
         if not isinstance(agents, dict):
@@ -985,8 +1016,8 @@ class AdaptiveController:
         demand and the lane completions since the previous tick. The lane is a
         SEPARATE admission point from the sub-agent manager -- a workflow agent
         holds a lane slot, a sub-agent holds a manager slot, never both -- so
-        this evidence adds to the manager's rather than overlapping it, and the
-        issue's "nothing counted twice" holds by construction.
+        this evidence adds to the manager's rather than overlapping it, and
+        nothing is counted twice.
 
         A lane completion is a committed ``done`` (``RunnerLane.settled_ok``),
         never a grant; attributable lane failures reach the controller through

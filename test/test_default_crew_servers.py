@@ -1117,6 +1117,35 @@ def test_kas_layers_the_checkout_s_switch_offs_on_an_added_app_server(kas_layout
     assert spec["mcpServers"][_APP_KEY] == {**_APP_ENTRY, **switch_off}
 
 
+@pytest.mark.asyncio
+async def test_kas_hands_a_row_saved_client_secret_to_the_session(kas_layout):
+    """The session start path reads the MCP Servers row's saved secret into
+    ``mcp_prereg_clients`` for an engine that takes one, and not otherwise."""
+    from kiro_crew import mcp_client_secret_store as store
+    from kiro_crew.acp.kas_engine_features import MCP_OAUTH_CLIENT_SECRET
+
+    user, checkout = kas_layout
+    url, client_id, secret = "https://mcp.example.com/mcp", "placeholder-client", "placeholder-7f3c"
+    server = {"type": "http", "url": url, "oauth": {"clientId": client_id}}
+    _write(user, "mine", {"name": "mine", "prompt": "p", "mcpServers": {"remote": server}})
+    await store.store(url, client_id, "", secret)
+
+    extras = await KasHarness().session_extras(
+        "mine", work_dir=str(checkout), engine_features=frozenset({MCP_OAUTH_CLIENT_SECRET})
+    )
+    [(name, sent)] = extras.mcp_prereg_clients.items()
+    assert (name, sent.value, sent.url, sent.client_id, sent.stored) == (
+        "remote",
+        secret,
+        url,
+        client_id,
+        True,
+    )
+
+    older = await KasHarness().session_extras("mine", work_dir=str(checkout))
+    assert older.mcp_prereg_clients == {}, "the vault is read only for an engine that takes it"
+
+
 # --- kiro-cli: the skill view and its per-session control plane --------------------
 
 
@@ -1405,12 +1434,29 @@ def test_non_list_approvals_are_untouched(derive, per_tool_ceiling, allowed):
     [
         {"tools": []},
         {"mcpServers": {"kirocrew-core": _CORE, "kirocrew-cron": _CRON}},
-        {"excludedTools": ["@kirocrew-core", "@kirocrew-cron"]},
     ],
 )
 def test_no_added_servers_preserves_approvals(managed, per_tool_ceiling, changes):
     spec = {"tools": ["read"], "allowedTools": list(_APPROVALS), **changes}
     assert defaults.with_default_crew_servers("custom", spec) is spec
+    assert spec["allowedTools"] == _APPROVALS
+
+
+def test_an_opt_out_adds_nothing_and_drops_only_the_approvals_naming_it(managed, per_tool_ceiling):
+    """The opted-out servers are not added, and an approval naming one of them
+    literally goes (``without_opted_out_servers``); globs and the rest stay."""
+    spec = {
+        "tools": ["read"],
+        "allowedTools": list(_APPROVALS),
+        "excludedTools": ["@kirocrew-core", "@kirocrew-cron"],
+    }
+    out = defaults.with_default_crew_servers("custom", spec)
+    assert "mcpServers" not in out
+    assert out["allowedTools"] == [
+        ref
+        for ref in _APPROVALS
+        if ref.partition("/")[0] not in ("@kirocrew-core", "@kirocrew-cron")
+    ]
     assert spec["allowedTools"] == _APPROVALS
 
 

@@ -66,12 +66,12 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
   'BrowserEngineSection.tsx': "the Browser tab's Engine row under More (Harness and Chromium versions) with a Redownload action; status and one action, no setting of its own",
   'BrowserStatusCard.tsx': "the Browser tab's main card (browser, status dot, one state-dependent Install / Retry / Allow / Connect / Disconnect action); it reports the engine and holds no setting",
   'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
-  'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
   'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
@@ -82,7 +82,6 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ChannelsPanel.tsx': 'list-detail shell routing to per-channel panels; carries no controls of its own',
   'CrewVersionStatus.tsx': "a connected Remote Crew row's version badge and its Update action; it reports and acts on one crew, and holds no setting",
   'DecisionsProviderPicker.tsx': 'the Decisions card\'s provider choice writes a preset id, or a SageMaker endpoint\'s name, region and profile, through the owner-only PUT /api/decisions/provider, not a config path, so there is no configKey to index; it is reached through the card the developer.decisions entry deep-links to',
-  'ImportPanel.tsx': 'single action button launching the import wizard; no persistent settings',
   'InstanceFormFields.tsx': 'per-instance CRUD form fields (add/edit crew), not global settings',
   'McpManagement.tsx': 'rendered on the MCP Servers page (`/mcp`), not on a Settings tab — a settings deep link would be dead; its per-server switches are table rows keyed by server, not Settings* primitives',
   'McpManagementAssessment.tsx': "McpManagement.tsx's read-only Sharing assessment view, rendered on the MCP Servers page (`/mcp`), zero settings",
@@ -218,7 +217,7 @@ describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
  *  the Radix compound select; native lowercase tags cover hand-rolled fields. */
 const BARE_CONTROL_TAGS = [
   'Toggle', 'Switch', 'Checkbox', 'SimpleSelect', 'SearchableSelect',
-  'SegmentedControl', 'Select', 'Input', 'input', 'select', 'textarea',
+  'SegmentedControl', 'Select', 'Input', 'Textarea', 'input', 'select', 'textarea',
 ] as const
 
 type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
@@ -303,7 +302,7 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
   'MemoryTab.tsx': {
-    counts: { Toggle: 1, SimpleSelect: 1, Input: 2, input: 2 },
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 1, Textarea: 1, input: 2 },
     reason:
       'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
       'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
@@ -368,6 +367,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
+  'SecurityPanelApprovals.tsx': {
+    counts: { input: 1 },
+    reason: "the YOLO confirmation's Don't show again checkbox -- a one-off acknowledgement of the confirmation, not a persistent setting; the card's duration radiogroup carries the data-setting-label anchor",
+  },
   'SecurityPanelDeniedCommands.tsx': {
     counts: { Toggle: 4, Checkbox: 1, Input: 5 },
     reason:
@@ -375,6 +378,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(manual: security.denied-commands); the Checkbox is a confirm-modal ack; ' +
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
+  },
+  'SecurityPanelSoftConfirm.tsx': {
+    counts: { Toggle: 1, Input: 1 },
+    reason:
+      'one switch per catalog row, a data-driven list (the section title is the indexed anchor), ' +
+      'and the Input is the row filter',
   },
   'SecurityPanelTailnet.tsx': {
     counts: { Toggle: 1 },
@@ -412,10 +421,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: "TagListEditor's internal draft input — part of a composite the extractor indexes whole",
   },
   'SlackSharedAccess.tsx': {
-    counts: { Input: 1 },
+    counts: { Input: 2 },
     reason:
       'the member-ID draft input of the People with access list: an input to the Add ' +
-      'action, whose list (slack.shared_access.user_ids) is indexed through the section',
+      'action, whose list (slack.shared_access.user_ids) is indexed through the section; ' +
+      'and the name field rendered once per listed person, a field of that person\'s ' +
+      'record saved by its own route, not a config path',
   },
   'SsmInvite.tsx': {
     counts: { Input: 1 },

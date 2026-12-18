@@ -4,6 +4,7 @@ import { ApiError, isTerminalApprovalRefusal } from '../api/apiError'
 import type { CoordinatorApprovalTarget, Notification } from '../types'
 import { coordinatorTarget, approvalTargetKey, sameApprovalTarget } from '../types/approvalTarget'
 import { jsonEqual } from '../utils/structuralEqual'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface NotificationsState {
   items: Notification[]
@@ -349,6 +350,7 @@ export function resetBootNotificationsForTest(): void {
   bootNotificationsFetched = false
   inflightFallbackFetch = null
 }
+registerModuleStateReset(resetBootNotificationsForTest)
 
 /** `keepHeld`: a row this view holds that the response does not list stays,
  *  such as a local approval row, which the server never stores, or a note that

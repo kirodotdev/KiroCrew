@@ -16,6 +16,7 @@ import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
+import { gatewayStripStart, isGatewaySpace } from '../../app-sdk/protocol/gatewayText'
 
 /** Path B selectors: read a slot's messages / stream-state, falling back to the
  *  global active mirror when the slot IS the currently-active one. */
@@ -201,11 +202,13 @@ export const selectActiveSlotProject = (state: RootState): string | undefined =>
  * a stop in flight, an optimistic local turn, a running subagent, or a queued
  * message the runner is about to pick up itself.
  *
- * Computed locally on purpose: `messages`, `slotRunning`, `slotStopping` and the
- * queue are all already in this store, so no server field is needed to decide
- * what to SHOW. The server re-checks under the slot lock when the button is
- * actually pressed — this view is a lagging WS snapshot, so it cannot be the
- * authority for dispatching a turn.
+ * Computed locally: `messages`, `slotRunning`, `slotStopping` and the queue are
+ * all already in this store. One case needs the server: when the loaded rows hold
+ * no floor (a long turn's tool rows fill them), the slot row's `has_conversation`
+ * decides, since the server's guard reads rows this tab has not loaded. The
+ * server re-checks under the slot lock when the button is actually pressed —
+ * this view is a lagging WS snapshot, so it cannot be the authority for
+ * dispatching a turn.
  *
  * An empty transcript returns false, which keeps a brand-new chat's send button
  * disabled exactly as it is today.
@@ -270,21 +273,21 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       return true
     }
   }
-  return false
+  // The loaded rows hold no floor: a long turn's tool rows can fill every row
+  // this tab loaded, or the server's whole window. The server's own guard has
+  // seen more of the transcript, so its answer decides.
+  return dashSlot?.has_conversation === true
 }
 
-/** The characters Python's no-argument `str.split()` splits on. JS `\s` is NOT
- *  the same set: it adds U+FEFF and lacks U+0085 and U+001C-001F, so a `\s`
- *  scan of the same content can produce a different first token than the
- *  backend's `content.split()[0]` -- the rule `is_turn_interrupted` and the
- *  runner's `user_requested_compaction` key on. */
-const PYTHON_WHITESPACE_RE = /[\t\n\v\f\r\u001c-\u001f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
-
 /** First whitespace-separated token by PYTHON's splitting rule, or undefined
- *  for all-whitespace content. Mirrors `content.split()[:1]` in
- *  `src/kiro_crew/dashboard/state_parts/transcript_rows.py`. */
-const firstPythonToken = (content: string): string | undefined =>
-  content.split(PYTHON_WHITESPACE_RE).find(Boolean)
+ *  for all-whitespace content. Mirrors the backend's `content.split()[:1]`, the
+ *  rule `is_turn_interrupted` and the runner's `user_requested_compaction` key on. */
+function firstPythonToken(content: string): string | undefined {
+  const rest = gatewayStripStart(content)
+  let end = 0
+  while (end < rest.length && !isGatewaySpace(rest[end])) end++
+  return end > 0 ? rest.slice(0, end) : undefined
+}
 
 /**
  * True when the transcript SHOWS the last turn ending without the assistant

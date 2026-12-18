@@ -38,7 +38,15 @@ from typing import Any, Callable
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read_fd
-from kiro_crew.eval.arms import ARMS, Arm, ArmOutcome, Caps, NotBuiltArm, operator_kiro_cli
+from kiro_crew.eval.arms import (
+    ARMS,
+    Arm,
+    ArmOutcome,
+    Caps,
+    NotBuiltArm,
+    model_fault,
+    operator_kiro_cli,
+)
 from kiro_crew.user_json import loads_user_json
 
 #: Per-tier limits and weekly runs per case (§3.1): timeout, credit and USD caps, k.
@@ -147,8 +155,12 @@ class Case:
     outputs: list[str] = field(default_factory=list)
     #: The scripted turns sent after the first, in order (``rounds`` minus one).
     followups: list[Followup] = field(default_factory=list)
+    #: ``caps_override`` in case.json: the case's own caps stand even above its tier's.
+    caps_override: bool = False
 
     def caps(self) -> Caps:
+        if self.caps_override:
+            return Caps(timeout_s=60 * self.timeout_minutes, credits=self.credits, usd=self.usd)
         tier = TIERS[self.tier]
         return Caps(
             timeout_s=60 * min(self.timeout_minutes, tier["timeout_minutes"]),
@@ -191,6 +203,9 @@ def load_case(path: Path) -> Case:
         )
     followups = _load_followups(path, data)
     spend = data.get("spend_cap") or {}
+    caps_override = data.get("caps_override", False)
+    if not isinstance(caps_override, bool):
+        raise CaseError(f"{path.name}: caps_override must be true or false")
     try:
         case = Case(
             id=data["id"],
@@ -205,16 +220,20 @@ def load_case(path: Path) -> Case:
             kind=kind,
             outputs=list(outputs) if kind == "report" else [],
             followups=followups,
+            caps_override=caps_override,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CaseError(f"{path.name}: missing or bad field: {exc}") from None
     limits = TIERS[tier]
-    if (
+    if not caps_override and (
         case.timeout_minutes > limits["timeout_minutes"]
         or case.credits > limits["credits"]
         or case.usd > limits["usd"]
     ):
-        raise CaseError(f"{path.name}: its caps exceed the {tier} tier's")
+        raise CaseError(
+            f"{path.name}: its caps exceed the {tier} tier's "
+            '(set "caps_override": true in case.json to allow it)'
+        )
     for needed in ("build.sh", "hidden/check.py", "ref"):
         if not (path / needed).exists():
             raise CaseError(f"{path.name}: {needed} is missing")
@@ -310,9 +329,21 @@ def copy_outputs(case: Case, repo: Path, dest: Path) -> list[str]:
     read (a FIFO cannot stall the copy), and at most :data:`OUTPUT_MAX_BYTES` of it.
     A skipped output is simply absent in *dest*, and the check fails on that.
     """
+    return _copy_outputs_stamped(case, repo, dest)[0]
+
+
+def _copy_outputs_stamped(
+    case: Case, repo: Path, dest: Path
+) -> tuple[list[str], list[float | None]]:
+    """:func:`copy_outputs`, plus each output's last-write time, from the open file it read."""
     notes: list[str] = []
+    stamps: list[float | None] = []
     for rel in case.outputs:
-        data = _read_regular_file(repo, rel)
+        read = _with_regular_file(
+            repo, rel, lambda fd: (bounded_read_fd(fd, OUTPUT_MAX_BYTES + 1), os.fstat(fd).st_mtime)
+        )
+        data, stamp = read if read is not None else (None, None)
+        stamps.append(stamp)
         if data is None:
             notes.append(f"{rel}: missing, a link, or not a regular file")
         elif len(data) > OUTPUT_MAX_BYTES:
@@ -321,7 +352,7 @@ def copy_outputs(case: Case, repo: Path, dest: Path) -> list[str]:
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    return notes
+    return notes, stamps
 
 
 def _read_regular_file(root: Path, rel: str) -> bytes | None:
@@ -366,13 +397,20 @@ def _with_regular_file(root: Path, rel: str, use: Callable[[int], Any]) -> Any:
 
 def judge(case: Case, repo: Path, origin: Path) -> dict[str, Any]:
     """The hidden check for what the run left: *origin*'s task branch, or *repo*'s outputs."""
+    return _judge_stamped(case, repo, origin)[0]
+
+
+def _judge_stamped(
+    case: Case, repo: Path, origin: Path
+) -> tuple[dict[str, Any], list[float | None]]:
+    """:func:`judge`, plus a report case's output write times from the files it copied."""
     if case.kind != "report":
-        return run_check(case, origin)
+        return run_check(case, origin), []
     with tempfile.TemporaryDirectory(prefix="eval-outputs-") as tmp:
-        notes = copy_outputs(case, repo, Path(tmp))
+        notes, stamps = _copy_outputs_stamped(case, repo, Path(tmp))
         verdict = run_check(case, Path(tmp))
     verdict["notes"] = [*notes, *verdict.get("notes", [])]
-    return verdict
+    return verdict, stamps
 
 
 def _run_check(case: Case, origin: Path, pyc: str) -> dict[str, Any]:
@@ -472,18 +510,20 @@ def sync_task_branch(repo: Path, origin: Path) -> bool:
     return proc.returncode == 0
 
 
-def _synced_check(case: Case, dirs: RunDirs) -> dict[str, Any]:
+def _synced_check(case: Case, dirs: RunDirs) -> tuple[dict[str, Any], list[float | None]]:
     """The hidden check on the run's origin, once the agent's task branch is synced to it.
 
     For a code case, a sync that fails (the agent removed or broke ``trunk``) fails
     the check: the origin may still hold an earlier sample's commit, which is not
     what the run left. A report case is judged on its outputs in the repo, and the
-    sync only keeps the run record's view of the branch current.
+    sync only keeps the run record's view of the branch current. Also returns the
+    outputs' write times, from the same open files the check copies
+    (:func:`_judge_stamped`).
     """
     if not sync_task_branch(dirs.repo, dirs.origin) and case.kind != "report":
         note = f"the repo's {TASK_BRANCH} could not be synced to the local origin"
-        return {"pass": False, "parts": {}, "counters": {}, "notes": [note]}
-    return judge(case, dirs.repo, dirs.origin)
+        return {"pass": False, "parts": {}, "counters": {}, "notes": [note]}, []
+    return _judge_stamped(case, dirs.repo, dirs.origin)
 
 
 def check_cases(cases: list[Case]) -> list[str]:
@@ -666,20 +706,25 @@ def run_env(dirs: RunDirs, arm: Arm, source: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def write_crew_config(dirs: RunDirs) -> None:
+def write_crew_config(dirs: RunDirs, model: str = "", effort: str = "") -> None:
     """The eval home's Crew config: the strict sandbox tier, no unsandboxed fallback.
 
     Auto-import of ``~/.kiro/hooks/*.sh`` scripts is off. Under
     ``--use-operator-credentials`` (the real ``HOME``) the operator's standalone
     ``~/.kiro/hooks/*.json`` hook files still run on a KAS turn (RFC §4.3).
+    *model* and *effort*, when given, are every session's default, so a conductor's
+    workers run on the pin as well as the chat ``--model`` names it for.
     """
-    config = {
-        "agent": {
-            "sandbox": "strict",
-            "sandbox_allow_unsandboxed_exec": False,
-            "kiro_hooks_autoimport": False,
-        }
+    agent: dict[str, Any] = {
+        "sandbox": "strict",
+        "sandbox_allow_unsandboxed_exec": False,
+        "kiro_hooks_autoimport": False,
     }
+    if model:
+        agent["model"] = model
+    if effort:
+        agent["reasoning_effort"] = effort
+    config = {"agent": agent}
     (dirs.crew / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
@@ -892,17 +937,31 @@ def run_one(
     suite_dir: Path,
     model: str,
     source_env: dict[str, str],
+    keep_logs: bool = False,
 ) -> dict[str, Any]:
-    """One run of *case* on *arm*; writes and returns its result record."""
+    """One run of *case* on *arm*; writes and returns its result record.
+
+    *keep_logs* (``--keep-run-logs``) also keeps the run's kiro-cli logs and sessions,
+    usage rows and gateway log, redacted (:func:`_keep_run_logs`).
+    """
     run_id = f"{case.id}-{arm.name}-{index}-{uuid.uuid4().hex[:8]}"
+    caps = case.caps()
     record: dict[str, Any] = {
         "case": case.id,
         "case_version": case.version,
         "tier": case.tier,
+        # The caps this run was held to, and whether the case raised them past its tier's.
+        "caps": {
+            "timeout_s": caps.timeout_s,
+            "credits": caps.credits,
+            "usd": caps.usd,
+            "override": case.caps_override,
+        },
         "arm": arm.name,
         "repeat": index,
         "run_id": run_id,
         "model": model,
+        "effort": arm.effort,
         "credentials": OPERATOR_CREDENTIALS if arm.operator_credentials else "eval-only",
         "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -914,18 +973,18 @@ def run_one(
         )
         return _write_record(out_dir, record)
     dirs = RunDirs(eval_root / run_id)
-    caps = case.caps()
     env = run_env(dirs, arm, source_env)
     gateway: subprocess.Popen[bytes] | None = None
     pgids: list[int] = []
     base_sha: str | None = None
     arm_started: float | None = None
     arm_ended: float | None = None
+    output_stamps: list[float | None] | None = None
     try:
         build_repo(case, dirs.repo, dirs.origin)
         base_sha = _origin_git(dirs, "rev-parse", f"refs/heads/{TASK_BRANCH}")
         if arm.needs_gateway:
-            write_crew_config(dirs)
+            write_crew_config(dirs, model, arm.effort)
             # Set here, not inherited: run_env drops the operator's KIROCREW_* values.
             # The first splits each turn's first-byte time into gateway.log; the second
             # records the prompts as sent, read only for hashes (_first_prompts).
@@ -936,7 +995,10 @@ def run_one(
         outcome, wall_s, rounds, last_stdout = _run_rounds(case, arm, dirs, env, caps, model, pgids)
         arm_ended = time.time()
         # Judged while the gateway (and any server the agent started) is still up.
-        check = _synced_check(case, dirs)
+        # The outputs' write times come from the files the check copies, so a write
+        # a process the agent left running makes later does not count (as
+        # commit_done_s reads the origin the check judged).
+        check, output_stamps = _synced_check(case, dirs)
         check["score"] = _part_score(check)
         if case.outputs and not dirs.out.is_symlink():
             # What the check read, kept with the run (the repo is deleted after it).
@@ -944,7 +1006,8 @@ def run_one(
         if arm.needs_gateway:
             _copy_transcript(last_stdout, dirs)
             outcome.models = _served_models(dirs.out)
-        verdict, why = score(outcome, check, wall_s, caps, audit_run(dirs, suite_dir))
+        audit = audit_run(dirs, suite_dir) or _harness_fault(dirs, arm, model, outcome)
+        verdict, why = score(outcome, check, wall_s, caps, audit)
         record.update(
             verdict=verdict,
             reason=why,
@@ -982,13 +1045,39 @@ def run_one(
             # Read before the run directory is deleted, and after the gateway stopped,
             # so its log and frame recording are flushed.
             record.update(_task_branch_state(dirs, base_sha, arm_started))
-            record.update(_done_times(case, dirs, record, arm_started, arm_ended))
+            record.update(_done_times(case, dirs, record, arm_started, arm_ended, output_stamps))
             if arm.needs_gateway:
                 record.update(_crew_run_state(dirs))
             _copy_out(dirs, out_dir / "runs" / run_id)
+            if keep_logs:
+                record["kept_logs"] = _keep_run_logs(dirs, out_dir / "runs" / run_id)
         finally:
             shutil.rmtree(dirs.root, ignore_errors=True)
     return _write_record(out_dir, record)
+
+
+#: What a Crew process logs when a config file on disk is not the one in effect
+#: (``config.loosening_provenance``): the run did not run with the config it was given.
+_CONFIG_NOT_IN_EFFECT = "on disk is not the gateway's own write"
+
+
+def _harness_fault(dirs: RunDirs, arm: Arm, model: str, outcome: ArmOutcome) -> str:
+    """Why the run did not run as the harness set it up, or "": a VOID reason.
+
+    A Crew run whose gateway or CLI logged that a config file on disk is held and not in
+    effect ran on some other config. A run with a model pin that served ``auto``, no
+    model, or another model ran on some other model (:func:`model_fault`).
+    """
+    if arm.needs_gateway:
+        logs = sorted(dirs.out.glob("arm*.stderr")) + [dirs.tmp / "gateway.log"]
+        for path in logs:
+            if path.is_symlink() or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if _CONFIG_NOT_IN_EFFECT in text:
+                return f"harness: {path.name} says a config file on disk was NOT in effect"
+    fault = model_fault(model, outcome.models)
+    return f"harness: {fault}" if fault else ""
 
 
 def _run_rounds(
@@ -1210,6 +1299,7 @@ def _done_times(
     record: dict[str, Any],
     arm_started: float | None,
     arm_ended: float | None,
+    output_stamps: list[float | None] | None = None,
 ) -> dict[str, Any]:
     """When the run's result was in place, and how long the arm ran on after that.
 
@@ -1218,12 +1308,16 @@ def _done_times(
     case), whichever the case judges. ``idle_after_done_s``: the arm's end minus
     that, only when the hidden check passed (so the result in place was a passing
     one). Both None when unknown. Whole seconds for a commit; the agent sets both
-    times, so they are measures, never verdicts.
+    times, so they are measures, never verdicts. *output_stamps*: the outputs' write
+    times from the files the hidden check copied (:func:`_synced_check`); read now
+    when not given (a run that never reached the check).
     """
     done_s: float | None = None
     if arm_started is not None:
         if case.kind == "report":
-            stamps = [_regular_file_mtime(dirs.repo, rel) for rel in case.outputs]
+            stamps = output_stamps
+            if stamps is None:
+                stamps = [_regular_file_mtime(dirs.repo, rel) for rel in case.outputs]
             known = [s for s in stamps if s is not None]
             done_s = round(max(0.0, max(known) - arm_started), 1) if known else None
         else:
@@ -1278,6 +1372,93 @@ def _copy_transcript(stdout: str, dirs: RunDirs) -> None:
         replace_with_retry(staged, dest)
     except (shutil.Error, OSError):
         shutil.rmtree(staged, ignore_errors=True)  # no partial copy is left behind
+
+
+#: The gateway log and its size rollovers, oldest first: gateway.log.1 is the newest
+#: rollover and .3 the oldest.
+_GATEWAY_LOGS = ("gateway.log.3", "gateway.log.2", "gateway.log.1", "gateway.log")
+#: What ``--keep-run-logs`` keeps, as ``(name under run-logs/, data home, path in it)``:
+#: kiro-cli's own logs and sessions (per-call duration, first-token time, credits,
+#: retries) from the run's ``KIRO_HOME``, and the Crew data home's usage rows and
+#: gateway log (with its size rollovers), so they can be joined on ``acp_session_id``.
+_KEPT_LOGS = (
+    ("kiro/logs", "kiro", "logs"),
+    ("kiro/sessions", "kiro", "sessions"),
+    ("crew/usage", "crew", "usage"),
+    *(("crew/" + n, "crew", n) for n in _GATEWAY_LOGS),
+)
+#: Bytes one kept log file may hold; a larger one is left out (it cannot be redacted
+#: in part: a secret could straddle the cut).
+KEPT_LOG_MAX_BYTES = 64_000_000
+#: The line the CLI prints before a ``--keep-run-logs`` batch starts.
+KEEP_RUN_LOGS_LINE = (
+    "--keep-run-logs: each run's kiro-cli logs and sessions (whole prompts and tool "
+    "output), usage rows and gateway log are kept, redacted and owner-only, under "
+    "<out>/runs/<run>/run-logs/."
+)
+
+
+def _keep_run_logs(dirs: RunDirs, run_dir: Path) -> dict[str, Any]:
+    """Copy :data:`_KEPT_LOGS` into ``run_dir/run-logs`` before the run directory goes.
+
+    Only text is kept, and every file goes through :func:`kiro_crew.security.redact`
+    (the credential and exfiltration-URL passes Crew runs on what it keeps), written
+    ``0600`` in ``0700`` directories. A link, a hard-linked file, a file that is not
+    UTF-8 and one over :data:`KEPT_LOG_MAX_BYTES` are left out and named in
+    ``skipped``. Like :func:`_copy_transcript`, the tree is built in a fresh directory
+    and renamed into place: the agent writes the output copied into *run_dir*, and a
+    link it left at ``run-logs`` is replaced, never followed.
+    """
+    from kiro_crew.owner_only_files import mkdirs_owner_only, write_text_owner_only
+    from kiro_crew.security import redact
+
+    def text_of(fd: int) -> str | None:
+        st = os.fstat(fd)
+        if st.st_nlink != 1 or st.st_size > KEPT_LOG_MAX_BYTES:
+            return None
+        data = bounded_read_fd(fd, KEPT_LOG_MAX_BYTES + 1)
+        try:
+            return None if len(data) > KEPT_LOG_MAX_BYTES else data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    kept, skipped = 0, []
+    mkdirs_owner_only(run_dir)
+    staged = run_dir / f".run-logs.{uuid.uuid4().hex}"
+    try:
+        os.mkdir(staged, 0o700)
+        for name, home, rel in _KEPT_LOGS:
+            root = getattr(dirs, home)
+            src = root / rel
+            if src.is_symlink() or not src.exists():
+                continue
+            if src.is_dir():
+                found = []
+                for top, _subdirs, files in os.walk(src):  # a link to a dir is not walked
+                    base = Path(top).relative_to(root)
+                    found += sorted((base / f).as_posix() for f in files)
+            else:
+                found = [rel]
+            for each in found:
+                text = _with_regular_file(root, each, text_of)
+                dest_name = name + each[len(rel) :]
+                if text is None:
+                    skipped.append(dest_name)
+                    continue
+                dest = staged / dest_name
+                mkdirs_owner_only(dest.parent)
+                write_text_owner_only(dest, redact(text))
+                kept += 1
+        dest = run_dir / "run-logs"
+        if dest.is_symlink() or dest.is_file():
+            dest.unlink()
+        elif dest.is_dir():
+            shutil.rmtree(dest)
+        replace_with_retry(staged, dest)
+    except (shutil.Error, OSError) as exc:
+        shutil.rmtree(staged, ignore_errors=True)  # no partial copy is left behind
+        return {"files": 0, "skipped": skipped, "error": type(exc).__name__}
+    return {"files": kept, "skipped": skipped}
 
 
 #: Characters of ``git show --stat`` and of ``git status --short`` a record keeps.
@@ -1414,7 +1595,7 @@ def _served_models(out: Path) -> list[str]:
     """Every model a Crew turn's footer names (``meta.turn_stats.model``), sorted.
 
     Read from the transcripts copied into *out*: the root chat and, for a conductor,
-    each worker chat.
+    each worker chat. A footer that names no model counts as ``""``.
     """
     models: set[str] = set()
     paths = [out / "transcript.jsonl"]
@@ -1425,9 +1606,9 @@ def _served_models(out: Path) -> list[str]:
         for row in _jsonl_objects(path):
             meta = row.get("meta")
             stats = meta.get("turn_stats") if isinstance(meta, dict) else None
-            model = stats.get("model") if isinstance(stats, dict) else None
-            if isinstance(model, str) and model:
-                models.add(model)
+            if isinstance(stats, dict):
+                model = stats.get("model")
+                models.add(model if isinstance(model, str) else "")
     return sorted(models)
 
 
@@ -1488,8 +1669,7 @@ def _first_prompts(frames: Path) -> list[dict[str, Any]] | None:
 def _turn_timing(crew: Path) -> list[dict[str, str]]:
     """The gateway log's ``turn_timing`` lines as field maps, oldest first (capped)."""
     rows: list[dict[str, str]] = []
-    # The size rollover keeps gateway.log.1 (newest) to .3 (oldest) behind gateway.log.
-    for name in ("gateway.log.3", "gateway.log.2", "gateway.log.1", "gateway.log"):
+    for name in _GATEWAY_LOGS:
         path = crew / name
         if path.is_symlink() or not path.is_file():
             continue
@@ -1629,15 +1809,16 @@ def run_batch(
     eval_root: Path,
     out_dir: Path,
     suite_dir: Path,
-    model: str,
+    models: dict[str, str],
     source_env: dict[str, str],
+    keep_logs: bool = False,
 ) -> list[dict[str, Any]]:
     """Every run of the batch, repeat by repeat, so a slow arm does not bunch its runs.
 
     The suite (cases, hidden checks, ``lib/``) is fingerprinted first and after every
     run. A run that changed it is VOID, and the batch stops there: the agent and the
     hidden check run as the eval user, so a run could otherwise rewrite the grader
-    every later run is judged by.
+    every later run is judged by. *models* is each arm's model pin, by arm name.
     """
     records: list[dict[str, Any]] = []
     expected = suite_digest(suite_dir)
@@ -1647,7 +1828,11 @@ def run_batch(
             if index > ks[case.id]:
                 continue
             for arm in arms:
-                record = run_one(case, arm, index, eval_root, out_dir, suite_dir, model, source_env)
+                more = {"keep_logs": True} if keep_logs else {}
+                model = models.get(arm.name, "")
+                record = run_one(
+                    case, arm, index, eval_root, out_dir, suite_dir, model, source_env, **more
+                )
                 records.append(record)
                 if _suite_changed(suite_dir, expected):
                     record.update(

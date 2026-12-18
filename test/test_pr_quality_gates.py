@@ -23,8 +23,8 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
-# PR Size, PR Scope, Cross-Platform Portability and Screenshot Evidence are
-# steps of this one read-only job: one runner start per event instead of one
+# PR Size, PR Scope, Cross-Platform Portability, Spec Touch and Screenshot
+# Evidence are steps of this one read-only job: one runner start per event instead of one
 # per policy. The licence gate (`dependency-review.yml`) stays its own workflow
 # because it needs `pull-requests: write`, and permissions are per job.
 POLICY_WORKFLOW = "pr-policy.yml"
@@ -1089,7 +1089,7 @@ class TestPrScopeMeasureLogic:
 
 
 class TestPrPolicyFold:
-    """Four read-only policies share one job; these pin what makes that safe.
+    """The read-only policies share one job; these pin what makes that safe.
 
     The check on the pull request is one row, and a run REPLACES that row for
     its head SHA. So a policy that skipped on some event would let that event's
@@ -1110,6 +1110,7 @@ class TestPrPolicyFold:
         "pr-size",
         "pr-scope",
         "cross-platform",
+        "spec-touch",
         "visual",
         "screenshot-evidence",
     }
@@ -1134,7 +1135,7 @@ class TestPrPolicyFold:
         (job,) = license_gate["jobs"].values()
         assert any("dependency-review-action" in str(s.get("uses", "")) for s in job["steps"])
 
-    def test_one_job_subscribed_to_the_union_of_the_four_trigger_lists(self):
+    def test_one_job_subscribed_to_the_union_of_the_policies_trigger_lists(self):
         wf = yaml.safe_load(_read(POLICY_WORKFLOW))
         assert list(wf["jobs"]) == [POLICY_JOB]
         assert wf["jobs"][POLICY_JOB]["name"] == "PR Policy"
@@ -1178,8 +1179,9 @@ class TestPrPolicyFold:
         assert "::error title=" in verdict["run"]
 
     def test_the_two_checkouts_keep_the_size_script_on_the_default_branch(self):
-        # The diff policies read the PR's merge commit; PR Size runs the default
-        # branch's script so a pull request cannot edit the check that judges it.
+        # The diff policies read the PR's merge commit; PR Size and Spec Touch run
+        # the default branch's script so a pull request cannot edit the script
+        # that judges it.
         checkouts = [
             s for s in _policy_steps() if str(s.get("uses", "")).startswith("actions/checkout@")
         ]
@@ -1194,6 +1196,10 @@ class TestPrPolicyFold:
         assert (
             "python3 base/.github/scripts/pr_size.py check"
             in _policy_step("Measure files and hours open")["run"]
+        )
+        assert (
+            "python3 base/.github/scripts/spec_touch.py AGENTS.md"
+            in _policy_step("Warn when code changes but its owning spec does not")["run"]
         )
 
     def test_the_size_override_handler_reruns_this_workflow(self):

@@ -110,6 +110,9 @@ from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import (
+    slot_assignment_preflight as _owner_slot_assignment_preflight,
+)
 from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
 from kiro_crew.dashboard.chat_api import slot_create as _owner_slot_create
 from kiro_crew.dashboard.chat_api import slot_detail as _owner_slot_detail
@@ -118,6 +121,7 @@ from kiro_crew.dashboard.chat_api import slot_effort as _owner_slot_effort
 from kiro_crew.dashboard.chat_api import slot_guards as _owner_slot_guards
 from kiro_crew.dashboard.chat_api import slot_lifecycle as _owner_slot_lifecycle
 from kiro_crew.dashboard.chat_api import slot_model as _owner_slot_model
+from kiro_crew.dashboard.chat_api import slot_nest_parent as _owner_slot_nest_parent
 from kiro_crew.dashboard.chat_api import slot_note as _owner_slot_note
 from kiro_crew.dashboard.chat_api import slot_repair as _owner_slot_repair
 from kiro_crew.dashboard.chat_api import slot_settings as _owner_slot_settings
@@ -167,6 +171,7 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _conductor_line,
     _managed_layer,
     api_chat_slot_close_preview,
+    close_as_person,
 )
 from kiro_crew.dashboard.chat_api.continue_turn import (  # noqa: F401
     SlotContinueRefusal,
@@ -309,6 +314,10 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     apply_approval_mode,
     bare_approval_decide_allowed,
     deny_session_approval_caller,
+    finish_approval_change,
+)
+from kiro_crew.dashboard.chat_api.slot_assignment_preflight import (  # noqa: F401
+    _check_new_slot_assignment,
 )
 from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,
@@ -322,7 +331,6 @@ from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _app_hides_own_mode,
-    _check_new_slot_assignment,
     _created_slot_row,
     _default_template_stamp,
     _mate_home_locked_response,
@@ -421,6 +429,12 @@ from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401
     api_chat_slots_model,
     switch_slot_model,
 )
+from kiro_crew.dashboard.chat_api.slot_nest_parent import (  # noqa: F401
+    _invalid_parent_response,
+    _nest_parent_refusal,
+    _owner_only_response,
+    _requested_nest_parent,
+)
 from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     _UNSET,
     NoteDelivery,
@@ -492,6 +506,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    MIRROR_REPLY_ONLY_META_KEY,
     SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
@@ -626,7 +641,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    MENTION_TYPED_WORDS_META_KEY,
+)
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -635,10 +653,14 @@ from kiro_crew.dashboard.deny_override import (  # noqa: F401
     is_deny_override_card,
 )
 from kiro_crew.dashboard.effort_overlay_mark import set_effort_overlay_clear_mark  # noqa: F401
+from kiro_crew.dashboard.full_chat_waits import (  # noqa: F401 -- read by chat_api.slot_detail
+    waits_on_question_only,
+)
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _SLOT_SCOPED_TRUST_MODES,
     _owner_denial_response,
     cron_creator_admission,
+    cron_creator_stamp,
     cron_mode_refusal,
     cron_slot_creator,
     message_required_error,
@@ -749,6 +771,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _slots_serialization_note,
     chat_message_frame,
     durable_row_count,
+    holds_conversation,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -826,6 +849,7 @@ from kiro_crew.session_agent_selection import (  # noqa: F401
 from kiro_crew.session_directive import default_row_cls  # noqa: F401
 from kiro_crew.session_lifecycle import compaction_in_flight  # noqa: F401
 from kiro_crew.session_summary import count_user_turns_in_records  # noqa: F401
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.start_priority import person_priority  # noqa: F401
 from kiro_crew.trust_patterns import (  # noqa: F401
     GrantDeadline,
@@ -884,6 +908,9 @@ _SESSION_RELOAD_NOTICE = (
 #: ``slack_sender`` names the Slack person a code channel's row came from
 #: (``slack.code_channels.creation.slack_sender``); only the Slack routing writes
 #: it, so a dashboard send cannot pass a row off as a Slack user's.
+#: ``SENDER_META_KEY`` is the Slack route's stamp of who sent a row, which the turn
+#: tells the agent (``slack.sender_label``); a caller-supplied one would have a
+#: dashboard send read to the agent as the Slack owner's or another person's.
 #: ``slack_request`` names the Slack message a code channel's first turn delivered
 #: (``slack.code_channels.routing.REQUEST_META_KEY``); a caller-supplied one would
 #: mark a request delivered that never reached the session.
@@ -902,6 +929,9 @@ _SESSION_RELOAD_NOTICE = (
 #: over session directives (``chat_regenerate``), so only the API route writes it.
 #: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
 #: entry, of where the person's words start in an @mention's expansion.
+#: ``CARRIED_USER_SEGMENT_META_KEY`` is the gateway's record, on a retry's queue
+#: entry or an API request's row, of that request's last user message, which its
+#: skill expansion reads.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -915,7 +945,10 @@ RESERVED_ROW_META_KEYS = frozenset(
         TURN_ACTOR_META_KEY,
         # Server-only sound provenance: a client must not mark its own send quiet.
         SOUND_AUTOMATION_META_KEY,
+        # Nor mark it as one that may go unanswered: its turn could then end quietly.
+        MIRROR_REPLY_ONLY_META_KEY,
         "slack_sender",
+        SENDER_META_KEY,
         "slack_request",
         CHAT_BANNER_META_KEY,
         "relay",
@@ -927,6 +960,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
+        CARRIED_USER_SEGMENT_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -1234,28 +1268,16 @@ def _has_conversation(slot: _ChatSlot) -> bool:
     slot (or one holding only scaffolding rows such as a compaction notice),
     where a continuation would reach the model with no conversation under it.
 
-    Rows are walked with the same skip rules as ``_is_interrupted`` so the two
-    cannot disagree about what counts as the conversation's floor.
-
-    A heartbeat prompt's ``inject`` row is a floor too: delivered to an unused
-    chat it is the only request there, and a first turn that fails to start
-    must still be resumable from it. Mirrored by ``selectContinuable`` in
-    ``website/src/store/chat/selectors.ts``.
+    The window's rows decide (:func:`holds_conversation`), with the rows older
+    than the window counted as ``_slot_holds_turns`` counts them. The window is
+    read first: for a lazy slot that read is what loads the counters. Mirrored by
+    ``selectContinuable`` in ``website/src/store/chat/selectors.ts``, which takes
+    this answer from the slot row's ``has_conversation`` when the rows it loaded
+    hold no floor.
     """
-    for m in slot.messages:
-        meta = m.get("meta")
-        if is_system_notice(m.get("role"), meta):
-            continue
-        if m.get("role") in ("user", "assistant") and m.get("content"):
-            return True
-        if (
-            m.get("role") == "inject"
-            and m.get("content")
-            and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
-        ):
-            return True
-    return False
+    window = slot.messages
+    older = getattr(slot, "_disk_older_count", 0) or getattr(slot, "_disk_older_durable_count", 0)
+    return holds_conversation(window, older_rows=bool(older))
 
 
 class SlotCloseError(Exception):
@@ -1596,6 +1618,7 @@ _facade_compose(
         _owner_send_binding,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_assignment_preflight,
         _owner_slot_birth_project,
         _owner_slot_create,
         _owner_slot_detail,
@@ -1604,6 +1627,7 @@ _facade_compose(
         _owner_slot_guards,
         _owner_slot_lifecycle,
         _owner_slot_model,
+        _owner_slot_nest_parent,
         _owner_slot_note,
         _owner_slot_repair,
         _owner_slot_settings,

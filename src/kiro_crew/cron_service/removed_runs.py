@@ -8,7 +8,9 @@ page's delete routes, the chat ``cron remove`` replies, the ``cron_remove`` and
 ``cron_remove_all`` tools route) calls :func:`end_removed_runs` after the removal
 has persisted, so they end the run the same way Cancel run does. The cancel is
 told the job is gone, so it writes no state or history for it and disables a
-copy still in the service's cached job list.
+copy still in the service's cached job list. ``kirocrew cron remove`` runs in a
+process that holds none of the gateway's runs, so it asks the gateway's Cancel
+run route before its removal instead (``cli_commands_gateway_api._stop_cron_run``).
 """
 
 from __future__ import annotations

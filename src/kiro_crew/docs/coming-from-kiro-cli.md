@@ -98,7 +98,9 @@ Crew chat.
 - **Choose how much it may do unasked.** kiro-cli asks before running tools
   unless you trust them. In Crew, the approval-mode picker in the message box
   sets this: Normal, Reads and Trust apply to that chat, while YOLO
-  auto-approves every session on this Kiro Crew.
+  auto-approves every session on this Kiro Crew. In a dashboard chat you
+  drive, YOLO also passes your unlocked deny rules; floors, credential and
+  self-protection rules, and rules your organization pins still refuse.
 - **Pick the agent and model first.** The agent chip and the model button set
   both per chat, so a chat stays on what you chose.
 - **One task per chat.** A chat keeps its history, so a fresh task gets a fresh

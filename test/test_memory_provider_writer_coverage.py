@@ -41,6 +41,7 @@ WRITERS = [
     ("dashboard/handlers/cron_lessons.py", "api_lessons_create", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_delete", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_update", "session_route"),
+    ("dashboard/handlers/cron_lessons.py", "api_lessons_trigger", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons", "session_route"),
     ("dashboard/handlers/memory.py", "_memory_write_gate", "provider_active_refusal"),
     ("dashboard/handlers/memory_admin.py", "api_memory_retired_restore", "provider_active_refusal"),

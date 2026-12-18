@@ -31,6 +31,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     git_here_fixture,
     repo_fixture,
 )
+from path_identity import lists_worktree
 from test_crewmate_worktree import _scope_env
 
 from kiro_crew import crewmate_worktree as cw
@@ -161,7 +162,7 @@ def test_a_failed_prepare_undoes_the_add_and_a_later_turn_tries_again(
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/*") == ""
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     runtime.fail_prepare = False
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
@@ -362,7 +363,7 @@ def test_a_failed_prepare_leaves_no_checkout_where_a_tree_walk_cannot_pin(
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/*") == ""
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     runtime.fail_prepare = False
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
@@ -478,7 +479,9 @@ async def test_deleting_a_bot_names_the_open_workers_and_the_cli_names_none(monk
     named: list[object] = []
     monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
     monkeypatch.setattr(
-        cw, "remove_for_member", lambda _name, _cfg, live: named.append(live) or ([], [])
+        cw,
+        "remove_for_member",
+        lambda _name, _cfg, live, keep_shared=(): named.append(live) or ([], []),
     )
     state = SimpleNamespace(_slots={"w1": object()}, _worker_starts={"w3": set()})
 
@@ -532,7 +535,9 @@ class _MetaLog:
     def update_metadata(self, key, fields) -> None:
         self.meta.setdefault(key, {}).update(fields)
 
-    def update_metadata_if(self, key, fields, guard) -> bool:
+    def update_metadata_if(self, key, fields, guard, *, require_existing=False) -> bool:
+        if require_existing and key not in self.meta:
+            return False  # the real log refuses a deleted transcript rather than recreate it
         current = self.meta.setdefault(key, {})
         if not guard(dict(current)):
             return False
@@ -1287,7 +1292,7 @@ def test_an_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it(
     with pytest.raises(cw.WorktreeRefused):
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
     assert "locked" not in _git(repo, "worktree", "list", "--porcelain")
@@ -1309,7 +1314,7 @@ def test_removal_removes_a_worktree_whose_prepare_never_finished(
             cw.ensure("atlas", ws, repo, worker="w1")
 
     assert _remove_workers_worktrees(ws, bot_deletion) == ([dest], [])
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
 
 def _unprepared_with_work(repo: str, tmp_path, edition_runtime) -> tuple[str, str, str]:
@@ -1427,68 +1432,3 @@ def test_bot_deletion_leaves_the_folder_of_a_worker_that_may_run_untouched(
     assert os.path.islink(link) and os.path.isdir(build) and os.path.islink(bare_link)
     assert os.path.islink(folder_link) is (live is None)
     assert os.path.isdir(tmp_path / "deps")
-
-
-class _KeyedLog:
-    """The conversation log's metadata, per transcript key, with its guarded write."""
-
-    def __init__(self, meta: dict[str, dict]) -> None:
-        self.meta = meta
-
-    def get_metadata(self, key: str) -> dict:
-        return dict(self.meta.get(key, {}))
-
-    def update_metadata_if(self, key: str, fields: dict, guard) -> bool:
-        if not guard(self.get_metadata(key)):
-            return False
-        self.meta.setdefault(key, {}).update(fields)
-        return True
-
-
-class _UnreadableLog(_KeyedLog):
-    """A log whose transcript stays unreadable after its retries: empty metadata, as the real one."""
-
-    def get_metadata(self, key: str) -> dict:
-        return {}
-
-    def get_metadata_status(self, key: str) -> tuple[dict, bool]:
-        return {}, False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["nothing", "an edit", "a pick", "an unreadable transcript"])
-async def test_bot_deletion_saves_an_archived_workers_project_before_its_worktree_goes(
-    repo, tmp_path, monkeypatch, edition_runtime, held
-):
-    """An idle archive left the worker's saved project in its own worktree.
-
-    Deleting the Bot moves that project to the same folder in the checkout before
-    the clean worktree goes, so a resumed transcript opens a folder that exists. A
-    worktree the removal keeps (it holds an edit) gets its project back, and a
-    person's pick is never moved, so the worktree it names stays. A transcript that
-    cannot be read keeps its worker's worktree, since its project is not known.
-    """
-    from kiro_crew.dashboard.handlers import agents as agents_mod
-
-    edition_runtime(_PerWorker())
-    ws = str(tmp_path / "ws-atlas")
-    own = cw.ensure("atlas", ws, os.path.join(repo, "docs"), worker="w1")
-    if held == "an edit":
-        with open(os.path.join(own.path, "docs", "a.md"), "w", encoding="utf-8") as fh:
-            fh.write("unsaved work\n")
-    _scope, config = _scope_env(monkeypatch, ws)
-    monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
-    saved = {"project": own.cwd, "project_picked": held == "a pick"}
-    log_kind = _UnreadableLog if held == "an unreadable transcript" else _KeyedLog
-    log = log_kind({"dashboard:w1": dict(saved)})
-    state = SimpleNamespace(_slots={}, conversation_log=log)
-
-    await agents_mod._remove_member_leftovers("Atlas", config, "", None, "dashboard", state=state)
-
-    meta = log.meta["dashboard:w1"]
-    if held == "nothing":
-        assert not os.path.exists(own.path)
-        assert meta["project"] == os.path.join(os.path.realpath(repo), "docs")
-        assert os.path.isdir(meta["project"])
-    else:
-        assert os.path.isdir(own.cwd) and meta["project"] == own.cwd

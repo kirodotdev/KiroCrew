@@ -1,6 +1,7 @@
 import { i18nT } from '../i18n/t'
 import { parseErrorCode } from './errorReport'
 import { errMessage } from './thunkError'
+import type { ClosedSessionRef } from '../lib/recentlyClosedSessions'
 
 /**
  * Whether *error* is the gateway's "a turn is in flight" refusal (HTTP 409,
@@ -61,7 +62,8 @@ export function isCrewModeLockedError(error: unknown): boolean {
 /** What the shared switch notice shows. `newChatAgent` names a crewmate the
  *  notice offers to open a new chat with. `openSlot` names a session that
  *  was started without opening it (a follow-up run), which the notice offers
- *  to open. `error` marks a failure or refused
+ *  to open. `undoClose` is the user close the notice offers to undo
+ *  (`closeSessionForUndo`). `error` marks a failure or refused
  *  request (a switch or setting write, a folder create), which the notice
  *  renders through ErrorNotice with its agent hand-off; without it the message
  *  is plain status text for something that did not fail (a deferred model
@@ -73,6 +75,7 @@ export interface AgentSwitchNotice {
   title?: string
   newChatAgent?: string
   openSlot?: string
+  undoClose?: ClosedSessionRef
   error?: true
 }
 

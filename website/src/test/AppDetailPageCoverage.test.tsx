@@ -907,7 +907,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, {
       api: ['/api/memory'], events: ['log'], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], linkOpenHosts: [], linkOpenFullUrl: [],
-      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
+      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], pods: [], pullRequests: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
     }))
     expect(await screen.findByText('Approved: /api/memory, log. The app can use them now.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()
@@ -925,6 +925,34 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText('summarize')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ composerActions: ['summarize:insert'] })))
+  })
+
+  it('lists held harness requirements with the install-screen sentence and approves them on click', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], harnessRequirements: ['tools_allowlist'] } },
+      approvedGrants: { api: [], events: [] },
+      harnessRequirementsGrant: { approved: [], staged: ['tools_allowlist'] },
+    }))
+    renderDetail()
+    await loaded()
+    const staged = await screen.findByTestId('staged-harness-requirements')
+    expect(staged.parentElement!.textContent).toContain('This app may ask that its background agents run only where they are held to their tool list. Such a run may use a harness other than your default.')
+    expect(within(staged).getByText('tools_allowlist')).toBeInTheDocument()
+    // The Permissions card marks the held name before the approval.
+    const card = screen.getByTestId('harness-requirements')
+    expect(within(within(card).getByTestId('harness-requirement-tools_allowlist')).getByText('not approved')).toBeInTheDocument()
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], harnessRequirements: ['tools_allowlist'] } },
+      approvedGrants: { api: [], events: [] },
+      harnessRequirementsGrant: { approved: ['tools_allowlist'], staged: [] },
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
+    await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ harnessRequirements: ['tools_allowlist'] })))
+    expect(await screen.findByText('Approved: tools_allowlist. The app can use them now.')).toBeInTheDocument()
+    expect(screen.queryByTestId('staged-harness-requirements')).not.toBeInTheDocument()
+    // After the reload the card still names it, with no "not approved" mark.
+    await waitFor(() => expect(within(screen.getByTestId('harness-requirement-tools_allowlist')).queryByText('not approved')).not.toBeInTheDocument())
+    expect(within(screen.getByTestId('harness-requirements')).getByText('tools_allowlist')).toBeInTheDocument()
   })
 
   it('lists a held-back worker auto-approve grant and approves its one entry', async () => {
@@ -1435,7 +1463,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText('Chat approval modes it can set')).toBeInTheDocument()
     // Each mode carries the picker's gloss, so "Trust" here cannot be read as
     // the consent verb.
-    expect(screen.getByText(/checks with you before anything else/)).toBeInTheDocument()
+    expect(screen.getByText(/It usually asks before making changes/)).toBeInTheDocument()
     expect(screen.getByText('sessionApproval')).toBeInTheDocument()
     expect(screen.getByText('Normal')).toBeInTheDocument()
     expect(screen.getByText('Reads')).toBeInTheDocument()

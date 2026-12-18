@@ -13,10 +13,28 @@ import type { SlotOwners } from '../apps/overlaySlots'
  * and an owning app's overlay replaces it wholesale.
  */
 
+// `fail` makes the palette throw as a rejected chunk does, so lazyRetry shows its failure notice.
+const palette = vi.hoisted(() => ({ fail: false }))
 vi.mock('./CommandPalette', () => ({
-  default: ({ open, initialQuery }: { open: boolean; initialQuery?: string }) =>
-    open ? <div data-testid="legacy-palette" data-initial={initialQuery ?? ''} /> : null,
+  default: ({ open, initialQuery }: { open: boolean; initialQuery?: string }) => {
+    if (palette.fail) throw new Error('palette chunk gone')
+    return open ? <div data-testid="legacy-palette" data-initial={initialQuery ?? ''} /> : null
+  },
 }))
+
+// The real notice, with the hand-off it was given kept so a test can run it.
+const notice = vi.hoisted(() => ({ onHandoff: undefined as (() => void) | undefined }))
+vi.mock('./ErrorNotice', async importOriginal => {
+  const real = await importOriginal<typeof import('./ErrorNotice')>()
+  const Notice = real.default
+  return {
+    ...real,
+    default: (props: Parameters<typeof Notice>[0]) => {
+      notice.onHandoff = props.onHandoff
+      return <Notice {...props} />
+    },
+  }
+})
 
 const mounted = vi.fn()
 
@@ -101,15 +119,17 @@ describe('QuickSearchSurface', () => {
   beforeEach(() => {
     mounted.mockClear()
     slowChunk.fail = false
+    palette.fail = false
   })
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it('renders the shell palette when no app owns the slot', () => {
+  it('renders the shell palette when no app owns the slot', async () => {
     render(<QuickSearchSurface owners={{}} open onClose={() => {}} />)
-    expect(screen.getByTestId('legacy-palette')).toBeTruthy()
+    // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+    expect(await screen.findByTestId('legacy-palette', {}, { timeout: 5000 })).toBeTruthy()
     expect(screen.queryByTestId('owned-overlay')).toBeNull()
   })
 
@@ -120,9 +140,10 @@ describe('QuickSearchSurface', () => {
     expect(screen.queryByTestId('legacy-palette')).toBeNull()
   })
 
-  it('keeps the palette while the Command Bar setting is off or not loaded', () => {
+  it('keeps the palette while the Command Bar setting is off or not loaded', async () => {
     render(<QuickSearchSurface owners={{}} commandBar={false} open onClose={() => {}} />)
-    expect(screen.getByTestId('legacy-palette')).toBeTruthy()
+    // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+    expect(await screen.findByTestId('legacy-palette', {}, { timeout: 5000 })).toBeTruthy()
     expect(screen.queryByTestId('core-command-bar')).toBeNull()
   })
 
@@ -138,12 +159,13 @@ describe('QuickSearchSurface', () => {
     expect(screen.queryByTestId('legacy-palette')).toBeNull()
   })
 
-  it('falls back to the palette when the owner names an unregistered overlay', () => {
+  it('falls back to the palette when the owner names an unregistered overlay', async () => {
     const ghost: SlotOwners = {
       'quick-search': { app: 'x', overlayId: 'not-bundled' },
     }
     render(<QuickSearchSurface owners={ghost} open onClose={() => {}} />)
-    expect(screen.getByTestId('legacy-palette')).toBeTruthy()
+    // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+    expect(await screen.findByTestId('legacy-palette', {}, { timeout: 5000 })).toBeTruthy()
   })
 
   it('renders nothing visible while closed', () => {
@@ -280,9 +302,33 @@ describe('QuickSearchSurface', () => {
       render(<QuickSearchSurface owners={SLOW} open onClose={() => {}} />)
       fireEvent.change(document.activeElement as HTMLInputElement, { target: { value: 'New sess' } })
       await act(async () => { release(); await slowChunk.promise })
-      await waitFor(() => expect(screen.getByTestId('legacy-palette').getAttribute('data-initial')).toBe('New sess'))
+      // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+      await waitFor(() => expect(screen.getByTestId('legacy-palette').getAttribute('data-initial')).toBe('New sess'), { timeout: 5000 })
     } finally {
       warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+
+  it('shows the palette failure notice over the page and closes it on Escape', async () => {
+    // The notice sits where the palette would have, which is the page flow after the
+    // shell's full-height overflow-hidden layout, so it must be drawn over the page.
+    palette.fail = true
+    const onClose = vi.fn()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { container } = render(<QuickSearchSurface owners={{}} open onClose={onClose} />)
+      const retry = await screen.findByRole('button', { name: /try again/i }, { timeout: 5000 })
+      const frame = screen.getByTestId('palette-failure-frame')
+      expect(frame.contains(retry)).toBe(true)
+      expect(container.contains(frame)).toBe(false)
+      expect(frame.parentElement?.className).toContain('fixed')
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+      // The hand-off opens a chat, so the card over the page must close with it.
+      notice.onHandoff?.()
+      expect(onClose).toHaveBeenCalledTimes(2)
+    } finally {
       error.mockRestore()
     }
   })
@@ -338,7 +384,8 @@ describe('QuickSearchSurface', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     render(<QuickSearchSurface owners={THROWS} open onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByTestId('legacy-palette')).toBeTruthy())
+    // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+    await waitFor(() => expect(screen.getByTestId('legacy-palette')).toBeTruthy(), { timeout: 5000 })
     warn.mockRestore()
     error.mockRestore()
   })

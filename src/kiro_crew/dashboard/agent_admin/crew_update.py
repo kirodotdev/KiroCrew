@@ -355,14 +355,6 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    if "dynamic_capabilities" in body and not isinstance(body["dynamic_capabilities"], bool):
-        return web.json_response(
-            {
-                "error": "dynamic_capabilities must be a boolean",
-                "code": "invalid_dynamic_capabilities",
-            },
-            status=400,
-        )
     # Strictly strings, like display_name: the loader reads each as a string and
     # turns any other type into the default, but only on the NEXT load, so a
     # stored int or list would sit in the live record until then.
@@ -458,7 +450,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
     harness_changed = False
     harness_refreshed = False
-    from kiro_crew.dashboard.bot_chat_follow import clear_tab_on_line, follow_bot_save, follow_mark
+    from kiro_crew.dashboard.bot_chat_follow import (
+        clear_tab_on_line,
+        follow_bot_save,
+        follow_mark,
+        follow_reload,
+    )
 
     # Before the write: the config watcher sees it too, and a follow it makes after
     # this mark means the chat is already on the saved value.
@@ -661,11 +658,6 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             # (``crew_autocompact_pct``), a session's own override still wins.
             agent.autocompact_pct = float(body["autocompact_pct"])
             changed.append("autocompact_pct")
-        if "dynamic_capabilities" in body:
-            # The per-crewmate preview (``kiro_crew.crewmate_dynamic_capabilities``);
-            # validated above as a strict bool.
-            agent.dynamic_capabilities = body["dynamic_capabilities"]
-            changed.append("dynamic_capabilities")
         if "worker_conducts" in body:
             # Validated above as a strict bool. Only this owner route writes it:
             # no Bot tool does, as for ``max_workers``. Read at each worker's
@@ -713,9 +705,10 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             changed.append("description")
         if "starters" in body:
             # The owner's button text, never a refusal: what passes is saved and each
-            # value left out is named in ``warnings``; a non-list keeps the saved ones.
-            # The answer carries what was kept and the place and reason of each value
-            # left out, so the editor shows the saved list and says why each line went.
+            # value left out, or kept without some characters, is named in ``warnings``;
+            # a non-list keeps the saved ones. The answer carries what was kept and the
+            # place and reason of each such value, with the characters taken out, so the
+            # editor shows the saved list and says why each line went or changed.
             from kiro_crew.member_starters import clean_starters
 
             if isinstance(body["starters"], list):
@@ -1014,6 +1007,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async def _reload(index: int) -> web.Response | None:
                 if index == len(order):
                     await _persist()
+                    # The respawn starts on the saved model and effort: no follow restarts it.
+                    follow_reload(state, name, agent)
                     await _refresh_session_defaults(request, name)
                     for s in slots:
                         # The chat's own picks were made for the old harness.

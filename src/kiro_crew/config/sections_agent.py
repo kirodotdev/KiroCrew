@@ -21,6 +21,7 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
     KAS_AUTH_CALLBACK,
@@ -30,8 +31,11 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
+    PROVIDER_LIST_META,
     YOLO_UNTIL_SHUTDOWN,
+    _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
     coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
@@ -63,12 +67,10 @@ def coerce_fallback_model(raw: object) -> str:
     throttled), ``""`` (feature explicitly disabled: fail loudly, pre-feature
     behavior), or a concrete model id normalized through
     :func:`model_registry.to_provider_id` for the ``acp`` provider (registry
-    canonical keys and aliases land as the kiro-cli id the wire needs;
-    unregistered ids pass through unchanged — existing registry behavior).
+    canonical keys and other aliases land as the kiro-cli id, unregistered ids pass through,
+    and a Claude Code family alias is kept as written, tried only where a chat lists it).
     Absent/junk input (``None``, non-string) collapses to the field's
-    ``"auto"`` default. ``"auto"`` is matched case-insensitively; an unregistered
-    id that the registry maps to ``""`` also collapses to that default rather than
-    silently disabling the feature.
+    ``"auto"`` default, as does an id the registry maps to ``""``; ``"auto"`` matches any case.
     """
     if raw is None or not isinstance(raw, str):
         return field_default(AgentConfig, "fallback_model")
@@ -77,6 +79,8 @@ def coerce_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or field_default(AgentConfig, "fallback_model")
 
 
@@ -84,17 +88,6 @@ def coerce_fallback_model(raw: object) -> str:
 #: ``crew_mode.DEFAULT_CREW_MODE_AGENT`` (a test pins it); defined here so this owner
 #: binds no name the sections facade does not.
 _CREW_MODE_AGENT_DEFAULT = "kirocrew-conductor"
-
-
-def _chat_runtime_sharing_harness_defaults() -> dict:
-    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
-
-    Imported here rather than at module level so this owner binds no new imported
-    name the sections facade would have to bind too.
-    """
-    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
-
-    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
 
 
 @dataclass
@@ -125,7 +118,9 @@ class AgentConfig:
             "Optional per-task-class model overrides. Keys: 'background' "
             "(lite / heartbeat background workers), 'subagent' (spawned "
             "sub-agents), 'subagent_light' (sub-agents a spawn marks "
-            "light, while Light Sub-agent Tier is on) and 'optimizer' (Optimize "
+            "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
+            "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
+            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
             "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
@@ -142,7 +137,8 @@ class AgentConfig:
         metadata=_meta(
             "Per-role reasoning effort",
             "Optional per-task-class reasoning effort, paired with role_models "
-            "(keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat "
+            "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
+            "Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
             "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
             "Only applies on reasoning-capable models. A 'subagent' effort "
@@ -275,13 +271,13 @@ class AgentConfig:
             "Which ACP agent to drive. Omitted or '' means no choice: KAS is the "
             "default. 'kiro' selects kiro-cli; any other value must be a registered "
             "selectable backend id. The live list is served by GET /api/config/schema.",
-            # Deliberately NO ``enum``. A literal here was frozen at import and fed
+            # Deliberately NO ``enum``. A literal here would be frozen at import into
             # two import-time structures (``JSON_SCHEMA`` and ``SCHEMA_REGISTRY``),
             # both strictly earlier than an edition registering a backend at boot.
-            # That made the enum actively harmful rather than merely stale —
+            # That makes an enum harmful rather than merely stale:
             # ``validate_config_data`` DELETES an out-of-enum value before the
-            # loader ever sees it, so a registered backend was stripped from
-            # config.json on the way in. ``resolve_selected_backend`` is now the
+            # loader ever sees it, so a registered backend would be stripped from
+            # config.json on the way in. ``resolve_selected_backend`` is the
             # single gate (it logs the reason it degrades), and
             # ``GET /api/config/schema`` supplies the live values the dashboard
             # renders. See harness-parity H4.
@@ -339,8 +335,8 @@ class AgentConfig:
             "installed the gateway installs the pinned engine at the first spawn. "
             "With false, KAS still takes this route when kiro-cli's relay cannot "
             "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, a packaged build (desktop app, wheel or image, not a "
-            "source checkout) prefers the built-in engine: KAS runs on it once Kiro "
+            "When unset, every build (desktop app, wheel, image or source "
+            "checkout) prefers the built-in engine: KAS runs on it once Kiro "
             "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
             "keeps kiro-cli until then (acp.kas_build_default). If that first move "
             "to the engine fails, the chat runs on kiro-cli. A saved value always "
@@ -623,18 +619,19 @@ class AgentConfig:
             "the provider's CLI default runs. Ignored by every other backend.",
         ),
     )
+    strands_providers: list[dict] = field(default_factory=list, metadata=PROVIDER_LIST_META)
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(
-            "Sweep foreign agent backups",
-            "When true, the agents-directory janitor also deletes aged backup "
-            "files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) "
-            "from the shared kiro agents directory. OFF by default: Kiro Crew "
-            "does not author those backups, so every one it would delete belongs "
-            "to another tool whose retention policy is not ours to decide. The "
-            "orphaned atomic-write TEMP sweep (24h) always runs and reclaims most "
-            "of the growth at near-zero risk; enable this only if you also want "
-            "foreign backups in that directory reaped.",
+            "Sweep agent backups",
+            "When true, the agents-directory janitor also deletes aged backup files "
+            "(*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro "
+            "agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, "
+            "not a symlink) aged from the delete, or from its last edit if the delete could not "
+            "reset its timestamp. OFF by default: every other such backup belongs to another tool "
+            "whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep "
+            "(24h) always runs and reclaims most of the growth at near-zero risk; enable this only "
+            "if you also want the backups in that directory reaped.",
         ),
     )
     sandbox: str = field(
@@ -683,6 +680,10 @@ class AgentConfig:
             "Claude Code, 'off', or any other value sets no floor. Applies to sessions "
             "started after the change. Empty by default.",
         ),
+    )
+    codex_external_sandbox: bool = field(
+        default=False,
+        metadata=_meta("Codex: use codex-acp's external-sandbox mode", CODEX_EXTERNAL_SANDBOX_HELP),
     )
     sandbox_allow_no_isolation: bool = field(
         default=False,
@@ -1486,12 +1487,7 @@ class AgentConfig:
     )
     kas_workflows: bool = field(
         default=False,
-        metadata=_meta(
-            "Kiro Workflows on Kiro Agent",
-            "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by "
-            "default. This build has no surface that reads it yet, so setting it "
-            "changes nothing. No effect unless the backend is Kiro Agent.",
-        ),
+        metadata=_meta("Kiro Workflows on Kiro Agent", KAS_WORKFLOWS_HELP),
     )
     subagent_mem_buffer_pct: int = field(
         default=20,
@@ -1662,11 +1658,11 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Conductor Own-Child Sends",
-            "Let the Conductor and the team lead send to and close a "
-            "session they created themselves without an approval prompt, the way a "
-            "Bot already does. A send or close aimed at any other session still "
-            "prompts, and the child keeps its own approval mode. Turn this off to "
-            "read every send before it runs.",
+            "Let the Conductor and the team lead send to and close a session they created "
+            "themselves without an approval prompt, the way a Bot already does. A send or close "
+            "aimed at any other session still prompts, and the child keeps its own approval mode. "
+            "Turn this off to read every send before it runs. Inert on the claude backend: each "
+            "send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
         ),
     )
     crew_panel: bool = field(
@@ -1760,8 +1756,9 @@ class AgentConfig:
             "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, "
             "summarize) as light. A light spawn runs on the model in "
             "agent.role_models.subagent_light and the effort in "
-            "agent.role_efforts.subagent_light for whichever of the two its call "
-            "left unset; a model or effort the call names always wins. A spawn "
+            "agent.role_efforts.subagent_light for whichever of the two both its call and "
+            "its task-kind role pin (subagent_<kind>) left unset; a model or effort the "
+            "call names always wins, then the task-kind pin. A spawn "
             "that names an agent, a crew or a backend is not changed. A pinned "
             "model or effort decides whether the sub-agent shares its parent's "
             "process the way any per-spawn pin does. Off by default: with it off "
@@ -1920,7 +1917,7 @@ class AgentConfig:
         self.child_env_defaults = coerce_child_env_defaults(self.child_env_defaults)
         self.env = coerce_agent_env(self.env)
         # Same defensive coercion for the throttle-fallback model: normalize to
-        # ""/"auto"/acp id, so consumers can trust the stored shape.
+        # ""/"auto"/acp id or a Claude Code family alias, so consumers trust the shape.
         self.fallback_model = coerce_fallback_model(self.fallback_model)
         # And for the content-filter fallback model — same shapes, junk
         # collapses to "" (off) rather than "auto".
@@ -1982,7 +1979,10 @@ def _read_skip_permissions(agent_data: dict) -> bool:
             value = agent_data[key]
             if isinstance(value, bool):
                 return value
-            logger.warning(
+            # Once per disk read of the config files: ``load()`` runs this on every call.
+            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+            _warn_agent_field_once(
                 "agent.%s must be a real boolean, got %r — treating as unset",
                 key,
                 value,

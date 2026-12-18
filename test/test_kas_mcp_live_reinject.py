@@ -94,7 +94,13 @@ def _provider(
 
 
 async def _passthrough(
-    message, send, _incarnation, *, requests_model=True, cancel_keeps_history=False
+    message,
+    send,
+    _incarnation,
+    *,
+    requests_model=True,
+    cancel_keeps_history=False,
+    unanswered_failure_keeps_history=False,
 ):
     """An essential delivery that hands the message straight to the send."""
     async for event in send(message):
@@ -293,7 +299,7 @@ class TestTheApply:
         await provider.apply_pending_mcp_reinjection()
 
         load = next(params for method, params in sent if method == METHOD_SESSION_LOAD)
-        assert "settings" not in load["_meta"]["kiro"]
+        assert "memory" not in load["_meta"]["kiro"].get("settings", {})
         assert provider._handle is not old
         assert provider._handle.kas_memory_mode == ""
         assert provider._mcp_reinject_pending is False

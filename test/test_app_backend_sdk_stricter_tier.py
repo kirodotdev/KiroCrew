@@ -79,7 +79,7 @@ def test_a_tier_added_to_the_order_is_ordered_with_no_change_here(
 
 
 def test_the_answer_is_the_gateways_tier_where_no_spawn_name_takes_it(oss_build: None) -> None:
-    """``cc`` is the gateway's answer; a caller that spawns through the SDK runs ``strict``."""
+    """``cc`` is the gateway's answer; a caller that names its tier to the SDK runs ``strict``."""
     from kiro_crew.apps.backend_sdk import spawn
 
     answer = sdk.stricter_sandbox_mode("cc", "standard")

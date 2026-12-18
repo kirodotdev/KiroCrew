@@ -176,6 +176,7 @@ from kiro_crew.dashboard.handlers.cron import (  # noqa: E402, F401
     api_lessons,
     api_lessons_create,
     api_lessons_delete,
+    api_lessons_trigger,
     api_lessons_update,
 )
 
@@ -226,6 +227,9 @@ from kiro_crew.dashboard.handlers.files import (  # noqa: E402, F401
     api_workspaces_create,
     api_workspaces_delete,
     api_workspaces_update,
+)
+from kiro_crew.dashboard.handlers.job_deny_rules import (  # noqa: E402, F401
+    api_cron_deny_rules,
 )
 from kiro_crew.dashboard.handlers.kiro_prerequisite import (  # noqa: E402, F401
     api_kiro_prerequisite_repair_specs,
@@ -337,6 +341,11 @@ from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402
     api_memory_graph_search,
     api_memory_graph_select,
 )
+from kiro_crew.dashboard.handlers.memory_kiro import (  # noqa: E402, F401
+    api_memory_kiro_item,
+    api_memory_kiro_list,
+    api_memory_kiro_sync,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
@@ -437,7 +446,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_wecom_config_save,
 )
 
-# ── Rendered slides for the file panel (handlers/office_slides.py) ──
+# ── Rendered slides for the file panel (handlers/office_slides.py, office_deck.py) ──
+from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.office_slides import (  # noqa: E402, F401
     api_file_office_slide,
     api_file_office_slides,
@@ -463,6 +473,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skill_pending_detail,
     api_skill_pending_dismiss,
     api_skill_pin,
+    api_skill_restore_builtin,
     api_skill_tree,
     api_skills,
     api_skills_create,
@@ -471,6 +482,7 @@ from kiro_crew.dashboard.handlers.prompts import (  # noqa: E402, F401
     api_skills_trust,
     api_skills_trust_grant,
     api_skills_trust_revoke,
+    api_skills_uninstalled,
 )
 
 # ── Session work ledger (handlers/session_ledger.py) ──
@@ -681,6 +693,7 @@ from kiro_crew.dashboard.handlers.usage import (  # noqa: E402, F401
     api_usage,
 )
 from kiro_crew.dashboard.handlers.usage_series import api_usage_series  # noqa: E402, F401
+from kiro_crew.dashboard.handlers.usage_wrapped import api_usage_wrapped  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.wakatime import (  # noqa: E402, F401
     api_wakatime_export,
     api_wakatime_oauth_authorize,
@@ -712,7 +725,7 @@ from kiro_crew.dashboard.theme_validate import (  # noqa: E402, F401
 # ── Prompts & Skills (extracted to handlers/prompts.py) ──
 
 
-_PROMPT_CACHE_TTL = 5.0  # seconds
+_PROMPT_CACHE_TTL_SECS = 5.0
 _prompt_cache: list[dict[str, Any]] | None = None
 _prompt_cache_ts: float = 0
 
@@ -894,7 +907,7 @@ def _list_aim_prompts(project_dir: Path | None = None) -> list[dict[str, Any]]:
     """
     global _prompt_cache, _prompt_cache_ts  # noqa: PLW0603
     now = time.monotonic()
-    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL:
+    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL_SECS:
         base = [dict(p) for p in _prompt_cache]
     else:
         base = _build_prompt_base()
@@ -1064,6 +1077,31 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_save,
     api_computer_use_frame,
     api_computer_use_invoke,
+)
+
+# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls
+# and the panel's own input marks.
+from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (  # noqa: E402, F401
+    api_desktop_agent_ask,
+    api_desktop_agent_panel_input,
+    api_desktop_agent_pause,
+    api_desktop_agent_read,
+    api_desktop_agent_resume,
+    api_desktop_agent_stop,
+    api_desktop_agent_summon,
+    bind_desktop_agent,
+)
+
+# The owner's Computer Use live stream: the panel's visibility and frame acks.
+from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
+    api_computer_use_live_ack,
+    api_computer_use_live_visibility,
+    bind_computer_use_live_hub,
+)
+
+# System Settings' window frame for the macOS app's permission guide.
+from kiro_crew.dashboard.handlers.computer_use_settings_window import (  # noqa: E402, F401
+    api_desktop_agent_settings_window,
 )
 
 # Computer use setup (the first-use dialog and the Settings status card).

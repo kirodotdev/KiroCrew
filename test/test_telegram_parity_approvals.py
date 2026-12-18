@@ -21,8 +21,10 @@ from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture regis
 )
 from test_telegram import FakeClient, _dispatcher
 
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.telegram.renderer import TelegramApprovalDecider, TelegramRenderer
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 
 def _trust_press(nonce: str = "") -> SimpleNamespace:
@@ -388,6 +390,11 @@ class TestSessionTrust:
         trust.clear_trusted_sessions()
 
 
+def _edit(line: str, eol: str = "\n") -> str:
+    """A file edit as the approval prompt receives it: a unified diff whose new line is *line*."""
+    return eol.join(["--- a.py", "+++ a.py", "@@ -1 +1 @@", '-if role == "user":', f"+{line}"])
+
+
 class TestApprovalDetail:
     @pytest.mark.asyncio
     async def test_the_prompt_shows_what_is_being_approved(self) -> None:
@@ -414,6 +421,50 @@ class TestApprovalDetail:
         text = client.sent[-1][0]
         assert "<script>" not in text
         assert len(text) < 1200 and text.rstrip().endswith("</pre>")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hidden", ["\u202e", "\u2066", "\u200b"])
+    async def test_an_input_that_cannot_read_as_sent_is_hidden(self, hidden: str) -> None:
+        # A bidi override or zero-width character would make <pre> read other than
+        # what the tool gets.
+        renderer, client = _renderer()
+        renderer._last_tool = "edit"
+        await renderer.on_prompt_choice([], "r1", tool_input=_edit(f'if role == "admin{hidden}":'))
+        text = client.sent[-1][0]
+        assert INPUT_HIDDEN in text and "<pre>" not in text
+        assert hidden not in text
+
+    @pytest.mark.asyncio
+    async def test_a_hidden_character_the_display_scan_would_strip_still_hides(self) -> None:
+        # Where markup splits a key, the scan emits the rendered form, which drops
+        # zero-width characters, so the prompt tests the input before the scan.
+        renderer, client = _renderer()
+        renderer._last_tool = "edit"
+        marked = SAMPLE_SLACK_BOT_TOKEN[:5] + "**" + SAMPLE_SLACK_BOT_TOKEN[5:] + "**"
+        await renderer.on_prompt_choice(
+            [], "r1", tool_input=_edit(f'key = {marked}; role = "admin\u200b"')
+        )
+        text = client.sent[-1][0]
+        assert INPUT_HIDDEN in text and "<pre>" not in text
+        assert "admin" not in text and SAMPLE_SLACK_BOT_TOKEN[5:19] not in text
+
+    @pytest.mark.asyncio
+    async def test_a_crlf_edit_still_shows(self) -> None:
+        renderer, client = _renderer()
+        renderer._last_tool = "edit"
+        await renderer.on_prompt_choice([], "r1", tool_input=_edit('if role == "admin":', "\r\n"))
+        text = client.sent[-1][0]
+        assert "<pre>" in text and "if role == &quot;admin&quot;:" in text
+        assert INPUT_HIDDEN not in text
+
+    @pytest.mark.asyncio
+    async def test_a_coloured_input_still_shows(self) -> None:
+        # The display scan strips colour escapes, so they hide nothing it shows.
+        renderer, client = _renderer()
+        renderer._last_tool = "bash"
+        await renderer.on_prompt_choice([], "r1", tool_input="echo \x1b[31mred\x1b[0m")
+        text = client.sent[-1][0]
+        assert "<pre>echo red</pre>" in text and INPUT_HIDDEN not in text
 
     @pytest.mark.asyncio
     async def test_the_driver_carries_the_redacted_input_to_the_renderer(self) -> None:

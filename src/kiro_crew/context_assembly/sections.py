@@ -77,7 +77,7 @@ def _resolve_runtime_source(session_key: str, runtime_source: str | None = None)
         source = "background"
     elif session_key == "_hb":
         source = "heartbeat"
-    elif session_key == "cli_chat":
+    elif session_key == "cli_chat" or session_key.startswith("cli_chat:"):
         source = "cli"
     else:
         source = "slack"
@@ -294,9 +294,9 @@ def _reply_style_rules(level: str) -> str:
             "an Inline Widgets section, a picture needing color, layout or "
             "motion IS an inline widget (an HTML artifact when large) — never "
             "a table of sentences. Elsewhere (a chat channel, a CLI) a plain "
-            "table: widget markup lands there as raw text. A picture holds labels of one "
-            "to three words and numbers, never a sentence. If a sentence is "
-            "needed, it goes under the picture, once.\n"
+            "table: widget markup lands there as raw text. A table cell holds "
+            "one to three words or a number, never a sentence. A widget may "
+            "name its parts; prose goes under it, once.\n"
             "2. Word check. Each sentence: at most 12 words. Each word: one "
             "the user has used, or one a child knows. A word that fails "
             "both is swapped, unless it names a real part: keep that name, "
@@ -350,6 +350,30 @@ def _reply_language_rule(code: object) -> str:
     )
 
 
+def _auto_language_rule(code: object) -> str:
+    """The rule for a chat under Auto, from its stored language (``reply_language``).
+
+    ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
+    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
+    asks to follow the user's latest request.
+    """
+    from kiro_crew import reply_language
+
+    if not isinstance(code, str) or not code:
+        return ""
+    name = reply_language.NAMES.get(code)
+    if not name:
+        return (
+            "## Reply language\n\nReply in the language of the user's latest request, "
+            "unless the user asked for another language."
+        )
+    return (
+        "## Reply language\n\n"
+        f"Reply in {name}. If the user writes in, or asks for, a different "
+        "language, follow the user."
+    )
+
+
 def _response_preferences_apply(session_key: str, runtime_source: str | None = None) -> bool:
     """Whether the reply-style block belongs in this session's context.
 
@@ -365,7 +389,9 @@ def _response_preferences_apply(session_key: str, runtime_source: str | None = N
     return _resolve_runtime_source(session_key or "", runtime_source) != "subagent"
 
 
-def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bool = False) -> str:
+def _build_response_preferences_section(
+    cfg: "KiroCrewConfig", *, soul_voice: bool = False, auto_language: str = ""
+) -> str:
     """Build the [RESPONSE PREFERENCES] block from ``dashboard.verbosity`` and
     ``dashboard.preferred_language``.
 
@@ -392,13 +418,18 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bo
     The owner's ruling that a Bot's Soul wins over the style is the
     ``docs/decisions/`` entry on a Bot's own Soul.
 
+    *auto_language* is the chat's stored language under Auto
+    (``reply_language.turn_language``); it is used only when no language is set.
+
     Returns ``""`` when the level is ``default`` or unrecognised and no
-    preferred language is set.
+    language rule applies.
     """
     dashboard = getattr(cfg, "dashboard", None)
     level = "default" if soul_voice else getattr(dashboard, "verbosity", "default")
     rules = _reply_style_rules(level if isinstance(level, str) else "default")
-    language = _reply_language_rule(getattr(dashboard, "preferred_language", ""))
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
     rules = "\n\n".join(part for part in (rules, language) if part)
     if not rules:
         return ""
@@ -414,16 +445,19 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bo
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig") -> str:
+def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
     """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
     session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
     worker reports, crons -- carry English nudge text and tool output, and the
     model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure.
+    the style rules are long and their loss is not the reported failure. Under
+    Auto the chat's stored *auto_language* names it instead.
     """
-    rule = _reply_language_rule(getattr(getattr(cfg, "dashboard", None), "preferred_language", ""))
+    rule = _reply_language_rule(
+        getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
     if not rule:
         return ""
     return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
@@ -779,3 +813,73 @@ def subagent_section(prompt: str, *, conductor: bool, own_thread: bool = True) -
         return _CONDUCTOR_DELEGATION if own_thread else _CONDUCTOR_ELSEWHERE_DELEGATION
 
     return _SUBAGENTS_SPAN.sub(_resolve, prompt)
+
+
+# The two places in ``config/prompt.md`` that are wrong for a KAS chat whose session
+# start stated background jobs on (``background_tasks.contract_jobs_on``): there a
+# long call moves to a job that keeps the chat from being recycled and starts a turn
+# when it ends, and a ``wait`` would hold the turn that end needs. Every other chat
+# keeps both word for word. KAS's own job tools carry their own usage text.
+RUNTIME_PROCESS_RULE = (
+    "- **A process you start ends with your runtime.** Anything you launch from the shell, "
+    "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
+    "is recycled, which can happen between turns while nobody is watching. So never tell "
+    'the user a job "runs by itself in the background". For work that must outlive the '
+    "turn: if it fits a one-shot `cron_add` `command` job's `timeout` (at most 3600 s; set "
+    "`timeout_secs` above it), that job runs from the gateway instead; otherwise give the "
+    "user the command to start outside Kiro Crew."
+)
+JOBS_RUNTIME_PROCESS_RULE = (
+    "- **A process you start yourself ends with your runtime; a background job does "
+    "not.** Anything you launch from the shell with `nohup`, `&`, `setsid` or `disown` "
+    "stops without notice when your runtime is recycled, which can happen between turns "
+    "while nobody is watching, so never tell the user such a process runs by itself in "
+    "the background. Run a long command as a plain foreground command instead: when the "
+    "turn stops waiting for it, the call moves to a background job, and its result says "
+    "so. While that job runs, this chat is kept busy and is not recycled; when it ends, "
+    "a new turn starts that tells you how it ended. So you may tell the user it runs in "
+    "the background and that you will report its result then. A gateway restart still "
+    "ends it: the job is then `outcome_unknown`, so check its work before you call it "
+    "done. Work that must survive a gateway restart belongs outside Kiro Crew: give the "
+    "user the command to start there."
+)
+# The same rule on native Windows, which refuses a ``command`` cron at create
+# (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.
+WINDOWS_RUNTIME_PROCESS_RULE = RUNTIME_PROCESS_RULE.replace(
+    "a one-shot `cron_add` `command` job's `timeout`",
+    "a one-shot `cron_add` `script` job's `timeout` (native Windows refuses `command` jobs)",
+)
+WAIT_UNTIL_PID_SENTENCE = (
+    "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
+    "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
+)
+JOBS_WAIT_SENTENCE = (
+    "Do not `wait` on a build or test of your own: `wait` holds this turn, and a "
+    "background job's end can start its turn only after this one ends. Run it as a "
+    "plain command, let it move to a background job, and end your turn; the turn its "
+    "end starts brings you the result."
+)
+
+
+def background_jobs_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule and ``until_pid`` sentence for jobs.
+
+    Each is replaced once where it appears word for word; a prompt without them
+    (a custom agent, an edited ``prompt.md``) is returned unchanged.
+    """
+    prompt = prompt.replace(RUNTIME_PROCESS_RULE, JOBS_RUNTIME_PROCESS_RULE, 1)
+    return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
+
+
+def names_background_jobs_rules(prompt: str) -> bool:
+    """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
+    return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt
+
+
+def windows_cron_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule naming a ``script`` job, for native Windows.
+
+    Replaced once where it appears word for word; a prompt without it (a custom agent,
+    an edited ``prompt.md``, a chat that took the background-jobs rule) is unchanged.
+    """
+    return prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)

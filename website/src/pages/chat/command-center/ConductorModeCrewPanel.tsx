@@ -8,7 +8,7 @@
  *  and the pending question cards. No model call. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUpDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, useCrewPanelView } from './crewPanelView'
 import { useCrewBack, type CrewBack } from '../../../components/crew/useCrewBack'
@@ -18,7 +18,7 @@ import type { SessionSummary } from '../../../types/sessionSummary'
 import { timedPoll, usePollRule } from '../../../lib/pollRule'
 import { crewBoardQueryKey, CREW_BOARD_GC_MS, CREW_BOARD_POLL_MS, type WorkBoardItem, type WorkBoardResponse, type WorkDiscussion } from '../../../api/crewBoard'
 import { artifactEntries } from '../../crewBoardRows'
-import { fmtList, fmtRelative } from '../../../i18n/format'
+import { compareText, fmtList, fmtRelative } from '../../../i18n/format'
 import { fmtMinutes } from '../../../lib/crewWork'
 import ErrorNotice from '../../../components/ErrorNotice'
 import TruncatedText from '../../../components/TruncatedText'
@@ -29,17 +29,22 @@ import { closeActivityPanel, pendingQuestionFor } from '../../../store/chatSlice
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { i18nT } from '../../../i18n/t'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
 import CrewApprovalCards, { crewApprovalRequests } from '../../../components/crew/CrewApprovalCards'
-import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
+import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, foldForSearch, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
 import { fmtRelativeTime } from '../sessionOrder'
-import { CREW_FINISHED_OPEN_KEY, CREW_WORKER_SEARCH_MIN, CrewPanelBack, CrewShowOlder, CrewWorkerSearch, openCrewSession, reopenCrewWorker, useCrewWorkerQuery, useCrewWorkers, useLiveCrewWorkers } from './CrewWorkerList'
+import { CREW_FINISHED_OPEN_KEY, CREW_WORKER_SEARCH_MIN, CrewPanelBack, CrewShowOlder, CrewWorkerSearch, CrewWorkerSortSwitch, openCrewSession, reopenCrewWorker, useCrewWorkerQuery, useCrewWorkerSort, useCrewWorkers, type CrewWorkerSort, useLiveCrewWorkers } from './CrewWorkerList'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
+import { DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
+import { FilterMenuContent, FilterMenuLabel } from '../../../components/SearchFilterBar'
+import { IconButton } from '../../../components/ui'
 import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
 import { turnRunning } from '../sessionLane'
 import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/conductorModeRun'
+import { ItemGuidanceChip, WorkerGuidanceChip } from '../../../components/crew/WorkerGuidanceChip'
 
 export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
 
@@ -125,8 +130,19 @@ export interface CrewTreeNode {
 /** The crew as ONE tree, finished and unfinished members together, each lead
  *  followed by its own crew in the given order. A member whose lead is not in
  *  the list is a top-level row, never indented under nothing. Cycle safe: a
- *  member only reachable through a cycle starts a tree of its own. */
-export function crewTree(workers: readonly CrewWorker[], root: string): CrewTreeNode[] {
+ *  member only reachable through a cycle starts a tree of its own.
+ *  `sort` orders every set of siblings by creation time (`default` keeps the
+ *  list's order); a member with no creation time follows the ones that have one. */
+export function crewTree(workers: readonly CrewWorker[], root: string, sort: CrewWorkerSort = 'default'): CrewTreeNode[] {
+  if (sort !== 'default') {
+    const sign = sort === 'newest' ? -1 : 1
+    // Array#sort is stable: equal and unknown times keep the list's order.
+    workers = [...workers].sort((a, b) => {
+      const x = a.created_at || 0, y = b.created_at || 0
+      if (!x || !y) return x ? -1 : y ? 1 : 0
+      return sign * (x - y)
+    })
+  }
   const keys = new Set(workers.map(w => w.key))
   const kids = new Map<string, CrewWorker[]>()
   const tops: CrewWorker[] = []
@@ -233,12 +249,23 @@ export function crewRowOpen(choices: Readonly<Record<string, boolean>>, n: CrewT
   return choices[n.w.key] ?? (n.depth === 0 || onPath)
 }
 
-/** First sentence of a long text, for one-line headers. */
+/** First sentence of a long text, for one-line headers. Remembered per text:
+ *  the panel asks again for every board item on every live update, and a
+ *  summary rarely changes. Dropped whole past `FIRST_SENTENCE_CACHE_MAX`. */
 export function firstSentence(text: string): string {
-  const t = (text || '').replace(/\s+/g, ' ').trim()
+  const key = text || ''
+  const cached = firstSentenceCache.get(key)
+  if (cached !== undefined) return cached
+  const t = key.replace(/\s+/g, ' ').trim()
   const m = t.match(/^(.+?[.!?。！？])(\s|$)/)
-  return (m ? m[1] : t)
+  const sentence = m ? m[1] : t
+  if (firstSentenceCache.size >= FIRST_SENTENCE_CACHE_MAX) firstSentenceCache.clear()
+  firstSentenceCache.set(key, sentence)
+  return sentence
 }
+const FIRST_SENTENCE_CACHE_MAX = 2000
+const firstSentenceCache = new Map<string, string>()
+registerModuleStateReset(() => firstSentenceCache.clear())
 
 /** "Done when": ONE checkable sentence from the items' acceptance. A single
  *  machine-checkable kind (PRs merged, PR checks, files) names it, with the
@@ -419,6 +446,89 @@ function minutesBetween(a: string | null | undefined, b: string | number | null 
   return Number.isFinite(ta) && Number.isFinite(tb) ? Math.max(0, Math.round((tb - ta) / 60000)) : NaN
 }
 
+/** A board stamp as epoch ms; an empty or unparseable one reads as the oldest. */
+function stampMs(stamp: string | null | undefined): number {
+  const t = stamp ? Date.parse(stamp) : NaN
+  return Number.isFinite(t) ? t : 0
+}
+
+/**
+ * Board items in dispatch order, oldest first, by the instant of `created_at`.
+ * Parsed, because the ledger writes stamps in the writing host's own offset, and
+ * two offsets order wrongly as text (10:00+02:00 is before 09:30+00:00).
+ */
+export function milestonesByDispatch(items: readonly WorkBoardItem[]): WorkBoardItem[] {
+  return [...items].sort((a, b) => stampMs(a.created_at) - stampMs(b.created_at))
+}
+
+/**
+ * The Milestones list's sort, in menu order. `auto` keeps open milestones in
+ * dispatch order (the plan's order) and lists done and dropped ones by when
+ * they finished, newest first. "Updated" is a milestone's latest stamp: its
+ * close, else its last report, else its dispatch.
+ */
+export type MilestoneSort = 'auto' | 'started-asc' | 'started-desc' | 'updated-desc' | 'updated-asc' | 'name-asc' | 'name-desc'
+export const MILESTONE_SORTS: readonly MilestoneSort[] = ['auto', 'started-asc', 'started-desc', 'updated-desc', 'updated-asc', 'name-asc', 'name-desc']
+
+/** Catalog key per sort option, the label the sort menu shows for it. */
+export const MILESTONE_SORT_LABEL_KEY: Record<MilestoneSort, string> = {
+  auto: 'components.crewMode.conductor_mode_ms_sort_auto',
+  'started-asc': 'components.crewMode.conductor_mode_ms_sort_started_oldest',
+  'started-desc': 'components.crewMode.conductor_mode_ms_sort_started_newest',
+  'updated-desc': 'components.crewMode.conductor_mode_ms_sort_updated_newest',
+  'updated-asc': 'components.crewMode.conductor_mode_ms_sort_updated_oldest',
+  'name-asc': 'components.crewMode.conductor_mode_ms_sort_name_asc',
+  'name-desc': 'components.crewMode.conductor_mode_ms_sort_name_desc',
+}
+
+/** Where the chosen sort is kept: one choice per browser, like the session sort. */
+export const CONDUCTOR_MILESTONES_SORT_KEY = 'mc-conductor-milestones-sort'
+
+export function readMilestoneSort(): MilestoneSort {
+  const raw = safeGetItem(CONDUCTOR_MILESTONES_SORT_KEY)
+  return (MILESTONE_SORTS as readonly string[]).includes(raw || '') ? raw as MilestoneSort : 'auto'
+}
+
+const updatedMs = (item: WorkBoardItem) => stampMs(item.closed_at || item.last_report_at || item.created_at)
+
+/**
+ * One group of milestone rows (`open`, or a `closed` fold) in the chosen sort.
+ * Every order is computed here, so a caller may pass rows in any order; the sort
+ * is stable, so ties keep the order they arrived in.
+ */
+export function sortMilestones<T extends { item: WorkBoardItem }>(rows: readonly T[], sort: MilestoneSort, group: 'open' | 'closed'): T[] {
+  const key = sort === 'auto' ? (group === 'open' ? 'started-asc' : 'updated-desc') : sort
+  const by = (cmp: (a: WorkBoardItem, b: WorkBoardItem) => number) => [...rows].sort((a, b) => cmp(a.item, b.item))
+  switch (key) {
+    case 'started-asc': return by((a, b) => stampMs(a.created_at) - stampMs(b.created_at))
+    case 'started-desc': return by((a, b) => stampMs(b.created_at) - stampMs(a.created_at))
+    case 'updated-desc': return by((a, b) => updatedMs(b) - updatedMs(a))
+    case 'updated-asc': return by((a, b) => updatedMs(a) - updatedMs(b))
+    case 'name-asc': return by((a, b) => compareText(a.title, b.title))
+    case 'name-desc': return by((a, b) => compareText(b.title, a.title))
+  }
+}
+
+/**
+ * The rows whose title, summary or pull request number holds `query`, in their
+ * given order. "#62" and "62" both find PR 62. A blank query matches every row.
+ */
+export function searchMilestones<T extends { item: WorkBoardItem }>(rows: readonly T[], query: string): T[] {
+  const q = foldForSearch(query.trim())
+  if (!q) return [...rows]
+  // A query of digits also matches the PR number: anywhere in it, or from its
+  // first digit when the query starts with "#" ("#12" finds PR 12 and 120, not 112).
+  const digits = q.replace(/^#/, '')
+  const prQuery = /^\d+$/.test(digits) ? digits : ''
+  const anchored = digits !== q
+  const prMatches = (pr: number) => (anchored ? String(pr).startsWith(prQuery) : String(pr).includes(prQuery))
+  return rows.filter(({ item }) => foldForSearch(`${item.title}\n${item.summary || ''}`).includes(q)
+    || (prQuery !== '' && item.pr != null && prMatches(item.pr)))
+}
+
+/** Where a root's milestone query is kept for this tab, as the Workers query is. */
+export const milestoneQueryKey = (root: string) => `mc-conductor-milestones-search:${root}`
+
 
 const STATE_ICON: Record<MilestoneState, JSX.Element> = {
   done: <span className="w-5 h-5 rounded-full grid place-items-center bg-[color-mix(in_srgb,var(--ok)_18%,transparent)] crew-tone-ok"><Check size={12} strokeWidth={3} /></span>,
@@ -437,6 +547,35 @@ const STATE_ICON: Record<MilestoneState, JSX.Element> = {
 
 /** A text that wraps, a long word (a SHA, a path) included, instead of being cut. */
 const WRAP = 'min-w-0 [overflow-wrap:anywhere]'
+
+/** The Milestones heading's sort menu, the session list's Sort by rows in a smaller trigger.
+ *  `pushRight` when no pulse sits before it to take the heading's free space. */
+function MilestoneSortMenu({ sort, onChange, pushRight }: { sort: MilestoneSort; onChange: (sort: MilestoneSort) => void; pushRight: boolean }) {
+  const label = i18nT('components.crewMode.conductor_mode_ms_sort_label')
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton aria-label={label} title={`${label}: ${i18nT(MILESTONE_SORT_LABEL_KEY[sort])}`} data-testid="conductor-mode-milestones-sort" data-sort={sort}
+          variant={sort === 'auto' ? 'default' : 'active'}
+          className={`${pushRight ? 'ml-auto ' : ''}shrink-0 inline-grid place-items-center w-6 h-6 p-0 rounded-md${sort === 'auto' ? '' : ' conductor-mode-accent'}`}>
+          <ArrowUpDown size={13} aria-hidden="true" />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <FilterMenuContent align="end">
+        <FilterMenuLabel>{label}</FilterMenuLabel>
+        {/* `onSelect` per item, as the session list's menu does, so a re-pick still lands. */}
+        <DropdownMenuRadioGroup value={sort}>
+          {MILESTONE_SORTS.map(s => (
+            <DropdownMenuRadioItem key={s} value={s} onSelect={() => onChange(s)} data-testid={`conductor-mode-milestones-sort-${s}`}>
+              <span className="flex-1">{i18nT(MILESTONE_SORT_LABEL_KEY[s])}</span>
+              {sort === s && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </FilterMenuContent>
+    </DropdownMenu>
+  )
+}
 
 function MilestoneRow({ item, state, waitingOn, now, onOpen, onRemove }: { item: WorkBoardItem; state: MilestoneState; waitingOn: string; now: number; onOpen?: () => void; onRemove?: () => void }) {
   let sub: JSX.Element | string = ''
@@ -516,6 +655,7 @@ function MilestoneRow({ item, state, waitingOn, now, onOpen, onRemove }: { item:
         {onOpen
           ? <button type="button" onClick={onOpen} data-testid="conductor-mode-milestone-open" className={`block max-w-full text-left text-[13px] font-medium [overflow-wrap:anywhere] hover:underline ${state === 'next' ? 'text-muted' : 'text-text'}`}>{item.title}</button>
           : <span className={`block text-[13px] font-medium [overflow-wrap:anywhere] ${state === 'next' ? 'text-muted' : 'text-text'}`}>{item.title}</span>}
+        <ItemGuidanceChip guidance={item.guidance} />
         <span className={`flex flex-wrap items-baseline gap-x-1 min-w-0 text-[12px] ${state === 'needs_you' ? 'crew-tone-warn' : 'text-muted'}`}>{sub}</span>
         {talk && <DiscussionDetail id={item.item_id} d={talk} />}
       </div>
@@ -642,14 +782,19 @@ function RunLine({ state, run }: { state: ConductorModeRunState; run: ConductorM
  *  count and its subtree's needs-you and running counts, with the sidebar's glyphs.
  *  `gutter` keeps childless rows aligned beside rows that have a chevron.
  *  `pausedIn` (the paused root) marks a member Pause all stopped: its card shows
- *  "Paused" and its own Continue instead of the status dot. */
-function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn }: {
+ *  "Paused" and its own Continue instead of the status dot. Under a Newest or
+ *  Oldest `sort` the card's time is when the member started, the time the list is
+ *  ordered by; otherwise, or with no creation time, its last activity. */
+function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn, sort }: {
   node: CrewTreeNode; open: boolean; gutter: boolean; onToggle?: () => void
   /** Absent on a remote crew's row: its key names no session here to open. */
   onOpen?: () => void
-  current: boolean; pausedIn?: string
+  current: boolean; pausedIn?: string; sort: CrewWorkerSort
 }) {
   const { w, depth } = node
+  // `created_at` is epoch milliseconds; `fmtRelativeTime` reads a number as seconds.
+  const started = sort !== 'default' && w.created_at ? fmtRelativeTime(w.created_at / 1000) : ''
+  const time = started ? i18nT('commandCenter.worker_started_at', { time: started }) : w.last_activity && fmtRelativeTime(w.last_activity)
   const title = w.title || i18nT('commandCenter.worker_untitled')
   const indent = Math.min(depth, CREW_MAX_INDENT_DEPTH) * 16
   const done = crewWorkerGroup(w) === 'done'
@@ -695,7 +840,7 @@ function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn }: 
         {w.summary && <span className="block text-[12px] text-text/80 truncate mt-0.5">{w.summary}</span>}
         <span className="block text-[11px] text-muted truncate mt-0.5">
           <span data-testid="conductor-mode-member-location">{w.remote_crew || i18nT('sessionEnvironments.picker.thisMachine')}</span>
-          {w.last_activity && <> &middot; {fmtRelativeTime(w.last_activity)}</>}
+          {time && <> &middot; {time}</>}
         </span>
       </button>
       {pausedIn && <span className="pt-2 pl-1 shrink-0"><CrewMemberContinue root={pausedIn} worker={w.key} /></span>}
@@ -811,12 +956,14 @@ function PersonAskRow({ root, item, options, onAct, back }: { root: string; item
   )
 }
 
-export default function ConductorModeCrewPanel({ root, viewing, active, onAct }: {
+export default function ConductorModeCrewPanel({ root, viewing, active, onAct, onOpenSteering }: {
   root: string
   viewing: string | null
   active: boolean
   /** Put a reply into the main chat's composer (the side panel's composer insert). */
   onAct?: (text: string) => void
+  /** Open this chat's "Steering in this chat" list (the side panel's Context breakdown tab). */
+  onOpenSteering?: () => void
 }) {
   const dispatch = useAppDispatch()
   const store = useAppStore()
@@ -871,7 +1018,11 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const shown = searching ? searchCrewWorkers(workers, query) : workers
   // ONE tree: a finished member keeps its place under its lead and is only
   // styled. A top-level tree that is finished all through folds into Finished.
-  const tree = useMemo(() => crewTree(shown, root), [shown, root])
+  // The sort switch shows with the search box; a saved Newest or Oldest does not
+  // reorder a list too short to show the switch that would undo it.
+  const [chosenSort, setSort] = useCrewWorkerSort()
+  const sort = showSearch ? chosenSort : 'default'
+  const tree = useMemo(() => crewTree(shown, root, sort), [shown, root, sort])
   const unfinishedTops = tree.filter(n => !n.allDone)
   const finishedTops = tree.filter(n => n.allDone)
   const finishedCount = finishedTops.reduce((s, n) => s + n.size, 0)
@@ -896,7 +1047,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const memberRow = (n: CrewTreeNode) => (
     <MemberRow key={n.w.key} node={n} open={isOpen(n)} gutter={gutter} current={n.w.key === viewing}
       onToggle={searching ? undefined : () => toggleRow(n, pathToViewing.has(n.w.key))} onOpen={n.w.remote_crew ? undefined : () => open(n.w)}
-      pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} />
+      pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} sort={sort} />
   )
   // Kept per root for this browser tab: opening a worker remounts the Board.
   const [view, setView] = useCrewPanelView(root)
@@ -920,14 +1071,26 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   }, [root, viewing, setView])
   const [doneOpen, setDoneOpen] = useState(false)
   const [droppedOpen, setDroppedOpen] = useState(false)
+  // The Milestones list's sort (per browser) and search (per root, this tab), as the session list keeps them.
+  const [msSort, setMsSortState] = useState(readMilestoneSort)
+  const setMsSort = useCallback((next: MilestoneSort) => { setMsSortState(next); safeSetItem(CONDUCTOR_MILESTONES_SORT_KEY, next) }, [])
+  const [msQuery, setMsQueryRaw] = useCrewWorkerQuery(root, milestoneQueryKey)
+  const msSearching = msQuery.trim() !== ''
+  // While a search holds text the folds follow their own open state, opened when
+  // the search starts and toggled by the summary as usual; the person's own
+  // choice (`doneOpen`, `droppedOpen`) is untouched and comes back after.
+  const [searchFoldOpen, setSearchFoldOpen] = useState({ done: true, dropped: true })
+  const setMsQuery = useCallback((next: string) => {
+    if (!msQuery.trim() && next.trim()) setSearchFoldOpen({ done: true, dropped: true })
+    setMsQueryRaw(next)
+  }, [msQuery, setMsQueryRaw])
   // The work ledger through the Crew page's own read (GET /api/crew-board), same key and cadence.
   // A board shown in the last CREW_BOARD_GC_MS paints at once on entry, and every
   // entry still reads it again (`refetchOnMount: 'always'`), so the cached copy is
   // replaced as soon as the read answers.
   const boardInterval = usePollRule(`crew-board:${root}`, CREW_BOARD_POLL_MS, active, crewBoardQueryKey(root))
   const board = useQuery({ queryKey: crewBoardQueryKey(root), queryFn: () => timedPoll(`crew-board:${root}`, () => api.crewBoard(root)) as Promise<WorkBoardResponse>, enabled: !!root && active, refetchInterval: boardInterval, gcTime: CREW_BOARD_GC_MS, refetchOnMount: 'always', retry: false })
-  // ISO timestamps from the board: a byte compare orders them, no locale involved.
-  const items = useMemo(() => [...(board.data?.items ?? [])].sort((a, b) => { const x = a.created_at || '', y = b.created_at || ''; return x < y ? -1 : x > y ? 1 : 0 }), [board.data])
+  const items = useMemo(() => milestonesByDispatch(board.data?.items ?? []), [board.data])
   // The not-done milestones the person hid from this list (kept per browser).
   // Only their rows go: the count, the Recap and the Overview still read every
   // item, so hiding a row never makes the run read better than it went.
@@ -1033,12 +1196,28 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   }
   // One folded row for a closed group: done milestones above the open ones,
   // dropped ones below, so what is open stays on screen. No rows, no fold.
-  const shownListMs = listMs.filter(m => !hidden.has(m.item.item_id))
+  // Search and sort change only the rows on screen: the Recap and the Overview
+  // still read every milestone, and a search makes the header read "3 of 12 shown".
+  const shownRows = (rows: typeof milestones, group: 'open' | 'closed') => sortMilestones(searchMilestones(rows, msQuery), msSort, group)
+  const shownListMs = shownRows(listMs.filter(m => !hidden.has(m.item.item_id)), 'open')
+  const shownDoneMs = shownRows(doneMs, 'closed')
+  const shownDroppedMs = shownRows(droppedMs.filter(m => !hidden.has(m.item.item_id)), 'closed')
+  // Read at render, never copied into a module-level constant: CrewWorkerList
+  // imports this module before it defines the value.
+  const showMsSearch = msSearching || items.length >= CREW_WORKER_SEARCH_MIN
+  const shownMsCount = shownListMs.length + shownDoneMs.length + shownDroppedMs.length
+  const noMsMatch = msSearching && shownMsCount === 0
   // The done fold's bottom rule already divides it from the dropped fold when no open row sits between them.
-  const dropTopRule = shownListMs.length > 0 || doneMs.length === 0
+  const dropTopRule = shownListMs.length > 0 || shownDoneMs.length === 0
+  // A search opens both folds so every match is on screen; the person's own fold choice comes back after.
+  // `open` always mirrors state that `onToggle` writes, so React and the element never disagree.
   const milestoneFold = (kind: 'done' | 'dropped', rows: typeof milestones, isOpenFold: boolean, setOpenFold: (open: boolean) => void) => rows.length > 0 && (
-    <details className={`group border-border ${kind === 'done' ? 'mt-0.5 border-b' : dropTopRule ? 'border-t' : ''}`} data-testid={`conductor-mode-milestones-${kind}`} open={isOpenFold}
-      onToggle={e => setOpenFold((e.currentTarget as HTMLDetailsElement).open)}>
+    <details className={`group border-border ${kind === 'done' ? 'mt-0.5 border-b' : dropTopRule ? 'border-t' : ''}`} data-testid={`conductor-mode-milestones-${kind}`} open={msSearching ? searchFoldOpen[kind] : isOpenFold}
+      onToggle={e => {
+        const open = (e.currentTarget as HTMLDetailsElement).open
+        if (msSearching) setSearchFoldOpen(prev => (prev[kind] === open ? prev : { ...prev, [kind]: open }))
+        else setOpenFold(open)
+      }}>
       <summary className="flex items-center gap-2.5 py-1.5 cursor-pointer list-none">
         <span className="shrink-0">{STATE_ICON[kind === 'done' ? 'done' : 'not_done']}</span>
         <span className={`flex-1 min-w-0 text-[13px] ${kind === 'done' ? 'text-text' : 'text-muted'}`}>{i18nT(kind === 'done' ? 'components.crewMode.conductor_mode_ms_done_fold' : 'components.crewMode.conductor_mode_ms_dropped_fold', { n: rows.length })}</span>
@@ -1087,6 +1266,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4" data-testid="conductor-mode-status">
           {/* (1) Overview: the ledger's goal in one line, and what "done" means. */}
           <section data-testid="conductor-mode-overview" className="space-y-0.5">
+            {/* The chat's worker guidance chip; nothing while its preview is off. */}
+            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} onOpenSteering={onOpenSteering} />}
             <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{i18nT('components.crewMode.conductor_mode_overview')}</h3>
             {runState && <RunLine state={runState} run={board.data?.run} />}
             <p className="text-[14px] font-semibold text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-goal">{goalFull || i18nT('components.crewMode.conductor_mode_goal_none')}</p>
@@ -1124,13 +1305,16 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
           {/* (3) Milestones: one row per ledger item, as outcomes. */}
           <section data-testid="conductor-mode-milestones">
             <div className="flex items-center gap-2">
-              <h3 ref={milestonesHeading} tabIndex={-1} className="text-[11px] font-semibold uppercase tracking-[1px] text-muted focus:outline-none">{i18nT('components.crewMode.conductor_mode_milestones', { done: msDone, total: items.length })}</h3>
+              <h3 ref={milestonesHeading} tabIndex={-1} className="text-[11px] font-semibold uppercase tracking-[1px] text-muted focus:outline-none" data-testid="conductor-mode-milestones-count">{msSearching
+                ? i18nT('components.crewMode.conductor_mode_ms_search_count', { shown: shownMsCount, total: items.length })
+                : i18nT('components.crewMode.conductor_mode_milestones', { done: msDone, total: items.length })}</h3>
               {(stuck || quiet || (moving && lastReport)) && (
                 <span className={`ml-auto text-[11px] inline-flex items-center gap-1 ${stuck || quiet ? 'text-muted' : 'crew-tone-ok'}`} data-testid="conductor-mode-pulse">
                   <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-current" />
                   {stuck ? i18nT('components.crewMode.conductor_mode_stuck') : quiet ? i18nT('components.crewMode.conductor_mode_quiet') : i18nT('components.crewMode.conductor_mode_moving', { when: fmtRelative(lastReport || '') })}
                 </span>
               )}
+              {items.length > 1 && <MilestoneSortMenu sort={msSort} onChange={setMsSort} pushRight={!(stuck || quiet || (moving && lastReport))} />}
             </div>
             {/* A ledger the root never opened (404) is the empty state; any
                 other failure says so and offers the agent hand-off. */}
@@ -1139,13 +1323,16 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
               ? <p className="text-[12px] text-muted mt-1">{i18nT('components.crewMode.conductor_mode_milestones_none')}</p>
               : <>
                 {/* Finished milestones fold into one row, so what is open stays on screen. */}
-                {milestoneFold('done', doneMs, doneOpen, setDoneOpen)}
+                {showMsSearch && <CrewWorkerSearch query={msQuery} onChange={setMsQuery} placeholder={i18nT('components.crewMode.conductor_mode_ms_search_placeholder')}
+                  label={i18nT('components.crewMode.conductor_mode_ms_search_label')} testId="conductor-mode-milestones-search" className="pt-1 pb-1" />}
+                {noMsMatch && <p role="status" className="text-[12px] text-muted mt-1" data-testid="conductor-mode-milestones-no-match">{i18nT('components.crewMode.conductor_mode_ms_search_none')}</p>}
+                {milestoneFold('done', shownDoneMs, doneOpen, setDoneOpen)}
                 <ol className="divide-y divide-border">
                   {/* A hidden milestone loses only its row here; the count and the Recap keep it. */}
                   {shownListMs.map(m => <MilestoneRow key={m.item.item_id} {...m} now={now} onOpen={openItem(m.item)}
                     onRemove={milestoneRemovable(m.item) ? () => setRemoved(ids => [...ids, m.item.item_id], 'restore') : undefined} />)}
                 </ol>
-                {milestoneFold('dropped', droppedMs.filter(m => !hidden.has(m.item.item_id)), droppedOpen, setDroppedOpen)}
+                {milestoneFold('dropped', shownDroppedMs, droppedOpen, setDroppedOpen)}
               </>}
             {hidden.size > 0 && (
               <p role="status" className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-muted" data-testid="conductor-mode-milestones-removed">
@@ -1163,7 +1350,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         </div>
       ) : (
         <div className="relative flex-1 min-h-0 flex flex-col">
-        {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} />}
+        {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} trailing={<CrewWorkerSortSwitch sort={sort} onChange={setSort} />} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
         {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">

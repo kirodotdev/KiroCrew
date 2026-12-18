@@ -245,7 +245,13 @@ def test_allow_all_on_and_autopilot_are_drift_and_the_routed_state_is_not() -> N
         assert bool(issue) is (update["currentModeId"] == _AUTOPILOT)
 
 
-@pytest.mark.parametrize("backend", sorted(acp_backends.ACP_BACKENDS_KNOWN - {COPILOT}))
+#: Backends with no forbidden-mode row. Antigravity has one, and its routed option is
+#: ``mode`` itself, so Copilot's ``autopilot`` is drift there too (any mode but
+#: ``default`` is; ``test_acp_antigravity_backend.py`` pins that).
+_WITHOUT_A_ROW = sorted(acp_backends.ACP_BACKENDS_KNOWN - set(ACP_BACKEND_FORBIDDEN_MODES))
+
+
+@pytest.mark.parametrize("backend", _WITHOUT_A_ROW)
 def test_drift_is_never_read_for_a_backend_without_a_row(backend: str) -> None:
     update = {"sessionUpdate": "current_mode_update", "currentModeId": _AUTOPILOT}
     assert session_config_drift_issue(backend, update) == ""
@@ -328,8 +334,8 @@ def test_the_routed_state_reported_again_is_a_no_op() -> None:
     assert killed == []
 
 
-@pytest.mark.parametrize("backend", sorted(acp_backends.ACP_BACKENDS_KNOWN - {COPILOT}))
-def test_the_tripwire_is_inert_on_every_other_backend(backend: str) -> None:
+@pytest.mark.parametrize("backend", _WITHOUT_A_ROW)
+def test_the_tripwire_is_inert_on_every_backend_without_a_row(backend: str) -> None:
     frame = {
         "method": "session/update",
         "params": {
@@ -457,6 +463,28 @@ def test_the_child_never_inherits_a_permission_source() -> None:
     assert {"COPILOT_ALLOW_ALL", "COPILOT_CLI_DIST_DIR", "COPILOT_PLAN_THEN_AUTOPILOT"} <= set(
         copilot_mod.COPILOT_DROPPED_ENV
     )
+
+
+def test_windows_drops_every_spelling_of_a_permission_source(monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(copilot_mod.platform_compat, "IS_WINDOWS", True)
+    env = {
+        "copilot_allow_all": "x",
+        "Copilot_Assisted_Approval": "x",
+        "git_dir": "x",
+        "COPILOT_CLI_DIST_DIR": "x",
+        "KEEP": "k",
+    }
+    copilot_mod.CopilotLaunch().apply_spawn_env(env)
+    assert env == {"KEEP": "k"}
+
+
+def test_posix_drops_only_the_exact_spelling(monkeypatch) -> None:
+    """``PATH`` and ``Path`` are different variables on POSIX; keep the match exact."""
+    monkeypatch.setattr(copilot_mod.platform_compat, "IS_WINDOWS", False)
+    env = {"copilot_allow_all": "x", "COPILOT_ALLOW_ALL": "x"}
+    copilot_mod.CopilotLaunch().apply_spawn_env(env)
+    assert env == {"copilot_allow_all": "x"}
 
 
 # ── repository configuration Copilot CLI would run unasked ───────────────────
@@ -1457,7 +1485,7 @@ def test_a_sensitive_git_pointer_is_never_opened(tmp_path, monkeypatch) -> None:
     work = tmp_path / "work"
     work.mkdir()
     (work / ".git").write_text(f"gitdir: {tmp_path}\n")
-    monkeypatch.setattr(copilot_mod, "is_sensitive_path", lambda p: True)
+    monkeypatch.setattr(copilot_mod, "is_sensitive_canonical_path", lambda p: True)
     opened: list[str] = []
     real_open = os.open
     monkeypatch.setattr(

@@ -245,6 +245,21 @@ class LLMProvider(ABC):
         """
         return False
 
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether this live session's envelope left the folder's ``local`` settings
+        source out because it is held, so Crew carries ``CLAUDE.local.md``. ``None`` is
+        "not recorded": the steering load then reads the folder. Default: ``None``."""
+        return None
+
+    def project_settings_excluded(self) -> bool:
+        """Whether this session leaves every project settings tier out on its own.
+
+        True where the harness left them out for a settings file Crew does not own,
+        so no owner's yes makes the folder's own settings load. Default: False.
+        """
+        return False
+
     @abstractmethod
     async def start(self) -> None:
         """Initialize the provider (spawn process, create client, etc.)."""
@@ -300,8 +315,12 @@ class LLMProvider(ABC):
         """
 
     @abstractmethod
-    async def reject_tool(self, request_id: str | int) -> None:
-        """Reject a pending tool permission request."""
+    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
+        """Reject a pending tool permission request.
+
+        *reason* reaches the model with the rejection where the request takes one
+        (``AcpEvent.takes_rejection_reason``); a caller passes it only then.
+        """
 
     @abstractmethod
     def context_usage_pct(self) -> float:
@@ -342,7 +361,7 @@ class LLMProvider(ABC):
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the backend last sent anything for this session.
+        """Monotonic time the backend last sent a frame for this session that can mean work.
 
         The session's own clock moves only when a turn is dispatched, but a
         backend and the children it spawned keep working between turns. The
@@ -1294,6 +1313,12 @@ class LLMProvider(ABC):
     async def change_effort(self, level: str) -> bool:
         """Change reasoning effort live for the current model. Returns True on success,
         False when effort is unsupported. Default False."""
+        return False
+
+    async def apply_turn_effort(self, level: str) -> bool:
+        """Run the next turn at *level* live and store nothing; ``""`` puts the session's
+        own level back. Returns True when that ran, False when the session cannot take a
+        turn's level. Default False."""
         return False
 
     async def clear_effort(self) -> bool | None:

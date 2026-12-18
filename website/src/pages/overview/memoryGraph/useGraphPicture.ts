@@ -21,12 +21,12 @@ import { fmtNumber } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import {
-  applyDetails, barValue, catchingUp, namesFor, namesOtherBuild, pictureOverview, readPicture, withoutDots,
+  applyDetails, barValue, catchingUp, checkReply, namesFor, pictureOverview, readPicture, withoutDots,
   type Picture, type ReadProgress,
 } from './graphPicture'
 import { graphBuildSteps } from './graphBuildSteps'
 import type { GraphLoadSteps } from './GraphLoading'
-import { layoutBuild, sameBuild } from './nodeCache'
+import { layoutBuild } from './nodeCache'
 import { dropPicture, loadPicture, savePicture } from './pictureStore'
 
 /** What is drawn for a store. Never changed in place: `commit` sets a new one.
@@ -79,6 +79,12 @@ const unchecked = new Set<string>()
 /** Keys whose picture is the fresh read a drop started: a check on it that cannot
  *  answer ends with the load error and its Retry, not another read. */
 const afterDrop = new Set<string>()
+/** Keys whose fresh read after a failed check failed: no read starts until Retry. */
+const heldFailed = new Set<string>()
+/** Per key, how many times a drawn picture was kept as unchecked (`stopUntrusted`):
+ *  the tab then keeps an opened detail only if the fresh picture holds its memory. */
+const untrusts = new Map<string, number>()
+const untrustCount = (key: string) => untrusts.get(key) ?? 0
 
 /** The one writer of what is drawn. Drops an answer begun under an older
  *  generation (false), takes every memory known gone out of the picture, and sets it. */
@@ -175,8 +181,9 @@ function noteCatchUp(key: string, o: Parameters<typeof catchingUp>[0]): void {
   // and its bounds after it drew that batch's placement without the dot it added,
   // so a final overview of the same placement at a later revision is read once more.
   const e = pictures.get(key)
-  const moved = !!e && o?.status === 'ready' && (o.layout !== e.picture.layout || (typeof o.revision === 'string' && o.revision !== e.picture.revision))
-  if (ended && moved && sameBuild(o.layout, e!.picture.layout)) followFinal(key)
+  const reply = e && o?.status === 'ready' ? checkReply(e.picture.layout, [o.layout], o) : null
+  const moved = !!reply && (!reply.placed || (typeof o?.revision === 'string' && o.revision !== e!.picture.revision))
+  if (ended && moved && reply?.rows) followFinal(key)
   if (o?.status === 'ready' && o.catchup?.failed && pictures.has(key)) { retryCatchUp(key); return }
   const r = catchUpRetries.get(key)
   if (r?.timer) clearTimeout(r.timer)
@@ -226,7 +233,7 @@ const due = new Set<string>()
  *  drawn picture's, Refresh is due. The one way every reply marks it. */
 function noteLayout(key: string, layout: string | undefined): void {
   const e = pictures.get(key)
-  if (e && !due.has(key) && namesOtherBuild(e.picture, layout)) { due.add(key); notify() }
+  if (e && !due.has(key) && checkReply(e.picture.layout, [layout], null).other !== undefined) { due.add(key); notify() }
 }
 /** Keys whose topic names are being asked for: one overview at a time. */
 const naming = new Set<string>()
@@ -252,7 +259,7 @@ const notify = () => { for (const l of listeners) l() }
 
 /** Tests: forget every picture this page holds. */
 export function __resetGraphPicturesForTests(): void {
-  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); looked.clear(); stale.clear(); due.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear(); catchups.clear(); finalDue.clear(); clocks.clear(); for (const r of catchUpRetries.values()) if (r.timer) clearTimeout(r.timer); catchUpRetries.clear()
+  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); heldFailed.clear(); untrusts.clear(); failures.clear(); namesFailures.clear(); looked.clear(); stale.clear(); due.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear(); catchups.clear(); finalDue.clear(); clocks.clear(); for (const r of catchUpRetries.values()) if (r.timer) clearTimeout(r.timer); catchUpRetries.clear()
 }
 registerModuleStateReset(__resetGraphPicturesForTests)
 
@@ -286,6 +293,8 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     running.stop.abort()
     jobs.delete(key)
   }
+  // A person's Retry or Refresh lifts the hold a failed fresh read left.
+  if (asked) heldFailed.delete(key)
   const job: Job = { progress: null, bar: null, asked, reconcile, stop: new AbortController(), gen: generationOf(key), seq: ++readsStarted, afterDrop: fresh }
   jobs.set(key, job)
   // A failure stays until a read succeeds: the failed card keeps its Retry while it reads again.
@@ -324,6 +333,7 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     if (job.afterDrop) afterDrop.add(key); else afterDrop.delete(key)
     jobs.delete(key)
     failures.delete(key)
+    heldFailed.delete(key)
     namesFailures.delete(key)
     due.delete(key)
     looked.add(key)
@@ -336,6 +346,7 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     if (jobs.get(key) !== job) return
     jobs.delete(key)
     if (refused(error)) { finalDue.delete(key); dropRefused(store, error); return }
+    if (job.afterDrop && pictures.has(key)) heldFailed.add(key)
     failures.set(key, error)
     notify()
     afterRead(key)
@@ -422,14 +433,38 @@ const checking = new Set<string>()
 function untrusted(store: string, now: () => number, error: unknown): null {
   const running = jobs.get(store)
   const again = afterDrop.has(store)
+  // The fresh read a failed check started began after that check: it is the read to
+  // trust, so a later check that cannot answer (the poll) lets it run on.
+  if (running?.afterDrop) return null
+  // That fresh read failed: the load error and its Retry stand, and no read starts until Retry.
+  if (heldFailed.has(store)) return null
+  // The fresh read a drop started failed its own check: it goes, with the load error and Retry, no more reads.
+  if (again) { invalidate(store); failures.set(store, error); notify(); return null }
   // A read begun before the check is not trusted either: it stops, and a fresh one starts,
   // as asked as the stopped one was.
-  invalidate(store)
-  // The fresh read a drop started failed its own check: the load error with Retry, no more reads.
-  if (again) { failures.set(store, error); notify(); return null }
+  stopUntrusted(store)
   notify()
   start(store, now, running?.asked ?? false, running?.reconcile ?? false, true)
   return null
+}
+
+/** A drawn picture the server could not check: it stays drawn while a fresh read
+ *  runs, and that read swaps in place. It goes back to what a stored copy is
+ *  (`unchecked`): dots only, no titles, no topic names, no input, so a memory
+ *  forgotten since shows no text and opens nothing. The stored copy goes; every
+ *  answer begun before is not taken (a new generation), and the forget count
+ *  moves, so everything worked out from the old titles is worked out again. */
+function stopUntrusted(key: string): void {
+  untrusts.set(key, untrustCount(key) + 1)
+  forgets.set(key, forgetCount(key) + 1)
+  bumpGeneration(key)
+  jobs.get(key)?.stop.abort()
+  jobs.delete(key)
+  void dropPicture(key)
+  const e = pictures.get(key)
+  if (!e) return
+  commit(key, generationOf(key), { ...e, names: null, details: new Map() })
+  unchecked.add(key)
 }
 
 /** Ask which memories left the store's layout since the picture's token, wherever
@@ -516,6 +551,9 @@ export type GraphPicture = {
   forget: (id: string) => void
   /** How many times the picture was dropped: the tab's new-picture path runs on each. */
   drops: number
+  /** How many times a drawn picture was kept, unchecked, for a fresh read (a check that
+   *  could not answer): an opened detail then stays only if the fresh picture holds it. */
+  untrusts: number
   /** Moves with each picture a read swapped in or a drop: the gone check runs at once on each. */
   checks: number
   /** The picture to answer input from (hover, tap, keys): none while a stored copy
@@ -692,7 +730,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; shown
     waiting: !entry && (!looked.has(key) || !!job),
     looking: !entry && !job && !looked.has(key),
     error: failures.get(key) ?? null,
-    refresh, forget, checkGone: gone, edited, addDetails, drops: dropCount(key),
+    refresh, forget, checkGone: gone, edited, addDetails, drops: dropCount(key), untrusts: untrustCount(key),
     checks: swapCount(key) + dropCount(key),
     answering: entry && !unchecked.has(key) ? entry.picture as Picture : null,
     forgetStamp: () => forgetCount(key),

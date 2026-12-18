@@ -305,11 +305,11 @@ def _register_config_watch(
         if change.touched(*sandbox_posture_keys):
             state.push_refresh("config")
 
-    def _push_channels_switch(change: ConfigChange) -> None:
-        # Channels' sidebar row, its Search Everywhere result and its Settings row
-        # read the shared config query, so a switch set from the CLI, $EDITOR or
-        # another dashboard reaches every open one only through a refresh frame.
-        if change.touched("dashboard.channels_enabled"):
+    def _push_sidebar_switches(change: ConfigChange) -> None:
+        # The Channels, Schedule and Bots sidebar rows and search results (and Channels'
+        # Settings row) read the shared config query, so a switch set from the CLI,
+        # $EDITOR or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_switch_keys):
             state.push_refresh("config")
 
     def _push_dashboard_language(change: ConfigChange) -> None:
@@ -320,11 +320,11 @@ def _register_config_watch(
         if change.touched("dashboard.language"):
             state.push_refresh("config")
 
-    def _push_auto_update(change: ConfigChange) -> None:
-        # Settings -> About's auto-update switch reads the saved value off the shared
+    def _push_overnight_update(change: ConfigChange) -> None:
+        # Settings -> About's overnight update switch reads the saved value off the shared
         # config query, so a switch set from the CLI or $EDITOR reaches every open
         # dashboard only through a refresh frame (the toggle route pushes its own).
-        if change.touched("auto_update"):
+        if change.touched("overnight_update"):
             state.push_refresh("config")
 
     def _push_update_reminders(change: ConfigChange) -> None:
@@ -336,6 +336,12 @@ def _register_config_watch(
             state.push_refresh("config")
 
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+
+    sidebar_switch_keys = (
+        "dashboard.channels_enabled",
+        "dashboard.schedule_enabled",
+        "dashboard.bots_enabled",
+    )
 
     sidebar_view_keys = (
         "dashboard.folder_sort",
@@ -353,6 +359,14 @@ def _register_config_watch(
         # card or another dashboard reaches every open one only through a refresh frame.
         if change.touched(*sidebar_view_keys):
             state.push_refresh("config")
+
+    async def _stop_ended_installed_turns(change: ConfigChange) -> None:
+        # A preview write can withdraw an installed grant's access mid-turn.
+        if not change.touched("dashboard.feature_previews"):
+            return
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
+
+        await stop_ended_grant_turns(state)
 
     async def _sync_stale_wake(change: ConfigChange) -> None:
         # The `dashboard_stale_wake` preview's one cron job exists only while the
@@ -375,16 +389,6 @@ def _register_config_watch(
         after = chat_runtime_sharing_enabled(change.new)
         if chat_runtime_sharing_enabled(change.old) != after:
             record_toggled(after)
-
-    def _stop_put_off_update(change: ConfigChange) -> None:
-        # "Remind me tomorrow" or "Skip this version" answered while an
-        # unattended build of that version runs: stop it now, not at the swap.
-        if change.old is None or not change.touched("dashboard.update_nudge"):
-            return
-        from kiro_crew.platform import wheel_apply
-
-        if wheel_apply.stop_put_off_applies(change.new):
-            logger.info("Stopped an unattended update the user put off")
 
     def _push_app_settings(change: ConfigChange) -> None:
         # The app session mute and the per-app model picker read ``apps`` off the
@@ -424,6 +428,27 @@ def _register_config_watch(
         if not change.touched("dashboard.browser_local_origins", "browser"):
             return
         state.push_refresh("config")
+        if change.touched("dashboard.browser_local_origins"):
+            _restart_browser_for_loopback_names(change)
+
+    def _restart_browser_for_loopback_names(change: ConfigChange) -> None:
+        # Kiro's Chromium maps the listed hostnames to loopback by launch flag, so a
+        # list with other names takes effect only in a new browser. Until it stops,
+        # the gate admits a mapped name only while it is still listed.
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+        from kiro_crew.config.paths import config_dir
+        from kiro_crew.config.sections import browser_local_hostnames
+
+        sup = harness_supervisor.get_supervisor(config_dir())
+        wanted = browser_local_hostnames(change.new.dashboard.browser_local_origins)
+        had = (
+            None
+            if change.old is None
+            else browser_local_hostnames(change.old.dashboard.browser_local_origins)
+        )
+        if (sup.runs_kiro_chromium or sup.kiro_chromium_starting) and had != wanted:
+            logger.info("browser: local preview hostnames changed; restarting Kiro's Chromium")
+            sup.stop_soon()
 
     async def _reconcile_bot_chat_app_tools(change: ConfigChange) -> None:
         # Switching the preview adds or takes away app servers on every Bot chat
@@ -503,6 +528,11 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.feature_previews",
+            callback=_stop_ended_installed_turns,
+            name="dashboard.installed_app_crew_api",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
             callback=_sync_stale_wake,
             name="dashboard.stale_wake",
         ),
@@ -510,11 +540,6 @@ def _register_config_watch(
             "dashboard.feature_previews",
             callback=_count_chat_runtime_sharing_toggle,
             name="dashboard.chat_runtime_sharing_toggle",
-        ),
-        live.subscribe(
-            "dashboard.update_nudge",
-            callback=_stop_put_off_update,
-            name="dashboard.update_nudge",
         ),
         live.subscribe(
             "dashboard.feature_previews",
@@ -552,14 +577,16 @@ def _register_config_watch(
             name="dashboard.command_bar_enabled",
         ),
         live.subscribe(
-            "dashboard.channels_enabled",
-            callback=_push_channels_switch,
-            name="dashboard.channels_enabled",
+            *sidebar_switch_keys,
+            callback=_push_sidebar_switches,
+            name="dashboard.sidebar_switches",
         ),
         live.subscribe(
             "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"
         ),
-        live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            "overnight_update", callback=_push_overnight_update, name="overnight_update"
+        ),
         live.subscribe(
             "dashboard.update_reminders",
             callback=_push_update_reminders,

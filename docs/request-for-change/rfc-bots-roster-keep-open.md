@@ -1,11 +1,11 @@
 ---
 title: Keep the Bots roster open on every visit, with an opt-in switch kept per browser
-status: in-progress
+status: implemented
 author: jingchaodev, with Kiro Crew
 created: 2026-12-08
-last-audited: 2026-12-08
-audited-at: 722f397dbc
-doc-pr: null
+last-audited: 2026-12-09
+audited-at: 90fc3c556f
+doc-pr: 49007
 implementation-prs: [45762]
 tracking-issues: [45710]
 supersedes: []
@@ -14,12 +14,13 @@ superseded-by: []
 
 # RFC: Keep the Bots roster open on every visit
 
-**Status:** in-progress. A maintainer's approval of this document's pull request
-is the design sign-off that [#45710](https://github.com/kirodotdev/KiroCrew/issues/45710)
-(`tier:T3`) waits for. The change is built in
-[#45762](https://github.com/kirodotdev/KiroCrew/pull/45762); nothing of it is on
-main. Code read at main `722f397dbc` and at `ab378a1f9900`, the commit of #45762.
-Where this document and the code differ, the code wins.
+**Status:** implemented. Maintainer iamwhatever accepted this design on 2026-12-09
+by approving and merging this document's pull request,
+[#49007](https://github.com/kirodotdev/KiroCrew/pull/49007), the design sign-off
+that [#45710](https://github.com/kirodotdev/KiroCrew/issues/45710) (`tier:T3`)
+waited for. [#45762](https://github.com/kirodotdev/KiroCrew/pull/45762) builds all
+of it. Code read at main `90fc3c556f` with #45762 applied. Where this document and
+the code differ, the code wins.
 
 ## 1. Summary
 
@@ -74,7 +75,7 @@ This RFC keeps that default:
 
 ## 4. Design
 
-| Part | Behaviour at `ab378a1f9900` |
+| Part | Behaviour with #45762 |
 |---|---|
 | Switch | "Keep the roster open on the Bots page" in Settings > Display > Sidebar, after "Show Discover in the sidebar" (`KeepBotsRosterOpenSetting.tsx`, mounted in `DisplayPanel.tsx`). Off by default. Kept in localStorage under `mc-members-roster-keep-open` (`rosterKeepOpen.ts`), through `usePersistedBool`. |
 | Mount | The roster starts pinned when this tab pinned it, or when the switch is on and the page is not in the phone layout (the `rosterPinned` state in `useMembersPageLayout.ts`). |
@@ -112,7 +113,7 @@ the person who wants the roster all the time turns it on once.
   are.
 - It needs no backend change. The page reads it synchronously when it mounts,
   so the first frame already draws the pinned roster
-  (`MembersPage.firstPaint.test.tsx` at `ab378a1f9900`).
+  (`MembersPage.firstPaint.test.tsx` in #45762).
 - Like `mc-topbar-search` and the page's own `mc-members-panel-open`, the key is
   not in the host backup of browser settings (`DURABLE_PREF_KEYS` in
   `website/src/lib/uiPrefsKeys.ts`). A new browser profile starts with the

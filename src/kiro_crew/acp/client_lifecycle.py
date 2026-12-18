@@ -14,10 +14,13 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_confirmed_capability_session``, ``_consult_future``, ``_copilot_mcp_config_path``,
 ``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
 ``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
-``_mcp_json_names``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_report_frame_floor``,
-``_mcp_spec_dropped``, ``_member_stub_allowlist``, ``_mimocode_governed_stop``,
+``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_ref_spec``, ``_mcp_report``,
+``_mcp_report_frame_floor``,
+``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
+``_mimocode_governed_stop``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
-``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
+``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
+``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
 ``_sandbox_cleanup``,
@@ -41,7 +44,6 @@ import asyncio
 import functools
 import logging
 import os
-import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew import platform_compat, process_identity
@@ -70,7 +72,7 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.mcp_gateway.claim import forget_agent_binding, schedule_claim
+from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
@@ -118,14 +120,14 @@ def is_responsive(self: AcpClient, stale_threshold: float = 600.0) -> bool:
     """True if process is alive AND has had I/O activity within threshold seconds."""
     if not self._is_process_alive() or getattr(self, "_stdin_stalled", False):
         return False
-    return (time.monotonic() - self._last_activity) < stale_threshold
+    return (platform_compat.awake_now() - self._last_activity) < stale_threshold
 
 
 def touch_activity(self: AcpClient) -> None:
     """Refresh _last_activity without I/O. Used by long-running MCP tools
     (e.g. the `wait` tool) to prevent is_responsive() from flagging a
     deliberately-idle session as stale and triggering SIGTERM."""
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 def set_resume_session_id(self: AcpClient, sid: str) -> None:
@@ -148,8 +150,12 @@ def rekey(
     channel_id: str | None = None,
     crew_agent: str = "",
     watchdog: object | None = None,
-) -> None:
+) -> RekeyHandoff:
     """Re-key this client for a different session (used by warm pool).
+
+    Returns the identity hand-off it started: the claim and the signed-mapping
+    publication. The async caller awaits them with
+    ``mcp_gateway.claim.await_rekey_handoff`` before the session's first request.
 
     ``crew_agent`` and ``watchdog`` exist only for signature parity with
     AcpSessionProvider.rekey (session_allocation_parts/get_or_create.py calls
@@ -164,7 +170,7 @@ def rekey(
         aws_state.forget_host(self)
     self._session_key = session_key
     self._channel_id = channel_id
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     # The prompt stats' context fields describe whatever this runtime did
     # BEFORE the handoff — carry_over() deliberately preserves them across
     # turn boundaries, so without this reset a recycled runtime hands its
@@ -178,9 +184,9 @@ def rekey(
     # ``session_key`` so every MCP stub connection under it carries the
     # right ``_meta.caller`` immediately — event-driven replacement for
     # the stub-side recaller poll (whose bounded budget stranded pool
-    # runtimes claimed late). Fire-and-forget; no-ops without a gateway
-    # socket or a live process.
-    schedule_claim(
+    # runtimes claimed late). No-ops without a gateway socket or a live
+    # process.
+    claim_task = schedule_claim(
         self._mcp_gateway_socket,
         self._process.pid if self._process else None,
         session_key,
@@ -196,8 +202,9 @@ def rekey(
     # session. Without this, a child spawned for the previous session resolves
     # its token to that session's key until the first turn republishes — and
     # the claiming session's first tool call is exactly what happens in
-    # between. Fire-and-forget; offloads its own file I/O.
-    schedule_session_token_publish(self._stub_session_token, session_key)
+    # between. Offloads its own file I/O.
+    publication = schedule_session_token_publish(self._stub_session_token, session_key)
+    return claim_task, publication
 
 
 def reclaim(self: AcpClient) -> None:
@@ -322,11 +329,11 @@ async def _drain_stderr(
     self: AcpClient, stderr: asyncio.StreamReader, *, label: str = KIRO_CLI_BIN
 ) -> None:
     # Count of suppressed high-frequency marker lines (see
-    # _SUPPRESSED_STDERR_MARKERS) and the monotonic timestamp of the last
-    # throttled summary, so a thinking burst is observable in the log
+    # _SUPPRESSED_STDERR_MARKERS) and the time of the last throttled summary
+    # (platform_compat.awake_now()), so a thinking burst is observable in the log
     # without re-introducing the per-delta flood it replaced.
     suppressed = 0
-    last_summary = time.monotonic()
+    last_summary = platform_compat.awake_now()
     while True:
         line = await stderr.readline()
         if not line:
@@ -337,8 +344,9 @@ async def _drain_stderr(
         # Liveness must advance for EVERY line, including suppressed ones:
         # the adapter is provably alive while emitting them, and the idle
         # watchdog (is_responsive) must not kill an actively-thinking turn.
-        # One monotonic read, reused for the throttle check below.
-        now = time.monotonic()
+        # One read of the idle clocks' clock (platform_compat.awake_now()),
+        # reused for the throttle check below.
+        now = platform_compat.awake_now()
         self._last_activity = now
         if any(marker in text for marker in _SUPPRESSED_STDERR_MARKERS):
             # Drop the line: no per-occurrence WARNING, and crucially do not
@@ -707,6 +715,8 @@ def _reset_state(self: AcpClient) -> None:
     handoff_path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
+    self._pi_mcp_refused = ()
+    self._pi_switched_off_tools = frozenset()
     if handoff_path:
         try:
             os.remove(handoff_path)
@@ -750,6 +760,9 @@ def _reset_state(self: AcpClient) -> None:
     self._mcp_ref_spec = None
     self._mcp_json_names = ()
     self._mcp_spec_dropped = ()
+    self._mcp_withheld = ()
+    self._mcp_lag_dropped = ()
+    self._mcp_stub_lost = ()
     self._spec_denied_tools = frozenset()
     self._spec_shell_allowlist = None
     self._spec_write_allowlist = None
@@ -972,14 +985,20 @@ async def _sandbox_init_failure(self: AcpClient) -> AcpSandboxInitFailed | None:
         return None
     # The WHOLE tail, not its last line: the launcher's own refusal line is
     # what corroboration keys on, and a burst can end on the child's generic
-    # "failed to spawn" instead.
-    detail, _ = redact_exfiltration_urls(haystack)
+    # "failed to spawn" instead. It classifies the tail redacted as one text;
+    # the error shows it with a key the child wrapped across two lines masked.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped
+
+    detail, _ = redact_exfiltration_urls(join_redacting_wrapped(self._stderr_lines))
     detail, _ = redact_credentials(detail)
+    classified, _ = redact_exfiltration_urls(haystack)
+    classified, _ = redact_credentials(classified)
     return await sandbox_init_failure(
         detail,
         crew_wrap=self._sandbox_wrapped_by_crew,
         mode=self._sandbox_mode,
         extra_hidden_dirs=self._sandbox_hidden_dirs,
+        corroboration_output=classified,
     )
 
 
@@ -1032,9 +1051,15 @@ async def _registration_throttle_line(self: AcpClient) -> str | None:
     await self._settle_stderr()
     if not self._stderr_lines:
         return None
-    line = registration_throttle_line("\n".join(self._stderr_lines))
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+
+    tail = "\n".join(self._stderr_lines)
+    line = registration_throttle_line(tail)
     if line is None:
         return None
+    # Redacted alone below, the line could keep half of a key the child wrapped
+    # across two lines, so it is quoted from the tail with that key masked.
+    line = shown_line(tail, join_redacting_wrapped(self._stderr_lines), line)
     line, _ = redact_exfiltration_urls(line)
     line, _ = redact_credentials(line)
     return line

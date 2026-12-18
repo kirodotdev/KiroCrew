@@ -9,6 +9,59 @@ The page skeleton, the inset budget and the "Do NOT" list a page author needs
 first are in [page-layout.md](page-layout.md); this doc is the appendix it points
 at.
 
+## Keyboard lift follows layout changes
+
+`useKeyboardLift` measures the focused dock's bottom against
+`visualViewport.offsetTop + visualViewport.height`. A browser can report the
+keyboard-reduced visual viewport first and shrink the layout later. Keep the
+padding in sync with both: listen for window resize and observe the focused
+box's ancestor chain. Viewport and window events share one read per animation
+frame. Layout observations correct changed padding synchronously before paint;
+waiting for another frame leaves stale padding during the keyboard animation.
+The correction also replaces any pending lift update, and skips synchronous
+commits when both the rendered and requested lift already match.
+Observing only the dock's own size misses a bottom-anchored dock whose
+bottom moves while its height stays unchanged. Observations stop on blur and
+disconnect when the hook is disabled or unmounted.
+
+When the layout clears the keyboard, the extra padding becomes zero while the
+field remains focused. When only the visual viewport shrinks, the necessary lift
+stays; native viewport pan is still subtracted and pinch-zoom still adds no lift.
+The composer and bottom terminal share this behavior. No browser detection or
+fixed keyboard height is needed. `useKeyboardLift.layoutResize.test.tsx` covers
+the delayed layout sequence, including a final layout change after the last
+window resize, every step of the recorded opening animation, pending-update
+replacement, and the fallback when `ResizeObserver` is unavailable.
+
+## Discrete keyboard transitions
+
+The main chat, split pane and crew window use `KeyboardChatViewport` on touch
+devices. Its outer slot follows native shell geometry; its inner height is the
+single keyboard boundary for BOTH transcript and composer. Lock that inner
+height on focus, before a native resize can clamp the transcript's scrollTop.
+An endpoint-only keyboard change of at least 80 CSS px gets a 200 ms
+non-bouncing Framer Motion tween. Small native animation steps continue directly;
+reduced motion and width changes apply the new height immediately. Round height
+to whole CSS pixels so it matches the scroller's clientHeight.
+With the keyboard open in portrait, reserve 20 CSS px below the shared viewport.
+Use screen orientation, not the keyboard-reduced viewport shape, to remove that
+clearance in landscape. Remove clearance on blur even if the page stays shorter
+after rotation; include that 20 px change in the closing tween so both composer
+and transcript stay aligned. Track viewport width changes separately from pane
+width changes, since rotation events can arrive in different frames. After blur,
+follow the page height and refresh the resting viewport height; an old landscape
+visual viewport must not keep a closed portrait chat half-height.
+
+The context disables extra composer padding inside this viewport. A later shell
+resize cannot double-lift it or change the list's height independently. The virtualizer retains ownership of scrolling: following
+stays following, and a reader above the tail keeps their anchor. No row transforms
+or new scrollTop writes are involved. Pinch zoom releases the height override,
+and returning to normal scale restores keyboard sizing. Cleanup cancels the
+tween and releases the override. `useKeyboardChatViewport.test.tsx` covers these
+transitions; browser replay also mounts the real virtualizer and scroll shell.
+Standalone composers retain `useKeyboardLift` as their fallback, including the
+terminal's existing lift path.
+
 ## Layout and sizing
 
 **A collapsed side rail becomes a horizontal bar across the TOP, never a thin vertical
@@ -584,10 +637,9 @@ framer's `onStop` (it runs inside `stop()`, before that late `onComplete`) and d
 arrival that comes after it.
 
 **A MODAL LAYER owns every touch inside it, read from its `role`.** A dialog is not
-necessarily portaled out of the shell: the changelog and update-error overlays are plain
-`fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
-renders, and both the update-error overlay and `ChangelogModal` from
-`shell/updates/updateFlow.tsx` mount inside it), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
+necessarily portaled out of the shell: an App-root dialog such as the shortcuts dialog is
+plain `fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
+renders), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
 The hook therefore stands down for any `role="dialog"` / `role="alertdialog"` in the
 chain. Read as a rule rather than a list of overlays, because `src/` declares dozens of
 dialogs and a list means the next one silently fights the drawer — the same reasoning as

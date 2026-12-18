@@ -6,8 +6,8 @@
 export interface StatusData {
   uptime: string
   start_time?: number
-  /** The gateway's epoch second as the WebSocket frame was built
-   *  (`utils/serverClock.ts`). Absent from `/api/status`. */
+  /** The gateway's epoch second as the WebSocket frame was built. A volatile
+   *  key: it never counts as a status change. Absent from `/api/status`. */
   server_now?: number
   sessions: number
   messages: number
@@ -328,8 +328,13 @@ export interface UpdateCheckResult {
   image_release_notes_url?: string
   remediation?: { kind?: string; message?: string; command?: string } | null
   current_version?: string
-  auto_update?: boolean
-  /** Whether config.local.json sets `auto_update`, so the switch cannot change it. */
+  overnight_update?: boolean
+  /** When the next overnight update runs (ISO 8601 with offset), and in which zone. */
+  overnight_update_next_at?: string
+  overnight_update_tz?: string
+  /** Whether the overnight update can bring an update in on this install. */
+  overnight_update_applies?: boolean
+  /** Whether config.local.json sets `overnight_update`, so the switch cannot change it. */
   overlay_override?: boolean
   /** Whose entry that is: the person's own (`user`) or a policy an edition enforces (`policy`). */
   overlay_source?: 'user' | 'policy' | null

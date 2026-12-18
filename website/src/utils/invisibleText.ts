@@ -1,5 +1,5 @@
 /**
- * Invisible-only transcript rows.
+ * Invisible-only transcript rows, and hidden characters on approval views.
  *
  * Unicode format characters (category Cf — the zero-width space/joiners, word
  * joiner, BOM, bidi controls, soft hyphen) render as nothing but are truthy in
@@ -13,8 +13,33 @@
  */
 import type { ChatMessage } from '../types'
 import { extractSteeringAcks } from '../app-sdk/protocol/steering'
+import { gatewayStrip } from '../app-sdk/protocol/gatewayText'
 
 const FORMAT_CHARS_RE = /\p{Cf}/gu
+
+/** Control, format, line-separator and paragraph-separator characters: the
+ *  set the backend's change cards refuse (`change_card_hook._hidden_character`).
+ *  Each can hide or reorder text on screen, so a reader would see something
+ *  other than what runs. `showInvisible` keeps newline and tab, and by default
+ *  draws every carriage return as its code: a shell runs a CR before a newline
+ *  as part of the word (`cd build\r`), so a CRLF command must not read like an
+ *  LF one. */
+const HIDDEN_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
+
+/** `text` for an approval view: each hidden character drawn as its code point,
+ *  `[U+202E]`, so the text reads on screen in the order the tool gets it.
+ *  Every other character is unchanged. Display only: the approved input and a
+ *  trust grant keep the original characters. `keepLineEndCr` keeps a CR before a
+ *  newline or at the end, for a patch body whose call the caller knows is an
+ *  edit (the diff card), never for text that only looks like a diff. */
+export function showInvisible(text: string, keepLineEndCr = false): string {
+  return text.replace(HIDDEN_CHARS_RE, (ch, at: number) => {
+    if (ch === '\n' || ch === '\t') return ch
+    if (keepLineEndCr && ch === '\r' && (at + 1 === text.length || text[at + 1] === '\n')) return ch
+    const code = `U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`
+    return `[${code}]`
+  })
+}
 
 /** True for a user row whose steer was taken back before the running turn read it. */
 export function isRetractedSteerRow(
@@ -23,9 +48,10 @@ export function isRetractedSteerRow(
   return m.role === 'user' && m.meta?.steer === true && m.meta?.steerState === 'retracted'
 }
 
-/** True when `text` renders as nothing: only Cf format chars and whitespace. */
+/** True when `text` renders as nothing: only Cf format chars and whitespace, by the
+ *  backend's whitespace rule, so both sides skip the same say-nothing reply. */
 export function isInvisibleOnly(text: string): boolean {
-  return text.replace(FORMAT_CHARS_RE, '').trim() === ''
+  return gatewayStrip(text.replace(FORMAT_CHARS_RE, '')) === ''
 }
 
 /**
@@ -52,7 +78,11 @@ export function isHiddenInvisibleAssistantRow(
   if (m.role !== 'assistant') return false
   const changes = m.meta?.file_changes
   if (drawn.fileChips !== false && Array.isArray(changes) && changes.length > 0) return false
-  const empty = (text: string) => isInvisibleOnly(drawn.steerChip === false ? extractSteeringAcks(text).cleaned : text)
-  if (m.variants?.some(v => !empty(v.content))) return false
-  return empty(m.content)
+  // A row is data an app may hand in as it read it, so a `content` that is not a string
+  // is something drawn, as the gateway's `hidden_invisible_assistant_row` reads it.
+  const empty = (text: unknown) =>
+    typeof text === 'string' && isInvisibleOnly(drawn.steerChip === false ? extractSteeringAcks(text).cleaned : text)
+  const variants: unknown = m.variants
+  if (Array.isArray(variants) && variants.some(v => v && typeof v === 'object' && !empty((v as { content?: unknown }).content || ''))) return false
+  return empty(m.content || '')
 }

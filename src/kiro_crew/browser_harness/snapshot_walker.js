@@ -1229,14 +1229,19 @@
       // characters as the selection held. Text fields (input, textarea) replace
       // their selection on insert, so they never need it.
       var s = active.isContentEditable && active.ownerDocument.getSelection();
+      // Each read once: the walker rides every page call as one IPC line.
+      var pw = inputType(active) === "password", sec = secretish(active);
       return {
         focused: true,
-        password: inputType(active) === "password",
+        password: pw,
         asked: asked(active),
         // A filled field `secretish` names (an OTP, a token) that is not a password
         // box: a select or copy chord there would carry its value somewhere the
         // agent reads, as it would from an asked field.
-        secret: inputType(active) !== "password" && secretish(active) && !!active.value,
+        secret: !pw && sec && !!active.value,
+        // The same rule, filled or not: the turn replay keeps only the length of
+        // what the agent types there.
+        secretish: sec,
         selected: !!s && !s.isCollapsed && active.contains(s.anchorNode),
         tag: (active.tagName || "").toLowerCase(),
         hasFocus: hasFocus

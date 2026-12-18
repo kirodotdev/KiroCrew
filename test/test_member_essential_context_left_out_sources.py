@@ -24,6 +24,7 @@ from member_essential_context_helpers import (
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import member_essential_context as _mec
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
 
 # Fixtures shared with the sibling modules, bound by assignment so pytest registers
@@ -267,6 +268,74 @@ def test_an_over_budget_core_still_refuses_with_the_source_named(env, core):
     ) as raised:
         _member_message(env)
     assert named in str(raised.value)
+
+
+@pytest.mark.parametrize("written_by", ["crew", "user"])
+def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env, written_by):
+    """A Bot on the shipped conductor keeps the user's always-on steering.
+
+    The spec Kiro Crew's installer writes for one of its own agents carries a
+    prompt the user cannot trim, so that prompt rides on top of the cap. The same
+    name and prompt in the Bot's project is the user's own template and still
+    counts: its guides leave from the tail and a profile save that overflows the
+    core is refused, as before.
+    """
+    cfg = KiroCrewConfig.load()
+    cfg.agents["writer"].kiro_agent = "kirocrew-ledger-conductor"
+    cfg.save()
+    root = Path.home() if written_by == "crew" else env.project
+    (root / ".kiro" / "agents").mkdir(parents=True, exist_ok=True)
+    (root / ".kiro" / "agents" / "kirocrew-ledger-conductor.json").write_text(
+        json.dumps({"name": "kirocrew-ledger-conductor", "prompt": "CHARTER\n" + "c" * 40_000}),
+        encoding="utf-8",
+    )
+    steering = Path.home() / ".kiro" / "steering"
+    steering.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        body = f"RULES_{i}_HEAD\n" + "r" * 5_000
+        (steering / f"rules-{i}.md").write_text(body, encoding="utf-8")
+    message = _member_message(env)
+    kept = [i for i in range(5) if f"RULES_{i}_HEAD" in message]
+    assert "CHARTER" in message
+    validate = dict(project=str(env.project), profile_overrides={"preferences.md": "p" * 30_000})
+    if written_by == "crew":
+        assert kept == [0, 1, 2, 3, 4]
+        assert "essential-context#omitted" not in message
+        assert env.builder._build_v2_essentials(env.store, member=env.member, **validate)
+    else:
+        assert 0 < len(kept) < 5 and kept == list(range(len(kept)))
+        assert "[Essential source: essential-context#omitted]" in message
+        with pytest.raises(MemberEssentialContextError, match=f"exceeds {ESSENTIAL_MAX_CHARS}"):
+            env.builder._build_v2_essentials(env.store, member=env.member, **validate)
+
+
+@requires_symlinks
+def test_the_installed_prompt_read_through_a_linked_home_folder_is_still_crews(
+    env, tmp_path, monkeypatch
+):
+    """The home folder as the Bot's project reads the installer's file, by another path.
+
+    The project scan reads ``<project>/.kiro/agents`` by its resolved path, so with
+    a linked home folder as the project the installer's own file arrives under a
+    second spelling. It is still that file, so its prompt still rides on top.
+    """
+    link = tmp_path / "home-link"
+    link.symlink_to(Path.home(), target_is_directory=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: link))
+    agents = link / ".kiro" / "agents"
+    monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
+    monkeypatch.setattr("kiro_crew.agent_discovery._KIRO_AGENTS_DIR", agents)
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "kirocrew-ledger-conductor.json").write_text(
+        json.dumps({"name": "kirocrew-ledger-conductor", "prompt": "CHARTER"}), encoding="utf-8"
+    )
+    generated: set[str] = set()
+    documents = _mec.documents_for_member(
+        "kirocrew-ledger-conductor", str(link), generated_sources_out=generated
+    )
+    prompts = [source for source, body in documents if body == "CHARTER"]
+    assert len(prompts) == 1 and not prompts[0].startswith(str(link))
+    assert generated == set(prompts)
 
 
 def _context_settings(env, data: dict) -> tuple[str, bool]:

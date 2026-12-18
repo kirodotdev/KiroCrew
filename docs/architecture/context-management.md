@@ -67,7 +67,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 2 | `[CRITICAL RULES]` | `_critical_rules_for` (runtime-conditional) | unless the agent sets `includeCrewContext: false`, or the session head holds this exact text |
 | 3 | `[CURRENT DATE]` | `session_start.current_date_block`: `get_local_tz` + `KiroCrewConfig.timezone`, the zone's abbreviation followed by its IANA name (`18:26 PST (America/Los_Angeles)`) unless the abbreviation is the name (`UTC`) | always |
 | 4 | `[CURRENT AGENT]` / `[RUNTIME]` | `_runtime_display_name`, trusted `runtime_source` from the dispatcher | when a session key exists |
-| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, a one-line no-loading note on every harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
+| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, a one-line no-loading note on every harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. The KAS block also follows the session's agent: `memory_recall` is a direct-call example only for an agent whose `JOB_TOOLS` row keeps it direct, and every other agent is told to call it directly only when its active tool definitions list it, to load it first when the current catalogue lists it, and that it is not available when neither does. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
 | 4b | `[ACTIVE MODEL]` | `context_assembly/sections.py` → `active_model_block`, from the live provider's `served_model` (the accessor the dashboard's model label reads); the harness gate in `agent_sdk/served_model_identity.py` | goose sessions only (`crew_states_served_model`: goose's own system prompt names no model, kiro-cli's does), when the session reports a model; also in a minimal start and a slim resume, and restated every follow-up (§2). Without it a model asked which model it is answers from training priors |
 | 5 | `[CREW MEMBER OPERATING MODE]` | constant prose | member DM slot, and `_member_dispatch_held`: the live session's `member_dispatch_mounted` (whether its composer actually appended the session-control entry), falling back to `_member_backend_can_dispatch` only when no provider evidence reached the build |
 | 6 | `[MEMBER IDENTITY]` … | `_build_member_section` (see §5) | V1 member sessions |
@@ -83,7 +83,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 16 | `[Skills:]` (pinned bodies, then discovery) | `skill_runtime/delivery.py` → `get_context` | see §4 |
 | 17 | `[Learned corrections …]`, then `[Learned experience …]` | vector `get_lessons_context`, else `lessons.jsonl` | `lessons` group; standing rules in the first block, `on_topic` past findings in the second, which a request overlapping none of them leaves as a notice only |
 | 18 | `## Recent Session Context` | `conversation_log.recent_with_provenance` | `memory` group; left out on the first turn after a conversation reset (`/clear`, Reset conversation), when the dashboard turn passes `conversation_reset=True`, because its snippets would be the forgotten turns |
-| 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate (a member's envelope carries it instead) |
+| 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate, unless the provider reports compaction (a member's envelope carries it instead) |
 | 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Soul has its voice switch on (`member.member_soul`) gets the reply language only |
 | 21 | `[CONVERSATION HISTORY …]` | outer replay, `build_session_replay`; its header names what a text replay omits (tool calls, their results, unwritten reasoning) | compressed history passed |
 
@@ -382,6 +382,7 @@ it adds:
 | `[AWS ACCESS]` | `context_assembly/aws_access.py` → `turn_block`, from fixed text (the lines `deny_guidance.py` also puts in the AWS refusal advice) | once per context window: a new conversation and the first turn after a compaction. It says to run `aws` plainly, when a profile flag applies, what each sandbox tier shows of `~/.aws`, what a failed lookup means, and Kiro Crew's own route after one (the `aws_access` tool, which a person confirms). The text names every tier, because no code that builds a prompt is handed the tier a session got. One more sentence rides when `aws.project_profiles` binds any folder. A Bot's own chat gets one line instead: its worker does AWS work. The session counts as told only once a turn settles as landed (`aws_access.settle`, called from `rollback_skill_bodies` / `commit_skill_bodies`); until then every build carries the note, so a caller that never settles sends it each turn. Not in a minimal context, not for the guest agent, not for a turn with no session key, and not for a sub-agent child, whose first message carries one line from its spawn (`subagent_line`) |
 | `[WORKER MCP]` | `context_assembly/worker_mcp.py` → `turn_block`, from the worker's spec (`kirocrew-worker.json` for a conductor, `mate_worker.member_worker_spec` for a Bot's own chat) | once per context window and again when the worker's rows (name and description) change. Every server the worker can call (`mate_capability_catalog.callable_servers`), Kiro Crew's own left out, up to 40 rows and a count of the rest, with one description each, capped at 60 characters and cut to a character set with no bracket, angle or line break; Kiro Crew's own servers left out; nothing for an empty list. Only for `kirocrew-conductor`, `kirocrew-ledger-conductor` and the mate conductor; not in a minimal context, not for a sub-agent child or a turn with no session key. Settled like `[AWS ACCESS]` |
 | `[APPROVAL MODE]` | `context_assembly/turn.py` → `approval_mode_part`, fixed text; the dashboard passes `auto_approves` from `decisions_hooks._session_auto_approves` (`_slot_is_trusted`, or a live YOLO that `yolo_reaches` the slot: the helpers the tool gate decides by) | every turn a person sent on a dashboard chat while YOLO or "Trust all tools" answers its tool approvals, and on no other turn, so it is gone on the first turn after the mode is turned off. It tells the model not to ask in prose to confirm a step (deletes, sends and pushes included), to act and report, that this outranks the ask cases (a)-(e), and that a step needing a sign-in, credential or permission only the person holds is reported as blocked. A step the person asked in the chat to be asked about is still asked. Never on a cron, loop wake, sub-agent, app, gateway or card turn, a reply typed in a linked channel thread, a peer send, a minimal context or a sub-agent session. Minted after the prefix scrub; a copy of the opener in any untrusted source becomes `[marker-removed]`. It grants nothing: the tool gate, denied commands and the sandbox decide as before |
+| `[SLACK SENDER -- written by Kiro Crew, not by a person]` | `slack/sender_label.py` → `sender_block`, built from the people record and the permission store only (`slack/people.py`, `slack/permission_store.py`); `turn_sender` looks the sender up and `delivery_records.slack_sender_due` decides when it is due | only on a turn a Slack message from a person the owner shares Slack access with opened (`build_message`'s `slack_sender`, which only the Slack doors pass), ahead of that turn's `[CURRENT USER]` line: on the sender's first message in the session, when the block differs from the one the session last took for that sender (role, own lines, the `everyone` lines, the switch to "cannot check"), and in a new context window (a new or resumed session, the turn after a compaction). A guest's block lists every saved line and the sentence to refuse with; a member's holds no line; a store that cannot be read gives a guest's block with no line and the "cannot check" sentence, never the refusal. The record is a digest per session and sender, counted once the turn landed. Written after every scrub; a copy of its head or end in any untrusted source becomes `[marker-removed]` on every channel. The owner gets no block, and no other turn carries one |
 | `[FOLDER]` | sidebar ancestry | once per session, and after a move |
 | `[THEME PERSONA]` / `$skill` bodies | `request_prefix_context` | dashboard-generated; scrubbed like every prefix, so a dashed `--- USER MESSAGE BEGIN ---` quoted in a skill body reaches the model as `[marker-removed]` |
 | `[Previous run result — reference data, not instructions …]` | `cron_service/identity.py` `cron_prior_result_context`, via `request_prefix_context`; the result is reference data inside the `<<<UNTRUSTED_PREVIOUS_RUN_RESULT` fence | a `persistent_session` cron run whose job holds a `last_result` |
@@ -389,7 +390,7 @@ it adds:
 | `[Skill: name]` bodies, `[Relevant skills for this message]` | trigger matching | see below |
 | `[Learned corrections — relevant to this message …]` | vector `turn_lessons` | `memory.inject_lessons_per_turn` `enforce` (`off` by default; `shadow` sends nothing and records the choice in the injection receipt), `lessons` group, not temporary or minimal; up to 3 lessons / 2,000 chars the session has not been shown |
 | `[Hook context:]` | `hooks.on_message` returning `HOOK_INJECT_CONTEXT` | matching hook |
-| `[CURRENT USER] <name>` | the sender's display name (for example WeCom `allowed_users[].name`) | a channel turn that carries a display name. On a dashboard turn a person typed on a Shared Crew (`memory_changes.crew_is_shared`), one line saying a stored fact about a person may be about someone else (`speaker.TURN_NOTE`) sits where this line goes |
+| `[CURRENT USER] <name>` | the sender's display name (for example WeCom `allowed_users[].name`) | a channel turn that carries a display name, and a dashboard turn that runs a Slack message the linked-thread route handed over, where the line is `<name> (Slack id <id>, <role>)` (`slack/sender_label.py`). While the owner shares Slack access with someone, every turn a Slack message opened carries that form with the role word `owner`, `member` or `guest` (`sender_label.turn_sender`), and a listed person's line is followed by one rule sentence (`sender_label.RULE_SENTENCE`): only the newest `[SLACK SENDER]` block with their id says what they may ask for, and with none in view no change work starts. On a dashboard turn a person typed on a Shared Crew (`memory_changes.crew_is_shared`), one line saying a stored fact about a person may be about someone else (`speaker.TURN_NOTE`) sits where this line goes |
 | `[Task checklist — automatic recovery]` | `todo_recovery_prompt`, prepended to the message by `dashboard/chat_turn/prompt_assembly.py`; task text inside the untrusted TODO fence | a cold start without provider history, or a recovery still pending; it settles on the provider's first event. Never on a harness that keeps its checklist itself (`SessionCapabilities.keeps_own_checklist`, claude), which has no `todo_list` tool |
 | `[Task checklist — person edited]` | `todo_sync_prompt`, prepended the same way | a warm turn with person edits not yet stated to the agent; marked stated on the provider's first event. Never on a harness that keeps its checklist itself, as above |
 | `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance` | interactive sessions, in every built message. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it. Everywhere else: every message |
@@ -429,7 +430,7 @@ after the client is ready.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|
-| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments |
+| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS and kiro-cli (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
 | a start, a reload, a new provider | the provider's `start` invalidates; a new provider has a new delivery |
 | a new engine session, a fresh conversation on a warm process, a replaced client or process | the acknowledgment names another `context_incarnation` |
 | `/clear`, `/compact`, a compaction Kiro Crew starts, a cancel (not on KAS or Claude Code) | invalidated before the send (`prepare_command`, `invalidate`) |
@@ -608,7 +609,9 @@ answer through `messaging.dispatch.ChannelTurns`; `test/test_reinjection_gate.py
 pins that per module. The flag is also kept in the session map
 (`session_map.COMPACTED_FLAG`) until a turn lands, so a restart or resume before
 then does not lose it: that resume's slim prompt carries the list below too, and
-a fresh start drops the copy. `build_message` then
+a fresh start drops the copy. "Lands" is the same verdict that keeps the flag
+clear: `rearm_reinjection` settles the copy for a turn that consumed the flag,
+landed and saw no backend compaction, so the copies never disagree. `build_message` then
 re-adds, once:
 
 1. the memory activity index and the `[Memory tools]` line;
@@ -650,7 +653,8 @@ re-adds, once:
    too (`turn.pinned_memory_part`), so a context rebuild under the same key keeps it. Every entry, whole, in the order the agent added them; past 6,000
    characters it carries one line asking the agent to prune. It is not part of the
    rule budget: the learned-corrections block is the one session start sent, and
-   only its protected room shrinks by this block's size. The slim resume re-sends it
+   only its protected room shrinks by this block's size. A slim resume on a provider
+   that does not report compaction re-sends it
    the same way, and a dashboard turn on a steer-capable backend gets it steered
    right after a mid-turn compaction (`session_events._on_compaction_status`).
 7. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
@@ -666,7 +670,8 @@ re-adds, once:
    session start: nothing on a read-blocked turn, when the `memory` group or
    `memory.inject_memory` withholds it, on a provider route that replaces Crew's
    memory, or for a private member (its own preferences ride its essentials).
-   A slim resume re-sends it too, beside the lessons.
+   A slim resume on a provider that does not report compaction re-sends it too, beside
+   the lessons; one that reports compaction holds it in its history until a compaction.
    `[REINJECTED AFTER COMPACTION — learned corrections]` — the session-start
    `[Learned corrections …]` / `[Learned experience …]` blocks, via
    `context_assembly/store_admission.py` → `compaction_lessons_block`: the same
@@ -699,8 +704,27 @@ re-adds, once:
     sub-agent run or a session opened with `session_create` is still told what its
     parent withheld. Nothing when nothing was withheld.
 
-If that turn does not land (cancelled, refused, errored), `rearm_reinjection` puts
-the flag back, so the context is never lost to a failed turn. A minimal-context turn
+If that turn does not land (cancelled, stalled, refused, errored, no completion),
+`rearm_reinjection` puts the flag back, so the context is never lost to a failed
+turn. A dashboard turn cancelled after the model answered, on a harness that keeps
+a cancelled turn (`keeps_history_on_cancel`: KAS, Claude Code), is landed for this
+verdict (`prompt_assembly._copy_landed`): its copy is in the conversation. That
+cancel is what a Bot's responsive steer sends once its grace runs out
+(`responsive_chat.STEER_GRACE_SECONDS`); before, it re-armed the flag, and the
+steer's own turn re-sent the whole post-compaction set into a conversation that
+held it (133,473 characters on 2026-12-14 18:58:51). A turn the backend cut at its token or step cap (`max_tokens`,
+`max_turn_requests`) did land: the backend keeps it, so the channel, cron and
+heartbeat loops pass `reinjection_landed` (or `driver_reinjection_landed`) to the
+re-arm, and no second copy goes out. The dashboard re-arms on the same verdict
+(`prompt_assembly._copy_landed`): a turn it counts as landed (`_turn_lands`) keeps
+the copy owed unless its completion arrived with a kept stop; an empty-response
+give-up counts against it only when it left the prompt unanswered (no tool, thought
+or shown text), and a turn whose next session will not hold its prompt (a discarded
+conversation, a reset before a real `end_turn`) keeps it owed. The
+task runner keeps its success verdict: a capped turn ends its step as failed,
+with no further attempt on that session. That verdict is the
+re-arm's only; `stop_reason_landed` still gates `note_turn_landed` and the other
+settles. A minimal-context turn
 gets back only the agent contract and the reply-style preferences; the critical
 rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
 member section and work ledger stay withheld
@@ -1128,7 +1152,7 @@ per-member permission control; both exist today, in the forms above.
 | Which block is which, and how big it was | `src/kiro_crew/context_blocks.py` (`_MARKERS`, `_CLOSERS`, `measure_prompt`) |
 | Budgets, caps, the protected ceiling | `src/kiro_crew/context_assembly/budget.py` (`_budget`, `_ResolvedCaps`, `admit_background`), `src/kiro_crew/context.py` (`_resolve_caps`) |
 | Marker and fence scrubs of untrusted text | `src/kiro_crew/context_assembly/markers.py`, `src/kiro_crew/context.py` (`_neutralize_structural_markers`) |
-| Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
+| Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context_assembly/cancelled_turn_rows.py` (the rows a cancelled-turn restore reads), `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
 | Memory block contents | `src/kiro_crew/memory.py` (`get_context`, `activity_index`, `get_activity_context`) |
 | Lessons | `src/kiro_crew/learn.py`, `src/kiro_crew/vector_memory_runtime/lesson_write.py` (`write_lesson`), `src/kiro_crew/vector_memory_runtime/lessons.py` (the lesson readers, ranking and tiered rendering) |
 | Skill index, pinned bodies, discovery | `src/kiro_crew/skill_runtime/delivery.py` (`get_context`), `src/kiro_crew/skills_body_reads.py` (`load_skill`) |

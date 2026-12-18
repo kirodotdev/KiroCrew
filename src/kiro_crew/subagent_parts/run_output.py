@@ -196,10 +196,22 @@ class _RunCreditAccounting:
     stats_before: object | None = None
     pending: bool = False
     total: Any = field(default_factory=lambda: provider_last_turn_usage(None))
+    # The sums kept on the run record beside credits and cost, by their
+    # ``TurnUsage`` names. Unannotated, so it is a class constant and no field.
+    _count_fields = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
 
     def __post_init__(self) -> None:
         self.total.credits = self._valid_credits(self.info.credits) or 0.0
         self.total.cost_usd = self._valid_credits(self.info.cost_usd) or 0.0
+        for name in self._count_fields:
+            setattr(self.total, name, self._valid_tokens(getattr(self.info, name, 0)))
+
+    @staticmethod
+    def _valid_tokens(value: object) -> int:
+        """A token count the record may hold: a whole number of zero or more, else 0."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 0
+        return value if value > 0 else 0
 
     @staticmethod
     def _valid_credits(value: object) -> float | None:
@@ -228,9 +240,19 @@ class _RunCreditAccounting:
         # before accumulation so they cannot poison persisted or JSON telemetry.
         if self._valid_credits(getattr(usage, "credits", None)) is None:
             return
-        self.total = _sum_usage(self.total, usage)
+        prior = self.total
+        self.total = _sum_usage(prior, usage)
         self.info.credits = self._valid_credits(self.total.credits) or 0.0
         self.info.cost_usd = self._valid_credits(self.total.cost_usd) or 0.0
+        for name in self._count_fields:
+            # A turn's count is zero or more, so a sum never goes down: a
+            # negative count from a provider adds nothing to the run's sum.
+            count = max(
+                self._valid_tokens(getattr(prior, name, 0)),
+                self._valid_tokens(getattr(self.total, name, 0)),
+            )
+            setattr(self.total, name, count)
+            setattr(self.info, name, count)
 
     def live_credits(self) -> float:
         """Settled credits plus what the attempt in flight has billed so far."""

@@ -82,7 +82,7 @@ describe('stalled subagent row — sentence composition', () => {
   // Every shipped non-English locale. Derived from a list rather than one
   // spot-check, so a locale whose catalog entry loses the placeholder is caught
   // by name instead of hiding behind a passing `ja` case.
-  const LOCALES = ['zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'ko', 'it']
+  const LOCALES = ['zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'tr', 'ko', 'it']
 
   it.each(LOCALES)('leaks no English glue into %s', async tag => {
     await i18next.changeLanguage(tag)

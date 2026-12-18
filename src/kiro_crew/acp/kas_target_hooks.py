@@ -138,12 +138,18 @@ def session_hooks(agent: str, session_key: str) -> OwnHooks | None:
     crewmate's worker as its session's merged spec), less a folder agent's
     consented hooks: whether those fire follows the kind of turn.
     """
+    from kiro_crew.agent_files import LITE_AGENT_FILENAME
     from kiro_crew.agent_sdk.spec_hooks import _agent_spec_with_origin
 
     if not agent:
         return [], False
     try:
-        spec, origin = _agent_spec_with_origin(agent, None, session_key)
+        # These are KAS sessions, and KAS is sent Crew's own template for the
+        # background helper, so its hooks are read as sent (``kas_folder`` set).
+        lite = agent == Path(LITE_AGENT_FILENAME).stem
+        spec, origin = _agent_spec_with_origin(
+            agent, None, session_key, kas_folder="" if lite else None
+        )
         return declared_hooks(agent, spec, origin=origin, session_key=session_key)
     except Exception:  # noqa: BLE001 - the callers read ``None`` toward refusing
         logger.warning("spec hooks of %r could not be read; they cover no sub-agent", agent)

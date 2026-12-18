@@ -115,26 +115,26 @@ describe('language registry', () => {
     expect(isSupportedLanguage(DEFAULT_LANGUAGE)).toBe(true)
   })
 
-  it('does not add a thirteenth statically bundled catalog', () => {
-    // The lazy-loading ratchet, as a GATE rather than a sentence.
+  it('does not add a fourteenth authored catalog', () => {
+    // The catalog-weight ratchet, as a GATE rather than a sentence.
     //
-    // `index.ts` and `docs/system-specs/modules/config.md` both say catalog #13
-    // belongs behind the `i18next-http-backend` seam, because every catalog ships
-    // to every user whatever language they read (~173 KB gzip each, ~2.0 MB gzip
-    // for the twelve). A doc cannot hold that line: the PR that crosses it is
-    // also the PR that can rewrite the doc, which is exactly how #12 landed in
-    // front of a seam #12 was supposed to trigger.
+    // Every non-English catalog loads lazily: `lazy.ts` holds one dynamic import
+    // per authored language (`AUTHORED_LOADERS`) and `main.tsx` fetches only the
+    // chunk for the language a user reads, so a new language adds its own chunk
+    // and nothing to anyone else's first load. That is why thirteen is allowed.
+    // The cap still makes each added language a decision a reviewer sees, since
+    // every catalog adds marginal cost to every later i18n change.
     //
-    // Raising this number is legitimate ONLY together with the seam, or with a
-    // re-measured figure in `config.md` and a reviewer who accepted the deferral.
+    // Raising this number is legitimate ONLY together with the catalog it admits,
+    // its loader line in `lazy.ts` and its `CATALOG_CHUNK_BUDGETS` entry.
     // The pseudolocale is excluded: it is DEV-only and Rollup drops it from a
     // production build.
     const authored = SUPPORTED_LANGUAGES.filter(l => !l.devOnly)
     expect(
       authored.length,
-      'Adding a catalog puts its full weight in every user\'s first load. Land the '
-      + 'lazy-loading seam in i18n/catalogs.ts instead, or re-measure and say why here.',
-    ).toBeLessThanOrEqual(12)
+      'Adding a catalog is a product decision: register its loader in i18n/lazy.ts, '
+      + 'budget its chunk, and raise this cap in the same change.',
+    ).toBeLessThanOrEqual(13)
   })
 })
 

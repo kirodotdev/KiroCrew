@@ -24,10 +24,11 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
-from kiro_crew.context_assembly.replay import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
+    _searchable,
     search_coverage_note,
     semantic_coverage_note,
     split_title_scope,
@@ -194,6 +195,24 @@ def _crew_search_history(crew: str, query: str, limit: int, session_key: str) ->
     return mcp_core._redact_history_output("\n".join(lines))
 
 
+def _transcript_size(size_bytes: object) -> str | None:
+    """A listing row's transcript size, as ``transcript 15.6 MB``, or None.
+
+    Printed as a size, not a message count: a row's size depends on the tool calls
+    and output it holds, so no divisor turns bytes into messages.
+    """
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 0:
+        return None
+    if size_bytes < 1000:
+        return f"transcript {size_bytes} B"
+    if size_bytes < 1000 * 1000:
+        return f"transcript {size_bytes / 1000:.1f} KB"
+    try:
+        return f"transcript {size_bytes / (1000 * 1000):.1f} MB"
+    except OverflowError:
+        return None
+
+
 def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
     qs = _crew_qs({"crew": crew, "limit": str(limit)})
     resp = mcp_core._get(f"/api/crew-sessions/list?{qs}", session_key)
@@ -209,8 +228,9 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
         meta_bits = []
         if r.get("agent"):
             meta_bits.append(f"agent={r['agent']}")
-        if r.get("messages") is not None:
-            meta_bits.append(f"~{r['messages']} msgs")
+        size = _transcript_size(r.get("size_bytes"))
+        if size:
+            meta_bits.append(size)
         if r.get("created"):
             meta_bits.append(f"created {str(r['created'])[:16]}")
         lines.append("\n---")
@@ -561,21 +581,23 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     if tool_call_id:
         return _get_tool_call_output(_chain_log(), key, tool_call_id, session_key)
 
-    # RECALL_ROLES rather than a literal, because this is the one surface whose
+    # REPLAY_ROLES rather than a literal, because this is the one surface whose
     # whole purpose is reading a past session: a breadcrumb appended with
     # role="inject" (a /note, a cron result) is precisely a message meant to
-    # survive the session boundary being crossed here, and a hardcoded
-    # {"user", "assistant"} dropped it. The constant already governs replay and
-    # compression in context.py, so sharing it keeps the fetch from drifting
-    # from them. Note it is narrowING as well as widening: "system" is absent
-    # from RECALL_ROLES, so passing no roles at all would not be equivalent --
-    # recent() treats a falsy roles as "no filter" and would admit internal
-    # rows here.
+    # survive the session boundary being crossed here, and a sub-agent report or
+    # wake that opened a turn is what the reply after it answers. The constant
+    # names the rows the session replay keeps (RECALL_ROLES, or a wake that opened a
+    # turn: _opens_wake_turn in context_assembly/replay.py); a report or wake steered
+    # into a running turn opened none, and the role filter leaves it out as the
+    # replay does. Note it is narrowING as well as widening: "system" is absent
+    # from REPLAY_ROLES, so passing no roles at all would not be equivalent --
+    # recent() treats a falsy roles as "no filter" and would admit internal rows
+    # here.
     # Through the derivation seam: the line checked above is a snapshot, and a
     # writer can tighten it before the rows are read; the seam validates the
     # line with the rows under one lock. Same refusal as above.
     try:
-        messages = cl.derive_recent(key, max_messages=max_messages, roles=RECALL_ROLES)
+        messages = cl.derive_recent(key, max_messages=max_messages, roles=REPLAY_ROLES)
     except TranscriptBusy:
         # The seam could not take the transcript lock in time (its own save, a
         # cron append, a second gateway). Not private -- say retry, not refused.
@@ -789,7 +811,9 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     rows: list[dict] = []
     # The scan, not the listing index: this process writes no transcript, so the
     # index would see each gateway append only after its background reconcile.
-    for meta in cl.list_sessions():
+    # Conversations only: one fire of a stateless cron job is not one, and
+    # ``_searchable`` is the rule session search already applies.
+    for meta in _searchable(cl.list_sessions()):
         key = meta.get("key", "")
         if not key:
             continue
@@ -834,13 +858,14 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
         key = r["key"]
         title = r.get("title") or key
         agent = r.get("agent")
-        msgs = r.get("messages", 0)
+        size = _transcript_size(r.get("size_bytes"))
         created = r.get("created", "")
         last_active = r.get("modified")
         meta_bits = []
         if agent:
             meta_bits.append(f"agent={agent}")
-        meta_bits.append(f"~{msgs} msgs")
+        if size:
+            meta_bits.append(size)
         if isinstance(last_active, int | float) and last_active > 0:
             last_active_utc = datetime.fromtimestamp(last_active, UTC)
             meta_bits.append(f"last active {last_active_utc:%Y-%m-%dT%H:%M} UTC")

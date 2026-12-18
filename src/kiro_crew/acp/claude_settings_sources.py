@@ -12,6 +12,13 @@ override that choice (:func:`a_source_decides_thinking`).
 
 Whether one chooses the prompt-cache TTL: the claude launch asks before it sets
 ``CLAUDE_CODE_PROMPT_CACHE_TTL`` (:func:`a_source_decides_prompt_cache_ttl`).
+
+Whether one keeps commands in Claude Code's own sandbox: the claude session asks
+before it turns that sandbox off inside Crew's Linux launcher
+(:func:`a_source_keeps_commands_in_its_sandbox`).
+
+Whether one picks the starting permission mode: the seed writer names ``default``
+only when none does (:func:`a_source_chooses_default_mode`).
 """
 
 from __future__ import annotations
@@ -23,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 
 #: Ceiling on a Claude Code settings file read only to inspect a few keys.
 CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
@@ -178,6 +185,70 @@ def other_sources_define_available_models(
     return any(_defines_available_models(path) for path in _managed_settings_files(managed))
 
 
+#: The ``permissions.defaultMode`` values a project file keeps (the SDK's
+#: ``filterEscalatingDefaultMode`` drops the escalating ones from that tier), in the
+#: lower-case spelling claude-agent-acp reads a mode in (``dist/permissions/modes.js``).
+#: Any other value, misspelled, ``null`` or not a string, is not counted as the project
+#: picking a mode, so the session still gets Crew's ``default``.
+_KEPT_PROJECT_DEFAULT_MODES = frozenset({"default", "plan", "dontask"})
+
+
+def _names_default_mode(path: Path, *, follow_links: bool = True) -> bool:
+    """Whether the settings file at *path* names ``permissions.defaultMode``.
+
+    Any failure to read or parse the file counts as naming none.
+    """
+    data = _settings_object(path, follow_links=follow_links)
+    permissions = data.get("permissions") if data is not None else None
+    return isinstance(permissions, dict) and "defaultMode" in permissions
+
+
+def project_file_keeps_its_mode(path: Path) -> bool:
+    """Whether the project settings file at *path* names a mode known not to escalate.
+
+    The project's checked-in ``settings.json``, or a ``settings.local.json`` the project
+    owns. Only :data:`_KEPT_PROJECT_DEFAULT_MODES` count, case-insensitive. A link is
+    refused, as for every file a cloned repository controls, and any failure to read or
+    parse the file counts as keeping none.
+    """
+    data = _settings_object(path, follow_links=False)
+    permissions = data.get("permissions") if data is not None else None
+    mode = permissions.get("defaultMode") if isinstance(permissions, dict) else None
+    return isinstance(mode, str) and mode.strip().lower() in _KEPT_PROJECT_DEFAULT_MODES
+
+
+def a_source_chooses_default_mode(
+    work_dir: Path,
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> bool:
+    """Whether a settings file other than the project's ``settings.local.json`` picks the
+    starting permission mode.
+
+    claude-agent-acp 0.101.0 and later start a session in ``auto`` when no file names
+    ``permissions.defaultMode`` (``dist/session-mode.js``,
+    ``resolveInitialPermissionMode``). The user file and the managed file plus its
+    drop-ins pick it whenever they name one. The project's checked-in ``settings.json``
+    picks it only with a mode known not to escalate
+    (:func:`project_file_keeps_its_mode`). The project's ``settings.local.json`` is
+    Crew's own seed, or on the exclusion path the caller reads it. The flag tier is
+    Crew's own inline settings, and the adapter's starting-mode read leaves it out.
+    Never raises: a missing, unreadable or malformed file picks nothing.
+    """
+    user_dir = config_dir if config_dir is not None else claude_config_dir()
+    managed = (
+        managed_dir
+        if managed_dir is not None
+        else platform_compat.claude_code_managed_settings_dir()
+    )
+    if user_dir is not None and _names_default_mode(user_dir / "settings.json"):
+        return True
+    if project_file_keeps_its_mode(Path(work_dir) / ".claude" / "settings.json"):
+        return True
+    return any(_names_default_mode(path) for path in _managed_settings_files(managed))
+
+
 #: The ``env`` names in a settings file that decide Claude Code's thinking: its budget
 #: and its display.
 _THINKING_ENV_NAMES = ("MAX_THINKING_TOKENS", "CLAUDE_CODE_THINKING_DISPLAY")
@@ -262,6 +333,60 @@ def a_source_decides_prompt_cache_ttl(
     return _a_source_decides(_decides_prompt_cache_ttl, work_dir, config_dir=config_dir)
 
 
+def _keeps_commands_sandboxed(path: Path, *, follow_links: bool = True) -> bool:
+    """Whether the settings file at *path* sets ``sandbox.allowUnsandboxedCommands: false``.
+
+    Fails closed, unlike the readers above: a file whose bytes cannot be examined
+    (:func:`read_claude_settings_bytes` gives None), bytes that are neither UTF-8 nor
+    UTF-16LE, and JSON nested past the parser's depth all count as setting it. The
+    text is read as JSONC (comments and trailing commas), so a file Claude Code may
+    read leniently still counts. Only a missing file, or text Claude Code could not
+    take settings from either (not JSON even then, or not an object), decides
+    nothing.
+    """
+    try:
+        raw = read_claude_settings_bytes(path, follow_links=follow_links)
+    except FileNotFoundError:
+        return False
+    if raw is None:
+        return True
+    encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-8"
+    try:
+        text = raw.decode(encoding)
+    except UnicodeDecodeError:
+        return True
+    try:
+        data = loads_user_jsonc(text)
+    except RecursionError:
+        return True
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    sandbox = data.get("sandbox")
+    return isinstance(sandbox, dict) and sandbox.get("allowUnsandboxedCommands") is False
+
+
+def a_source_keeps_commands_in_its_sandbox(
+    work_dir: Path | None,
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> bool:
+    """Whether a Claude Code settings file keeps commands in Claude Code's own sandbox.
+
+    ``sandbox.allowUnsandboxedCommands: false`` (:func:`_keeps_commands_sandboxed`)
+    means no command may run outside that sandbox. The claude session asks this
+    before it turns Claude Code's own sandbox off inside Crew's Linux launcher,
+    where that sandbox cannot start, and leaves it on when this is True. Files as
+    :func:`_a_source_decides`; a file whose bytes cannot be examined counts as
+    keeping them.
+    """
+    return _a_source_decides(
+        _keeps_commands_sandboxed, work_dir, config_dir=config_dir, managed_dir=managed_dir
+    )
+
+
 def _a_source_decides(
     decides: Callable[..., bool],
     work_dir: Path | None,
@@ -274,8 +399,9 @@ def _a_source_decides(
     Checks the user file, the project's ``settings.json`` and ``settings.local.json``
     (none when *work_dir* is None), and the managed file plus its drop-ins. Each file
     is read alone, so a file that decides counts even when a higher tier overrides
-    it; the cost of that is only a default left unset. Never raises: a missing,
-    unreadable or malformed file decides nothing.
+    it; the cost of that is only a default left unset. Never raises. A missing,
+    unreadable or malformed file decides nothing, except where *decides* fails
+    closed (:func:`_keeps_commands_sandboxed`).
     """
     user_dir = config_dir if config_dir is not None else claude_config_dir()
     managed = (

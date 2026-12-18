@@ -38,12 +38,16 @@ _REPORTING_SITES: dict[str, tuple[str, str | None]] = {
     "slack/gateway_runtime/cron_turn_sequence.py": ("_cron_run_sequence", "cron"),
     "slack/gateway_runtime/heartbeat_turns.py": ("_heartbeat_task", "heartbeat"),
     "slack/gateway_runtime/runtime_charge.py": ("_inject_with_retry", "subagent_report"),
+    # Driven end to end by test_background_interaction_telemetry.py.
+    "llm_helpers_parts/background_turns.py": ("run_bg_oneliner", "background"),
 }
 
 #: A second function in the same module that also reports a landed turn.
 _EXTRA_SITES: list[tuple[str, str, str | None]] = [
     # A prompt a Stop hook continues lands before the run ends.
     ("subagent_manager/run_turn.py", "_stream_with_transient_retry", "subagent"),
+    # The shared background session's scoped turn reports apart from the one-liner.
+    ("llm_helpers_parts/background_turns.py", "background_turn", "background"),
 ]
 
 #: Modules that book a landed turn but must NOT report, with the reason.

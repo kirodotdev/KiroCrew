@@ -519,6 +519,15 @@ scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.
+It pins `KIROCREW_WORKSPACE` to `<home>-workspace`, a sibling folder removed with
+the home, over any inherited value: a fresh home has no saved workspace root, so
+without the pin `workspace_root()` falls back to `~/workplace/kirocrew-workspace`
+under the real HOME and the gateway's chat and task folders land there. It is not
+inside the home, because the essential-context guard refuses every path under
+`KIROCREW_HOME` outside a memory workspace as managed state.
+`test/test_e2e_smoke.py::test_a_chat_turn_writes_nothing_under_the_real_home`
+runs a chat turn on a real harness gateway with HOME pointed at a test folder and
+checks that no `workplace` folder appears under it.
 It also pins `KIROCREW_SKIP_APP_STORE_FETCH=1`, which no caller can drop: the
 app store answers from the bundled seed, so `GET /api/apps/registry` never pays
 the live catalog's uncached HTTPS round trip (bounded by `FETCH_TIMEOUT`, the
@@ -835,6 +844,19 @@ difference is named in `test/e2e/crew_api_contract_differences.py`.
 The fake backend answers the turns, so the cases hold the gateway's side of
 `POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
 what a signed-in engine says.
+
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
 
 ## Real-`kiro-cli` opt-in smoke
 

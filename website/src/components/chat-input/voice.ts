@@ -356,9 +356,8 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
    * would be a second way to do one thing, and this gesture exists precisely
    * because a thumb has no Esc key to discard with. A narrowed desktop window is
    * still a mouse: including `isMobile` here handed it the mode switch and took
-   * away click-to-record, which is the opposite of an addition. `directFilePicker`
-   * in the composer pairs the two predicates because a native file dialog genuinely is a
-   * width call; this one is not, so it gates on the pointer alone.
+   * away click-to-record, which is the opposite of an addition. So it gates on
+   * the pointer alone.
    *
    * Resolved inline rather than through a second coarse-pointer subscription: the
    * pointer class does not change under a mounted composer.

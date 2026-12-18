@@ -1,0 +1,767 @@
+"""The Computer Use live hub (``dashboard/computer_use_live_hub.py``): thread, facts, sinks, audit.
+
+A tick runs through the service under the key the session's dispatch named, a frame
+leaves as one binary message through the host-owner sender with the shared header, a
+state change leaves as a ``computer_use_live`` event, and the audit names the stream and
+never the app. The facts come from the keystone and the live config, at most once a
+recheck, and the macOS capture consent waits for a model image. The thread is named,
+starts on the first watcher, stops once nobody watches, and lets the backend release
+what it built as it ends. The chat turn's end (``chat_runner._end_turn_tail``) ends the
+turn the driving registry holds open, from the same frame that folds the browser card.
+The frame's wire shape is the one codec every live view shares, and the suite's floor
+replaces the shared hub and the shared driving registry around every test.
+
+The step tests run :meth:`ComputerUseLiveHub.run_step` on the test's own thread with a
+fake clock and an injected wait; only the thread tests start the real thread, and they
+wait on its exit with a bound.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
+
+from kiro_crew import live_frames
+from kiro_crew.browser_harness import screencast as browser_screencast
+from kiro_crew.computer_use import live_source as ls
+from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.types import AppRef, SnapshotRequest
+from kiro_crew.config.sections import ComputerUseLiveConfig
+from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import computer_use_live_hub as hub_mod
+from kiro_crew.live_frames import decode_frame
+from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import finished
+
+JPEG = b"\xff\xd8\xff\xe0" + b"j" * 40
+APP = AppRef(name="TextEdit", pid=UNALLOCATABLE_PID, bundle_id="com.apple.TextEdit", window_id=7)
+BUDGET = SnapshotRequest(max_nodes=500, want_image=False)
+#: The bound on each join of the hub's thread.
+SIGNAL_TIMEOUT_S = 10.0
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 500.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class StreamingBackend:
+    """A backend as the hub reads it: its own ``live_frame``, so it streams."""
+
+    def __init__(self, *, needs_consent: bool = False) -> None:
+        self.live_capture_needs_consent = needs_consent
+
+    def live_frame(self, app: AppRef, req: SnapshotRequest) -> Any:
+        raise AssertionError("the hub asks the service for a frame, never the backend")
+
+
+class Service:
+    """``ComputerUseService`` as the hub uses it: ``backend`` and ``live_frame``."""
+
+    def __init__(self, *, needs_consent: bool = False, raises: bool = False) -> None:
+        self.backend: Any = StreamingBackend(needs_consent=needs_consent)
+        self.calls: list[dict[str, Any]] = []
+        self.raises = raises
+
+    def live_frame(self, app: AppRef, req: SnapshotRequest, **kw: Any) -> ls.LiveFrame:
+        self.calls.append({"app": app, "req": req, **kw})
+        if self.raises:
+            raise RuntimeError("native fault")
+        return ls.LiveFrame(jpeg=JPEG, width=640, height=400, fingerprint="f1")
+
+
+class Wire:
+    """The two host-owner senders, recording what each was handed on the loop."""
+
+    def __init__(self) -> None:
+        self.frames: list[bytes] = []
+        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.arrived = asyncio.Event()
+
+    async def publish(self, msg_type: str, data: dict[str, Any]) -> int:
+        self.events.append((msg_type, data))
+        self.arrived.set()
+        return 1
+
+    async def send_frame(self, payload: bytes) -> int:
+        self.frames.append(payload)
+        self.arrived.set()
+        return 1
+
+    async def settle(self, until: Any) -> None:
+        async def wait() -> None:
+            while not until():
+                self.arrived.clear()
+                await self.arrived.wait()
+
+        await finished(wait(), "the sink to record the awaited state")
+
+
+class Audit:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def log_api_access(self, **kw: Any) -> None:
+        self.rows.append(kw)
+
+
+@pytest.fixture
+def facts_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hub_mod, "computer_use_on", lambda: True)
+    monkeypatch.setattr(
+        hub_mod, "live_setting", lambda: ComputerUseLiveConfig(enabled=True, max_fps=5)
+    )
+
+
+@pytest.fixture
+def audit(monkeypatch: pytest.MonkeyPatch) -> Audit:
+    rows = Audit()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: rows)
+    return rows
+
+
+def _hub(service: Service, clock: Clock | None = None, waits: list | None = None):
+    clock = clock or Clock()
+    registry = ls.DrivingRegistry(clock=clock)
+    registry.set_key_fold(lambda key: key.removeprefix("dashboard:"))
+    ids = iter(f"s{n}" for n in range(1, 100))
+    hub = hub_mod.ComputerUseLiveHub(
+        registry=registry,
+        service=lambda: service,
+        clock=clock,
+        new_stream_id=lambda: next(ids),
+        wait=(waits.append if waits is not None else lambda _s: None),
+    )
+    return hub, registry, clock
+
+
+def _drive(registry: ls.DrivingRegistry, key: str = "dashboard:chat-1") -> None:
+    registry.dispatch_started(key, agent="agent-a", scope_app="")
+    registry.target_published(key, APP, BUDGET, had_image=True)
+    registry.dispatch_ended(key)
+
+
+async def _bound(wire: Wire, hub: hub_mod.ComputerUseLiveHub) -> None:
+    hub.bind(wire.publish, wire.send_frame)
+    hub._remember_loop()
+
+
+class TestATick:
+    @pytest.mark.asyncio
+    async def test_a_frame_leaves_through_the_host_owner_sender_with_the_shared_header(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        hub, registry, _clock = _hub(service)
+        await _bound(wire, hub)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        await wire.settle(lambda: wire.frames)
+        header, jpeg = decode_frame(wire.frames[0])
+        assert header == {
+            "type": "computer_use_live_frame",
+            "session_key": "chat-1",
+            "stream": "s1",
+            "seq": 1,
+            "w": 640,
+            "h": 400,
+            "app": "TextEdit",
+        }
+        assert jpeg == JPEG
+        # The service is asked under the key the dispatch named, at the first rung.
+        (call,) = service.calls
+        assert (call["session_key"], call["agent"], call["app"]) == (
+            "dashboard:chat-1",
+            "agent-a",
+            APP,
+        )
+        assert call["req"] == ls.rung_request(BUDGET, ls.LIVE_RUNGS[0])
+
+    @pytest.mark.asyncio
+    async def test_the_header_app_is_bounded_to_the_relays_charset(self, facts_on, audit) -> None:
+        service, wire = Service(), Wire()
+        hub, registry, _clock = _hub(service)
+        await _bound(wire, hub)
+        odd = AppRef(name="Notes\n<b>bold</b>", pid=UNALLOCATABLE_PID, window_id=9)
+        registry.dispatch_started("chat-1")
+        registry.target_published("chat-1", odd, BUDGET, had_image=True)
+        registry.dispatch_ended("chat-1")
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        await wire.settle(lambda: wire.frames)
+        assert decode_frame(wire.frames[0])[0]["app"] == ""
+
+    @pytest.mark.asyncio
+    async def test_the_state_event_goes_through_the_host_owner_publisher(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        hub, registry, _clock = _hub(service)
+        await _bound(wire, hub)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        await wire.settle(lambda: wire.events)
+        assert wire.events[0] == (
+            "computer_use_live",
+            {"session_key": "chat-1", "stream": "s1", "state": "live", "reason": ""},
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_capture_that_raises_pauses_the_stream_and_sends_no_frame(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(raises=True), Wire()
+        hub, registry, _clock = _hub(service)
+        await _bound(wire, hub)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        await wire.settle(lambda: len(wire.events) >= 2)
+        assert wire.events[-1][1]["state"] == "paused"
+        assert wire.events[-1][1]["reason"] == ls.REASON_WINDOW_UNAVAILABLE
+        assert wire.frames == []
+
+    def test_an_unbound_hub_sends_nothing_and_does_not_raise(self, facts_on, audit) -> None:
+        hub, registry, _clock = _hub(Service())
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+
+    def test_a_set_stop_ends_the_loop_before_any_step(self, facts_on) -> None:
+        service = Service()
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        stop = threading.Event()
+        stop.set()
+        assert hub.run_step(stop) is False
+        assert service.calls == []
+
+
+class TestTheAudit:
+    @pytest.mark.asyncio
+    async def test_one_record_at_start_and_one_at_stop_never_naming_the_app(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        hub, registry, clock = _hub(service)
+        await _bound(wire, hub)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        clock.now += 3
+        hub.source.set_visible("chat-1", False)
+        ops = [row["operation"] for row in audit.rows]
+        assert ops == ["computer_use_live_start", "computer_use_live_stop"]
+        start, stop = audit.rows
+        assert start["resources"] == "stream=s1"
+        assert stop["resources"] == "duration_s=3.0 frames=1 reason=not_watched stream=s1"
+        for row in audit.rows:
+            assert (row["outcome"], row["source"]) == ("ok", "dashboard")
+            assert "TextEdit" not in repr(row) and "chat-1" not in repr(row)
+
+    def test_a_failing_audit_never_reaches_the_caller(
+        self, facts_on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken() -> Any:
+            raise RuntimeError("sel")
+
+        monkeypatch.setattr("kiro_crew.sel.sel", broken)
+        hub, registry, _clock = _hub(Service())
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+
+
+class TestTheFacts:
+    def test_the_facts_read_the_keystone_and_the_setting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(hub_mod, "computer_use_on", lambda: False)
+        monkeypatch.setattr(
+            hub_mod, "live_setting", lambda: ComputerUseLiveConfig(enabled=True, max_fps=2)
+        )
+        hub, _registry, _clock = _hub(Service())
+        facts = hub.current_facts()
+        assert facts == ls.LiveFacts(
+            computer_use_enabled=False,
+            live_enabled=True,
+            max_fps=2,
+            consent_ready=True,
+            backend_streams=True,
+        )
+
+    def test_the_facts_are_read_at_most_once_a_recheck(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+        monkeypatch.setattr(hub_mod, "computer_use_on", lambda: reads.append(1) or True)
+        monkeypatch.setattr(hub_mod, "live_setting", lambda: ComputerUseLiveConfig())
+        hub, _registry, clock = _hub(Service())
+        assert hub.cached_facts() is None
+        hub.current_facts()
+        hub.current_facts()
+        assert hub.cached_facts() is not None and len(reads) == 1
+        clock.now += ls.LIVE_RECHECK_SECS
+        assert hub.cached_facts() is None
+        hub.current_facts()
+        assert len(reads) == 2
+
+    def test_the_setting_comes_from_the_live_config_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config import live as live_config
+
+        live = ComputerUseLiveConfig(enabled=True, max_fps=1)
+        snap = SimpleNamespace(computer_use=SimpleNamespace(live=live))
+        monkeypatch.setattr(live_config, "snapshot", lambda: snap)
+        assert hub_mod.live_setting() is live
+
+    @pytest.mark.parametrize(
+        "snapshot",
+        [
+            lambda: None,
+            lambda: SimpleNamespace(computer_use=SimpleNamespace(live={"enabled": True})),
+            lambda: 1 / 0,
+        ],
+    )
+    def test_an_unreadable_setting_reads_as_off(
+        self, monkeypatch: pytest.MonkeyPatch, snapshot
+    ) -> None:
+        from kiro_crew.config import live as live_config
+
+        monkeypatch.setattr(live_config, "snapshot", snapshot)
+        assert hub_mod.live_setting() == ComputerUseLiveConfig()
+        assert hub_mod.live_setting().enabled is False
+
+    def test_an_unreadable_enable_state_reads_as_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew.computer_use import enable_state
+
+        def broken() -> bool:
+            raise OSError("keystone")
+
+        monkeypatch.setattr(enable_state, "is_enabled", broken)
+        assert hub_mod.computer_use_on() is False
+
+    def test_the_enable_state_is_the_keystones(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        assert hub_mod.computer_use_on() is False
+        (tmp_path / "computer_use.json").write_text('{"enabled": true}', encoding="utf-8")
+        assert hub_mod.computer_use_on() is True
+
+
+class TestStreaming:
+    @pytest.mark.parametrize(
+        "backend",
+        [FakeComputerUseBackend(), SimpleNamespace(), None],
+        ids=["inherits_the_seam", "no_live_frame", "none"],
+    )
+    def test_a_backend_without_a_live_frame_of_its_own_does_not_stream(
+        self, facts_on, backend
+    ) -> None:
+        service = Service()
+        service.backend = backend
+        hub, _registry, _clock = _hub(service)
+        assert hub.current_facts().backend_streams is False
+
+    def test_a_backend_with_its_own_live_frame_streams(self, facts_on) -> None:
+        hub, _registry, _clock = _hub(Service())
+        assert hub.current_facts().backend_streams is True
+
+    def test_a_backend_that_cannot_be_read_does_not_stream(self, facts_on) -> None:
+        class Broken:
+            @property
+            def backend(self) -> Any:
+                raise RuntimeError("no driver")
+
+        hub = hub_mod.ComputerUseLiveHub(registry=ls.DrivingRegistry(), service=Broken)
+        assert hub.current_facts().backend_streams is False
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_does_not_stream_tells_the_panel_once_and_audits_nothing(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        service.backend = FakeComputerUseBackend()
+        hub, registry, clock = _hub(service)
+        await _bound(wire, hub)
+        hub.source.set_visible("chat-1", True)
+        for _ in range(3):
+            _drive(registry)
+            assert hub.run_step(threading.Event())
+            clock.now += ls.LIVE_RECHECK_SECS
+        await wire.settle(lambda: wire.events)
+        assert wire.events == [
+            (
+                "computer_use_live",
+                {"session_key": "chat-1", "stream": "", "state": "ended", "reason": "unsupported"},
+            )
+        ]
+        assert service.calls == [] and audit.rows == []
+
+
+class TestConsent:
+    def test_no_backend_that_ships_asks_for_consent_yet(self) -> None:
+        assert ComputerUseBackend.live_capture_needs_consent is False
+        assert FakeComputerUseBackend.live_capture_needs_consent is False
+
+    def test_a_backend_that_needs_consent_waits_for_a_model_image(self, facts_on) -> None:
+        hub, registry, clock = _hub(Service(needs_consent=True))
+        assert hub.current_facts().consent_ready is False
+        registry.dispatch_started("chat-1")
+        registry.target_published("chat-1", APP, BUDGET, had_image=False)
+        clock.now += ls.LIVE_RECHECK_SECS
+        assert hub.current_facts().consent_ready is False
+        registry.target_published("chat-1", APP, BUDGET, had_image=True)
+        clock.now += ls.LIVE_RECHECK_SECS
+        assert hub.current_facts().consent_ready is True
+
+    def test_a_backend_that_cannot_be_read_is_not_ready(self, facts_on) -> None:
+        class Broken:
+            @property
+            def backend(self) -> Any:
+                raise RuntimeError("no driver")
+
+        hub = hub_mod.ComputerUseLiveHub(registry=ls.DrivingRegistry(), service=Broken)
+        assert hub.current_facts().consent_ready is False
+
+    def test_a_backend_without_the_attribute_is_not_ready(self, facts_on) -> None:
+        service = Service()
+        service.backend = SimpleNamespace()
+        hub, _registry, _clock = _hub(service)
+        assert hub.current_facts().consent_ready is False
+
+
+class TestTheThread:
+    @pytest.mark.asyncio
+    async def test_the_first_watcher_starts_the_named_thread_and_it_stops_once_unwatched(
+        self, facts_on, audit
+    ) -> None:
+        # A frozen clock: a watch never times out, so only the test's own posts can
+        # make the thread idle and clear its handle between two reads.
+        clock = Clock()
+        hub = hub_mod.ComputerUseLiveHub(
+            registry=ls.DrivingRegistry(clock=clock), service=Service, clock=clock
+        )
+        hub.set_visible("chat-1", True)
+        thread = hub._thread
+        assert thread is not None and thread.is_alive()
+        assert (thread.name, thread.daemon) == (hub_mod.THREAD_NAME, True)
+        # A second watcher, or a heartbeat, reuses the running thread.
+        hub.set_visible("chat-2", True)
+        assert hub._thread is thread
+        hub.set_visible("chat-1", False)
+        hub.set_visible("chat-2", False)
+        await asyncio.to_thread(thread.join, SIGNAL_TIMEOUT_S)
+        assert not thread.is_alive()
+        assert hub._thread is None
+        # The next watcher starts a new one.
+        hub.set_visible("chat-1", True)
+        second = hub._thread
+        assert second is not None and second is not thread
+        hub.close()
+        await asyncio.to_thread(second.join, SIGNAL_TIMEOUT_S)
+        assert not second.is_alive()
+
+    @pytest.mark.asyncio
+    async def test_close_ends_the_stream_and_the_thread(self, facts_on, audit) -> None:
+        clock = Clock()
+        registry = ls.DrivingRegistry(clock=clock)
+        hub = hub_mod.ComputerUseLiveHub(registry=registry, service=Service, clock=clock)
+        _drive(registry, "chat-1")
+        registry.dispatch_started("chat-1")
+        hub.set_visible("chat-1", True)
+        thread = hub._thread
+        assert thread is not None
+        hub.close()
+        await asyncio.to_thread(thread.join, SIGNAL_TIMEOUT_S)
+        assert not thread.is_alive()
+        # Whether or not the thread started a stream before close, none runs now.
+        ops = [row["operation"] for row in audit.rows]
+        assert ops.count("computer_use_live_start") == ops.count("computer_use_live_stop")
+
+    def test_a_step_that_was_reading_its_facts_when_close_ran_ends_what_it_started(
+        self, facts_on, audit, monkeypatch
+    ) -> None:
+        hub, registry, _clock = _hub(Service())
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        setting = hub_mod.live_setting
+
+        def read_while_closing() -> ComputerUseLiveConfig:
+            hub.close()
+            return setting()
+
+        # The step reads its facts after its stop check and before it takes the
+        # source's lock; close() runs there.
+        monkeypatch.setattr(hub_mod, "live_setting", read_while_closing)
+        assert hub.run_step(hub._stop) is False
+        ops = [row["operation"] for row in audit.rows]
+        assert ops == ["computer_use_live_start", "computer_use_live_stop"]
+
+    def test_an_ending_thread_lets_the_backend_release_it_on_that_thread(
+        self, facts_on, monkeypatch
+    ) -> None:
+        released: list[str] = []
+        service = Service()
+        service.backend = SimpleNamespace(
+            live_capture_needs_consent=False,
+            live_thread_done=lambda: released.append(threading.current_thread().name),
+        )
+        hub, _registry, _clock = _hub(service)
+        # Nothing is watched, so the thread's first step ends it and clears its handle:
+        # that step waits until the test has read the handle.
+        handle_read = threading.Event()
+        first_step = hub.run_step
+
+        def step_after_the_read(stop: threading.Event) -> bool:
+            handle_read.wait(SIGNAL_TIMEOUT_S)
+            return first_step(stop)
+
+        monkeypatch.setattr(hub, "run_step", step_after_the_read)
+        hub._ensure_thread()
+        thread = hub._thread
+        handle_read.set()
+        try:
+            assert thread is not None
+            thread.join(SIGNAL_TIMEOUT_S)
+            assert not thread.is_alive()
+            # The idle exit cleared the handle on its way out.
+            assert hub._thread is None
+            assert released == [hub_mod.THREAD_NAME]
+        finally:
+            hub.close()
+
+    def test_a_thread_that_failed_still_releases_and_a_failed_release_stays_inside(
+        self, facts_on, monkeypatch
+    ) -> None:
+        calls: list[str] = []
+
+        def release() -> None:
+            calls.append("release")
+            raise OSError("apartment gone")
+
+        def step(stop: threading.Event) -> bool:
+            raise RuntimeError("tick")
+
+        service = Service()
+        service.backend = SimpleNamespace(
+            live_capture_needs_consent=False, live_thread_done=release
+        )
+        hub, _registry, _clock = _hub(service)
+        monkeypatch.setattr(hub, "run_step", step)
+        hub._run(threading.Event())
+        assert calls == ["release"]
+
+    def test_each_tab_watches_under_its_own_client_id(self, facts_on) -> None:
+        hub, _registry, _clock = _hub(Service())
+        monkey_thread: list[bool] = []
+        hub._ensure_thread = lambda: monkey_thread.append(True)  # type: ignore[method-assign]
+        hub.set_visible("chat-1", True, "tab-a")
+        hub.set_visible("chat-1", True, "tab-b")
+        hub.set_visible("chat-1", False, "tab-a")
+        assert not hub.source.idle()
+        hub.set_visible("chat-1", False, "tab-b")
+        assert hub.source.idle()
+        assert monkey_thread == [True, True]
+
+    def test_a_watcher_keeps_the_thread_it_raced(self, facts_on) -> None:
+        hub, _registry, _clock = _hub(Service())
+        hub.source.set_visible("chat-1", True)
+        assert hub._release_thread() is False
+        hub.source.set_visible("chat-1", False)
+        assert hub._release_thread() is True
+
+    def test_a_waiting_step_waits_on_the_source(self, facts_on) -> None:
+        waits: list[float] = []
+        hub, _registry, _clock = _hub(Service(), waits=waits)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event()) is True
+        assert waits == [ls.LIVE_RECHECK_SECS]
+
+    def test_an_idle_step_ends_the_loop(self, facts_on) -> None:
+        waits: list[float] = []
+        hub, _registry, _clock = _hub(Service(), waits=waits)
+        assert hub.run_step(threading.Event()) is False
+        assert waits == []
+
+
+def test_the_shared_hub_is_one_instance() -> None:
+    assert hub_mod.get_computer_use_live_hub() is hub_mod.get_computer_use_live_hub()
+
+
+# ── the chat turn's end ──
+
+
+@pytest.fixture(name="shared_registry")
+def shared_registry_fixture(monkeypatch: pytest.MonkeyPatch) -> ls.DrivingRegistry:
+    fresh = ls.DrivingRegistry()
+    monkeypatch.setattr(ls, "_shared_driving", fresh)
+    return fresh
+
+
+def _turn_exit(*, depth: int, monitor_wake: bool, reached_provider: bool):
+    turn_exit = chat_runner._TurnExit()
+    turn_exit.depth = depth
+    turn_exit.monitor_wake = monitor_wake
+    turn_exit.reached_provider = reached_provider
+    return turn_exit
+
+
+class TestTheChatTurnsEnd:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "depth,monitor_wake,reached_provider,ends",
+        [
+            pytest.param(0, False, True, True, id="top_level_turn"),
+            pytest.param(1, False, True, True, id="prompts_get_reentry"),
+            pytest.param(1, True, True, True, id="monitor_wake_that_reached_the_provider"),
+            pytest.param(1, True, False, False, id="monitor_wake_its_gates_refused"),
+        ],
+    )
+    async def test_the_frame_that_ends_the_turn_ends_the_streams_turn(
+        self, state, shared_registry, depth, monitor_wake, reached_provider, ends
+    ) -> None:
+        slot = state.get_or_create_slot("s1")
+        shared_registry.dispatch_started(slot.key)
+        turn_exit = _turn_exit(
+            depth=depth, monitor_wake=monitor_wake, reached_provider=reached_provider
+        )
+        with patch.object(chat_runner, "_hand_off_queue", new=AsyncMock()):
+            await chat_runner._end_turn_tail(state, slot, turn_exit)
+        assert shared_registry.view(slot.key).turn_open is (not ends)
+
+    @pytest.mark.asyncio
+    async def test_a_failing_registry_never_fails_the_hand_off(self, state, monkeypatch) -> None:
+        class Broken(ls.DrivingRegistry):
+            def turn_ended(self, session_key: str) -> None:
+                raise RuntimeError("registry")
+
+        monkeypatch.setattr(ls, "_shared_driving", Broken())
+        slot = state.get_or_create_slot("s1")
+        hand_off = AsyncMock()
+        with patch.object(chat_runner, "_hand_off_queue", new=hand_off):
+            await chat_runner._end_turn_tail(
+                state, slot, _turn_exit(depth=0, monitor_wake=False, reached_provider=True)
+            )
+        hand_off.assert_awaited()
+
+
+# ── the shared wire shape ──
+
+
+def test_the_browser_relay_reexports_the_one_codec() -> None:
+    assert browser_screencast.encode_frame is live_frames.encode_frame
+    assert browser_screencast.decode_frame is live_frames.decode_frame
+    assert "encode_frame" in browser_screencast.__all__
+    assert "decode_frame" in browser_screencast.__all__
+
+
+def test_a_view_header_keeps_the_common_fields_first_then_its_own() -> None:
+    header = live_frames.frame_header("other_view", "chat-1", "s9", 3, 640, 400, app="Notes")
+    assert list(header) == ["type", "session_key", "stream", "seq", "w", "h", "app"]
+    blob = live_frames.encode_frame(header, b"\xff\xd8jpeg")
+    decoded, jpeg = live_frames.decode_frame(blob)
+    assert decoded == {
+        "type": "other_view",
+        "session_key": "chat-1",
+        "stream": "s9",
+        "seq": 3,
+        "w": 640,
+        "h": 400,
+        "app": "Notes",
+    }
+    assert jpeg == b"\xff\xd8jpeg"
+
+
+def test_the_browser_header_is_built_from_the_common_fields() -> None:
+    header = browser_screencast.frame_header("chat-1", 7, 1280, 768, [[1, 2, 3, 4]], "s1")
+    assert header == live_frames.frame_header(
+        "browser_frame", "chat-1", "s1", 7, 1280, 768, mask=[[1, 2, 3, 4]]
+    )
+    assert list(header)[-1] == "mask"
+
+
+def test_a_header_one_byte_over_the_cap_is_refused() -> None:
+    blob = (live_frames.MAX_HEADER_BYTES + 1).to_bytes(4, "big") + b"{" * 8
+    with pytest.raises(ValueError):
+        live_frames.decode_frame(blob)
+
+
+# ── the test floor ──
+#
+# The shared hub and the shared driving registry live for the process, so the suite's
+# floor (``_fresh_computer_use_driver_runtime`` in
+# ``test/conftest_resets_computer_use.py``) replaces both around every test. These drive
+# that guard directly.
+
+
+def _live_state_guard() -> Any:
+    from conftest_resets_computer_use import _fresh_computer_use_driver_runtime
+
+    return _fresh_computer_use_driver_runtime()
+
+
+def _run_out(guard: Any) -> None:
+    for _ in guard:
+        pass
+
+
+def test_the_floor_closes_and_drops_the_shared_hub_before_and_after_a_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    earlier = hub_mod.get_computer_use_live_hub()
+    closed: list[str] = []
+    monkeypatch.setattr(earlier, "close", lambda: closed.append("earlier"))
+    guard = _live_state_guard()
+    next(guard)
+    assert closed == ["earlier"]
+    assert hub_mod._hub is None
+    during = hub_mod.get_computer_use_live_hub()
+    assert during is not earlier
+    monkeypatch.setattr(during, "close", lambda: closed.append("during"))
+    _run_out(guard)
+    assert closed == ["earlier", "during"]
+    assert hub_mod._hub is None
+
+
+def test_the_floor_gives_every_test_an_empty_driving_registry() -> None:
+    earlier = ls.driving()
+    earlier.set_key_fold(str.upper)
+    earlier.target_published("chat-1", APP, BUDGET, had_image=True)
+    guard = _live_state_guard()
+    next(guard)
+    during = ls.driving()
+    assert during is not earlier
+    assert during.any_model_image() is False
+    assert during.view("chat-1") is None
+    during.dispatch_started("chat-1")
+    assert during.view("chat-1").session_key == "chat-1"
+    _run_out(guard)
+    assert ls.driving() is not during
+    assert ls.driving().view("chat-1") is None
+
+
+def test_the_floor_never_imports_the_live_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A None entry makes an import in this window raise instead of building a second
+    # module, and monkeypatch puts the real modules back at teardown.
+    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard.computer_use_live_hub", None)
+    monkeypatch.setitem(sys.modules, "kiro_crew.computer_use.live_source", None)
+    _run_out(_live_state_guard())
+    assert sys.modules["kiro_crew.dashboard.computer_use_live_hub"] is None
+    assert sys.modules["kiro_crew.computer_use.live_source"] is None

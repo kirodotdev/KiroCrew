@@ -2,7 +2,8 @@
  * The app detail page's "Bots this app can reach" card: the Bot scopes the
  * manifest declares (`permissions.bots`) in plain words, and one checkbox per
  * Bot. A ticked Bot is the only kind the app can see or wake; a fresh install
- * reaches none. Shown only for an installed app that declares a Bot scope.
+ * reaches none. Shown only for an installed app that declares a Bot scope, in
+ * `permissions.bots` or as `bots:chat` / `bots:read` in `permissions.crewApi`.
  *
  * Owner only, like every app setting: `PUT /api/apps/{name}/bot-grants` refuses
  * any other caller, the app's own token included.
@@ -21,6 +22,7 @@ import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
 import { PREVIEW_BOT_CHAT_APP_TOOLS } from '../utils/previewFlags'
+import { useHeldReadError } from '../utils/queryReadFailed'
 
 const SCOPE_TEXT: Record<string, () => string> = {
   read: () => i18nT('pages.appDetailPage.bots_scope_read'),
@@ -41,21 +43,28 @@ export function StagedBotScopes({ scopes }: { scopes: string[] }) {
   )
 }
 
-export default function AppDetailBotGrants({ appName, declared }: { appName: string; declared: unknown }) {
+export default function AppDetailBotGrants({ appName, declared, crewApi }: { appName: string; declared: unknown; crewApi?: unknown }) {
   const scopes = Array.isArray(declared) ? declared.filter((s): s is string => typeof s === 'string' && s in SCOPE_TEXT) : []
-  const roster = useQuery({ ...membersRosterQuery, enabled: scopes.length > 0 })
+  // The App's Crew API grant uses the same ticked Bots for `bots:chat` and `bots:read`.
+  const crewApiBots = Array.isArray(crewApi) && crewApi.some(s => s === 'bots:chat' || s === 'bots:read')
+  const shown = scopes.length > 0 || crewApiBots
+  const roster = useQuery({ ...membersRosterQuery, enabled: shown })
   const grants = useQuery<AppBotGrants>({
     queryKey: ['apps', appName, 'bot-grants'],
     queryFn: () => api.getAppBotGrants(appName),
-    enabled: scopes.length > 0,
+    enabled: shown,
   })
+  // Each read's last error, held through the re-read that clears `error` (a
+  // failed read with nothing cached re-reads every 30s), so the notice holds.
+  const grantsRead = useHeldReadError(grants)
+  const rosterRead = useHeldReadError(roster)
   const [ticked, setTicked] = useState<string[] | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
   const botChatAppTools = usePreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS)
   useEffect(() => { setTicked(null); setSaved(false); setError('') }, [appName])
-  if (scopes.length === 0) return null
+  if (!shown) return null
 
   const current = ticked ?? grants.data?.bots ?? []
   const approved = grants.data?.scopes ?? []
@@ -82,7 +91,7 @@ export default function AppDetailBotGrants({ appName, declared }: { appName: str
   }
 
   // A failed load of either query, as an Error (the query client types it loosely).
-  const queryError = (grants.error ?? roster.error ?? null) as Error | null
+  const queryError = (grantsRead.error ?? rosterRead.error ?? null) as Error | null
   return (
     <Card data-testid="app-bot-grants">
       <CardTitle>{i18nT('pages.appDetailPage.bots_title')}</CardTitle>
@@ -101,6 +110,7 @@ export default function AppDetailBotGrants({ appName, declared }: { appName: str
             )}
           </li>
         ))}
+        {crewApiBots && <li data-testid="bots-scope-crew-api">{i18nT('pages.appDetailPage.bots_scope_crew_api')}</li>}
       </ul>
       {noBots ? (
         <div className="mt-3 text-[13px] text-muted">

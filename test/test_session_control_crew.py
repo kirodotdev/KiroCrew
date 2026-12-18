@@ -205,6 +205,7 @@ def test_switch_off_advertises_exactly_todays_schemas(monkeypatch):
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
     # The session_harness preview filters `backend`; held on so only `crew` varies here.
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
+    monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     # `crew_list` is the one row the switch hides outright.
     base = [t for t in mcp_dashboard.TABLE.list() if t["name"] != "crew_list"]
     assert mcp_dashboard._list_tools() == base
@@ -215,6 +216,7 @@ def test_switch_off_advertises_exactly_todays_schemas(monkeypatch):
 def test_switch_on_adds_crew_to_the_five_tools_only(monkeypatch):
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
+    monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     listed = {t["name"]: t for t in mcp_dashboard._list_tools()}
     base = {t["name"]: t for t in mcp_dashboard.TABLE.list()}
     for name, tool in listed.items():

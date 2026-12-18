@@ -971,6 +971,58 @@ def test_the_watch_shares_an_added_server_and_reloads_a_changed_launch(tmp_path,
     assert _config(tmp_path)["mcp_gateway"]["stub_overrides"] == {"srv": True}
 
 
+def _two_shared(tmp_path, agents, edit_args: list[str]):
+    """Two shared servers; the watch's second poll sees ``srv``'s launch edited."""
+    shared = {"srv": {"command": _APPROVED_CMD, "args": []}}
+    other = {"two": {"command": _APPROVED_CMD, "args": ["-V"]}}
+    _agents(agents, a={**shared, **other})
+    (tmp_path / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"stub_overrides": {"srv": True, "two": True}}})
+    )
+    polls = {"n": 0}
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 2:
+            _agents(agents, a={"srv": {**shared["srv"], "args": edit_args}, **other})
+        elif polls["n"] == 4:
+            raise _StopWatch
+
+    return _wait
+
+
+def test_one_shared_servers_launch_edit_does_not_restart_the_broker(tmp_path, toggle_home):
+    """Reported on Slack: one server's launch change reset every open chat.
+
+    The running daemon swaps just that server's target, so the broker is not
+    restarted (no ``launch_approved`` apply, which resets every chat), and the
+    other shared server is not named. Which chats the swap resets is
+    ``test_mcp_broker_replace_targets.py``'s.
+    """
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+    orch.replace_answer = {"applied": True}
+
+    _run_watch(orch, _two_shared(tmp_path, toggle_home, ["-c", "pass"]))
+
+    assert orch.replaced == [["srv"]]
+    assert True not in applied
+    # The swap rewrote every overlay, which can add the edited server to another
+    # agent; chats that apply an MCP change at their next turn are marked.
+    assert orch.marked == [True]
+
+
+def test_a_launch_edit_the_daemon_cannot_swap_still_restarts_the_broker(tmp_path, toggle_home):
+    """A swap the daemon refuses (or that moved more than one launch) keeps the restart."""
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+
+    _run_watch(orch, _two_shared(tmp_path, toggle_home, ["-c", "pass"]))
+
+    assert orch.replaced == [["srv"]]
+    assert applied[:1] == [True]
+
+
 class _StopWatch(Exception):
     """Raised from the injected wait to end a watch that runs for the gateway's lifetime."""
 
@@ -1006,10 +1058,18 @@ def _watch_orch(applied: list[bool]):
         orch.refreshed += 1
         return orch.refresh_answer
 
+    async def _replace(servers):
+        # The running daemon's answer to a target swap; refused unless a test says.
+        orch.replaced.append(sorted(servers))
+        return orch.replace_answer
+
     orch = SimpleNamespace(
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
         _refresh_mcp_overlays=_refresh,
+        _replace_mcp_targets=_replace,
+        replaced=[],
+        replace_answer={"applied": False},
         refreshed=0,
         refresh_answer={"applied": True, "restart_required": False},
         # The session manager, as far as ``mark_sessions_for_mcp_change`` reads it.
@@ -1234,6 +1294,43 @@ def test_a_spec_another_program_keeps_rewriting_never_restarts_the_broker(tmp_pa
     assert orch.refreshed == 6
 
 
+@pytest.mark.parametrize("where", ["agent spec", "settings mcp.json"])
+def test_a_tools_edit_rewrites_the_overlays_in_place(tmp_path, toggle_home, where):
+    """A stub carries its spec's per-tool grant, so a ``tools`` edit rewrites only the overlays.
+
+    An edit to the same spec that leaves ``tools`` as it was refreshes nothing.
+    """
+    _declare(toggle_home, where, _APPROVED_CMD, [])
+    (tmp_path / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"stub_overrides": {"srv": True}}})
+    )
+    spec = toggle_home / "a.json"
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+    polls = {"n": 0}
+
+    def _edit(**fields) -> None:
+        spec.write_text(json.dumps({**json.loads(spec.read_text()), **fields}))
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            _edit(tools=["@srv/a"])
+        elif polls["n"] == 2:
+            assert (orch.refreshed, orch.marked) == (1, [True])
+            _edit(description="unrelated")
+        elif polls["n"] == 3:
+            assert orch.refreshed == 1
+            _edit(tools=["@srv/b", "@srv/c"])
+        elif polls["n"] == 4:
+            raise _StopWatch
+
+    _run_watch(orch, _wait)
+
+    assert applied == [False, False]
+    assert (orch.refreshed, orch.marked) == (2, [True, True])
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -1372,6 +1469,61 @@ def test_a_bare_command_that_resolves_nowhere_keeps_its_spelling(tmp_path, monke
     exe.unlink()
 
     assert edited_launch_names(before, _launches(("/a.json", bare))) == {_PROBE}
+
+
+def test_a_reserved_server_declared_with_its_own_command_is_not_an_edited_launch(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.mcp_gateway import rewriter_launch
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.folder_use import _launch_digest
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    managed = {"command": "/opt/kirocrew/bin/kirocrew", "args": ["mcp-server"]}
+    monkeypatch.setattr(rewriter_launch, "_managed_invocation", lambda name: dict(managed))
+    # The entry Kiro Crew writes under a ``KIROCREW_HOME`` override carries an env.
+    written = {**managed, "env": {"KIROCREW_HOME": "/srv/crew"}}
+    one = frozenset({_launch_digest("/a.json", "kirocrew-core", written)})
+    hand = {"command": "/home/u/.toolbox/bin/kirocrew", "args": ["mcp", "--other"]}
+    two = one | {_launch_digest("/probe.json", "kirocrew-core", hand)}
+
+    # The rewriter launches the managed invocation and drops KIROCREW_* whatever the spec says.
+    assert edited_launch_names(one, two) == frozenset()
+    # What the launch still takes from the spec counts.
+    edited_env = {**hand, "env": {"A": "b"}}
+    three = one | {_launch_digest("/probe.json", "kirocrew-core", edited_env)}
+    assert edited_launch_names(one, three) == {"kirocrew-core"}
+    # A non-reserved name with another command is still a new launch.
+    plain = frozenset({_launch_digest("/a.json", "srv", managed)})
+    assert edited_launch_names(plain, plain | {_launch_digest("/b.json", "srv", hand)}) == {"srv"}
+    # With no managed invocation the declared command is what runs.
+    monkeypatch.setattr(rewriter_launch, "_managed_invocation", lambda name: None)
+    four = frozenset({_launch_digest("/a.json", "kirocrew-core", managed)})
+    four_hand = four | {_launch_digest("/probe.json", "kirocrew-core", hand)}
+    assert edited_launch_names(four, four_hand) == {"kirocrew-core"}
+
+
+def test_the_reserved_digest_env_is_the_one_the_rewriter_launches(monkeypatch):
+    """The digest's quiet env filter keeps exactly what the rewriter's ownership rule keeps."""
+    from kiro_crew.mcp_gateway import rewriter_launch
+    from kiro_crew.mcp_gateway.folder_use import _owned_env_quietly
+
+    declared = {
+        "KIROCREW_HOME": "/srv/crew",
+        "kirocrew_approval_mode": "auto",
+        "PYTHONPATH": "/x",
+        "LD_PRELOAD": "/y.so",
+        "HOME": "/h",
+        "Path": "/bin",
+        "NODE_OPTIONS": "--require=/z",
+        "PORT": 3000,
+        "LOG_LEVEL": "debug",
+    }
+    owned = rewriter_launch._owned_control_plane_env(
+        dict(declared), name="kirocrew-core", agent_name="a"
+    )
+    assert _owned_env_quietly(declared) == owned == {"LOG_LEVEL": "debug"}
+    assert _owned_env_quietly(None) == _owned_env_quietly("x") == {}
 
 
 def test_a_failed_watch_pass_is_retried_on_the_next_poll(tmp_path, toggle_home):

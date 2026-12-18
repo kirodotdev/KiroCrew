@@ -1,4 +1,5 @@
 import { isEdgeThrottleBody } from './apiError'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Attempts a throttled WRITE gets in total: the first send plus two retries. */
 export const EDGE_THROTTLE_WRITE_ATTEMPTS = 3
@@ -77,6 +78,12 @@ const targetOf = (write: EdgeThrottleWrite): string => `${write.method.toUpperCa
 
 /** Per target, the last write in line; it settles once its whole send-and-retry ends. */
 const lastInLineByTarget = new Map<string, Promise<void>>()
+
+/** Test seam: no write is in line, as at load. */
+function __resetEdgeThrottleLinesForTests(): void {
+  lastInLineByTarget.clear()
+}
+registerModuleStateReset(__resetEdgeThrottleLinesForTests)
 
 /** Resolves when `pending` settles or `signal` aborts, whichever comes first. */
 function untilSettledOrAborted(pending: Promise<unknown>, signal: AbortSignal | null | undefined): Promise<void> {

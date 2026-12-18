@@ -35,9 +35,9 @@ reduced motion every change is a jump.
 
 ## Pages that shipped
 
-These are in the tree as source to read. Nothing resolves one by name at run
-time, so read one for its information architecture and its bindings, then write
-the page you were actually asked for.
+Each one is also a template: `dashboard_apply(template_id=...)` puts it live by
+this name. Read one for its information architecture and its bindings, then write
+the page you were actually asked for, or apply it when it already is that page.
 
 | page | the question its reader asks |
 |---|---|

@@ -4,7 +4,7 @@
  *  chat's own loaded window is never touched: the hit is read here, with
  *  earlier and later rows loaded on request, and the chat itself never moves. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronDown, ChevronUp } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronUp, LocateFixed } from 'lucide-react'
 
 import { api } from '../../api/client'
 import type { ChatHistoryHit } from '../../api/client'
@@ -37,7 +37,7 @@ export interface PreviewActions {
   onForkMessage?: (mid: string) => void | Promise<unknown>
 }
 
-export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, onHandoff, onQuoteMessage, onForkMessage }: PreviewActions & {
+export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, onShowInChat, onHandoff, onQuoteMessage, onForkMessage }: PreviewActions & {
   slotKey: string
   hit: ChatHistoryHit
   /** The text the hit matched, marked in the rows the way the chat's own find
@@ -45,6 +45,8 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
   query?: string
   /** Return to the results list. */
   onBack: () => void
+  /** Scroll the host's chat to this hit; absent where there is no chat beside the panel. */
+  onShowInChat?: () => void
   /** Close the panel when its error hands off to the agent. */
   onHandoff: () => void
 }) {
@@ -110,8 +112,9 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
   // The chat find's own painting (utils/domHighlight): the rows are markdown, so
   // the result list's span wrapping cannot reach into them. No current match, so
   // nothing here moves a reader or takes the chat find's current range.
-  // shortcut: the query is marked as one phrase, not word by word as the result
-  // list marks it; split it if multi-word queries need each word marked.
+  // shortcut: each word of the query is marked as typed (`searchPattern`), not by the
+  // gateway's own spans as the result list does, so a folded match (`strasse` for
+  // `Straße`) is not marked here; carry the spans if that matters.
   const highlight = useMemo(() => ({ term: query, caseSensitive: false, currentMessageIdx: -1, currentOccurrenceIdx: -1 }), [query])
   const day = hit.ts ? fmtDate(hit.ts) : ''
 
@@ -122,7 +125,15 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
           <ArrowLeft className="lucide-inline" aria-hidden />
           {i18nT('components.chatHistorySearch.back')}
         </Btn>
-        {day && <h2 className="min-w-0 truncate text-[13px] font-medium text-text">{i18nT('components.chatHistorySearch.preview_day', { date: day })}</h2>}
+        {day && <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-text">{i18nT('components.chatHistorySearch.preview_day', { date: day })}</h2>}
+        {onShowInChat && (
+          <Btn onClick={onShowInChat} title={i18nT('components.chatHistorySearch.show_in_chat')} className="ml-auto shrink-0" data-testid="chat-history-preview-show-in-chat">
+            <LocateFixed className="lucide-inline" aria-hidden />
+            {/* The label stays at every width (a tooltip never shows on touch);
+                the day beside it truncates instead. */}
+            <span>{i18nT('components.chatHistorySearch.show_in_chat')}</span>
+          </Btn>
+        )}
       </header>
       {/* The hit's bubble wears a 2px accent ring on its own edge, drawn
           inside it (`-outline-offset-2`): the rows' bodies clip what sticks

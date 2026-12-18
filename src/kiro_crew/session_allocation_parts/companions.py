@@ -21,7 +21,7 @@ at run time.
 
 Instance fields written: ``_starting_pids``, ``_subagent_runtime_locks``, ``_subagent_runtimes``.
 
-Instance fields read: ``_deps``, ``_owner``, ``_sessions``.
+Instance fields read: ``_deps``, ``_draining_subagent_runtimes``, ``_owner``, ``_sessions``.
 """
 
 from __future__ import annotations
@@ -629,6 +629,8 @@ def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
                 "owns_runtime": bool(getattr(client, "_owns_runtime", True)),
                 "created_at": session.created_at,
                 "prompts": session.prompt_count,
+                "config_mcp": list(getattr(runtime, "config_mcp_server_names", ())),
+                "config_mcp_more": getattr(runtime, "config_mcp_servers_unnamed", 0),
             }
         )
     self._owner._append_companion_runtime_rows(rows)
@@ -647,7 +649,7 @@ def subagent_runtime_row_key(parent_key: str) -> str:
 def _append_companion_runtime_rows(
     self: SessionAllocationService, rows: list[dict[str, object]]
 ) -> None:
-    """Append manager-owned background and subagent runtime process rows."""
+    """Append manager-owned background and subagent runtime process rows, parked ones too."""
     now_wall = time.time()
     now_monotonic = time.monotonic()
 
@@ -670,6 +672,8 @@ def _append_companion_runtime_rows(
                     "owns_runtime": True,
                     "created_at": created,
                     "prompts": None,
+                    "config_mcp": list(getattr(runtime, "config_mcp_server_names", ())),
+                    "config_mcp_more": getattr(runtime, "config_mcp_servers_unnamed", 0),
                 }
             )
         except Exception:
@@ -682,3 +686,14 @@ def _append_companion_runtime_rows(
     )
     for parent_key, runtime in list(self._subagent_runtimes.items()):
         add(subagent_runtime_row_key(parent_key), runtime, "")
+    # A runtime parked to drain is still a live process (``_companion_runtime_pids``
+    # counts it), so it keeps a row until it exits. Keyed by pid: two can be parked at
+    # once, and the key is the table's row id. ``getattr``: a double may carry neither.
+    for runtime in list(getattr(self._owner, "_draining_bg_runtimes", ())):
+        add(
+            f"Background runtime (draining, PID {self._runtime_pid(runtime)})",
+            runtime,
+            self._deps.constants.background_agent,
+        )
+    for runtime in list(getattr(self, "_draining_subagent_runtimes", ())):
+        add(f"Subagent runtime (draining, PID {self._runtime_pid(runtime)})", runtime, "")

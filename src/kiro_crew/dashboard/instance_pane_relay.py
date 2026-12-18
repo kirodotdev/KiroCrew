@@ -21,6 +21,7 @@ a store dump never reveals a live capability.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -262,12 +263,12 @@ async def api_instances_pane_relay(request: web.Request) -> web.Response:
     lifetime to the owner's browser only; the capability is never logged.
     """
     instance_id = request.match_info.get("id", "")
-    denied = _guard(request, "pane_relay_mint")
+    denied = await _guard(request, "pane_relay_mint")
     if denied is not None:
         # _guard audits its own owner/enabled denials; nothing more to add here.
         return denied
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.pane_relay:
         # Default-off: while the relay is off nothing is minted. A dedicated code
         # so the dashboard can word it without parsing prose, like the
@@ -302,13 +303,16 @@ async def api_instances_pane_relay(request: web.Request) -> web.Response:
 
     # The remote's own dashboard bundle is what runs in the relayed pane, and only
     # a build with the opaque-origin guards boots in the relay's sandbox. The same
-    # version-equality read that fences remote execution decides it: an older or
+    # version read that fences remote execution decides it: the remote must run
+    # the hub's release, in either build's spelling of it (the desktop's
+    # ``X.Y.Z-<label>.N`` and the CLI wheel's ``X.Y.ZrcN``), so an older or
     # unknown remote is refused, never relayed into a pane that cannot mount.
     # The remote must also advertise the relay protocol this hub relies on: the
     # restrictions that keep a capability holder from durable control are
     # enforced on the remote, so a build without them is refused even when its
     # package version matches (a source checkout reports the release it forked).
     from kiro_crew import __version__ as hub_version
+    from kiro_crew.apps.version import same_release
     from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_PROTOCOL
 
     version_ok, version_reply = await mgr.peer_capability(instance_id, "/api/version")
@@ -316,7 +320,11 @@ async def api_instances_pane_relay(request: web.Request) -> web.Response:
     remote_protocol = (
         version_reply.get("pane_relay_protocol") if isinstance(version_reply, dict) else None
     )
-    if not version_ok or remote_version != hub_version or remote_protocol != PANE_RELAY_PROTOCOL:
+    if (
+        not version_ok
+        or not same_release(hub_version, remote_version)
+        or remote_protocol != PANE_RELAY_PROTOCOL
+    ):
         _audit("pane_relay_mint", "denied", request_id=instance_id, error="remote version")
         return web.json_response(
             {
@@ -374,11 +382,11 @@ async def api_instances_pane_relay_renew(request: web.Request) -> web.Response:
     lapsed or past its hard deadline is refused 404 (the same answer the relay
     gives an invalid capability), so this is no oracle either."""
     instance_id = request.match_info.get("id", "")
-    denied = _guard(request, "pane_relay_mint")
+    denied = await _guard(request, "pane_relay_mint")
     if denied is not None:
         return denied
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.pane_relay:
         _audit("pane_relay_renew", "denied", request_id=instance_id, error="pane_relay disabled")
         return web.json_response(

@@ -318,8 +318,7 @@ Residuals, on the record:
   still not refused there, unlike `preflight.py`'s worktree fence; moving that
   fence into push_guard is a follow-up.
 - The replay scan runs one `diff-tree` and one `patch-id` per commit, each with
-  its own bound. Batching them, and one overall deadline, are follow-ups, as
-  are `diff_signals.py` and `green_age.py` still resolving short base names.
+  its own bound. Batching them, and one overall deadline, are follow-ups.
 
 ## Why a green expires, and why the check is client-side
 
@@ -538,7 +537,7 @@ the `- **...**` title bullets, and scopes a ruling's coverage by its recorded
 rationale. So `target=` naming a single lane keeps a Design concern from riding along
 on the GPT comment, and one-rationale-per-finding keeps a reused reason from silently
 claiming findings it was never checked against. A rationale reused across several
-findings is the blanket line from "Common mistakes" with a marker on top of it.
+findings is a blanket disposition line with a marker on top of it.
 
 ## Why review repairs are delegated by reviewer family
 

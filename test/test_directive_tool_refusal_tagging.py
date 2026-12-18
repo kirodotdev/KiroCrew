@@ -352,6 +352,9 @@ _HOSTILE_CALLS: dict[str, dict] = {
     # chat_rename: a schema-valid title whose escaped JSON overflows the marker,
     # so the handler runs and ``encode`` refuses it.
     "chat_rename": {"title": "\U0001f600" * 500},
+    # Over the schema's 120-char label cap, mirroring the over-long `reason` rows:
+    # the marker is a one-line rule, so an unbounded label is the hostile shape.
+    "section_marker": {"label": "z" * 500},
 }
 
 

@@ -325,6 +325,7 @@ def spawn(
     label: str = "",
     isolate: str = "",
     require: "tuple[str, ...] | list[str]" = (),
+    task_kind: str = "",
     _execution_context: dict | None = None,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
@@ -337,6 +338,8 @@ def spawn(
     _depth: int | None = None,
     _root_session_key: str | None = None,
     _card_turn: bool = False,
+    _first_run_key: str | None = None,
+    _guard_consent: "tuple | None" = None,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -378,6 +381,7 @@ def spawn(
         label=label,
         isolate=isolate,
         require=require,
+        task_kind=task_kind,
         _execution_context=_execution_context,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
@@ -390,8 +394,16 @@ def spawn(
         _depth=_depth,
         _root_session_key=_root_session_key,
         _card_turn=_card_turn,
+        _first_run_key=_first_run_key,
+        _guard_consent=_guard_consent,
     )
     assert not isinstance(result, PreparedSpawn)
+    if isinstance(result, SubagentInfo):
+        from kiro_crew.cron_turn_agents import running_cron_agent
+
+        # The agent noted for a cron turn streaming on the parent key as this
+        # run registers (``cron_turn_agents``); "" with none.
+        result.parent_agent = running_cron_agent(parent_session_key)
     # Every synchronous gate return (started, queued, or refused) receives
     # the same admission snapshot before a scheduled announce can run.
     # ``ClaimPoint`` comes back ONLY for ``_stop_before_claim=True`` and
@@ -661,14 +673,15 @@ async def _spawn_async_start(
             str(kwargs.get("parent_session_key") or ""),
             kwargs.get("_parent_project_dirs"),
         )
-    if kwargs.get("_parent_held_spawn") is None and kwargs.get("parent_session_key"):
-        from kiro_crew.mate_held_rules import held_spawn_limits
+    if kwargs.get("_parent_held_spawn") is None:
+        from kiro_crew.subagent_backend_guards import spawn_holds
 
-        # The moved Bot's held sub-agent limits, read off the loop like the
-        # declaration above, so the gate never reads them on the loop.
-        parent = str(kwargs["parent_session_key"])
-        kwargs["_parent_held_spawn"] = tuple(
-            await asyncio.to_thread(held_spawn_limits, parent, self._sessions.get_agent(parent))
+        # The moved Bot's held sub-agent limits and the guards the run's backend may
+        # run without, read off the loop like the declaration above, so the gate
+        # never reads them on the loop.
+        parent = str(kwargs.get("parent_session_key") or "")
+        kwargs["_parent_held_spawn"] = await asyncio.to_thread(
+            spawn_holds, self, parent, "", kwargs
         )
     if kwargs.get("_agent_check") is None:
         # The agent-directory scan, off the loop: the gate consumes this
@@ -681,6 +694,13 @@ async def _spawn_async_start(
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
             conversation_key=str(kwargs.get("conversation_key") or ""),
         )
+    conversation = str(kwargs.get("conversation_key") or "")
+    if kwargs.get("_first_run_key") is None and kwargs.get("cwd") and conversation:
+        from kiro_crew.session_work_dir import first_run_key
+
+        # The run records a follow-up's run directory is derived from
+        # (``conversation_run_dir``), read off the loop for the gate below.
+        kwargs["_first_run_key"] = await asyncio.to_thread(first_run_key, conversation)
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the
     # loop above are handed to it too, so neither scans the agents
@@ -692,6 +712,7 @@ async def _spawn_async_start(
         "_parent_spawn_policy": kwargs.get("_parent_spawn_policy"),
         "_parent_held_spawn": kwargs.get("_parent_held_spawn"),
         "_agent_check": kwargs.get("_agent_check"),
+        "_first_run_key": kwargs.get("_first_run_key"),
         "_child_registration": False,
     }
     prepared: Any = (
@@ -783,6 +804,7 @@ async def _spawn_async_accepted(
         _window_hint=window_hint,
         _child_registration=False,  # the W3 branch runs awaited, below
         _agent_check=kwargs.get("_agent_check"),
+        _first_run_key=kwargs.get("_first_run_key"),
         _parent_held_spawn=kwargs.get("_parent_held_spawn"),
     )
     # The read's re-entry re-runs the policy gates on this committed row

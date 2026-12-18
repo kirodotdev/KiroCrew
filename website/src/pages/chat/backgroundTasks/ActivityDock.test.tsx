@@ -1,0 +1,533 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { configureStore } from '@reduxjs/toolkit'
+import chatReducer, { openActivityPanel, setActiveSlot, sseSubagentSpawn } from '../../../store/chatSlice'
+import dashboardReducer from '../../../store/dashboardSlice'
+import notificationsReducer from '../../../store/notificationsSlice'
+
+vi.mock('../../../api/client', () => ({
+  api: {
+    backgroundTasks: vi.fn(),
+    backgroundTaskCancel: vi.fn().mockResolvedValue({ results: [] }),
+    backgroundTaskOutput: vi.fn().mockResolvedValue({ status: 'running', lines: ['line 1'], gap: null }),
+    stopChatSlot: vi.fn().mockResolvedValue({}),
+    spawnList: vi.fn().mockResolvedValue({ agents: [] }),
+    spawnDelete: vi.fn().mockResolvedValue({}),
+    spawnStopAll: vi.fn().mockResolvedValue({}),
+  },
+}))
+
+import { api } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
+import ActivityDock from './ActivityDock'
+import BackgroundTasksPanel from './BackgroundTasksPanel'
+import { BACKGROUND_TASKS_PREVIEW_KEY, applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks, useBackgroundTaskForToolCall, useBackgroundTasks, useLiveWakeTurn } from './backgroundTasksData'
+import { focusTaskOutput } from './taskFocus'
+
+const SLOT = 'chat-1'
+const NOW = new Date('2026-12-16T10:10:00Z')
+
+function rec(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'toolu_1', slot: SLOT, backend: 'kas', kind: 'shell', description: 'pytest test/ -n 8', status: 'running',
+    stop_reason: null, started_at: '2026-12-16T10:07:00Z', ended_at: null, duration_ms: null, exit_code: null,
+    tool_call_id: 'toolu_1', can_cancel: true, can_read_output: true, updated_at: '', ...over,
+  }
+}
+
+function list(tasks: Record<string, unknown>[], over: Record<string, unknown> = {}) {
+  return { slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, tasks, wake_paused_until: null, ...over }
+}
+
+function mount(ui: React.ReactElement, withSubagent = false, client = new QueryClient(), chatPatch: Partial<ReturnType<typeof chatReducer>> = {}) {
+  // The active chat's own state (`messages`, `slotRunning`) sits outside `slotRun`.
+  const chat = { ...chatReducer(undefined, setActiveSlot(SLOT)), ...chatPatch }
+  const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat } })
+  if (withSubagent) store.dispatch(sseSubagentSpawn({ slot: SLOT, id: 'sess-sub', task: 'review the wake path', agent: 'kirocrew', label: 'review' }))
+  return Object.assign(render(
+    <QueryClientProvider client={client}>
+      <Provider store={store}>{ui}</Provider>
+    </QueryClientProvider>,
+  ), { store })
+}
+
+const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+/** The announced wake turn's reason, with the list read that fills it. */
+function WakeProbe() {
+  useBackgroundTasks(SLOT)
+  const live = useLiveWakeTurn(SLOT)
+  return <span data-testid="wake-probe">{live?.origin.reason ?? 'none'}</span>
+}
+
+/** What a tool row reads: the cached task for its call, with no read of its own. */
+function ToolJobProbe() {
+  const { task } = useBackgroundTaskForToolCall(SLOT, 'toolu_1')
+  return <span data-testid="tool-job-probe">{task?.status ?? 'none'}</span>
+}
+
+describe('ActivityDock', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    vi.setSystemTime(NOW)
+    vi.clearAllMocks()
+    vi.mocked(api.backgroundTasks).mockReset()
+    vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
+    localStorage.clear()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    localStorage.clear()
+    clearWakeTurn(SLOT)
+  })
+
+  it('with the preview off reads nothing and draws the dock as main does', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, true)
+    await flush()
+    expect(api.backgroundTasks).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('activity-dock')).toBeNull()
+    expect(screen.queryByTestId('background-tasks-section')).toBeNull()
+    expect(screen.getAllByTestId('subagent-row')).toHaveLength(1)
+  })
+
+  it('draws nothing of the feature when the gateway answers it is off', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue({ slot: SLOT, enabled: false, actions: {}, tasks: [] })
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    expect(api.backgroundTasks).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('activity-dock')).toBeNull()
+  })
+
+  it('shows a new chat task whose first read came before the session existed', async () => {
+    // The real sequence: a new chat reads the list before its first turn opens
+    // a session, so the gateway answers `enabled: false`; the task's first
+    // frame is then the only signal that the chat has background tasks.
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks)
+      .mockResolvedValueOnce({ slot: SLOT, enabled: false, backend: null, actions: {}, tasks: [] })
+      .mockResolvedValue(list([rec()]))
+    const client = new QueryClient()
+    mount(<><ActivityDock slot={SLOT} showSubagents showTasks /><ToolJobProbe /></>, false, client)
+    await flush()
+    expect(screen.queryByTestId('activity-dock')).toBeNull()
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec() }) })
+    await flush()
+    await flush()
+    expect(api.backgroundTasks).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('activity-dock')).toBeTruthy()
+    expect(screen.getByTestId('background-tasks-running-count').textContent).toContain('1')
+    expect(screen.getByTestId('tool-job-probe').textContent).toBe('running')
+  })
+
+  it('lists sub-agents and tasks in one pane, a KAS sub-agent job once', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec(),
+      rec({ id: 'sess-sub', kind: 'subagent', description: 'review the wake path', tool_call_id: null }),
+      rec({ id: 'toolu_2', description: 'npm run build', status: 'completed', ended_at: '2026-12-16T10:09:00Z', duration_ms: 151000, can_cancel: false }),
+      rec({ id: 'toolu_old', description: 'old job', status: 'completed', ended_at: '2026-12-16T09:00:00Z', can_cancel: false }),
+    ]))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, true)
+    await flush()
+    const dock = screen.getByTestId('activity-dock')
+    expect(dock.querySelector('[data-testid="subagent-section"]')).not.toBeNull()
+    // Two Stop all buttons in one pane: each names what it stops.
+    const chipStop = dock.querySelector('[data-testid="subagent-stop-all"]')
+    if (chipStop) expect(chipStop.textContent).not.toBe(screen.getByTestId('background-tasks-stop-all').textContent)
+    const rows = screen.getAllByTestId('background-task-row')
+    expect(rows.map(r => r.textContent)).toEqual([
+      expect.stringContaining('pytest test/ -n 8'),
+      expect.stringContaining('npm run build'),
+    ])
+    expect(screen.getByTestId('background-tasks-running-count').textContent).toContain('1 running')
+  })
+
+  it('keeps a failed Stop visible when another Stop succeeds before it settles', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec(), rec({ id: 'toolu_2', tool_call_id: 'toolu_2', description: 'npm run build' })]))
+    let failA: (e: Error) => void = () => {}
+    vi.mocked(api.backgroundTaskCancel).mockImplementation((_slot: string, id: string) =>
+      id === 'toolu_1' ? new Promise((_, reject) => { failA = reject }) : Promise.resolve({ results: [] }))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    const [stopA, stopB] = screen.getAllByTestId('background-task-stop')
+    fireEvent.click(stopA)
+    await flush()
+    fireEvent.click(stopB)
+    await flush()
+    await act(async () => { failA(new Error('HTTP 500')); await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
+  })
+
+  it('Stop on a row stops that task; Stop all also stops a turn started for a finished task', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    fireEvent.click(screen.getByTestId('background-task-stop'))
+    await flush()
+    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_1')
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.backgroundTaskCancel).toHaveBeenCalledTimes(2)
+    // No turn runs in this chat, so Stop all stops no turn.
+    expect(api.stopChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('says when the list could not be read, and Retry reads it again', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockRejectedValueOnce(new ApiError(500, 'boom')).mockResolvedValue(list([rec()]))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    expect(screen.getByTestId('background-tasks-dock-error')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('background-tasks-dock-retry'))
+    await flush()
+    expect(screen.queryByTestId('background-tasks-dock-error')).toBeNull()
+    expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
+  })
+
+  it('leaves the failure notice to the side panel while it shows Background tasks', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockRejectedValue(new ApiError(500, 'boom'))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks={false} />)
+    await flush()
+    expect(screen.queryByTestId('background-tasks-dock-error')).toBeNull()
+  })
+
+  it('hides the pane while it holds nothing, and shows it for the chip alone', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([]))
+    const empty = mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    expect((empty.container.firstElementChild as HTMLElement).classList.contains('hidden')).toBe(true)
+    empty.unmount()
+    const withChip = mount(<ActivityDock slot={SLOT} showSubagents showTasks />, true)
+    await flush()
+    expect(screen.getByTestId('subagent-section')).toBeTruthy()
+    expect((withChip.container.firstElementChild as HTMLElement).classList.contains('hidden')).toBe(false)
+  })
+
+  it('keeps the sub-agent chip mounted when the first task appears', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([]))
+    const client = new QueryClient()
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, true, client)
+    await flush()
+    const chip = screen.getByTestId('subagent-section')
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec() }) })
+    await flush()
+    expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
+    // The same node: a remount would drop the chip's own notices.
+    expect(screen.getByTestId('subagent-section')).toBe(chip)
+  })
+
+  it('Stop all also stops the wake turn running in the active chat', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const wake = { role: 'assistant', content: 'Tests failed', cls: '', meta: { origin: { kind: 'agent', reason: 'job_end', task_id: 'toolu_1' } } }
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, new QueryClient(), {
+      messages: [{ role: 'user', content: 'run the tests', cls: '' }, wake] as never,
+      slotRunning: true,
+    })
+    await flush()
+    // The label says the reply stops too.
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).toContain('Stop all tasks and the answer')
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.stopChatSlot).toHaveBeenCalledWith(SLOT)
+  })
+
+  it('Stop all stops a wake turn announced by background_wake_turn before it has a reply', async () => {
+    // The retest sequence: a person's turn starts two jobs and ends; the short
+    // job ends and the agent's turn runs a foreground command with no reply
+    // segment yet, only reasoning and a tool row.
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' }),
+      rec({ id: 'toolu_20', tool_call_id: 'toolu_20', description: 'sleep 20', status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }),
+    ]))
+    const client = new QueryClient()
+    const messages = [
+      { role: 'user', content: 'start two jobs', cls: '', ts: 't-prompt' },
+      // The person's reply, before its footer (`turn_stats`) is stamped.
+      { role: 'assistant', content: 'started', cls: '', ts: 't-started' },
+      { role: 'thinking', content: 'The 20 second job ended.', cls: '' },
+      { role: 'tool', content: 'Run 300-second sleep in foreground', cls: '', meta: { tool_call_id: 'toolu_fg' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    // No reply segment yet, and no announcement: nothing says it is the agent's turn.
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_20' }, messages.slice(0, 2) as never) })
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).toContain('Stop all tasks and the answer')
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.stopChatSlot).toHaveBeenCalledWith(SLOT)
+    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_keep')
+    // The turn ends: the announcement no longer counts.
+    act(() => { clearWakeTurn(SLOT) })
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+  })
+
+  it('does not stop a person\'s turn that took over from a wake turn that ended with no reply', async () => {
+    // The wake turn wrote only a tool row and ended; the person's message,
+    // parked while it ran, drained into the next turn with no `chat_done`.
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' })]))
+    const client = new QueryClient()
+    const before = [
+      { role: 'user', content: 'start a job', cls: '', ts: 't1' },
+      { role: 'assistant', content: 'started', cls: '', ts: 't2', meta: { turn_stats: { credits: 0.2 } } },
+    ]
+    const messages = [
+      ...before,
+      { role: 'tool', content: 'Run a denied command', cls: '', ts: 't3', meta: { tool_call_id: 'toolu_denied' } },
+      { role: 'user', content: 'what is the status?', cls: '', ts: 't4', meta: { queuedEntryId: 'q1' } },
+      { role: 'tool', content: 'Read the log', cls: '', ts: 't5', meta: { tool_call_id: 'toolu_mine' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, before as never) })
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn_end', { slot: SLOT }) })
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_keep')
+    expect(api.stopChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('reads why the announced turn began once the task list loads after it', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    const client = new QueryClient()
+    // The announcement comes before the chat's task list was read.
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, []) })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<WakeProbe />, false, client)
+    await flush()
+    // The task still runs: this is a check-in, not the task's end.
+    expect(screen.getByTestId('wake-probe').textContent).toBe('check_in')
+  })
+
+  it('drops an announcement on reconnect, when its end message may have been lost', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' })]))
+    const client = new QueryClient()
+    const before = [
+      { role: 'user', content: 'start a job', cls: '', ts: 't1' },
+      { role: 'assistant', content: 'started', cls: '', ts: 't2', meta: { turn_stats: { credits: 0.2 } } },
+    ]
+    const messages = [
+      ...before,
+      { role: 'tool', content: 'Run a denied command', cls: '', ts: 't3', meta: { tool_call_id: 'toolu_denied' } },
+      { role: 'user', content: 'what is the status?', cls: '', ts: 't4', meta: { queuedEntryId: 'q1' } },
+      { role: 'tool', content: 'Read the log', cls: '', ts: 't5', meta: { tool_call_id: 'toolu_mine' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, before as never) })
+    // The socket dropped; the end message went with it. The reconnect re-reads.
+    act(() => { refetchAllBackgroundTasks(client) })
+    await flush()
+    expect(screen.getByTestId('background-tasks-stop-all').textContent).not.toContain('and the answer')
+  })
+
+  it('offers Stop all for an announced wake turn when no job is left to stop', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }),
+    ]))
+    const client = new QueryClient()
+    const messages = [
+      { role: 'user', content: 'start a job', cls: '' },
+      { role: 'assistant', content: 'started', cls: '', meta: { turn_stats: { credits: 0.2 } } },
+      { role: 'tool', content: 'Run 300-second sleep in foreground', cls: '', meta: { tool_call_id: 'toolu_fg' } },
+    ]
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client, { messages: messages as never, slotRunning: true })
+    await flush()
+    expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull()
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: 'toolu_1' }, messages.slice(0, 2) as never) })
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(api.stopChatSlot).toHaveBeenCalledWith(SLOT)
+  })
+
+  it('Stop all also stops a cancellable sub-agent job that only the chip lists', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec(),
+      rec({ id: 'sess-sub', kind: 'subagent', description: 'review the wake path', tool_call_id: null }),
+    ]))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, true)
+    await flush()
+    expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(vi.mocked(api.backgroundTaskCancel).mock.calls.map(c => c[1]).sort()).toEqual(['sess-sub', 'toolu_1'])
+  })
+
+  it('shows a task whose update arrives before a list was read for a new chat', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    // A chat opened before the gateway knew its slot: the first read is a 404,
+    // which reads as off (no failure notice), not as a failed read.
+    vi.mocked(api.backgroundTasks).mockRejectedValueOnce(new ApiError(404, 'slot not found')).mockResolvedValue(list([rec()]))
+    const client = new QueryClient()
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client)
+    await flush()
+    expect(screen.queryAllByTestId('background-task-row')).toHaveLength(0)
+    expect(screen.queryByTestId('background-tasks-dock-error')).toBeNull()
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec() }) })
+    await flush()
+    expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
+  })
+
+  it('reads again after a read that was in flight when an update arrived', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    let answer: (v: unknown) => void = () => {}
+    // The first read was answered before the task existed, and lands late.
+    vi.mocked(api.backgroundTasks)
+      .mockImplementationOnce(() => new Promise(r => { answer = r }))
+      .mockResolvedValue(list([rec()]))
+    const client = new QueryClient()
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, client)
+    await flush()
+    // Several messages during one read ask for one read after it, not one each.
+    act(() => {
+      applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec() })
+      applyBackgroundTaskMessage(client, 'background_wake_state', { slot: SLOT, wake_paused_until: null })
+      applyBackgroundTaskMessage(client, 'background_tasks_reset', { slot: SLOT })
+    })
+    await act(async () => { answer(list([])); await vi.advanceTimersByTimeAsync(0) })
+    await flush()
+    expect(api.backgroundTasks).toHaveBeenCalledTimes(2)
+    expect(screen.getAllByTestId('background-task-row')).toHaveLength(1)
+  })
+
+  it('offers no Stop or Output the record does not allow', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ backend: 'claude', can_cancel: false, can_read_output: false })], { actions: { cancel: false, move: false, output: false } }))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    expect(screen.getByTestId('background-task-row').textContent).toContain('Launched')
+    expect(screen.queryByTestId('background-task-stop')).toBeNull()
+    expect(screen.queryByTestId('background-task-row-output')).toBeNull()
+    expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull()
+  })
+
+  it('shows the wake pause', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()], { wake_paused_until: '2026-12-16T11:00:00Z' }))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    expect(screen.getByTestId('background-wake-paused')).toBeTruthy()
+  })
+})
+
+describe('BackgroundTasksPanel', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    vi.setSystemTime(NOW)
+    vi.clearAllMocks()
+    vi.mocked(api.backgroundTasks).mockReset()
+    vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
+    localStorage.clear()
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    localStorage.clear()
+    clearWakeTurn(SLOT)
+  })
+
+  it('groups Running and Ended and names who stopped a task', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec(),
+      rec({ id: 'toolu_3', description: 'cargo build', status: 'cancelled', stop_reason: 'memory_watchdog', ended_at: '2026-12-16T10:08:00Z', can_cancel: false }),
+    ]))
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    expect(screen.getByTestId('background-tasks-running').textContent).toContain('pytest test/ -n 8')
+    expect(screen.getByTestId('background-tasks-ended').textContent).toContain('cargo build')
+    expect(screen.getByTestId('background-task-cause').textContent).toContain('too much memory')
+  })
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])('Jump to card with coversChat=%s leaves the panel open=%s and focuses the card', async (coversChat, staysOpen) => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const { store } = mount(<BackgroundTasksPanel slot={SLOT} coversChat={coversChat} />, false, new QueryClient(), {
+      messages: [{ role: 'tool', content: '', cls: '', meta: { tool_call_id: 'toolu_1' } }] as never,
+    })
+    store.dispatch(openActivityPanel())
+    await flush()
+    fireEvent.click(screen.getByTestId('background-task-jump'))
+    expect(store.getState().chat.activityOpen).toBe(staysOpen)
+    expect(store.getState().chat.focusToolCallId).toBe('toolu_1')
+  })
+
+  it('scrolls the task View output named into view, with its output open', async () => {
+    const scrolled: Element[] = []
+    const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec(), rec({ id: 'toolu_2', tool_call_id: 'toolu_2', description: 'npm run build', started_at: '2026-12-16T10:00:00Z' })]))
+    focusTaskOutput(SLOT, 'toolu_2')
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    const cards = screen.getAllByTestId('background-task-card')
+    expect(cards).toHaveLength(2)
+    expect(scrolled).toEqual([cards[1]])
+    await flush()
+    expect(cards[1].querySelector('[data-testid="background-task-output"]')).not.toBeNull()
+    spy.mockRestore()
+  })
+
+  it('offers no Jump to card while the card is outside the loaded history', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    expect(screen.getByTestId('background-task-card')).toBeTruthy()
+    expect(screen.queryByTestId('background-task-jump')).toBeNull()
+  })
+
+  it('reads the output once more when the task ends, then stops', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const client = new QueryClient()
+    mount(<BackgroundTasksPanel slot={SLOT} />, false, client)
+    await flush()
+    fireEvent.click(screen.getByTestId('background-task-output-toggle'))
+    await flush()
+    const before = vi.mocked(api.backgroundTaskOutput).mock.calls.length
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ status: 'completed', ended_at: '2026-12-16T10:10:00Z', can_cancel: false }) }) })
+    await flush()
+    expect(vi.mocked(api.backgroundTaskOutput).mock.calls.length).toBe(before + 1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(vi.mocked(api.backgroundTaskOutput).mock.calls.length).toBe(before + 1)
+  })
+
+  it('says the read failed instead of calling the feature off', async () => {
+    vi.mocked(api.backgroundTasks).mockRejectedValue(new Error('HTTP 500'))
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    expect(screen.getByTestId('background-tasks-list-error')).toBeTruthy()
+    expect(screen.queryByTestId('background-tasks-panel-off')).toBeNull()
+  })
+
+  it('reads the output once a second while it is open, and stops when it closes', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    mount(<BackgroundTasksPanel slot={SLOT} />)
+    await flush()
+    fireEvent.click(screen.getByTestId('background-task-output-toggle'))
+    await flush()
+    expect(screen.getByTestId('background-task-output').textContent).toContain('line 1')
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    const open = vi.mocked(api.backgroundTaskOutput).mock.calls.length
+    expect(open).toBeGreaterThanOrEqual(3)
+    fireEvent.click(screen.getByTestId('background-task-output-toggle'))
+    await flush()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(vi.mocked(api.backgroundTaskOutput).mock.calls.length).toBe(open)
+  })
+})

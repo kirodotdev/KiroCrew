@@ -103,8 +103,9 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
     """The live doc entry for *doc_cap* and this exact request, or ``(None, why)``.
 
     Reads the setting itself, like the pane check, so the body watchdog closes an
-    open document stream once ``instances.pane_relay`` is turned off."""
-    if not KiroCrewConfig.load().instances.pane_relay:
+    open document stream once ``instances.pane_relay`` is turned off. Loaded in a
+    thread: a load stats the config files, which can block on a slow disk."""
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.pane_relay:
         return None, "relay disabled"
     store = get_store(request.app)
     entry = store.docs.lookup(doc_cap)
@@ -132,7 +133,7 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
 
 async def api_instance_doc_relay(request: web.Request) -> web.StreamResponse:
     """GET /instance-doc/{doc_capability}/{path} -- one relayed document."""
-    if not KiroCrewConfig.load().instances.pane_relay:
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.pane_relay:
         return web.Response(status=404)
     doc_cap, raw_tail = _doc_capability_and_tail(request)
     entry, reason = await _valid_doc(request, doc_cap)

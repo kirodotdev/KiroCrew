@@ -108,7 +108,12 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": "Message text. Also used as fallback when blocks are provided.",
+                        # SEND_MESSAGE_SCHEMA refuses a longer text outright, so the
+                        # model is told the bound before it writes the message.
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": "Message text. Also used as fallback when blocks are "
+                        f"provided. HARD LIMIT: {MAX_MEDIUM_STRING} characters; send a longer "
+                        "report with file_send.",
                     },
                     "title": {
                         "type": "string",

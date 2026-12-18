@@ -44,6 +44,7 @@ import { revealComposer } from './composerFocus'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../hooks/useSteerRetract'
 import { useChatSetting } from '../../hooks/useChatSetting'
 import { useSteerLabelKey } from '../../hooks/useSteerWaitingLabel'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 // Steer bubbles play a one-shot entrance (slide-in + ring pulse) when they land.
 // The chat transcript is virtualized, so a row can remount when scrolled away and
 // back; without this guard the entrance would replay every time. Module-level set
@@ -52,6 +53,12 @@ const animatedSteers = new Set<string>()
 // The same guard for the flash a requeued steer's own row plays when it lands
 // (`meta.landedFromSteer`): each such row flashes at most once per app session.
 const landedSteerFlashes = new Set<string>()
+/** Test seam: no steer has played its entrance or flash yet, as at load. */
+function __resetSteerAnimationsForTests(): void {
+  animatedSteers.clear()
+  landedSteerFlashes.clear()
+}
+registerModuleStateReset(__resetSteerAnimationsForTests)
 // The flash's length, `--animate-steer-landed` in `tailwind-theme.css`.
 const LANDED_FLASH_MS = 1200
 
@@ -657,13 +664,14 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
       const renderField = (bind: EditFieldBinding) => (
         <textarea
           ref={ref}
+          dir="auto"
           rows={1}
           aria-label={i18nT('pages.chat.userMessage.edit_message')}
           // focus-cue-ok: the cue is the wrapping .edit-grow frame above, which
           // paints a 2px accent outline for the whole edit session; a second
           // ring on the textarea would double-paint the one control.
           className="bg-transparent text-card-fg resize-none overflow-hidden focus:outline-hidden leading-relaxed"
-          style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}
+          style={{ fontSize: 'var(--mc-message-font-size, 14px)', unicodeBidi: 'plaintext', textAlign: 'start' }}
           value={value}
           onChange={bind.onChange}
           {...ime.bindComposition<HTMLTextAreaElement>({ onFocus: bind.onFocus, onBlur: bind.onBlur })}

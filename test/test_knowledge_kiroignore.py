@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import sys
 from unittest.mock import MagicMock
@@ -120,6 +121,31 @@ class TestKiroIgnoreSyntax:
         m = _rules("a**/b")
         assert m.is_ignored("axx/b", is_dir=False) is True
         assert m.is_ignored("ax/x/b", is_dir=False) is False
+
+    def test_a_rule_with_many_stars_matches_a_long_name_in_linear_time(self):
+        """Eight ``*`` split by one literal, against a name made of that literal with
+        another ending. One bare ``[^/]*`` per star tries every way of placing the
+        literals: 0.76 s of CPU at 44 characters, about twice that per four more. A
+        pump unit is four literals, so that cost overruns the helper's small ramp
+        instead of hanging the worker."""
+        from conftest import assert_rejected_without_backtracking
+
+        m = _rules("a*a*a*a*a*a*a*a*.tmp")
+
+        def reject(name: str) -> None:
+            assert m.is_ignored(name, is_dir=False) is False
+
+        assert_rejected_without_backtracking(reject, lambda n: "aaaa" * n + ".log")
+
+    def test_star_runs_match_the_names_fnmatch_matches(self):
+        """Each ``*`` before more text takes the shortest run that reaches it; within
+        one segment that keeps exactly the matches ``fnmatch`` gives the same glob."""
+        names = ("ab", "aab", "abab", "abba", "aba", "baab", "xaxbxab", "a.tmp", "a.tmp.tmp")
+        for rule in ("*a*b", "a*?*a", "*ab*ab*", "*a*.tmp", "?*a*", "a**b*"):
+            m = _rules(rule)
+            for name in names:
+                expected = fnmatch.fnmatchcase(name, rule)
+                assert m.is_ignored(name, is_dir=False) is expected, (rule, name)
 
     def test_negation_the_last_matching_rule_wins(self):
         m = _rules("*.md", "!keep.md")

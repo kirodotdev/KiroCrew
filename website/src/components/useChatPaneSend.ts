@@ -16,7 +16,7 @@ import { applySteerReceipt } from '../chat-core/transport/steerReceipt'
 import { useMessageQuote } from '../chat-core/composer/useMessageQuote'
 import { buildOutgoingTurn, isEmptyTurn } from '../chat-core/composer/outgoingTurn'
 import { storeSentPastes } from '../chat-core/composer/composerPastes'
-import { PANE_DICTATION_SCOPE, clearDictated, markDictated, takeDictated, wantsDictationNote } from '../chat-core/composer/dictationProvenance'
+import { PANE_DICTATION_SCOPE, clearDictated, markDictated, noteDictatedSend, takeDictated, wantsDictationNote } from '../chat-core/composer/dictationProvenance'
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
@@ -334,6 +334,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // the optimistic bubble — without this id the echo appends a SECOND user
     // bubble carrying the raw marker.
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     storeSentPastes(turn.storedPaste, sendId)
     // A crewmate send always appears immediately and stays one bubble: a real
     // queued receipt keeps it, and the queue entry takes its place in the
@@ -548,6 +549,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     const turn = buildOutgoingTurn({ text: raw, files, pastes: pasteBlocks, quote: sentQuote, dictationNote: wantsDictationNote(wasDictated) }, 'steer')
     const { wire: txt, pastes: steerPastes } = turn
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     // `meta.files` is the ORDERED non-image list the `[attached_file N]`
     // tokens index into: the transcript chip resolves marker N to
     // files[N-1]. Without it the renderer falls back to a whitespace-bounded

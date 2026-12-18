@@ -198,7 +198,7 @@ def _patched_term_index(cached, pos: int | None, new_row: dict[str, object] | No
     if new_row is not None:
         key_text = str(new_row["key"]).replace("_", " ").replace(".", " ")
         added.append(key_text)
-        texts = [key_text, str(new_row["value_json"]).lower()]
+        texts = [key_text, _semantic._scoring_value_text(new_row["value_json"])]
     patched = index.patched(pos, texts)
     if patched is None:
         return _DROPPED

@@ -413,6 +413,15 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
     },
   )
 
+  it.each(['added', 'removed', 'changed'] as const)(
+    'a %s denied_commands.json enabled_ids says it changes which deny rules apply',
+    change => {
+      expect(securityHints('denied_commands.json', {
+        path: ['enabled_ids'], change, before: ['a'], after: ['a', 'b'],
+      })).toEqual([i18nT('pages.settings.securityPanel.configPending.hint_deny_rules')])
+    },
+  )
+
   it.each(['dangerously_skip_permissions', 'dangerouslySkipPermissions', 'yolo'])(
     'any change to the approve-every-tool grant agent.%s asks first',
     name => {
@@ -424,6 +433,15 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
           i18nT('pages.settings.securityPanel.configPending.hint_auto_approve'),
         ])
       }
+    },
+  )
+
+  it.each(['added', 'removed', 'changed'] as const)(
+    'a %s ssh tunnel-port list in denied_commands.json asks first',
+    change => {
+      expect(securityHints('denied_commands.json', {
+        path: ['ssh_self_forwarded_ports'], change, before: [1053], after: [1053, 2222],
+      })).toEqual([i18nT('pages.settings.securityPanel.configPending.hint_deny_rules')])
     },
   )
 })

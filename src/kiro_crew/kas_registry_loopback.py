@@ -109,7 +109,7 @@ def harness_marks_pointers(harness: object) -> bool:
     """:func:`marks_pointers` for the engine *harness* last spawned; False on another host's."""
     bundle = getattr(harness, "bundle_engine_version", "")
     version = bundle or getattr(harness, "relay_engine_version", "")
-    return isinstance(version, str) and marks_pointers(version, relay=not bundle)
+    return isinstance(version, str) and marks_pointers(version)
 
 
 def mark_control_plane_pointers(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -181,21 +181,17 @@ _LOCK = threading.Lock()
 _LISTENING = threading.Event()
 
 
-def marks_pointers(version: str | None, *, relay: bool) -> bool:
+def marks_pointers(version: str | None) -> bool:
     """Whether a session on an engine at *version* sends Crew's servers as pointers.
 
     Only where the catalog entry they then resolve to is answered by this
     gateway: registry mode is declared and the loopback listener is held by this
-    process (a port another process holds would be handed the calls), and not on
-    the kiro-cli relay on Windows, where the engine below kiro-cli is not looked
-    for (:func:`kiro_crew.loopback_peer.engine_pid`). Anywhere else the
-    elements go out unmarked, as they did before the mark existed.
+    process (a port another process holds would be handed the calls). Anywhere
+    else the elements go out unmarked, as they did before the mark existed. The
+    site finds the engine below kiro-cli on every platform
+    (:func:`kiro_crew.loopback_peer.engine_pid`).
     """
-    return (
-        engine_resolves_session_pointers(version)
-        and not (relay and platform_compat.IS_WINDOWS)
-        and _LISTENING.is_set()
-    )
+    return engine_resolves_session_pointers(version) and _LISTENING.is_set()
 
 
 def register(
@@ -226,6 +222,7 @@ def register(
     start that did not finish. Any other record stays, and the engine then
     hosts two sessions and is refused (:func:`resolve`).
     """
+    global _NO_START_ID
     if not pid:
         return 0
     launches: dict[str, Launch] = {}
@@ -263,7 +260,9 @@ def register(
             "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
             pid,
         )
+        _NO_START_ID = True
         return 0
+    _NO_START_ID = False
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -424,6 +423,17 @@ def resolve_token(pid: int, token: str, server: str) -> Launch | None:
 _REFUSAL = ""
 
 
+#: Whether the latest record was skipped because its runtime gave no start id.
+#: shortcut: one flag for the gateway, as with ``_REFUSAL``; key it by pid if a host
+#: is seen where only some engines lack a start id.
+_NO_START_ID = False
+
+
+def no_start_id() -> bool:
+    """Whether the latest session's Crew servers went unrecorded for want of a start id."""
+    return _NO_START_ID
+
+
 def listener_refusal() -> str:
     """Why registry mode is declared but this gateway does not hold the listener."""
     return _REFUSAL
@@ -563,9 +573,10 @@ def web_entries(
 
 
 def _reset_for_tests() -> None:
-    global _REFUSAL
+    global _REFUSAL, _NO_START_ID
     with _LOCK:
         _TABLE.clear()
         _RULE_SEEN.clear()
     _LISTENING.clear()
     _REFUSAL = ""
+    _NO_START_ID = False

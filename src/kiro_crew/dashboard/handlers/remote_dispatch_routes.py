@@ -784,7 +784,7 @@ async def _create(
         create["model"] = fields["model"]
     work_item_id = ""
     if body.get("work_item") is not None:
-        # Wave 4: born bound (RFC §3). The peer binds the slot to its mailbox copy
+        # Born bound (RFC §3). The peer binds the slot to its mailbox copy
         # and echoes the id; this hub records the pair once it did.
         from kiro_crew.dashboard.handlers import remote_ingest
 
@@ -892,6 +892,71 @@ def _int_field(payload: dict[str, Any], name: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+def _held_stop_card(rows: list[Any], *, running: bool) -> int | None:
+    """Page offset of the first stop card in the page's open trailing run, or ``None``.
+
+    The rule ``read_messages`` applies to a local session, on the peer's wire
+    rows: ``_flush_segment`` walks back over the open run (tool-group rows,
+    in-flight rows, stop cards) and lands the finished reply BEFORE every stop
+    card in it, so a cursor past such a card serves it twice and the reply never.
+    The run is open while the peer reports ``running`` or the run holds an
+    in-flight row; once the peer is idle and none is left, nothing moves.
+    The caller widens a page that ends before ``total`` with the rows after it,
+    so a card is held when every row after it in that answer is a row of its run;
+    a row of any other kind after the card settles it.
+    """
+    from kiro_crew.dashboard.chat_persistence import _TRANSIENT_ROLES
+    from kiro_crew.dashboard.chat_runner import _TOOL_GROUP_ROLES
+    from kiro_crew.dashboard.state import is_stop_event_row
+
+    run_start, open_run = len(rows), running
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        if not isinstance(row, dict):
+            break
+        role = row.get("role")
+        role = role if isinstance(role, str) else ""
+        if role in _TRANSIENT_ROLES:
+            open_run = True
+        elif role not in _TOOL_GROUP_ROLES and not is_stop_event_row(row):
+            break
+        run_start = i
+    if not open_run:
+        return None
+    return next((j for j in range(run_start, len(rows)) if is_stop_event_row(rows[j])), None)
+
+
+#: Rows read after a page that ends at a stop card before the transcript's end. A card
+#: that can still move is followed only by rows of its own run, so a row of any other
+#: kind among these settles it; a second Stop and a notice card are run rows too.
+_ROWS_AFTER_A_STOP_CARD = 8
+
+
+async def _page_with_rows_after(
+    mgr: Any, instance_id: str, slot: str, since: int, limit: int
+) -> tuple[dict[str, Any], list[Any], tuple[int, int]] | None:
+    """The rows from *since* and the next few after the page, in one peer answer.
+
+    ``None`` when the answer cannot stand in for the page (refused, malformed, or
+    cut so that it starts after *since*); the caller then keeps its own page.
+    """
+    wide = limit + _ROWS_AFTER_A_STOP_CARD
+    status, payload = await peer_call(
+        mgr,
+        instance_id,
+        "GET",
+        f"api/chat/slots/{quote(slot, safe='')}",
+        params={"limit": str(wide), "before": str(since + wide)},
+    )
+    if not 200 <= status < 300 or not isinstance(payload, dict):
+        return None
+    rows = payload.get("messages")
+    first, total = _int_field(payload, "next_before"), _int_field(payload, "total")
+    if not isinstance(rows, list) or first is None or total is None or not first <= since <= total:
+        return None
+    return payload, rows, (first, total)
+
+
 async def _read(
     mgr: Any, instance_id: str, slot: str, limit: int, since: int | None = None
 ) -> dict[str, Any]:
@@ -906,7 +971,10 @@ async def _read(
     ``[N, N+L)`` (fewer at the end), so a since read is one peer GET like a tail
     read. ``next_since`` stops before the first in-flight row (a streaming fold, a
     pending approval): those rows are replaced when they land, and a cursor past
-    them would skip the finished reply, as the local read's cursor does.
+    them would skip the finished reply, as the local read's cursor does. It also
+    stops at a stop card the segment flush can still move (:func:`_held_stop_card`);
+    when a held card sits on a page that ends before the transcript does, one wider
+    answer (:func:`_page_with_rows_after`) places the card and serves the page.
     """
     from kiro_crew.dashboard.chat_persistence import _TRANSIENT_ROLES
 
@@ -951,6 +1019,15 @@ async def _read(
             )
     messages: list[dict[str, Any]] = []
     cursor: int | None = None
+    held = _held_stop_card(rows, running=payload.get("running") is True)
+    if held is not None and since is not None and span and span[0] + len(rows) < span[1]:
+        # The page ends before the transcript does, so its last rows need not be
+        # the open run. One wider answer holds the page and the rows after it;
+        # every row and the cursor below then come from that one answer.
+        wider = await _page_with_rows_after(mgr, instance_id, slot, since, limit)
+        if wider is not None:
+            payload, rows, span = wider
+            held = _held_stop_card(rows, running=payload.get("running") is True)
     for offset, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
@@ -959,7 +1036,9 @@ async def _read(
         index = span[0] + offset if span is not None else None
         if index is not None and since is not None and index < since:
             continue
-        if role in _TRANSIENT_ROLES and cursor is None:
+        if index is not None and since is not None and index >= since + limit:
+            break  # rows after the page, read only to place the stop card
+        if cursor is None and (role in _TRANSIENT_ROLES or (held is not None and offset >= held)):
             cursor = index
         if since is not None and cursor is not None:
             # A since read stops at the in-flight row: the next read starts there.

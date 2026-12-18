@@ -55,6 +55,39 @@ def _all_owned_by_this_account(paths: tuple[str, ...]) -> bool:
     return True
 
 
+def _doctor_data_home_open(issues: list[str]) -> None:
+    """The owner row where no uid is compared (Windows): can this account open the files.
+
+    ``check_data_home`` answers "nothing wrong" off POSIX, so its pass would claim an
+    ownership nobody checked. This row opens the same entries instead and fails on
+    the ones it cannot open. It names no owner and no root run, since neither is read.
+    A warning line under it names the trust-root files of a relocated home that
+    another account owns (``foreign_trust_roots``), as the gateway log does.
+    """
+    from kiro_crew.data_home_owner import (
+        FOREIGN_OWNER_REMEDY,
+        foreign_trust_roots,
+        unopenable_entries,
+    )
+
+    home = Path(cli_doctor.config_dir())
+    bad = unopenable_entries(home)
+    if not bad:
+        print("  owner:       ✅ this account can open its files")
+    else:
+        print("  owner:       ❌ this account can't open some Kiro Crew files:")
+        for path in bad:
+            print(f"               {path}")
+        print("               Give your account read access to them, then run this again.")
+        issues.append(f"data home files this account can't open: {', '.join(bad)}")
+    foreign = foreign_trust_roots(home)
+    if foreign:
+        print("  owner:       ⚠️  Kiro Crew reads these files as your own settings, but:")
+        for path, reason in foreign:
+            print(f"               {path}: {reason}")
+        render._print_wrapped(FOREIGN_OWNER_REMEDY)
+
+
 def _doctor_data_home_owner(issues: list[str]) -> None:
     """Report data-home entries another account owns, and where the docs explain them.
 
@@ -65,9 +98,13 @@ def _doctor_data_home_owner(issues: list[str]) -> None:
     skip and not an issue; files another account owns, or whose owner cannot be
     read, still fail there.
     """
+    from kiro_crew import platform_compat
     from kiro_crew.data_home_owner import HELP_URL, check_data_home
     from kiro_crew.doctor_checks import confinement
 
+    if not platform_compat.IS_POSIX:
+        _doctor_data_home_open(issues)
+        return
     access = check_data_home(Path(cli_doctor.config_dir()))
     if access.ok:
         print("  owner:       ✅ this account owns its files")

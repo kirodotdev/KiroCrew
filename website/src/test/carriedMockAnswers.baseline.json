@@ -123,9 +123,6 @@
     "src/components/AwsConsentGate.test.tsx": [
       "api.awsConsent"
     ],
-    "src/components/ChatPane.historySearch.test.tsx": [
-      "api.chatSlotDetail"
-    ],
     "src/components/CommandPalette.test.tsx": [
       "H.allProvider.search",
       "H.navReturn.claimKey",
@@ -163,9 +160,6 @@
       "mockApi.tailnetMobilePublish",
       "mockApi.tailnetMobileQr",
       "mockApi.tailnetMobileUnpublish"
-    ],
-    "src/components/UpdateModal.cov80.test.tsx": [
-      "relaunch"
     ],
     "src/components/WelcomeView.cov80.test.tsx": [
       "branding",
@@ -610,9 +604,6 @@
     "src/test/App.appsMountRead.test.tsx": [
       "api.listApps"
     ],
-    "src/test/App.changelogModalApply.test.tsx": [
-      "armUpdate"
-    ],
     "src/test/App.discoverUpdatesBadge.test.tsx": [
       "api.listRegistry"
     ],
@@ -672,9 +663,6 @@
     "src/test/AppIconLocalFallback.test.tsx": [
       "getApp",
       "listRegistry"
-    ],
-    "src/test/AppRootCoverage.test.tsx": [
-      "api.applyUpdate"
     ],
     "src/test/AppSdkBrowserView.test.tsx": [
       "writes.chat",
@@ -931,7 +919,6 @@
       "apiSpy('forkChatSlot')",
       "apiSpy('planFromChat')",
       "apiSpy('regenerateSlot')",
-      "apiSpy('resumeChatSlot')",
       "apiSpy('screenshot')",
       "apiSpy('voiceSynthesize')"
     ],
@@ -1363,7 +1350,6 @@
       "api.repairKiroPrerequisiteSpecs"
     ],
     "src/test/KiroSignInCard.sources.test.tsx": [
-      "api.kasBundleStatus",
       "api.kasLoginPoll",
       "kasLoginSources",
       "kasLoginStatus"

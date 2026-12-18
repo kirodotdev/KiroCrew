@@ -51,15 +51,33 @@ WHOLE_TREE_ENV = "RATCHET_SCOPE_WHOLE_TREE"
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
+def _run_git(
+    args: tuple[str, ...], cwd: Path, *, check: bool = False
+) -> subprocess.CompletedProcess:
+    """``git *args`` in *cwd*, both streams as str.
+
+    A ``-z`` listing is captured as bytes and decoded here: text mode turns a CR
+    inside a name into a newline. Any other output keeps text mode.
+    """
+    if "-z" not in args:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            check=check,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    raw = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    out, err = raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+    if check and raw.returncode != 0:
+        raise subprocess.CalledProcessError(raw.returncode, raw.args, out, err)
+    return subprocess.CompletedProcess(raw.args, raw.returncode, out, err)
+
+
 def _git(*args: str) -> tuple[int, str]:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run_git(args, ROOT)
     return proc.returncode, proc.stdout
 
 
@@ -74,16 +92,7 @@ def _git_strict(*args: str) -> str:
     file that is not valid UTF-8, and a strict decode would raise inside
     ``subprocess`` — a traceback instead of a verdict.
     """
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        capture_output=True,
-        check=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return proc.stdout
+    return _run_git(args, ROOT, check=True).stdout
 
 
 def _base_branch_refs() -> tuple[str, ...]:
@@ -461,14 +470,7 @@ def added_lines_at(frm: str, path: str, *, anchor_deletions: bool = False) -> se
 
 def _git_result(*args: str, cwd: Path | None = None) -> tuple[int, str]:
     """Run git under *cwd* (default: the repo root), returning ``(code, stdout)``."""
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd or ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run_git(args, cwd or ROOT)
     return proc.returncode, proc.stdout
 
 

@@ -422,7 +422,7 @@ async def test_instances_search_gate_labels_stale_bootstrap_denial(monkeypatch) 
     route's outer feature gate passed so the owner check is what answers."""
     from kiro_crew.dashboard import handlers_instances as hi
 
-    monkeypatch.setattr(hi, "_guard", lambda request, operation: None)
+    monkeypatch.setattr(hi, "_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(hi, "_audit", MagicMock())
     request = _mocked_request()
     resp = await hi.api_instances_search_sessions(request)

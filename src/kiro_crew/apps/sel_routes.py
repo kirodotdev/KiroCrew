@@ -116,20 +116,6 @@ def _refuse(error: str, code: str, status: int) -> web.Response:
     return web.json_response({"error": error, "code": code}, status=status)
 
 
-async def _read_capped(request: web.Request) -> bytes | None:
-    """The whole body, or None once it passes the cap.
-
-    ``StreamReader.read(n)`` returns as soon as any data is buffered, so a body that
-    arrives in several chunks would be cut short; read to EOF and stop at the cap.
-    """
-    raw = bytearray()
-    async for chunk in request.content.iter_chunked(8192):
-        raw += chunk
-        if len(raw) > _MAX_BODY:
-            return None
-    return bytes(raw)
-
-
 async def handle_sel(request: web.Request) -> web.Response:
     name = request.match_info["name"]
     app = request.get("app", "")
@@ -140,7 +126,9 @@ async def handle_sel(request: web.Request) -> web.Response:
         if log_denial:
             await asyncio.to_thread(_deny_row, app)
         return _refuse("rate limited", "sel_rate_limited", 429)
-    raw = await _read_capped(request)
+    from kiro_crew.dashboard.handlers._shared import read_capped_body  # noqa: PLC0415
+
+    raw = await read_capped_body(request, _MAX_BODY)
     if raw is None:
         return _refuse("body too large", "sel_body_too_large", 413)
     parsed = _parse(raw)

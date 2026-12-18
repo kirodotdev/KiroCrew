@@ -11,6 +11,7 @@ the real turn, or vice versa.
 """
 
 import re
+from collections.abc import Iterator, Sequence
 
 from kiro_crew.agent_switch_command import switch_announcement
 from kiro_crew.constants import (
@@ -21,7 +22,18 @@ from kiro_crew.constants import (
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.preview_text import drop_format_chars
 
-SESSION_RELOAD_KIND = "session_reload"
+#: The notice kinds and their test live in :mod:`kiro_crew.system_notice_kinds`,
+#: which the context builder reads without importing the dashboard; this module's
+#: importers keep this path.
+from kiro_crew.system_notice_kinds import (  # noqa: F401 -- the notices' import path
+    MEMORY_CHANGE_KIND,
+    SESSION_RELOAD_KIND,
+    SESSION_SWITCH_KIND,
+    SYSTEM_NOTICE_KINDS,
+    TASKRUNNER_NOTICE_KIND,
+    is_system_notice,
+)
+
 #: The rows a reload appends once the respawn it armed has ended, under the same
 #: ``SESSION_RELOAD_KIND`` as its notice: the agent came back, or it starts with
 #: the next message (eager spawn is off, or the respawn stood down). A respawn
@@ -30,15 +42,6 @@ SESSION_RELOAD_READY_TEXT = "The reloaded agent is ready."
 SESSION_RELOAD_DEFERRED_TEXT = "The reloaded agent starts with the next message."
 #: Bound on the error text the failed-respawn row carries into the chat.
 _SESSION_RELOAD_ERROR_MAX_CHARS = 500
-#: The boundary row a mid-conversation agent, model, reasoning-effort or
-#: workspace switch leaves when it resets the slot's agent session.
-SESSION_SWITCH_KIND = "session_switch"
-#: A Shared Crew notice naming who replaced a preference or lessons
-#: (``shared_crew.memory_changes.NOTICE_KIND``).
-MEMORY_CHANGE_KIND = "memory_change"
-#: A Task Runner notice in the conversation that started the run
-#: (``dashboard.task_run_notices``).
-TASKRUNNER_NOTICE_KIND = "taskrunner_notice"
 
 #: ``meta.kind`` of the notice row an agent harness's advisory is shown as
 #: (``dashboard.harness_notice_rows``): text the harness sends in place of reply
@@ -57,16 +60,6 @@ def is_harness_advisory_row(m: dict) -> bool:
         and meta.get("kind") == HARNESS_ADVISORY_KIND
     )
 
-
-SYSTEM_NOTICE_KINDS: frozenset[str] = frozenset(
-    {
-        "compaction",
-        SESSION_RELOAD_KIND,
-        SESSION_SWITCH_KIND,
-        MEMORY_CHANGE_KIND,
-        TASKRUNNER_NOTICE_KIND,
-    }
-)
 
 #: What a switch notice names, per switch. The agent switch has no entry: it
 #: reuses ``switch_announcement``, the line the ``/agent`` command and the
@@ -118,18 +111,6 @@ def session_reload_failed_notice(error: BaseException) -> str:
     return (
         "Warning: The reloaded agent did not start. The next message starts it again. "
         f"Last error: {detail or type(error).__name__}"
-    )
-
-
-def is_system_notice(role: object, meta: object) -> bool:
-    """True for an assistant-role system notice row.
-
-    ``meta`` is checked with ``isinstance`` rather than the ``or {}`` idiom:
-    ``append``'s ``meta: dict | None`` is not enforced at runtime, so a truthy
-    non-dict would raise ``AttributeError`` on ``.get``.
-    """
-    return (
-        role == "assistant" and isinstance(meta, dict) and meta.get("kind") in SYSTEM_NOTICE_KINDS
     )
 
 
@@ -295,3 +276,78 @@ def is_speech_row(role: object, content: object, meta: object, *, variants: obje
         and content.startswith(WORKFLOW_COMPLETION_PREFIX)
         and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
     )
+
+
+#: The roles of the rows a turn writes as it runs; notice and status rows are not
+#: among them.
+TURN_ROW_ROLES = frozenset(
+    {
+        "user",
+        "assistant",
+        "nudge",
+        "subagent",
+        "inject",
+        "tool",
+        "tool_call",
+        "tool_result",
+        "error",
+    }
+)
+
+
+def is_file_changes_row(m: dict) -> bool:
+    """True for the row a turn's file changes ride on when it wrote no reply.
+
+    ``chat_turn/file_changes._attach_file_changes`` writes it: an assistant row with
+    no text whose ``meta.file_changes`` lists the files. It is no reply.
+    """
+    meta = m.get("meta")
+    return (
+        m.get("role") == "assistant"
+        and not m.get("content")
+        and isinstance(meta, dict)
+        and isinstance(meta.get("file_changes"), list)
+    )
+
+
+def is_turn_row(m: dict) -> bool:
+    """True for a row a turn writes as it runs, not a notice or status row."""
+    role = m.get("role")
+    meta = m.get("meta")
+    return role in TURN_ROW_ROLES and not is_system_notice(
+        role, meta if isinstance(meta, dict) else {}
+    )
+
+
+def newest_first_past_file_changes_row(messages: Sequence[dict]) -> Iterator[dict]:
+    """*messages* newest-first, without a file-changes row that follows an error row.
+
+    The row a turn's file changes ride on (:func:`is_file_changes_row`) comes after
+    the turn's error row when the turn ended on one, with only notice or status rows
+    between. A scan for the row a turn ended on reads past it to that error row.
+    After any other turn row (a tool row of an agent-started turn, which writes no
+    opener) it is that later turn's quiet ending and is kept.
+    """
+    held: dict | None = None
+    between: list[dict] = []
+    for m in reversed(messages):
+        if held is None:
+            if is_file_changes_row(m):
+                held = m
+            else:
+                yield m
+            continue
+        if not is_turn_row(m):
+            between.append(m)
+            continue
+        if m.get("role") != "error":
+            yield held
+        yield from between
+        held, between = None, []
+        if is_file_changes_row(m):
+            held = m
+        else:
+            yield m
+    if held is not None:
+        yield held
+    yield from between

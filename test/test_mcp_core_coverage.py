@@ -1332,7 +1332,7 @@ class TestKnowledgeDedup:
         monkeypatch.setattr(
             mcp_core,
             "KnowledgeStore",
-            lambda _p: SimpleNamespace(db=SimpleNamespace(close=lambda: None)),
+            lambda _p: SimpleNamespace(close=lambda: None),
         )
 
         def _sweep(_store: object, apply: bool) -> list[dict]:

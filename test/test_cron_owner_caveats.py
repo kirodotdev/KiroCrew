@@ -58,6 +58,20 @@ class TestSessionKeyStabilityPredicate:
         )
         assert cron_session_key_is_stable(job) is False
 
+    def test_a_stateless_script_job_is_stable(self, tmp_path):
+        """A script run always presents ``cron:<job id>``, whatever the flag says."""
+        (tmp_path / "crons").mkdir()
+        (tmp_path / "crons" / "s.py").write_text("def run(ctx):\n    return 'ok'\n")
+        job = CronService().add_job(
+            name=_unique_name(),
+            message="",
+            every_secs=120,
+            persistent_session=False,
+            script=f"{tmp_path / 'crons' / 's.py'}:run",
+        )
+        assert cron_session_key_is_stable(job) is True
+        assert _owner_unusable_caveat(CronService(), f"cron:{job.id}", "abc12345") == ""
+
     @pytest.mark.parametrize("persistent", [True, False])
     def test_a_multi_agent_job_follows_persistent_session(self, persistent):
         """Its ``cron:<id>:<agent>`` keys are durable only while the job is persistent."""
@@ -132,6 +146,19 @@ class TestOwnerUnusableCaveat:
         )
         out = _owner_unusable_caveat(svc, step_key, "abc12345")
         assert ("never match again" in out) is not persistent
+
+    def test_a_bot_terminal_run_is_told_no_later_chat_can_manage_the_job(self):
+        """A Bot's ``cli_chat:<run>`` key is minted per run, so it never matches again."""
+        out = _owner_unusable_caveat(CronService(), "cli_chat:0f3a9c", "abc12345")
+        assert "terminal chat's own run key" in out
+        assert "keeps running as scheduled" in out
+        assert "Schedule page" in out
+        assert "Tell the user" in out
+        assert "kirocrew cron adopt abc12345 --session-of <session>" in out
+
+    def test_a_plain_terminal_chat_gets_no_caveat(self):
+        """Every plain run presents the same ``cli_chat`` key, so it can manage its job."""
+        assert _owner_unusable_caveat(CronService(), "cli_chat", "abc12345") == ""
 
     def test_an_unknown_caller_job_is_not_warned(self):
         """No record means no evidence; an unsubstantiated warning is the bug."""
@@ -335,6 +362,7 @@ class TestAdoptIsNeverAddressedToTheModel:
             _SCOPED_EMPTY,
             _owner_unusable_caveat(svc, "subagent:conv-7", "abc12345"),
             _owner_unusable_caveat(svc, f"cron:{ephemeral.id}:run1", "abc12345"),
+            _owner_unusable_caveat(svc, "cli_chat:0f3a9c", "abc12345"),
         ]
 
     def test_every_adopt_mention_is_user_directed(self):

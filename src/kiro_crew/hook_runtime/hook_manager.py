@@ -12,7 +12,9 @@ globals.
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
         HooksConfig,
         ToolCall,
         ToolHookResult,
+        _read_denied_commands_state,
         as_parent_limits,
         as_spec_denied_grant,
         bounded_judgment,
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
         resolve_denied_notes,
         resolve_effective_denied_regexes,
         sel,
+        splice_denied_commands,
     )
 
 
@@ -78,10 +82,13 @@ class HookManager:
     def __init__(self, config: HooksConfig | None = None):
         self._config = config or HooksConfig()
         self._config_sub: object | None = None
+        # Matches neither a stat identity nor None (no file): the next check reads the file.
+        self._denied_file_seen: object = object()
 
     def reload(self, config: HooksConfig) -> None:
         """Hot-reload hooks config."""
         self._config = config
+        self._denied_file_seen = object()
 
     def watch_config(self) -> object:
         """Re-read the ``hooks`` section from config.json on every config write.
@@ -112,6 +119,34 @@ class HookManager:
             "hooks", callback=self._on_config_change, name="HookManager"
         )
         return self._config_sub
+
+    def _follow_denied_file(self) -> None:
+        """Splice the keystone state in again when ``denied_commands.json`` changed.
+
+        Cron and script-hook vetting read the file on every call, so a hand edit
+        must reach this manager's copy at its next deny-set read too. Only the
+        manager that follows config (:meth:`watch_config`) does this; one built
+        from an explicit config keeps it. The first check after boot or any reload
+        reads the file, so a deletion is seen too; after that an unchanged ``stat``
+        identity reads nothing, and a read that fails changes nothing, so the next
+        check reads again.
+        """
+        if self._config_sub is None:
+            return
+        from kiro_crew.config.loader import denied_commands_path
+
+        try:
+            st = os.stat(denied_commands_path())
+            seen: tuple[int, int, int] | None = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            seen = None
+        if seen == self._denied_file_seen:
+            return
+        state, read = _read_denied_commands_state()
+        if not read:
+            return
+        self.reload(splice_denied_commands(self._config, state))
+        self._denied_file_seen = seen
 
     def _on_config_change(self, change: object) -> None:
         before = self._config
@@ -260,8 +295,9 @@ class HookManager:
           returns through ``ToolHookResult``'s counted factories (none under
           :func:`uncounted_gate`);
         * nothing here resolves a program name or touches the filesystem beyond the
-          path checks: it is synchronous and called ON the event loop, so the
-          name-grant check runs off-loop in the surfaces;
+          path checks and the deny-rule file's ``stat`` (read again only when it
+          changed, :meth:`_follow_denied_file`): it is synchronous and called ON the
+          event loop, so the name-grant check runs off-loop in the surfaces;
         * a tier that raises turns into a visible security deny
           (``_fail_closed_on_gate_crash``); ``PlatformCompositionError`` propagates.
 
@@ -320,7 +356,14 @@ class HookManager:
         )
         # One shared resolver budget for every path this call names; it binds only
         # off the event loop, where the loop's own allowance does not apply.
-        with bounded_judgment():
+        # The session's real ``$KIROCREW_SCRATCH`` for the self-kill floor. With none, the
+        # floor reads the variable's name as text and the module is not loaded.
+        scratch: Any = contextlib.nullcontext()
+        if call.scratch_binding:
+            from kiro_crew.security.self_kill_scratch_var import bound_scratch
+
+            scratch = bound_scratch(call.scratch_binding)
+        with bounded_judgment(), scratch:
             for tier in GATE_TIERS:
                 verdict = tier.judge(facts, tier)
                 if verdict is not None:
@@ -354,6 +397,8 @@ class HookManager:
         spec_shell_allowlist: tuple[str, ...] | None = None,
         spec_write_allowlist: tuple[str, ...] | None = None,
         spec_write_cwd: str = "",
+        session_cwd: str = "",
+        scratch_binding: str = "",
         spec_denied_grant: Any = None,
         spec_unjudged_denies: tuple[dict[str, Any] | str, ...] = (),
         spec_shell_readonly: bool = False,
@@ -364,7 +409,9 @@ class HookManager:
         fetch_url: str = "",
         deepseek_tool_name: str = "",
         stated_mcp_name: str = "",
+        stated_file_write: bool = False,
         spawn_target: str = "",
+        subagent_tool: bool = False,
         resolved_agent: str = "",
         served_agent: str = "",
         app_run: tuple[str, str] = ("", ""),
@@ -413,6 +460,8 @@ class HookManager:
                     None if spec_write_allowlist is None else tuple(spec_write_allowlist)
                 ),
                 spec_write_cwd=spec_write_cwd,
+                session_cwd=session_cwd,
+                scratch_binding=scratch_binding,
                 spec_denied_grant=as_spec_denied_grant(spec_denied_grant),
                 spec_unjudged_denies=tuple(spec_unjudged_denies),
                 spec_shell_readonly=spec_shell_readonly is True,
@@ -423,7 +472,9 @@ class HookManager:
                 fetch_url=fetch_url,
                 deepseek_tool_name=deepseek_tool_name,
                 stated_mcp_name=stated_mcp_name,
+                stated_file_write=stated_file_write,
                 spawn_target=spawn_target,
+                subagent_tool=subagent_tool,
                 resolved_agent=resolved_agent,
                 served_agent=served_agent,
                 app_run=app_run,
@@ -446,6 +497,7 @@ class HookManager:
         result is passed to ``authority.is_denied(..., denied_regexes=)``; the
         glob-tier ``auto_deny_tools`` still travel through ``extra_patterns``.
         """
+        self._follow_denied_file()
         return resolve_effective_denied_regexes(self._config, ctx)
 
     def _denied_notes(self) -> dict[str, str]:
@@ -455,6 +507,7 @@ class HookManager:
         own remediation line. Empty dict when nothing is annotated, which is the
         pre-existing behavior (reason = the bare pattern).
         """
+        self._follow_denied_file()
         return resolve_denied_notes(self._config)
 
     def operator_denied_regexes(self) -> list[str]:
@@ -470,6 +523,7 @@ class HookManager:
         the cut but an operator's rule may have been written against exactly that
         text.
         """
+        self._follow_denied_file()
         return [p.pattern for p in self._config.denied_commands_user_added if p.enabled]
 
     def effective_denied_regexes(self, *, include_governance_pins: bool = True) -> list[str]:
@@ -485,6 +539,7 @@ class HookManager:
         already been decided by the pinned set — never to decide one. See
         ``resolve_effective_denied_regexes``.
         """
+        self._follow_denied_file()
         return resolve_effective_denied_regexes(
             self._config, current_context(), include_governance_pins=include_governance_pins
         )

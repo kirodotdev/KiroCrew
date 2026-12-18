@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re as _re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +27,9 @@ from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for exis
 
 # The steer-request readers, re-exported for existing importers.
 from kiro_crew.acp.steering_wire import (  # noqa: F401
+    STEERING_ANSWER_READ,
+    ClaudeSteerRuns,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
@@ -327,6 +331,10 @@ METHOD_AGENT_SWITCHED = "_kiro.dev/agent/switched"
 METHOD_MCP_OAUTH_REQUEST = "_kiro.dev/mcp/oauth_request"
 METHOD_MCP_SERVER_INITIALIZED = "_kiro.dev/mcp/server_initialized"
 METHOD_MCP_SERVER_INIT_FAILURE = "_kiro.dev/mcp/server_init_failure"
+#: kiro-cli -> client notification: kiro-cli turned MCP off for this session
+#: (``params``: ``sessionId``, ``apiFailure``), so no server the session declares
+#: will start or report. ``apiFailure`` true means its governance read failed.
+METHOD_MCP_GOVERNANCE_DISABLED = "_kiro.dev/mcp/governance_disabled"
 #: Appended to a session-start timeout's MCP progress when EVERY server the
 #: session put on the wire has reported READY -- a roster member that reported
 #: an init failure is named in the ``failed:`` bucket instead, and then the
@@ -698,6 +706,10 @@ class JsonRpcMessage:
     #: IS the sole owner). Not part of the wire format -- ``from_dict`` never
     #: sets it.
     fanout_no_owner: bool = False
+    #: ``time.monotonic()`` when the frame was built, which for a parsed frame is
+    #: when it arrived: a frame held until its session is known keeps its arrival
+    #: time. Not part of the wire format.
+    received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
@@ -779,6 +791,40 @@ class TurnUsage:
     num_turns: int = 0
     duration_ms: int = 0
     context_sum_tokens: int = 0
+    #: The backend's own id for each model request the turn made, in the order
+    #: the engine listed them. Only KAS sends them (``kas_wire.turn_request_ids``);
+    #: every other backend leaves the tuple empty. Metadata, not billing.
+    request_ids: tuple[str, ...] = ()
+    #: Entries the engine listed that ``request_ids`` does not carry (malformed,
+    #: or past ``MAX_TURN_REQUEST_IDS``), so a cut list reads as cut.
+    request_ids_dropped: int = 0
+
+
+#: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
+MAX_TURN_REQUEST_IDS = 256
+
+
+def merge_request_ids(left: object, right: object) -> tuple[tuple[str, ...], int]:
+    """*left*'s request ids, then *right*'s new ones, capped, and how many the cap cut.
+
+    The union two attempts of one turn report: each attempt's frame lists only
+    the requests it made, and a frame replayed into a later attempt repeats ids
+    already counted. A side that is not a tuple of strings adds nothing. The
+    count is the distinct ids left out at ``MAX_TURN_REQUEST_IDS``. Never raises.
+    """
+    out: list[str] = []
+    cut: set[str] = set()
+    for side in (left, right):
+        if not isinstance(side, tuple):
+            continue
+        for rid in side:
+            if not isinstance(rid, str) or rid in out:
+                continue
+            if len(out) < MAX_TURN_REQUEST_IDS:
+                out.append(rid)
+            else:
+                cut.add(rid)
+    return tuple(out), len(cut)
 
 
 def _normalize_to_kebab(name: str) -> str:
@@ -923,6 +969,10 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: True on the completion Kiro Crew synthesizes after the harness's
+    #: "Tool uses were interrupted" marker: the turn was interrupted, it did not
+    #: end the way a model ends a turn, whatever ``stop_reason`` says.
+    tool_interrupted: bool = False
     #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
     stale_idle_secs: float | None = None
     request_id: str | int = ""
@@ -1151,6 +1201,16 @@ class AcpEvent:
     #: resolves it against its workspace root. ``""`` elsewhere: a
     #: relative target is then not covered.
     spec_write_cwd: str = ""
+    #: session_cwd: on a permission request, the folder the host started or bound
+    #: the session in (``AcpSessionHandle._bound_cwd``, ``AcpClient._work_dir``),
+    #: never the agent's text. The read-only tier keeps auto-approving a Windows read
+    #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
+    session_cwd: str = ""
+    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
+    #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
+    #: when it has none or another process runs the call (``runs_in_session_shell``),
+    #: and the self-kill floor then reads the variable as on main.
+    scratch_binding: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only
     #: once Crew checks its ``deniedCommands`` / write ``deniedPaths``, with those
     #: denies (``AcpSessionHandle.kas_spec_denies``, a
@@ -1185,8 +1245,8 @@ class AcpEvent:
     #: ``agentSubtaskId`` frame recorded (``_is_native_child_call``), one the
     #: engine itself names a sub-agent on, or one naming no tool call at all.
     #: Unlike a foreign-session child it has no
-    #: ``sub_session_id``, so this is what keeps the parent's in-session deny
-    #: overrides (``dashboard.deny_override``) away from it.
+    #: ``sub_session_id``, so this is what keeps the chat's "Trust all tools" from
+    #: answering its deny override card (``dashboard.grant_answers``).
     native_child_call: bool = False
     #: requesting_subagent: the sub-agent a KAS request names as its asker
     #: (``_meta.kiro.requester.subagent.agentName``), for the card to show. Display only.
@@ -1195,8 +1255,8 @@ class AcpEvent:
     #: whose sub-agent calls it is proven to tell apart
     #: (``security.deny_waiver.child_calls_marked``), so ``native_child_call`` and
     #: ``sub_session_id`` can be trusted to be set on a child's call. False by
-    #: default and for every other backend (codex included): the dashboard then
-    #: offers no deny override and applies no session waiver.
+    #: default and for every other backend (codex included): "Trust all tools"
+    #: then answers no deny override card on it, a person or YOLO does.
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
@@ -1540,6 +1600,12 @@ class AcpPromptStats:
     # no call (the frame sent when a session opens) from one that does.
     # PER-TURN like ``credits``.
     metered_calls: int = 0
+    # The backend request ids a KAS ``turn_completion`` frame listed. ASSIGNED
+    # per frame like ``credits`` (a replayed frame lists the same ids), and
+    # PER-TURN: ``carry_over()`` drops them.
+    request_ids: tuple[str, ...] = ()
+    # The frame's entries ``request_ids`` does not carry; assigned with it.
+    request_ids_dropped: int = 0
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.
@@ -1774,6 +1840,8 @@ class AcpPromptStats:
             credits=self.credits,
             num_turns=self.metered_calls or readings,
             context_sum_tokens=context_sum,
+            request_ids=self.request_ids,
+            request_ids_dropped=self.request_ids_dropped,
         )
 
     @staticmethod

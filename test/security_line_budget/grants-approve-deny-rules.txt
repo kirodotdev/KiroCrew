@@ -1,0 +1,25 @@
++339
+The self-protection-grants-approve floor, which refuses the product CLI's grants approve
+and grants resume through an agent shell: one argv matcher and its verb set in
+argv_floor_self (whose section comment was rewritten shorter), their facade manifest and
+export lines, the floor id and reason in denied_rules_tables, its deny_gate registration;
+and the self-protection-grants-approve-argv catalog row, in the interpreter rule set, for
+the same verbs spawned from an interpreter's library call, with the gate comments that
+now say every interpreter row. On Windows no process check stands between an agent shell
+and the owner credential, so this floor and that row are the stop there.
+No pass widened and no threshold moved. The floor reads every - word after grants as a
+possible value-taking flag and takes both readings, whatever the flag's spelling, through a
+word predicate the shared subcommand matcher accepts in place of its fixed operand rule.
+The row is matched in code, not by a regex, because both of its regex alternatives
+backtracked polynomially: a one-pass scan of the quoted words and a one-pass scan of each
+string a sink opens, in denied_rules_tables, that the row's matcher and the interpreter
+copy call; the catalog pattern is the row's identity and never matches. In that second
+scan run and call are a sink only with their bracket, because before a quoted command
+they are also plain English, and a string ends only at its own quote character with no
+backslash before it. No letter or digit stands before a fixed sink name, so the tail of
+a longer word is not one.
+The facade manifests of argv_floor and denied_rules name each helper and table they
+forward from those owners, one line per name.
+argv_floor_self sits at the line cap, so the per-verb subcommand predicates and their
+verb sets move unchanged to the new owner argv_floor_self_subcommand, with its module
+docstring, import and facade manifest lines.

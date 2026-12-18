@@ -59,6 +59,7 @@ import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import sel_append as _sel_append
 from kiro_crew import sel_chain_lock as _sel_chain_lock
+from kiro_crew import sel_clean_text as _sel_clean_text
 from kiro_crew import sel_reader as _sel_reader
 from kiro_crew import sel_rotation as _sel_rotation
 from kiro_crew import sel_trust_root as _sel_trust_root
@@ -173,7 +174,15 @@ def _redact_text(text: str) -> str:
     Adds a case-insensitive AWS access-key pass on top of ``security.redact``:
     SEL callers may normalize case before logging (see ``_AWS_KEY_ANYCASE_RE``),
     which would slip a lowercased key past the shared case-sensitive pattern.
+
+    A short string the full pass already left unchanged is returned without a
+    second scan (:mod:`kiro_crew.sel_clean_text`): the same answer, once per string.
     """
+    return _sel_clean_text.redact(text, _redact_text_full)
+
+
+def _redact_text_full(text: str) -> str:
+    """The full pass :func:`_redact_text` runs on a string it has not seen clean."""
     # circular import: kiro_crew.security imports SecurityEvent/SecurityEventLog
     # from this module at top level, so the redactor can only be imported
     # lazily here (same pattern as _forward_event / log_governance_decision).
@@ -1114,7 +1123,7 @@ def _infer_source(session_key: str) -> str:
         return "background"
     if session_key == "_hb":
         return "heartbeat"
-    if session_key == "cli_chat":
+    if session_key == "cli_chat" or session_key.startswith("cli_chat:"):
         return "cli"
     # Namespaced messaging channels carry their transport as the first key
     # segment (``{channel}:{agent}:...`` per messaging/link.build_dm_session_key,

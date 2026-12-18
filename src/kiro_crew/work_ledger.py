@@ -24,7 +24,8 @@ than one update function with a field allowlist:
     ``verdict``, ``decision``, ``worker_session_key``, ``round``, ``fails`` and
     ``pending_wake_at``.
   * :func:`apply_worker_report` writes ``status``, ``reason``, ``wake_at``,
-    ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``.
 
 The two field sets are disjoint. Phase 2 mounts one tool on each, so a worker cannot
 reach a conductor field because the function it can call takes no parameter that
@@ -557,6 +558,9 @@ def _rebuild_locked(
             record = dataclasses.replace(record, goal_id=existing.goal_id)
         if not record.round_started_at and existing.round_started_at:
             record = dataclasses.replace(record, round_started_at=existing.round_started_at)
+        if existing.worker_guidance and not record.worker_guidance:
+            # An older build's stored choice rides no entry, so the cache's is kept.
+            record = dataclasses.replace(record, worker_guidance=dict(existing.worker_guidance))
         if existing.recorded_at:
             record = dataclasses.replace(record, recorded_at=existing.recorded_at)
         # The goal's concurrency cap and where its count starts ride no crew-log
@@ -596,6 +600,9 @@ def _rebuild_locked(
             item.recorded_at = cached_item.recorded_at
         else:
             item.recorded_at = _now_iso()
+        if cached_item is not None and cached_item.guidance and not item.guidance:
+            # No entry carries it, so the cache's record is kept (WorkItem.guidance).
+            item.guidance = dict(cached_item.guidance)
         parsed = (WorkEvent.from_dict(entry) for entry in raw.get("events") or ())
         events = [event for event in parsed if event is not None][-MAX_EVENTS_PER_ITEM:]
         # Every lock these writes need is held by the caller for the whole rebuild
@@ -1073,11 +1080,16 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     _parse_iso,
     _settle_goal_base,
     _stored_concurrency_cap,
+    coerce_guidance,
     logger,
     parse_stamp,
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _EVENT_ID_SHAPE,
+    _PENDING_CLOSE_MEMO,
+    _PENDING_CLOSE_MEMO_LOCK,
+    _PENDING_CLOSE_MEMO_MAX,
+    _PENDING_CLOSE_SETTLED_NS,
     CLOSE_RETIRE_REASONS,
     CODE_RETIRED_HISTORY_FULL,
     CREW_STATES,
@@ -1092,9 +1104,11 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _board_dirs,
     _crew_seen_recently,
     _has_pending_close,
+    _items_stamp,
     _open_remote_items,
     _require_peer_text,
     _trim_history,
+    _walk_pending_close,
     apply_remote_bind,
     apply_remote_destroy,
     apply_remote_report,
@@ -1114,7 +1128,9 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     write_remote_state,
 )
 from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
+    _DELIVERABLE_URL,
     _WARNED_DEPTH_FALLBACKS,
+    _WINDOWS_ABSOLUTE,
     _decided_after_report,
     _file_pins_concrete,
     _is_placeholder,
@@ -1124,6 +1140,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
     _require_discussion,
     _require_pr,
     _require_text,
@@ -1146,6 +1163,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _BINDINGS_DIR,
     _CONDUCTOR_FILE,
     _DIRTY_FILE,
+    _GUIDANCE_DIR,
     _ITEM_ID_RE,
     _ITEMS_DIR,
     _KEY_FILE,
@@ -1213,6 +1231,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     conductor_lock,
     event_id,
     forget_undelivered_for_item,
+    guidance_dir,
     item_events_path,
     item_lock,
     item_path,
@@ -1314,6 +1333,8 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_CONDUCTOR_RETIRE_REASONS,
         WORK_ITEM_STATES,
         WORK_MAX_ARTIFACT_VALUE_CHARS,
+        WORK_MAX_DELIVERABLE_CHARS,
+        WORK_MAX_DELIVERABLES,
         WORK_MAX_DEPTH_DEFAULT,
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
@@ -1325,9 +1346,11 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         WORK_VERDICTS,
         WORK_WORKER_STATUSES,
         coerce_ask,
+        coerce_deliverables,
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
+        merge_deliverables,
         verdict_after_report,
         work_event_id,
         worker_statuses,

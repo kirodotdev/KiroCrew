@@ -463,7 +463,7 @@ class TestAWarmV1Turn:
 
         seen: list[tuple[str, str]] = []
 
-        def notice(slug: str, member: str) -> str:
+        def notice(slug: str, member: str, state: object = None) -> str:
             seen.append((slug, member))
             return "[DASHBOARD]\nFields on your page that did not resolve: x."
 

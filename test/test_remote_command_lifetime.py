@@ -20,6 +20,17 @@ posix_groups = pytest.mark.skipif(
 )
 
 
+@pytest.fixture
+def no_coreutils_timeout(monkeypatch):
+    """The host has no ``timeout`` (stock macOS), whatever this machine has: ``run_command`` then signals the group itself."""
+    real_which = wt.shutil.which
+    monkeypatch.setattr(
+        wt.shutil,
+        "which",
+        lambda name, *a, **kw: None if name == "timeout" else real_which(name, *a, **kw),
+    )
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -47,19 +58,68 @@ def _wait_dead(pid: int) -> None:
     wait_until(lambda: not _alive(pid), describe=lambda: f"pid {pid} still alive")
 
 
+def _reap_leftover(pid: int) -> None:
+    """Kill a background job a failing test left behind, so no run leaks a process."""
+    if _alive(pid):
+        os.kill(pid, signal.SIGKILL)
+
+
 @posix_groups
-def test_a_timed_out_command_takes_its_whole_group_with_it(tmp_path):
+def test_a_timed_out_command_takes_its_whole_group_with_it(tmp_path, no_coreutils_timeout):
+    # sleep 300 outlasts wait_until's deadline, so only a group stop can end it.
     marker = tmp_path / "bg.pid"
     ws = wt.Workspace(str(tmp_path))
     out = ws.run_command(
-        f"sleep 60 & echo $! > {shlex.quote(str(marker))}; echo partial; sleep 60", timeout=1
+        f"sleep 300 & echo $! > {shlex.quote(str(marker))}; echo partial; sleep 300", timeout=1
     )
     assert out.startswith("partial\n") and out.endswith("[timed out after 1s]")
-    _wait_dead(_background_pid(marker))
+    pid = _background_pid(marker)
+    try:
+        _wait_dead(pid)
+    finally:
+        _reap_leftover(pid)
 
 
 @posix_groups
-def test_a_retired_command_takes_its_whole_group_with_it(tmp_path, monkeypatch):
+def test_a_group_that_ignores_term_is_killed_after_the_grace(
+    tmp_path, monkeypatch, no_coreutils_timeout
+):
+    # The shell and its job both ignore TERM, so only the KILL after the grace ends them.
+    monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)  # flake-ok: the grace must lapse to test KILL
+    marker = tmp_path / "bg.pid"
+    ws = wt.Workspace(str(tmp_path))
+    cmd = f"trap '' TERM; sleep 300 & echo $! > {shlex.quote(str(marker))}; sleep 300"
+    out = ws.run_command(cmd, timeout=1)  # flake-ok: the command must time out
+    assert out.endswith("[timed out after 1s]")
+    pid = _background_pid(marker)
+    try:
+        _wait_dead(pid)
+    finally:
+        _reap_leftover(pid)
+
+
+@posix_groups
+def test_a_child_that_ignores_term_is_killed_after_the_shell_exits(
+    tmp_path, monkeypatch, no_coreutils_timeout
+):
+    # The shell exits on TERM; only its child ignores it, so only the group KILL ends it.
+    monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)  # flake-ok: the grace must lapse to test KILL
+    marker = tmp_path / "bg.pid"
+    ws = wt.Workspace(str(tmp_path))
+    cmd = f"(trap '' TERM; sleep 300) & echo $! > {shlex.quote(str(marker))}; wait"
+    out = ws.run_command(cmd, timeout=1)  # flake-ok: the command must time out
+    assert out.endswith("[timed out after 1s]")
+    pid = _background_pid(marker)
+    try:
+        _wait_dead(pid)
+    finally:
+        _reap_leftover(pid)
+
+
+@posix_groups
+def test_a_retired_command_takes_its_whole_group_with_it(
+    tmp_path, monkeypatch, no_coreutils_timeout
+):
     marker = tmp_path / "bg.pid"
     real_popen = subprocess.Popen
 
@@ -73,8 +133,12 @@ def test_a_retired_command_takes_its_whole_group_with_it(tmp_path, monkeypatch):
     monkeypatch.setattr(wt.subprocess, "Popen", RetiredWhileWaiting)
     ws = wt.Workspace(str(tmp_path))
     with pytest.raises(SystemExit):
-        ws.run_command(f"sleep 60 & echo $! > {shlex.quote(str(marker))}; sleep 60", timeout=60)
-    _wait_dead(_background_pid(marker))
+        ws.run_command(f"sleep 300 & echo $! > {shlex.quote(str(marker))}; sleep 300", timeout=60)
+    pid = _background_pid(marker)
+    try:
+        _wait_dead(pid)
+    finally:
+        _reap_leftover(pid)
 
 
 @posix_groups
@@ -123,7 +187,7 @@ def test_the_tail_never_holds_more_than_its_limit():
 
 
 def test_a_command_runs_under_coreutils_timeout_when_present(tmp_path, monkeypatch):
-    # The guest calls no kill primitive: timeout signals the command's group itself.
+    # On expiry timeout signals the command's group; the guest signals it only on unwind.
     seen = []
     real_popen = subprocess.Popen
 

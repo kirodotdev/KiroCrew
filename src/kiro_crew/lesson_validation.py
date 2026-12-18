@@ -327,10 +327,32 @@ class _NonAlnumToSpace(dict[int, int]):
 _NON_ALNUM_TO_SPACE = _NonAlnumToSpace()
 
 
+class _NonWordToSpace(dict[int, int]):
+    """``str.translate`` table that keeps combining marks as well, so a marked word stays whole.
+
+    A vowel sign or a virama of Devanagari, Bengali, Tamil or Telugu is a combining
+    mark, not a letter: the alphanumeric split cuts such a word at every sign and
+    keeps only stray runs of bare consonants.
+    """
+
+    def __missing__(self, cp: int) -> int:
+        import unicodedata
+
+        ch = chr(cp)
+        self[cp] = cp if ch.isalnum() or unicodedata.category(ch).startswith("M") else 0x20
+        return self[cp]
+
+
+_NON_WORD_TO_SPACE = _NonWordToSpace()
+
+
 def _cjk_word_tokens(word: str) -> frozenset[str]:
     """Non-CJK pieces (length rule applied) and CJK pairs of one non-ASCII word."""
+    # Deferred: MCP listings import this module; test_mcp_listing_import_budget caps their imports.
+    from kiro_crew.vector_memory_runtime.text_scoring import _is_selective_keyword
+
     pieces, pairs = split_cjk_word(word)
-    return frozenset(piece for piece in pieces if len(piece) >= _RELEVANCE_MIN_TOKEN) | pairs
+    return frozenset(piece for piece in pieces if _is_selective_keyword(piece)) | pairs
 
 
 # The caches hold stored rows only: a request (a pasted log, say) is tokenized by
@@ -355,11 +377,15 @@ def _cached_cjk_word_tokens(word: str) -> frozenset[str]:
 
 def _tokenize(text: str, cjk_word_tokens: Callable[[str], frozenset[str]]) -> frozenset[str]:
     lowered = text.lower()
-    words = lowered.translate(_NON_ALNUM_TO_SPACE).split()
+    spaced = lowered.translate(_NON_ALNUM_TO_SPACE)
+    words = spaced.split()
     tokens = {word for word in words if len(word) >= _RELEVANCE_MIN_TOKEN}
-    if not lowered.isascii():  # only a non-ASCII word can hold CJK text
+    if not lowered.isascii():  # only a non-ASCII word can hold CJK text or a combining mark
         for word in [w for w in words if not w.isascii()]:
             tokens |= cjk_word_tokens(word)
+        marked = lowered.translate(_NON_WORD_TO_SPACE)
+        if marked != spaced:  # a word with no mark is in ``words`` already
+            tokens.update(word for word in marked.split() if len(word) >= _RELEVANCE_MIN_TOKEN)
     return frozenset(tokens)
 
 
@@ -367,9 +393,12 @@ def _relevance_tokens(text: str) -> frozenset[str]:
     """Lowercase tokens for a cheap lexical overlap score, never cached.
 
     The result is a superset of the plain word split: every alphanumeric word
-    of length >= 3 is kept whole, and a word holding CJK text adds its non-CJK
-    pieces (same length rule) and the pairs of its CJK runs (``split_cjk_word``).
-    A word with no CJK character contributes only itself.
+    of length >= 3 is kept whole, a two-syllable Hangul word too, and a word
+    holding CJK text adds its non-CJK pieces (same length rule) and the pairs of
+    its CJK runs (``split_cjk_word``).
+    A word with no CJK character contributes only itself. A word that holds a
+    combining mark (a Devanagari, Bengali, Tamil or Telugu word, whose vowel signs
+    the alphanumeric split cuts at) is kept whole as well.
     """
     return _tokenize(text, _cjk_word_tokens)
 

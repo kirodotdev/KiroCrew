@@ -17,6 +17,7 @@ Design (see docs/request-for-change/rfc-local-notification-bus.md):
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 from dataclasses import dataclass, field
@@ -68,6 +69,9 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # A dashboard terminal shell that exited with a non-zero code; its tab
     # closed with it, so the note is where the code is left to read.
     "system.terminal": _DEFAULT_PRIORITY,
+    # A note an app sent through POST /v1/crew/notifications. One channel for every
+    # app's notes, so the owner mutes them in one place; each note names its app.
+    "system.crew_api": _DEFAULT_PRIORITY,
     # A crewmate's message in its DM thread (dashboard/member_message_notes.py).
     # Its own channel so the user can mute crewmate chatter without muting
     # system.agent; the note keeps kind "agent", as system.monitor's do.
@@ -78,14 +82,16 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # same reason system.monitor has one: this is the one system note a user
     # may reasonably never want, and without a channel of its own it would
     # fall back to system.agent, where muting it also mutes the notes agents
-    # write for a human decision. Default priority -- nothing is blocked, the
-    # app keeps working on the version it has.
-    "system.apps": _DEFAULT_PRIORITY,
+    # write for a human decision. Passive: no update pops up; the note waits in
+    # the bell, and the app keeps working on the version it has.
+    "system.apps": "passive",
     # The gateway's own update notices (legacy kind "update"): an update that
-    # needs a step from the user, and an agent asking to update the app. Its own
-    # channel so muting them leaves system.agent alone; its settings start as a
-    # copy of system.agent's (notifications/settings.py). Default priority.
-    "system.update": _DEFAULT_PRIORITY,
+    # needs a step from the user, an agent asking to update the app, and the
+    # overnight update's one note when a restart did not bring its version in.
+    # Its own channel so muting them leaves system.agent alone; its settings
+    # start as a copy of system.agent's (notifications/settings.py). Passive,
+    # as system.apps: they land in the bell without a banner, sound or OS toast.
+    "system.update": "passive",
     # A chat turn that DIED with an error the user must act on -- a provider
     # 5xx / throttle, a content-filter refusal, or a terminal transport death
     # ("start a new chat" / "please retry"). Without it the only trace of a
@@ -180,6 +186,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         "acked",
         "quiet",
         "replaced",
+        # Set by the delivery sink on a note from or about an Incognito or
+        # Temporary chat, so an export can leave it out; meta must not forge it.
+        "restricted",
     }
 )
 
@@ -491,6 +500,25 @@ def payload_from_legacy(
         dnd_exempt=dnd_exempt,
         meta=dict(meta) if meta else {},
     )
+
+
+def without_restricted_notes(data: bytes) -> bytes:
+    """The notifications file *data* without the lines of notes marked ``restricted``.
+
+    The delivery sink marks a note an Incognito or Temporary chat published or that
+    names one. The bell still shows it; an export or a snapshot leaves it out, as it
+    leaves out that chat's transcript. Every other line, one that does not parse
+    included, is kept byte for byte.
+    """
+    kept: list[bytes] = []
+    for line in data.splitlines(keepends=True):
+        try:
+            note = json.loads(line)
+        except (ValueError, RecursionError):
+            note = None
+        if not (isinstance(note, dict) and note.get("restricted") is True):
+            kept.append(line)
+    return b"".join(kept)
 
 
 def normalize_note(note: dict[str, Any]) -> dict[str, Any]:

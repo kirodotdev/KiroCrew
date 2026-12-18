@@ -192,8 +192,8 @@ def project_channel_turn_live(
 
     This is loop-side by contract: user then assistant append without an await between
     them, so the live window observes one ordered pair. ``broadcast_user`` is explicit
-    because Telegram has no optimistic dashboard copy for its channel-originated row,
-    while Discord's established projection path does not broadcast that row.
+    because a row typed in a channel has no optimistic dashboard copy: Discord and
+    Telegram pass ``True`` so the open tab draws the question before its reply.
     """
     slot = live_dashboard_slot(dashboard_state, session_key)
     if slot is None:
@@ -757,8 +757,9 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     slot.drain()
     slot._resumed_count = len(slot.messages)
     slot._disk_window_len = len(slot.messages)
-    # Every line came from the file a save would write back.
+    # From the file a save writes back: nothing to write, and no cached foreign copy to re-emit.
     slot._dirty = False
+    slot._frozen_prefix_cache = None
 
 
 def _window_matches_disk(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> bool:
@@ -859,9 +860,8 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
     slot.drain()
     slot._resumed_count = len(slot.messages)
     slot._disk_window_len = len(slot.messages)
-    # Everything appended came from the file itself, so there is nothing to
-    # write back.
     slot._dirty = False
+    slot._frozen_prefix_cache = None
     slot._channel_window_mtime = mtime
     return len(fresh)
 

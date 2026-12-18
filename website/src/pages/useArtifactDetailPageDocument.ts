@@ -204,6 +204,10 @@ export function useArtifactDetailPageDocument({
   // sidebar comment is clicked. Nonce forces a re-trigger on repeat clicks.
   const [iframeScrollTarget, setIframeScrollTarget] = useState<{ id: string; nonce: number } | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  /** The page's scroll wrapper and the preview's own scroll box inside it: the
+   *  reader's place is at the lower of their top edges. */
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const previewScrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const iframeBodyRef = useRef<HTMLDivElement>(null)
 
@@ -333,7 +337,7 @@ export function useArtifactDetailPageDocument({
   )
 
   return {
-    iframeScrollTarget, setIframeScrollTarget, previewRef, bodyRef, iframeBodyRef, detailQuery, versionsQuery,
+    iframeScrollTarget, setIframeScrollTarget, previewRef, scrollRef, previewScrollRef, bodyRef, iframeBodyRef, detailQuery, versionsQuery,
     eventsQuery, versions, effectiveVersion, isCurrent, versionQuery, artifact, kindChangeable, editable, renamable,
     tagsEditable, revertable, dirty, usesIframe,
     compareKey, compareArtifact, compareVersionQuery, shownKey,

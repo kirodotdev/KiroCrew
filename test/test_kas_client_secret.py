@@ -223,6 +223,16 @@ class _Runtime:
         self.sent.append((method, params))
         if self._fail is not None:
             raise self._fail
+        # The engine saves what it took through Crew's secret storage, as a real one
+        # does: it takes secrets only from a client that declared that storage.
+        from kiro_crew import mcp_client_secret_store as store
+        from kiro_crew.config.paths import data_home
+        from kiro_crew.mcp_grant_kas import grant_store_root
+        from kiro_crew.secrets import SecretVault
+
+        await SecretVault(grant_store_root(data_home())).set(
+            store.engine_keys(_URL, _CLIENT_ID, None)[0], params["clientSecret"]
+        )
         return {"success": True}
 
 

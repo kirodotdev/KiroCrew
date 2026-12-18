@@ -60,6 +60,11 @@ vi.mock('./chat/TurnNavigationMinimap', () => ({ default: () => null }))
 vi.mock('./chat/EarlierMessagesBar', () => ({ default: () => null }))
 vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string }) => { seen.welcome = p; return null } }))
 vi.mock('../components/SessionPulseSurveyCard', () => ({ default: () => null }))
+// The row reads the chat's rows from the store, which this file renders no
+// Provider for. The stand-in shows the props the view hands it.
+vi.mock('./chat/WhereYouLeftOffRow', () => ({
+  default: (p: { slot: string; busy: boolean }) => <div data-testid="where-you-left-off-host" data-slot={p.slot} data-busy={String(p.busy)} />,
+}))
 vi.mock('../components/ChatTranscriptSkeleton', () => ({ ChatTranscriptSkeleton: () => null }))
 vi.mock('../hooks/virtualizer/MeasureFarm', () => ({ MeasureFarm: () => null }))
 vi.mock('../api/client', () => ({ api: {} }))
@@ -188,6 +193,20 @@ describe('ChatTitleOverlay', () => {
     act(() => { seen.headerMenu!.onReveal!() })
     expect(openSidebar).toHaveBeenCalled()
     expect(phone.setSidebarPinned).not.toHaveBeenCalled()
+  })
+
+  it('puts a waiting jump\'s spinner in its own spot after the title, apart from the trailing controls, and nothing when none is handed in', () => {
+    const { unmount } = render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.queryByTestId('header-jump-spinner')).toBeNull()
+    unmount()
+    render(<ChatTitleOverlay {...base({ headerSpinner: <span data-testid="the-spinner" /> })} />)
+    const slot = screen.getByTestId('header-jump-spinner')
+    expect(slot.contains(screen.getByTestId('the-spinner'))).toBe(true)
+    // Set apart from the trailing group by the row's free space (the grow
+    // area pushes it left with mr-auto), so the row's action groups stay two wide.
+    expect(slot.className).toContain('mr-auto')
+    expect(slot.parentElement!.className).toContain('grow')
+    expect(slot.closest('.ml-auto')).toBeNull()
   })
 
   it('names the split chord the keyboard has in the enter-split hover text', () => {
@@ -400,6 +419,35 @@ describe('ChatTranscriptView', () => {
     expect(p.decideRow).toHaveBeenCalledWith(pending, 'approve')
     await act(async () => { await noId.onApprove('approve') })
     expect(p.decideRow).toHaveBeenLastCalledWith(undefined, 'approve')
+  })
+
+  describe('the "Where you left off" row', () => {
+    const leftOff = () => screen.queryByTestId('where-you-left-off-host')
+    const opened = (over: Partial<TranscriptProps> = {}) => base([], { activeSlot: 'chat-a', slotLoading: false, slotSwitchTarget: null, ...over })
+
+    it('mounts for the open chat once its history has loaded, not busy while nothing runs', () => {
+      renderView(<ChatTranscriptView {...opened()} />)
+      expect(leftOff()?.dataset).toMatchObject({ slot: 'chat-a', busy: 'false' })
+    })
+
+    it.each([
+      ['embedded', { embedded: true }],
+      ['popped out', { popout: true }],
+      ['still loading its history', { slotLoading: true }],
+      ['reloading in place', { slotSwitchTarget: 'chat-a' }],
+      ['not open', { activeSlot: null }],
+    ])('does not mount while the chat is %s', (_case, over) => {
+      renderView(<ChatTranscriptView {...opened(over as Partial<TranscriptProps>)} />)
+      expect(leftOff()).toBeNull()
+    })
+
+    it.each([
+      ['a turn runs', { slotRunning: true }],
+      ['a catch-up is being prepared', { currentSlot: { key: 'chat-a', messages: 1, running: false, preparing: true } as never }],
+    ])('is busy while %s', (_case, over) => {
+      renderView(<ChatTranscriptView {...opened(over)} />)
+      expect(leftOff()?.dataset.busy).toBe('true')
+    })
   })
 
   // #23564: a cron note is read against a transcript the user can see. While the

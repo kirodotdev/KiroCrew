@@ -759,7 +759,9 @@ def token_auth_middleware(
                         # Records a TCP caller whose declared key nothing attests.
                         # In the default "log" mode the request goes on exactly as
                         # before; in "enforce" (opt-in) the unattested key is refused.
+                        # Kept on the request: the ledger routes refuse it in either mode.
                         _unattested = await _note_unattested_tcp_session_key(request)
+                        request["unattested_session_key"] = _unattested is True
                         if _unattested and unattested_session_key_mode() == "enforce":
                             _sel = _sel_fn()
                             _sel.log_api_access(
@@ -1043,7 +1045,7 @@ def token_auth_middleware(
         if path in _BYPASS_EXACT:
             return await handler(request)  # type: ignore[operator]
         # Method-scoped exact bypasses; other methods meet the ordinary token gate.
-        if _exact_method_bypass(path, request.method):
+        if _exact_method_bypass(path, request.method, request):
             return await handler(request)  # type: ignore[operator]
         # Icon files: anchored regex with bounded digit count to prevent
         # ReDoS and ensure only legitimate PWA icon paths bypass auth.
@@ -1060,7 +1062,7 @@ def token_auth_middleware(
 
         # Bypass app token exchange (App Kit §5.1) — app authenticates
         # via X-App-Secret header, not a token cookie.
-        if re.match(r"^/api/apps/[a-z0-9][a-z0-9_-]*/token$", path) and request.method == "POST":
+        if re.fullmatch(r"/api/apps/[a-z0-9][a-z0-9_-]*/token", path) and request.method == "POST":
             return await handler(request)  # type: ignore[operator]
 
         # Bypass /api/auth/refresh — the handler authenticates via the
@@ -1720,6 +1722,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
+        _EMBED_DECISION_RE,
         _PANE_CAPABILITY_REDACTED,
         _PANE_DOC_PREFIX,
         _PANE_PREFIXES,
@@ -1730,6 +1733,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CONNECTOR_CONNECT_PATH,
         CREW_OAUTH_CALLBACK_PATH,
         CSRF_EXEMPT_EXACT_METHODS,
+        EMBED_CREDENTIAL_HEADER,
+        EMBED_OPEN_METHODS,
+        ENTRY_TOKEN_PATH,
         LOCAL_AUTH_AUTHORIZE_PATH,
         LOCAL_AUTH_METADATA_PATH,
         LOCAL_AUTH_REVOKE_PATH,
@@ -1742,6 +1748,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _403_csp,
         _credential_fingerprint,
         is_csrf_exempt,
+        is_embed_decision_request,
         is_spa_shell_path,
         redact_capability_in_path,
         register_app_window_paths,
@@ -1787,6 +1794,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sign,
         _signed_app_claim,
         _token_pin_key,
+        app_token_mintable,
         bind_token_ip,
         check_token_ip,
         extract_claims_from_token,
@@ -1795,6 +1803,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         generate_app_secret,
         is_consumed,
         issue_in_process_app_token,
+        issued_after_cutoff,
         mark_consumed,
         owner_mint_extra,
         parse_duration,
@@ -1816,7 +1825,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import platform_compat  # noqa: F401
-    from kiro_crew.atomic_write import retry_read_sharing_window  # noqa: F401
+    from kiro_crew.atomic_write import fsync_dir, retry_read_sharing_window  # noqa: F401
     from kiro_crew.dashboard.app_scope_refusal import (  # noqa: F401
         GrantFacts,
         ScopeRefusal,

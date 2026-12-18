@@ -69,7 +69,8 @@ const openLightbox = vi.fn()
 const previewFile = vi.fn()
 const unpinFile = vi.fn()
 const markPinnedSeen = vi.fn()
-const openWidgetExternal = vi.fn()
+// Resolves whether the pop-out opened, as the real one does.
+const openWidgetExternal = vi.fn(async (_srcdoc: string, _title?: string) => true)
 const readLocalImage = vi.fn(async (_path: string): Promise<string | null> => null)
 
 // The reveal action on a file chip exists only inside the Electron shell (it

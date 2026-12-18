@@ -7,10 +7,13 @@ import { dispatchIsCommandShaped } from '../../../app-sdk/protocol/dispatchShape
 import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
+import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
+import { showInvisible } from '../../../utils/invisibleText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
+import { creatorParent } from '../../../lib/creatorParent'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
 export const APPROVAL_MODE_KEYS: Record<ApprovalModeKey, string> = {
@@ -49,7 +52,7 @@ export interface PendingQuestion {
    * exactly like the composer's follow-up chips; there is no card to dismiss.
    * Its question text is empty here and translated at render (`questionText`). */
   followUp?: boolean
-  questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }[]
+  questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean; choicesOnly?: boolean }[]
 }
 /** A follow-up ask carries no agent wording; its heading is ours, translated at
  * render so a language switch reaches it without a data refresh. */
@@ -66,6 +69,9 @@ export interface PendingApproval {
   tool?: string
   tool_input?: unknown
   tool_purpose?: string
+  /** Set on a sub-agent's deny-rule override card, which only the session's own
+   *  override choices answer (a plain approve is refused). */
+  deny_override_rule?: string
 }
 export interface AttentionItem {
   id: string
@@ -88,14 +94,18 @@ export interface AttentionItem {
    *  page leaves out, waits on the person and is reached from the Bot's chat. */
   mateChat?: boolean
 }
-/** The command an approval asks about, as the transcript would title it. Empty
- * when the inventory carried no tool input to title. */
+/** The command an approval asks about, as the transcript would title it, with
+ * hidden characters drawn as their code (`showInvisible`): it heads the card
+ * that asks for the decision. Empty when the inventory carried no tool input
+ * to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
-  return deriveToolCallTitle({
-    toolName: approval.tool, title: approval.tool || '',
+  // A spawn approval's reason is drawn on its own line; the title names the task.
+  const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
+  return showInvisible(deriveToolCallTitle({
+    toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
-  }).title
+  }).title)
 }
 export interface WorkItem {
   item_id: string
@@ -205,7 +215,7 @@ export function teamRoots(slots: ChatSlot[], key: string): string[] {
  * An unknown slot answers true, as the frame has always done: the row may not have
  * reached this tab yet, and the route is the authority on what it holds. */
 export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
-  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !slot?.parent
+  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !creatorParent(slot?.parent)
 }
 
 /** Whether `slot` owns a dashboard PACKAGE, the side panel's Overview: a ROOT
@@ -215,7 +225,7 @@ export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
  *  otherwise, so this only keeps a caller from offering a page it would be
  *  refused. An unknown slot answers false: there is nothing to offer yet. */
 export function isRootSession(slot: ChatSlot | undefined | null): boolean {
-  return !!slot && !slot.created_by && !slot.parent
+  return !!slot && !slot.created_by && !creatorParent(slot.parent)
 }
 
 export function scopedSlots(slots: ChatSlot[], root: string | null): ChatSlot[] {
@@ -318,7 +328,11 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     // The coordinator mints `instance` because a caller's approval id can
     // recur. Both render sites key the card by this id, so a replacement
     // request must not reconcile onto a card whose decision already landed.
-    if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
+    // An override card is answered only in its session (Allow once / for this
+    // session / Reject), so it is listed as one with no buttons here.
+    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval',
+      approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
+    else if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
   }
   for (const s of slots) {

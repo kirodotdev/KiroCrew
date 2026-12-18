@@ -100,11 +100,12 @@ async def _drive_tab_parent(
     lands: bool,
     held: tuple[Any, ...] = (),
     close_tab: bool = False,
+    mark: Any = _mark_under_the_live_turn,
 ) -> dict[str, Any]:
     """The real ``_subagent_done`` and tab route over a real ``SessionManager``.
 
     The parent's turn holds its session; its ``spawn_sub_agents`` reply carrying the
-    child was written and marked through the real flagging; the child's completion
+    child was written and marked through the real flagging (*mark*); the child's completion
     reaches the real consumer on its own task while the turn is live. The turn then
     ends: landed (its engine notes it, then releases) or not (a deadline or a stop:
     released with no note). *held* are the wave siblings the completion's digest
@@ -146,7 +147,7 @@ async def _drive_tab_parent(
 
         parent_turn = asyncio.create_task(turn())
         await asyncio.wait_for(holding.wait(), _HANG_CEILING_S)
-        seen["marked"] = _mark_under_the_live_turn(sessions, done.mgr, key, info.id)
+        seen["marked"] = mark(sessions, done.mgr, key, info.id)
         route = asyncio.create_task(done.done(info))
         await _run_as_far_as_it_goes(route)
         seen["acked_while_live"] = info._report_delivered

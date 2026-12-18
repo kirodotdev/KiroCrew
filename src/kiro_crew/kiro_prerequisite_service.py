@@ -316,6 +316,9 @@ class KiroPrerequisiteService:
         # Real-time cache bounding the store reads and their SEL audit events.
         self._identity_cache = _AUTH_FINGERPRINT_ABSENT
         self._identity_cache_at = 0.0
+        # The read cached callers that missed the cache share while it runs; see
+        # current_identity_fingerprint.
+        self._identity_shared_read: asyncio.Task[str] | None = None
         # Whether the read behind _identity_cache proved nobody is signed in; see
         # identity_absence_is_definitive.
         self._identity_cache_absence_definitive = False
@@ -507,6 +510,16 @@ class KiroPrerequisiteService:
         hints = await asyncio.to_thread(_resolve_config_set_hints)
         if hints is not None:
             result["config_set_hints"] = hints
+        from kiro_crew.edition import is_lts
+
+        if is_lts():
+            # An LTS build never offers kiro-cli, and KAS on Crew's own engine needs
+            # none, so the setup gate names the real reason a harness cannot start
+            # rather than a kiro-cli step (RFC crew-lts-edition D4). LTS only: an
+            # ``oss`` snapshot keeps its shape. Off-loop: the route reads config,
+            # the vault and kiro-cli's store.
+            result["kiro_cli_offered"] = False
+            result["kas_bundle_route"] = await asyncio.to_thread(self._kas_bundle_route)
         # A missing Kiro candidate cannot produce a sandbox_unavailable verdict,
         # and Kiro's delegated sandbox does not establish a Crew OS backend for
         # other harnesses. Use the runtime detector independently, off-loop because

@@ -50,7 +50,9 @@ below Rust's, so it also refuses some entries Rust compiles and kiro-cli runs
 (``a***``, ``\\w{100}``): such an entry is named, never granted. A whole entry
 is matched against the whole command, so a top-level ``a|b`` grants exactly
 ``a`` or ``b``, never the wider prefix-or-suffix reading the Rust anchoring would
-give it.
+give it; as a deny, which must never read narrower than kiro-cli, such an entry
+is refused (:func:`parse_deny`, ``Pattern.top_level_alternates``), while a ``|``
+inside a group (``(a|b) .*``) reads alike in both and is read.
 
 Matching is a Thompson automaton walked one character at a time: linear in the
 command's length times the pattern's size, with a hard step budget on top, so no
@@ -63,6 +65,7 @@ A LEAF on purpose: stdlib only, so both the KAS projection and the gate import i
 from __future__ import annotations
 
 import functools
+import string
 from dataclasses import dataclass
 
 #: Characters that make a regex more than a literal outside a class.
@@ -191,18 +194,37 @@ class Pattern:
     ``npm run .*``). ``program`` is set for every other accepted entry: the
     automaton :func:`matches` walks. ``ascii_only`` marks an entry using a
     construct Rust reads by Unicode (``\\d \\w \\s \\b``, ``(?i)``): it matches only
-    an all-ASCII command. ``alternates`` marks an entry using alternation
-    (``a|b``, ``(a|b)``); a ``|`` in a class or escaped is a literal. ``spelled``
-    holds each character a ``\\x`` escape names (``\\x3b`` is ``;``), so a check
-    over the entry's text can count it as if written as itself.
+    an all-ASCII command. ``top_level_alternates`` marks an entry with a ``|``
+    outside every group (``a|b``, not ``(a|b)``); a ``|`` in a class or escaped is
+    a literal. ``writes_ungrantable`` marks an entry that writes one of
+    :data:`UNGRANTABLE_COMMAND_CHARS` as a character, in any branch: itself,
+    escaped (``\\|``), as a ``\\x`` escape (``\\x3b``), or as a character or range
+    end a class lists (``x[;a]y``, ``[^;]``). An alternation's ``|``, an assertion
+    such as ``$``, ``.``, a named class (``\\s``, ``[[:punct:]]``), the inside of a
+    range and a ``\\n`` or ``\\r`` escape write none. ``syntax_ungrantable`` marks
+    an entry whose text holds one of those characters as regex syntax: the ``|``
+    between branches at any depth, a ``$`` assertion other than the end anchor
+    taken off (``done($)``, ``done$$``), or a named group's ``<`` and ``>``.
     """
 
     segments: tuple[str, ...] | None = None
     program: tuple[tuple, ...] | None = None
     start: int = 0
     ascii_only: bool = False
-    alternates: bool = False
-    spelled: frozenset[str] = frozenset()
+    top_level_alternates: bool = False
+    writes_ungrantable: bool = False
+    syntax_ungrantable: bool = False
+
+    @functools.cached_property
+    def lowered_segments(self) -> tuple[str, ...] | None:
+        """``segments``, each with its part before its first space in ASCII lower
+        case: the part that lies over a command's first word when the segment
+        starts in it. Worked out once per entry, as the entry is; ``segments``
+        itself when lowering changes none of them."""
+        if self.segments is None:
+            return None
+        lowered = tuple(_lower_first_word(seg) for seg in self.segments)
+        return self.segments if lowered == self.segments else lowered
 
 
 def parse(raw: object) -> Pattern | None:
@@ -288,7 +310,8 @@ def _read_text(raw: str) -> Pattern | str:
     if segments is not None:
         if not any(segments) and len(segments) == 1:
             return "it matches only an empty command"
-        return Pattern(segments=segments)
+        writes = any(not UNGRANTABLE_COMMAND_CHARS.isdisjoint(seg) for seg in segments)
+        return Pattern(segments=segments, writes_ungrantable=writes)
     parser = _Parser(body)
     try:
         tree = parser.parse()
@@ -301,8 +324,9 @@ def _read_text(raw: str) -> Pattern | str:
         program=program,
         start=start,
         ascii_only=parser.ascii_only,
-        alternates=parser.alternates,
-        spelled=frozenset(parser.spelled),
+        top_level_alternates=parser.top_level_alternates,
+        writes_ungrantable=parser.writes_ungrantable,
+        syntax_ungrantable=parser.syntax_ungrantable,
     )
 
 
@@ -365,9 +389,10 @@ class _Parser:
         self.multi_line = False
         self.dot_newline = False
         self.ascii_only = False
-        self.alternates = False
+        self.top_level_alternates = False
+        self.writes_ungrantable = False
+        self.syntax_ungrantable = False
         self.group_names: set[str] = set()
-        self.spelled: set[str] = set()
 
     def parse(self) -> tuple:
         node = self._alternation()
@@ -384,7 +409,9 @@ class _Parser:
         while self._peek() == "|":
             self.pos += 1
             branches.append(self._concat())
-            self.alternates = True
+            self.syntax_ungrantable = True
+            if self.depth == 0:
+                self.top_level_alternates = True
         return branches[0] if len(branches) == 1 else ("alt", branches)
 
     def _concat(self) -> tuple:
@@ -464,8 +491,9 @@ class _Parser:
         if ch == "^":
             return ("assert", "line_start" if self.multi_line else "start")
         if ch == "$":
+            self.syntax_ungrantable = True
             return ("assert", "line_end" if self.multi_line else "end")
-        return ("set", self._literal(ch), 1)
+        return ("set", self._literal(self._written(ch)), 1)
 
     def _escaped_atom(self) -> tuple:
         """A class, an assertion or a literal spelled with ``\\`` at :attr:`pos`."""
@@ -495,6 +523,7 @@ class _Parser:
             elif self.text.startswith(("P<", "<"), self.pos):
                 self.pos += 2 if self._peek() == "P" else 1
                 self._group_name()
+                self.syntax_ungrantable = True
             elif self._peek() in ("=", "!"):
                 raise _Refused("a look-around")
             elif self._flags():
@@ -582,12 +611,17 @@ class _Parser:
         code = self.text[self.pos + 2 : self.pos + 4]
         if nxt == "x" and len(code) == 2 and set(code) <= _HEX_DIGITS and int(code, 16) < 0x80:
             self.pos += 4
-            self.spelled.add(chr(int(code, 16)))
-            return chr(int(code, 16))
+            return self._written(chr(int(code, 16)))
         if not nxt.isascii() or not nxt.isprintable() or nxt.isalnum() or nxt in "<>":
             raise _Refused(f"the escape \\{nxt}")
         self.pos += 2
-        return nxt
+        return self._written(nxt)
+
+    def _written(self, ch: str) -> str:
+        """*ch*, a character the entry writes (itself, punctuation escaped, a ``\\x``
+        escape, or listed in a class), noted in :attr:`writes_ungrantable`."""
+        self.writes_ungrantable = self.writes_ungrantable or ch in UNGRANTABLE_COMMAND_CHARS
+        return ch
 
     def _literal(self, ch: str) -> _CharSet:
         chars: frozenset[str] = frozenset(ch)
@@ -704,7 +738,7 @@ class _Parser:
                 raise _Refused(f"the escape \\{self._peek(1)} in a class")
             return self._escape()
         self.pos += 1
-        return ch
+        return self._written(ch)
 
 
 def _fold(
@@ -1034,7 +1068,8 @@ COMPOSITION_NOTICE = (
     "This command matches allowedCommands, but a chain (&&, ||, ;, |) runs without a "
     "prompt only when every command in it matches and it holds no quote, backslash, "
     "non-ASCII character or --%. $() and backticks always ask, and so does a redirect "
-    "before the command, into a protected file, or to a relative path inside a chain. "
+    "before the command, into a protected file, to an unfamiliar network share, or to a "
+    "relative path inside a chain. "
     "Run the script alone, or move the pipeline into the script."
 )
 
@@ -1114,17 +1149,53 @@ def matches_any(raw_patterns: object, command: str) -> bool:
     return False
 
 
-def _match(pattern: Pattern, command: str, budget: list[int], end: int | None = None) -> bool:
+def _match(
+    pattern: Pattern,
+    command: str,
+    budget: list[int],
+    end: int | None = None,
+    *,
+    folded: str | None = None,
+) -> bool:
     """Whether *pattern* matches ``command[:end]`` whole (all of *command* when
     *end* is ``None``). An assertion at the end of that piece sees the character of
-    *command* after it, as Rust sees it when the entry matches a leading piece."""
+    *command* after it, as Rust sees it when the entry matches a leading piece.
+    *folded*, *command* with its first word (up to its first space) in ASCII lower
+    case (:func:`_lower_first_word`), matches that word without ASCII case; the
+    rest stays exact."""
     if pattern.ascii_only and not command.isascii():
         return False
     stop = len(command) if end is None else end
     if pattern.segments is not None:
+        # Lowering that changes neither the word nor the entry leaves the exact test.
+        if folded is not None and (
+            folded is not command or pattern.lowered_segments is not pattern.segments
+        ):
+            fold = _word_end(command, stop)
+            if fold:
+                return _folded_segments_match(pattern, command, folded, stop, fold)
         return _segments_match(pattern.segments, command[:stop])
     assert pattern.program is not None
-    return _run(pattern.program, pattern.start, command, stop, budget)
+    fold = 0 if folded is None else _word_end(command, stop)
+    return _run(pattern.program, pattern.start, command, stop, budget, fold)
+
+
+def _word_end(command: str, stop: int) -> int:
+    """Where the first word of ``command[:stop]`` ends: its first space, or *stop*."""
+    space = command.find(" ", 0, stop)
+    return stop if space < 0 else space
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _lower_first_word(command: str) -> str:
+    """*command* with its first word, up to its first space, in ASCII lower case;
+    *command* itself when that word has no ASCII capital."""
+    space = command.find(" ")
+    word = command[: len(command) if space < 0 else space]
+    lowered = word.translate(_ASCII_LOWER)
+    return command if lowered == word else lowered + command[len(word) :]
 
 
 def _segments_match(segments: tuple[str, ...], command: str) -> bool:
@@ -1142,6 +1213,39 @@ def _segments_match(segments: tuple[str, ...], command: str) -> bool:
     end = len(command) - len(last)
     for seg in middle:
         found = command.find(seg, pos, end)
+        if found < 0:
+            return False
+        pos = found + len(seg)
+    return True
+
+
+def _folded_segments_match(
+    pattern: Pattern, command: str, folded: str, stop: int, fold: int
+) -> bool:
+    """:func:`_segments_match` on ``command[:stop]`` with ``command[:fold]``, a word
+    with no space in it, compared without ASCII case: *folded* is *command* with
+    that word lowered. A segment placed to start inside the word lies over it with
+    its own part before its first space, so that part is lowered too
+    (``Pattern.lowered_segments``); a segment placed after the word is found
+    exactly. The first segment starts in the word, so it stays one prefix test."""
+    segments, lowered = pattern.segments, pattern.lowered_segments
+    assert segments is not None and lowered is not None
+    if len(segments) == 1:
+        return stop == len(segments[0]) and folded.startswith(lowered[0])
+    first, *middle, last = segments
+    end = stop - len(last)
+    if end < len(first) or not folded.startswith(lowered[0]):
+        return False
+    if end < fold:
+        if not folded.endswith(lowered[-1], 0, stop):
+            return False
+    elif not command.endswith(last, 0, stop):
+        return False
+    pos = len(first)
+    for seg, low in zip(middle, lowered[1:-1]):
+        found = folded.find(low, pos, min(end, fold - 1 + len(seg))) if pos < fold else -1
+        if found < 0:
+            found = command.find(seg, max(pos, fold), end)
         if found < 0:
             return False
         pos = found + len(seg)
@@ -1174,9 +1278,17 @@ def _holds(kind: str, before: str, after: str) -> bool:
     return boundary if kind == "word" else not boundary
 
 
-def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget: list[int]) -> bool:
+def _run(
+    program: tuple[tuple, ...],
+    start: int,
+    command: str,
+    end: int,
+    budget: list[int],
+    fold: int = 0,
+) -> bool:
     """Walk *program* over ``command[:end]``; ``False`` once *budget* (shared,
-    decremented in place) runs out, so a too-costly match grants nothing."""
+    decremented in place) runs out, so a too-costly match grants nothing. Before
+    *fold* an ASCII letter also matches in its other case."""
 
     def closure(seeds: list[int], at: int) -> set[int] | None:
         before = command[at - 1] if at > 0 else ""
@@ -1204,44 +1316,60 @@ def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget:
         if not current:
             return False
         ch = command[at]
+        tests = (ch, ch.swapcase()) if at < fold and ch.isascii() and ch.isalpha() else (ch,)
         step: list[int] = []
         for state in current:
             node = program[state]
             if node[0] != "set":
                 continue
-            # A class test costs one step per range it compares, so a wide class
-            # draws on the budget as hard as many states would.
-            budget[0] -= 1 + len(node[1][2])
-            if budget[0] < 0:
-                return False
-            if _in_set(node[1], ch):
-                step.append(node[2])
+            for test in tests:
+                # A class test costs one step per range it compares, so a wide
+                # class draws on the budget as hard as many states would.
+                budget[0] -= 1 + len(node[1][2])
+                if budget[0] < 0:
+                    return False
+                if _in_set(node[1], test):
+                    step.append(node[2])
+                    break
         current = closure(step, at + 1)
     return current is not None and 0 in current
 
 
 #: Spellings :func:`parse` reads narrower than kiro-cli's Rust engine does, which is
 #: safe for a grant and unsafe for a deny: the word boundaries ``\\<``, ``\\>`` and
-#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Alternation
-#: is the third (``Pattern.alternates``: ``\\Aa|b\\z`` is "starts with a or ends with
-#: b" in Rust, exactly ``a`` or ``b`` here); a ``|`` in a class or escaped is a
-#: literal in both. An ``ascii_only`` entry, the other narrower reading, is unknown
-#: for a command holding a non-ASCII character (:func:`denied_match`).
+#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Top-level
+#: alternation is the third (``Pattern.top_level_alternates``: ``\\Aa|b\\z`` is
+#: "starts with a or ends with b" in Rust, exactly ``a`` or ``b`` here); a ``|``
+#: inside a group (``(a|b) .*``) reads alike in both, as does one in a class or
+#: escaped, a literal. An ``ascii_only`` entry, the other narrower reading, is
+#: unknown for a command holding a non-ASCII character (:func:`denied_match`).
 _DENY_UNSAFE = ("\\<", "\\>", "\\b{")
 
 
 def parse_deny(raw: object) -> Pattern | None:
     """*raw* as a ``deniedCommands`` entry, or ``None`` when :func:`parse` cannot read
-    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`, ``Pattern.alternates``), so
-    the caller treats it as unknown and grants nothing."""
+    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`,
+    ``Pattern.top_level_alternates``), so the caller treats it as unknown and
+    grants nothing."""
     if not isinstance(raw, str) or any(piece in raw for piece in _DENY_UNSAFE):
         return None
     pattern = parse(raw)
-    return None if pattern is None or pattern.alternates else pattern
+    return None if pattern is None or pattern.top_level_alternates else pattern
+
+
+def match_budget() -> list[int]:
+    """A fresh step budget of :data:`_MAX_MATCH_STEPS` that several
+    :func:`denied_match` calls reading one command share (their ``budget``)."""
+    return [_MAX_MATCH_STEPS]
 
 
 def denied_match(
-    raw_patterns: object, command: object, *, word_bounded: bool = False
+    raw_patterns: object,
+    command: object,
+    *,
+    word_bounded: bool = False,
+    budget: list[int] | None = None,
+    fold_first_word: bool = False,
 ) -> bool | None:
     """Whether a ``deniedCommands`` entry names *command*, read WIDER than kiro-cli.
 
@@ -1259,18 +1387,54 @@ def denied_match(
     a prefix followed by a space. The refusal row asks for it, so ``make clean``
     refuses ``make clean now`` but not ``make cleanup``; the grant check reads every
     prefix, which only sends the call back to a prompt.
+
+    *budget* (:func:`match_budget`) is drawn on by every call it is passed to, so
+    calls that read one command in several spellings visit no more states between
+    them than one call; without it each call starts a full budget.
+
+    *fold_first_word* matches the command's first word, up to its first space,
+    without ASCII case, as Windows names a program; its arguments stay exact.
     """
+    if not plain_command(command):
+        return None
+    return denied_text_match(
+        raw_patterns,
+        command,
+        word_bounded=word_bounded,
+        budget=budget,
+        fold_first_word=fold_first_word,
+    )
+
+
+def denied_text_match(
+    raw_patterns: object,
+    text: object,
+    *,
+    word_bounded: bool = False,
+    budget: list[int] | None = None,
+    fold_first_word: bool = False,
+) -> bool | None:
+    """:func:`denied_match` for any *text*, a chain or a redirect included: the same
+    read of the whole of it and of every leading piece, with no
+    :func:`plain_command` check, and ``None`` past :data:`MAX_COMMAND_LENGTH`. A
+    ``False`` says only that no entry names the text as written, never what a chain
+    or a substitution in it runs, so it is read only beside a judge that splits the
+    command (``kas_tool_view.unjudged_denies_for_command``). *budget* and
+    *fold_first_word* as for :func:`denied_match`."""
     entries = list(raw_patterns) if isinstance(raw_patterns, (list, tuple)) else None
-    if not isinstance(command, str) or not plain_command(command) or entries is None:
+    if not isinstance(text, str) or not text or len(text) > MAX_COMMAND_LENGTH:
+        return None
+    if entries is None:
         return None
     parsed = [parse_deny(raw) for raw in entries]
-    judging = [p for p in parsed if p is not None and (command.isascii() or not p.ascii_only)]
-    budget = [_MAX_MATCH_STEPS]
-    for end in range(len(command), 0, -1):
-        if word_bounded and end < len(command) and command[end] != " ":
+    judging = [p for p in parsed if p is not None and (text.isascii() or not p.ascii_only)]
+    budget = match_budget() if budget is None else budget
+    folded = _lower_first_word(text) if fold_first_word else None
+    for end in range(len(text), 0, -1):
+        if word_bounded and end < len(text) and text[end] != " ":
             continue
         for pattern in judging:
-            if _match(pattern, command, budget, end):
+            if _match(pattern, text, budget, end, folded=folded):
                 return True
             if budget[0] < 0:
                 return None

@@ -80,7 +80,6 @@ class TestRoundTrip:
             with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
                 apply_import_zip(zip_path, mode="replace")
 
-        # Verify semantic memory
         conn = sqlite3.connect(str(target / "memory.db"))
         rows = conn.execute("SELECT key, value_json FROM semantic_memory").fetchall()
         conn.close()

@@ -13,7 +13,7 @@ Instance fields written: ``_activated_model``, ``_drain_mode_reports``, ``_last_
 ``_mode_frame_superseded``, ``_next_id``, ``_oauth_emitted_servers``,
 ``_pending_oauth_requests``, ``_stale_eligible``, ``_stdin_lock``, ``_stdin_stalled``.
 
-Instance fields read: ``_active_tool_calls``, ``_agent``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
+Instance fields read: ``_active_tool_calls``, ``_agent``, ``_agent_version``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_kill_sent``, ``_mcp_report``, ``_mode_frame_awaited``,
 ``_native_skill_projection``, ``_process``, ``_session_id``, ``_stderr_lines``,
 ``_stderr_task``, ``_turn_done``, ``memory_mode``.
@@ -29,7 +29,7 @@ import time
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
-from kiro_crew import kiro_sandbox_conflict
+from kiro_crew import kiro_sandbox_conflict, platform_compat
 from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
@@ -60,6 +60,7 @@ from kiro_crew.acp.transport_framing import (
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
     METHOD_MCP_OAUTH_REQUEST,
+    METHOD_SESSION_CLOSE,
     METHOD_SESSION_FORK,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
@@ -130,6 +131,11 @@ def _jsonrpc_error_code(error: object) -> int | None:
 # The request id an agent-started turn reads under. This client's ids start at 1
 # and only grow, so no response can match it.
 _AGENT_STARTED_REQUEST_ID = -1
+# A wait for one of these closes or replaces the session it reads for (a
+# fresh-conversation reset), so between turns its claim starts no hold of its own.
+_SESSION_REPLACING_METHODS = frozenset(
+    {METHOD_SESSION_CLOSE, METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SESSION_RESUME}
+)
 # `_meta["_claude/origin"].kind` values claude-agent-acp puts on the closing
 # usage_update of a cycle Claude Code ran on its own (its AUTONOMOUS_RESULT_ORIGINS).
 # A user turn's closing usage_update carries {"kind": "human"}, outside this set.
@@ -301,7 +307,12 @@ async def _send_request(
     }:
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
-        params = await hold_session_params(self.backend, self._agent, params)
+        params = await hold_session_params(
+            self.backend,
+            self._agent,
+            params,
+            agent_version=getattr(self, "_agent_version", None),
+        )
     projection = getattr(self, "_native_skill_projection", None)
     if projection is not None:
         params = projection.request(method, params)
@@ -332,7 +343,7 @@ async def _send_request(
             await self._write_request_bounded(data, req_id, method, before_write=before_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     return req_id
 
 
@@ -488,7 +499,7 @@ async def _send_response(
             await self._write_response_bounded(data, request_id, before_write=before_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 async def _send_error(self: AcpClient, request_id: str | int, code: int, message: str) -> None:
@@ -507,7 +518,7 @@ async def _send_error(self: AcpClient, request_id: str | int, code: int, message
         await self._write_response_bounded(data, request_id)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 # ── Idle reader ──
@@ -557,7 +568,13 @@ def _install_idle_reader(self: AcpClient) -> None:
             or msg is None
             or not (
                 _starts_agent_turn(msg, self.backend)
-                or (msg.method is not None and _ends_agent_started_turn(msg))
+                or (
+                    msg.method is not None
+                    and _ends_agent_started_turn(msg)
+                    # A hold with no hand-off yet starts at the turn's first
+                    # frame: an end marker before it closes nothing.
+                    and (bool(held) or self._agent_turn_pending())
+                )
             )
             or len(held) + len(self._buffer) >= (self._buffer.maxlen or 0)
         ):
@@ -636,15 +653,32 @@ def _claiming_stdout(
     On a pending hand-off the claim also keeps the turn's frames for it: what
     *read* reads of them is held, and goes back to the front of ``_buffer`` in
     arrival order when *read* returns, so the turn still starts on its first
-    frame and the hand-off stands.
+    frame and the hand-off stands. A claim that stops the idle reader between
+    turns of a live session takes its place the same way, so a turn the agent
+    starts while *read* reads is handed off by the restarted reader. Between
+    turns, a wait that closes or replaces the session starts no hold of its own.
     """
 
     @functools.wraps(read)
     async def claimed(*args: Any, **kwargs: Any) -> _R:
+        # Nested claims and a session's own start never stop a running reader.
+        idle_reader = self._idle_reader
+        stops_idle_reader = idle_reader is not None and not idle_reader.done()
         await self._claim_stdout()
         held: list[JsonRpcMessage] | None = None
         hold_end: asyncio.Event | None = None
-        if self._agent_turn_held is None and self._agent_turn_pending():
+        # Not inside a prompt, whose turn reads those frames as its own, nor in a
+        # wait that closes or replaces the session. A running reader means no
+        # hand-off is pending (_maybe_start_idle_reader).
+        between_turns = (
+            stops_idle_reader
+            and kwargs.get("method") not in _SESSION_REPLACING_METHODS
+            and self.on_agent_turn is not None
+            and bool(self._session_id)
+            and not self._prompts_in_flight
+            and self._turn_done.is_set()
+        )
+        if self._agent_turn_held is None and (self._agent_turn_pending() or between_turns):
             held = self._agent_turn_held = []
             hold_end = self._agent_turn_hold_end = asyncio.Event()
         try:
@@ -925,7 +959,7 @@ async def _read_message(
         # (RecursionError) and an integer past the int-string digit limit.
         parsed = parse_json_object_line(text)
         if parsed is None:
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
             if self.memory_mode == "persistent":
                 logger.debug("Skipping a line from ACP that is not a JSON object: %.100s", text)
             return None
@@ -958,7 +992,7 @@ async def _read_message(
                 await asyncio.sleep(0)
                 last_yield = time.monotonic()
             continue
-        self._last_activity = time.monotonic()
+        self._last_activity = platform_compat.awake_now()
         if (
             self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
             or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
@@ -1381,7 +1415,10 @@ async def _drain_notifications(
         if remaining <= 0:
             break
         if until_declared:
-            if not self._mcp_report.still_starting(until_declared):
+            # MCP turned off for the session: none of them will report.
+            if self._mcp_report.governance_off or not self._mcp_report.still_starting(
+                until_declared
+            ):
                 break
             # No idle exit: a slow server is quiet while it boots.
             idle_remaining = remaining

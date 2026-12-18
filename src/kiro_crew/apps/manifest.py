@@ -136,6 +136,18 @@ from kiro_crew.apps.manifest_contributes import (  # noqa: F401
     _normalize_status_path,
     _strict_int,
 )
+from kiro_crew.apps.manifest_guide_targets import (  # noqa: F401
+    _CONTROL_RE,
+    _GUIDE_TARGET_KEYS,
+    GUIDE_TARGET_ID_RE,
+    MAX_GUIDE_TARGET_ID,
+    MAX_GUIDE_TARGET_LABEL,
+    MAX_GUIDE_TARGET_PAGE,
+    MAX_GUIDE_TARGETS_PER_APP,
+    GuideTarget,
+    GuideTargetsConfig,
+    normalize_page,
+)
 from kiro_crew.apps.manifest_memory_providers import (  # noqa: F401
     _MEMORY_PROVIDER_KEYS,
     MAX_MEMORY_PROVIDERS_PER_APP,
@@ -231,6 +243,7 @@ from kiro_crew.user_json import loads_user_json
 #   ``manifest_sections`` -- the typed ``app.json`` blocks other than ``contributes``
 #   ``manifest_contributes`` -- the ``contributes`` block and its caps
 #   ``manifest_session_create`` -- the ``contributes.sessionCreateItems`` rows
+#   ``manifest_guide_targets`` -- the ``contributes.guideTargets`` controls
 
 
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
@@ -247,6 +260,7 @@ _CRON_FIELD_JSON_TYPES = {
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
     "auto_pause_after_failures": "a whole number of failed runs",
+    "alert_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -815,7 +829,10 @@ class AppManifest:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
             from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
-            from kiro_crew.cron_service.model import validate_auto_pause_after_failures
+            from kiro_crew.cron_service.model import (
+                validate_alert_after_failures,
+                validate_auto_pause_after_failures,
+            )
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -874,6 +891,11 @@ class AppManifest:
             if cron.auto_pause_after_failures is not None:
                 try:
                     validate_auto_pause_after_failures(cron.auto_pause_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.alert_after_failures is not None:
+                try:
+                    validate_alert_after_failures(cron.alert_after_failures)
                 except ValueError as exc:
                     errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:

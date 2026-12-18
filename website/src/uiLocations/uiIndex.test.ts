@@ -20,6 +20,7 @@ import {
   GUIDE_CAUTION_IDS,
   GUIDE_DENY_IDS,
   OPENER_FACT_PREDICATES,
+  serializeGuideIndex,
   serializeGuidePlans,
   collectKeyMap,
   collectObjectList,
@@ -43,6 +44,7 @@ import { Link, MemoryRouter } from 'react-router-dom'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import { Table } from '../components/ui/table'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { SUPPORTED_LANGUAGES } from '../i18n/languages'
 import { UI_CONDITION_OPPOSITES, UI_CONDITIONS, UI_REVEAL_SCOPES, UI_REVEAL_STATES, UI_RUNTIME_PREDICATES } from './conditions'
 import { LEGACY_PAGE_CANONICAL, UI_LOCATION_AREAS, UI_LOCATIONS } from './descriptors'
 import { UI_LOCATION_ATTR, uiLocation } from './uiLocation'
@@ -291,6 +293,10 @@ const FORWARDING_PROVEN = [
   // ContextMenuItem, which spreads its props onto the Radix item the same way
   // (src/components/ui/context-menu.tsx); the row menu draws the dropdown one.
   'Item',
+  // SessionActionsMenu's `SubTrigger` (the Title row) is DropdownMenuSubTrigger
+  // (proven below) or ContextMenuSubTrigger, which spreads its props onto the
+  // Radix sub-trigger the same way (src/components/ui/context-menu.tsx).
+  'SubTrigger',
   // Proven in src/test/NotificationFeed.senderStacks.test.tsx: the feed's
   // two-press clear forwards its ref to its <button>, and both clear-all
   // call sites register their location.
@@ -1064,6 +1070,7 @@ describe('ui.show guide plans', () => {
   it('the committed browser module carries exactly the committed plans', () => {
     const file = path.join(__dirname, 'guidePlans.gen.ts')
     expect(fs.readFileSync(file, 'utf-8')).toBe(serializeGuidePlans(committed))
+    expect(fs.readFileSync(path.join(__dirname, 'guideIndex.gen.ts'), 'utf-8')).toBe(serializeGuideIndex(committed))
   })
 })
 
@@ -1470,8 +1477,10 @@ const committed = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf-8')) as Index
 const byId = new Map(committed.locations.map(l => [l.id, l]))
 
 describe('the committed index', () => {
-  it('ships the 12 authored locales and not the pseudolocale', () => {
-    expect(committed.locales).toHaveLength(12)
+  it('ships every authored locale, in registry order, and not the pseudolocale', () => {
+    const authored = SUPPORTED_LANGUAGES.filter(l => !l.devOnly).map(l => l.code)
+    expect(authored.length).toBeGreaterThan(0)
+    expect(committed.locales).toEqual(authored)
     expect(committed.locales).not.toContain('en-XA')
   })
 
@@ -1520,8 +1529,13 @@ describe('the committed index', () => {
     expect(byId.has('setting:developer.conductor-mode')).toBe(false)
   })
 
-  it('shows Mates with no prerequisite', () => {
-    expect(byId.get('page.members')!.placements[0].requires).toEqual([])
+  it('puts the Bots and Schedule switches on their rail rows only, so their controls stay guided', () => {
+    for (const page of ['page.members', 'page.schedule']) {
+      expect(byId.get(page)!.placements[0].requires).toEqual([{ kind: 'condition', id: 'page_switched_on' }])
+    }
+    const addBot = byId.get('members.add-menu') as { guide_plan?: unknown; placements: { requires: unknown[] }[] }
+    expect(addBot.placements[0].requires).not.toContainEqual({ kind: 'condition', id: 'page_switched_on' })
+    expect(addBot.guide_plan).toBeDefined()
   })
 
   it('resolves every parent, prerequisite and label it references', () => {

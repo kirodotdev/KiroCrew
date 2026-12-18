@@ -670,11 +670,78 @@ def _prompt_lines(messages: list[dict[str, Any]]) -> tuple[list[str], bool]:
     return lines, truncated
 
 
+def _conversation_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``_TITLE_PROMPT_ROLES`` rows of *messages*, in order (idempotent)."""
+    return [m for m in messages if m.get("role") in _TITLE_PROMPT_ROLES]
+
+
+def _is_compaction_notice(message: dict[str, Any]) -> bool:
+    meta = message.get("meta")
+    return isinstance(meta, dict) and meta.get("kind") == "compaction"
+
+
+# How a completed compaction's notice opens when it carries the summary
+# (``chat_utils._broadcast_compaction_result`` and ``/compact``).
+_COMPACTION_SUMMARY_LEAD = "Conversation compacted:"
+
+
+def _is_compaction_summary(message: dict[str, Any]) -> bool:
+    """A completed compaction's notice that carries the summary text.
+
+    A failed compaction and the memory guard's notice share the ``kind`` but
+    carry no summary.
+    """
+    content = message.get("content")
+    return (
+        _is_compaction_notice(message)
+        and isinstance(content, str)
+        and content.startswith(_COMPACTION_SUMMARY_LEAD)
+        and bool(content[len(_COMPACTION_SUMMARY_LEAD) :].strip())
+    )
+
+
+def _session_title_window(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows a title prompt reads to name a WHOLE session, oldest first.
+
+    The opening user message (it usually names the topic), the latest
+    compaction summary (what the session was about before its context was
+    cut), and the newest conversation rows (what it is about now), within
+    ``_TITLE_PROMPT_WINDOW`` rows in all. Tool, permission and status rows are
+    dropped BEFORE the tail is taken, so a tool-heavy turn cannot window the
+    conversation out, and other compaction notices are dropped as noise. The
+    two anchor rows take the tail's oldest slots, so the prompt costs what it
+    did before: at most ten ``_TITLE_LINE_BUDGET`` lines.
+
+    shortcut: "opening" is the first user row the slot holds. A session
+    reloaded from history holds only its latest rows, so there it is the
+    oldest row kept, and the compaction summary carries the topic; read the
+    transcript's first row from disk if that proves too weak.
+    """
+    convo = _conversation_rows(messages)
+    summary = next(
+        (i for i in range(len(convo) - 1, -1, -1) if _is_compaction_summary(convo[i])), None
+    )
+    rows = [i for i, m in enumerate(convo) if not _is_compaction_notice(m)]
+    opening = next(
+        (
+            i
+            for i in rows
+            if convo[i].get("role") == "user"
+            and _title_text(convo[i].get("content", ""), _message_attachment_paths(convo[i]))
+        ),
+        None,
+    )
+    anchors = {i for i in (opening, summary) if i is not None}
+    keep = anchors.union(rows[-(_TITLE_PROMPT_WINDOW - len(anchors)) :])
+    return [convo[i] for i in sorted(keep)]
+
+
 def _build_title_prompt(
     messages: list[dict[str, Any]],
     *,
     ui_language: str = "",
     instructions: str = DEFAULT_TITLE_INSTRUCTIONS,
+    current_title: str = "",
 ) -> str | None:
     """Build a title generation prompt from conversation messages.
 
@@ -682,9 +749,14 @@ def _build_title_prompt(
     omits the language directive entirely (the default auto-language prompt). The
     directive is placed OUTSIDE the delimited transcript, so a message that
     quotes it cannot restate it as data. ``instructions`` say how the title
-    should read (see ``_title_call_settings``).
+    should read (see ``_title_call_settings``). ``current_title`` is the name
+    "Regenerate title" replaces, or ``""`` for a session's first title.
+
+    Reads the first ``_TITLE_PROMPT_WINDOW`` conversation rows: tool rows are
+    dropped before the window is taken, so a first turn with tool calls still
+    shows the model its answer.
     """
-    lines, truncated = _prompt_lines(messages[:_TITLE_PROMPT_WINDOW])
+    lines, truncated = _prompt_lines(_conversation_rows(messages)[:_TITLE_PROMPT_WINDOW])
     if not lines:
         return None
     return first_title_prompt(
@@ -692,6 +764,7 @@ def _build_title_prompt(
         instructions=instructions,
         ui_language=ui_language,
         truncation=_TITLE_TRUNCATION_NOTE if truncated else "",
+        current_title=current_title[:TITLE_MAX_CHARS],
     )
 
 
@@ -704,13 +777,13 @@ def _build_refresh_prompt(
 ) -> str | None:
     """Build the title REFRESH prompt (see ``maybe_refresh_title``).
 
-    Windows the LAST ``_TITLE_PROMPT_WINDOW`` messages where the initial
-    prompt takes the first window: a refresh exists to catch the topic the
-    session has drifted TO, and the recent tail is where that lives. Same
-    per-line bounds as the initial prompt, so a refresh call costs the same
-    as an initial titling call.
+    Reads :func:`_session_title_window`: the opening message and the latest
+    compaction summary beside the newest conversation rows, so the model judges
+    the title against the whole session, not only its last steps, and still
+    sees a topic it has drifted TO. Same per-line bounds and row count as the
+    initial prompt, so a refresh call costs the same as an initial titling call.
     """
-    lines, truncated = _prompt_lines(messages[-_TITLE_PROMPT_WINDOW:])
+    lines, truncated = _prompt_lines(_session_title_window(messages))
     if not lines:
         return None
     return refresh_prompt(
@@ -839,6 +912,7 @@ async def _generate_title_via_kiro(
     *,
     session_key: str = "",
     memory_gate: bool = True,
+    current_title: str = "",
 ) -> str:
     """Generate a title using the shared background kiro-cli session.
 
@@ -847,6 +921,8 @@ async def _generate_title_via_kiro(
     the title's own correctness does not depend on it: a caller that cannot name
     the owner still gets a title, and the crew log simply records nothing.
     ``memory_gate`` is passed to :func:`run_bg_oneliner` unchanged.
+    ``current_title`` is the name "Regenerate title" replaces (see
+    :func:`_build_title_prompt`).
     """
 
     # Off-loop: the config reads behind _title_call_settings() are synchronous
@@ -855,7 +931,10 @@ async def _generate_title_via_kiro(
     # background task — run on the gateway's single loop.
     settings = await asyncio.to_thread(_title_call_settings)
     prompt = _build_title_prompt(
-        messages, ui_language=settings.ui_language, instructions=settings.instructions
+        messages,
+        ui_language=settings.ui_language,
+        instructions=settings.instructions,
+        current_title=current_title,
     )
     if not prompt:
         logger.debug("Title generation skipped — no usable messages")

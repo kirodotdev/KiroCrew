@@ -36,7 +36,7 @@ import { useConnectionsUiEnabled, useConnectionsUiPending } from '../hooks/useCo
 import SettingsSearch from './settings/SettingsSearch'
 import { Btn, CardFrameContext, ContentSkeleton } from '../components/ui'
 import { DataHomeOwnerStatusNotice } from '../components/DataHomeOwnerNotice'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { AGENT_HARNESS_SETTINGS_TAB, isKiroSignInHighlight, KIRO_SIGN_IN_PATH } from './developer/kiroSignInLink'
 import { isKasEngineHighlight, KAS_ENGINE_PATH } from './developer/kasEngineLink'
 import { useKiroSignInOffered } from './developer/useKiroSignInOffered'
@@ -91,7 +91,7 @@ import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useConfigPendingCount } from './settings/configPendingQuery'
 import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
-import { isOverviewDrillView } from './overviewDrillViews'
+import { USAGE_PAGE_DRILL_VIEW } from './overviewDrillViews'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
 // whenever this string changes), so they are resolved inside `buildTabs()` —
 // which runs per render — rather than at module load. Translating them at module
@@ -112,7 +112,7 @@ function buildTabs() {
   const GROUP_PREFERENCES = i18nT('settings.groups.preferences')
   const GROUP_SYSTEM = i18nT('settings.groups.system')
   return [
-    // OverviewPage's drill-in (`?view=usage`, `?view=wakatime`).
+    // The usage report, plus OverviewPage's WakaTime drill-in (`?view=wakatime`).
     // Its own entry: inside Overview it was too hard to find. `?store=` picks a bot.
     // Kiro sign-in, on its own tab: the agent harness is one of several things
     // that run as this account (Team Crews and Shared Crews do too), so it is
@@ -293,6 +293,7 @@ export default function SettingsPage() {
   // (`KIROCREW_SHARED_CREW_PREVIEW=1`); a browser setting cannot turn it on.
   const sharedCrew = useSharedCrewCapabilities()
   const sharedCrewPreview = sharedCrewPreviewOn(sharedCrew.capabilities)
+  const sharedCrewError = sharedCrew.error instanceof Error ? sharedCrew.error.message : i18nT('sharedCrew.people_failed')
   // The Kiro account tab exists while the build offers Kiro sign-in or there is
   // a credit reading to show (the phone's only place for it); an unanswered
   // schema hides nothing, so a deep link never lands on a missing tab.
@@ -314,11 +315,12 @@ export default function SettingsPage() {
         : t
   ))
 
-  // An Overview drill-in (Usage, WakaTime) draws its own back row and
-  // title, so the tab's "Overview" title and the mobile back bar step aside.
+  // The WakaTime drill-in draws its own back row and title, so the tab's
+  // "Usage" title and the mobile back bar step aside. `?view=usage` is the
+  // Usage page itself and keeps them.
   const memorySelection = new URLSearchParams(search)
   const overviewDrillIn = /^\/settings\/usage$/.test(pathname.replace(/\/$/, ''))
-    && isOverviewDrillView(memorySelection.get('view'))
+    && memorySelection.get('view') === USAGE_PAGE_DRILL_VIEW
 
   // The release notes used to be a Releases tab of their own and now sit at the
   // foot of About, so its old addresses (`/settings/releases`,
@@ -398,11 +400,10 @@ export default function SettingsPage() {
         {sharedCrew.isError && !(tab === 'people' && sharedCrewPreview) && (
           <div>
             {/* No hand-off: the active Settings panel may hold an unsaved configuration draft. */}
-            <ErrorNotice
-              message={sharedCrew.error instanceof Error ? sharedCrew.error.message : i18nT('sharedCrew.people_failed')}
-              testId="settings-capabilities-error"
-            />
-            <Btn onClick={() => { void sharedCrew.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
+            <ErrorNotice message={sharedCrewError} testId="settings-capabilities-error" />
+            <HiddenWhileWaiting message={sharedCrewError}>
+              <Btn onClick={() => { void sharedCrew.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
+            </HiddenWhileWaiting>
           </div>
         )}
         {tab === 'usage' && <OverviewPage only="usage" />}

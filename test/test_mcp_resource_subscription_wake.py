@@ -30,6 +30,7 @@ Pinned here, against the Phase 3 exit criteria and the owner's two additions:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -467,6 +468,19 @@ async def test_a_wake_past_the_daily_budget_is_owed_and_delivered_after_utc_midn
     assert _wakes(turns.texts) == []
     assert state.notify.call_count == 1
     assert "paused until the next UTC day" in state.notify.call_args.args[2]
+    # The bell reads it in the dashboard's language: the copy's English is the stored note.
+    note = state.notify.call_args
+    copy = {"subscription": SUB_ID, "server": SERVER, "limit": rw.WAKES_PER_DAY, "day": DAY}
+    assert note.kwargs["i18n"] == {"id": "resource_wake_budget_paused", "params": copy}
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    assert notes["systemNote"]["resource_wake_budget_paused_title"] == note.args[1]
+    # The body is the transcript row's copy, in en.json.
+    chat = json.loads(catalog.with_name("en.json").read_text(encoding="utf-8"))["pages"]["chat"]
+    body = chat["gatewayNotice"]["resource_wake_budget_paused"]
+    for name, value in copy.items():
+        body = body.replace("{{" + name + "}}", str(value))
+    assert body == note.args[2]
     (notice,) = [m for m in slot.messages if m["role"] == "notice" and SUB_ID in m["content"]]
     assert notice["meta"]["notice"] == "resource_wake_budget_paused", notice["meta"]
     meta = service.subscription(SESSION, SERVER, URI)

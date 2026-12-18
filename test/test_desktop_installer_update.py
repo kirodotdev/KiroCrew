@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import update_boot_apply, update_next_start
+from kiro_crew import platform_compat, update_boot_apply, update_next_start
 from kiro_crew.platform import desktop_installer_update as desktop
 from kiro_crew.platform.update_capability import (
     MANAGED_BY_ELECTRON,
@@ -494,7 +494,15 @@ class _Prepared:
 def boot(headless, monkeypatch):
     monkeypatch.setattr("kiro_crew.__version__", "0.13.0")
     monkeypatch.setattr(desktop, "headless_desktop_install", lambda dist=None: True)
-    seen: dict[str, object] = {"handoffs": []}
+    seen: dict[str, object] = {"handoffs": [], "probes": [], "helper_alive": True}
+
+    def helper_alive(pid):
+        # The probe runs only once the helper was started.
+        seen["probes"].append((pid, len(seen["handoffs"])))
+        return bool(seen["helper_alive"])
+
+    monkeypatch.setattr(update_boot_apply, "HELPER_CONFIRM_SECS", 0.0)
+    monkeypatch.setattr(platform_compat, "pid_exists", helper_alive)
 
     async def prepare(running, *, expected_version=None):
         seen["prepare"] = (running, expected_version)
@@ -524,7 +532,50 @@ class TestBootHandOff:
         ((version, pids, restart),) = boot["handoffs"]
         assert version == "0.13.1" and restart is True and len(pids) == 1
         assert update_next_start.handed_off(pids[0]) is True
+        assert boot["probes"] == [(777, 1)]
         # The arm stays until the new version runs, so a failure can be reported.
+        assert update_next_start.read().armed is True
+
+    def test_a_helper_that_exits_at_once_keeps_this_start_on_the_old_version(self, boot):
+        """No process is left to start the gateway again, so this start must not end."""
+        boot["helper_alive"] = False
+        update_next_start.arm("0.13.1")
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert boot["probes"] == [(777, 1)]
+        assert not update_next_start.handed_off(os.getpid())
+        assert update_next_start.applying_started(os.getpid()) is None
+        state = update_next_start.read()
+        assert state.armed is False
+        assert "helper (pid 777) exited" in state.pending_apply_error
+
+    @pytest.mark.parametrize("alive", [True, False])
+    def test_a_stop_while_the_helper_is_checked_records_what_it_found(
+        self, boot, monkeypatch, alive
+    ):
+        """A running helper still installs and restarts, so a waiter must see it; a gone one not."""
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            probes: list[int] = []
+
+            def probe(pid):
+                probes.append(pid)
+                if len(probes) == 1:
+                    # The stop lands while the gateway awaits this probe's answer.
+                    loop.call_soon_threadsafe(task.cancel)
+                return alive
+
+            monkeypatch.setattr(platform_compat, "pid_exists", probe)
+            task = asyncio.ensure_future(update_boot_apply.apply_armed_update_at_boot())
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert probes == [777, 777]
+
+        update_next_start.arm("0.13.1")
+        asyncio.run(scenario())
+        assert update_next_start.handed_off(os.getpid()) is alive
+        if not alive:
+            assert update_next_start.applying_started(os.getpid()) is None
         assert update_next_start.read().armed is True
 
     def test_a_refusal_keeps_the_old_install_and_reports_it(self, boot):

@@ -70,7 +70,14 @@ class McpToolError(RuntimeError):
 
     Either the MCP server answered the call with an error, or the tool is one the
     user switched off, which is refused before any server is started.
+
+    *returned* is the error's text when the server sent it, which can hold a confirm
+    token the server hands out, and ``""`` when the runtime refused the call itself.
     """
+
+    def __init__(self, message: str, returned: str = "") -> None:
+        super().__init__(message)
+        self.returned = returned
 
 
 def _joined_text(content: object) -> str:
@@ -223,8 +230,15 @@ class McpToolClient:
         #     cron deny-set at all -- is covered by the same control instead of a
         #     second copy of it.
         proc_env = _clean_cron_env()
+        # A managed entry's own pins (``agent._managed_mcp_env``) are dropped
+        # without a warning.
+        from kiro_crew import agent as _agent
+
         proc_env.update(
-            sanitize_spec_env((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY)
+            sanitize_spec_env(
+                ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
+                pinned=_agent._managed_mcp_env(),
+            )
         )
         if self._session_key:
             # Hard-assigned (not setdefault) AFTER both overlays, for the same
@@ -521,13 +535,15 @@ class McpToolClient:
     def call_tool(self, name: str, arguments: dict) -> str:
         r = self._rpc("tools/call", {"name": name, "arguments": arguments})
         if "error" in r:
-            raise McpToolError(f"MCP tool error: {r['error']}")
+            error = str(r["error"])
+            raise McpToolError(f"MCP tool error: {error}", returned=error)
         result = r.get("result", {})
         # A payload only in ``structuredContent`` reaches the script as its JSON.
         result = _structured_text.with_structured_text(result) or result
         content = result.get("content", [])
         if result.get("isError"):
-            raise McpToolError(f"MCP tool error: {_joined_text(content) or 'unknown error'}")
+            text = _joined_text(content)
+            raise McpToolError(f"MCP tool error: {text or 'unknown error'}", returned=text)
         return _joined_text(content)
 
     def is_running(self) -> bool:

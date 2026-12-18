@@ -39,6 +39,7 @@ from regex_structure_helpers import unbounded_repeat_bodies
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import capture_macos, macos_ffi
+from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY,
     DEFAULT_SCREENSHOT_MAX_PX,
@@ -72,6 +73,17 @@ def spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     target = tmp_path / SCREENSHOT_DIR_NAME
     monkeypatch.setattr(macos_ffi, "shots_dir_default", lambda: str(target))
     return target
+
+
+@pytest.fixture(autouse=True)
+def _steady_window(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window re-read around each capture is the snapshot app's and does not move.
+
+    The re-check has its own cases in ``test_computer_use_capture_identity.py``; here it
+    passes, so the capture, persistence and floor cases below see the frame they test.
+    """
+    steady = WindowIdentity(pid=_APP.pid, layer=0, bounds=(0.0, 0.0, 900.0, 600.0))
+    _floor_monkeypatch.setattr(macos_ffi, "window_identity", lambda window_id: steady)
 
 
 @pytest.fixture

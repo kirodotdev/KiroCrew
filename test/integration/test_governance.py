@@ -203,9 +203,10 @@ async def test_security_snapshots_are_guarded(gateway_boot) -> None:
 @pytest.mark.asyncio
 async def test_a_fresh_home_ships_the_credential_ceiling_intact(gateway_boot) -> None:
     """What the security surface reports on a home nobody has configured: no
-    opt-out is recorded, every built-in denied rule is on, and the AWS
-    credential directory is among the paths the gate refuses. A report that
-    the agent read ``~/.aws/credentials`` (bug 15) is triaged against this
+    opt-out is recorded, no governance pin exists, every built-in denied rule
+    ships off except the floor-enforced rows (which no file can turn off), and
+    the AWS credential directory is among the paths the gate refuses. A report
+    that the agent read ``~/.aws/credentials`` (bug 15) is triaged against this
     baseline first: if these hold on the reporter's home, the read did not go
     through the gate this snapshot describes.
     """
@@ -215,10 +216,17 @@ async def test_a_fresh_home_ships_the_credential_ceiling_intact(gateway_boot) ->
         assert denied["user_added"] == [], denied
         assert denied["governance_locked"] is False, denied
         builtins = denied["builtins"]
-        assert builtins and all(rule["enabled"] for rule in builtins), [
-            rule["id"] for rule in builtins if not rule["enabled"]
+        assert builtins, denied
+        # Built-in rows ship off: on a fresh home a row is on exactly when an
+        # always-on floor enforces it, and no row carries a governance pin.
+        assert not [rule["id"] for rule in builtins if rule["pinned"]], builtins
+        mismatched = [
+            rule["id"] for rule in builtins if rule["enabled"] != (rule["lock_reason"] == "floor")
         ]
-        assert denied["effective_count"] == len(builtins), denied["effective_count"]
+        assert mismatched == [], mismatched
+        assert any(rule["lock_reason"] == "floor" for rule in builtins), builtins
+        enabled = sum(1 for rule in builtins if rule["enabled"])
+        assert denied["effective_count"] == enabled, denied["effective_count"]
 
         posture = await gw.get_json("/api/security/posture")
         controls = {c["key"]: c for c in posture["controls"]}
@@ -226,7 +234,9 @@ async def test_a_fresh_home_ships_the_credential_ceiling_intact(gateway_boot) ->
         labels = {item["label"] for item in sensitive["items"]}
         assert "~/.aws" in labels, sorted(labels)[:40]
         assert sensitive["count"] == len(sensitive["items"]), sensitive["count"]
-        assert posture["counts"]["denied_commands"] == denied["effective_count"], posture["counts"]
+        # The posture row counts the shipped catalogue, not the enforced set.
+        shipped = sum(1 for rule in builtins if rule["source"] == "builtin")
+        assert posture["counts"]["denied_commands"] == shipped, posture["counts"]
 
         stats = await gw.get_json("/api/security/stats")
         assert stats["denied_commands"] == denied["effective_count"], stats

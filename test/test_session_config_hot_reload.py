@@ -163,6 +163,8 @@ class TestAdoptOnChange:
         await mgr._on_config_change(_change(new_cfg, "session.timeout_secs"))
         assert mgr._cfg is new_cfg
         mgr.refresh_defaults.assert_not_awaited()
+        # The factory still runs the config it was built from.
+        assert mgr._factory_cfg is not new_cfg
 
     def test_the_warm_pool_agent_source_is_a_factory_path(self) -> None:
         """``WarmPoolState.agent`` is ``session.pool_agent or agent.default_agent``,
@@ -294,6 +296,7 @@ class TestRefreshDefaultsRederivesThePool:
         # The factory is rebuilt from the handed-in config, not from a re-read.
         build.assert_called_once_with(new_cfg)
         assert mgr._cfg is new_cfg
+        assert mgr._factory_cfg is new_cfg
         assert mgr._provider_factory is not old_factory
         assert mgr._pool_size == 3
         assert mgr._pool_agent == "reviewer"
@@ -316,6 +319,7 @@ class TestRefreshDefaultsRederivesThePool:
         ):
             await mgr.reload_provider_factory(cfg=new_cfg)
         load.assert_not_called()
+        assert mgr._factory_cfg is new_cfg
         assert mgr._provider_factory is not old_factory
         assert (mgr._pool_size, mgr._pool_agent, mgr._pool_ttl_secs, mgr._pool_cwd) == (
             3,
@@ -695,6 +699,38 @@ class TestWatchdogFanOut:
             await mgr._on_config_change(_change(_make_cfg(), "agent.chat_turn_timeout_secs"))
             await mgr._on_config_change(_change(_make_cfg(), "agents.reviewer.model"))
         assert len(h.rebinds) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("before", "after"), [("cancel", "wait"), ("wait", "cancel")])
+    async def test_interactive_policy_edit_reaches_every_live_handle(
+        self, before: str, after: str
+    ) -> None:
+        mgr, _ = _make_manager()
+        handles = [_FakeHandle(crew) for crew in ("", "reviewer", "builder")]
+        for i, h in enumerate(handles):
+            mgr._sessions[f"dashboard:{i}"] = SimpleNamespace(provider=SimpleNamespace(_handle=h))
+        old_cfg, new_cfg = KiroCrewConfig(), KiroCrewConfig()
+        old_cfg.agent.interactive_command_policy = before
+        new_cfg.agent.interactive_command_policy = after
+
+        await mgr._on_config_change(
+            _change(new_cfg, "agent.interactive_command_policy", old=old_cfg)
+        )
+
+        # The real loader, so each handle gets the snapshot its next tick reads.
+        assert [len(h.rebinds) for h in handles] == [1, 1, 1]
+        assert [h.rebinds[0][1].interactive_command_policy for h in handles] == [after] * 3
+
+    @pytest.mark.asyncio
+    async def test_an_agent_edit_with_no_watchdog_input_rebinds_nothing(self) -> None:
+        mgr, _ = _make_manager()
+        h = _FakeHandle("")
+        mgr._sessions["k"] = SimpleNamespace(provider=SimpleNamespace(_handle=h))
+        with patch("kiro_crew.session._load_allocation_watchdog_settings", return_value="s"):
+            await mgr._on_config_change(_change(_make_cfg(), "agent.subagent_timeout_secs"))
+            assert h.rebinds == []
+            await mgr._on_config_change(_change(_make_cfg(), "watchdog.stale_window_secs"))
+        assert h.rebinds == [("", "s")]
 
     @pytest.mark.asyncio
     async def test_real_settings_loader_reclamps_from_the_given_config(self) -> None:

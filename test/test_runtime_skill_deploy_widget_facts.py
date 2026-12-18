@@ -64,7 +64,7 @@ _WEBAPP_REFUSED = re.compile(
 
 # Shrink-only: skills that still say a webapp slug is refused on main today.
 # Correcting the sentence means deleting the row.
-WEBAPP_REFUSED_BASELINE = frozenset({"builtin_skills/artifacts/SKILL.md"})
+WEBAPP_REFUSED_BASELINE: frozenset[str] = frozenset()
 
 
 def test_webapp_slug_refusal_code_matches_both_skills():

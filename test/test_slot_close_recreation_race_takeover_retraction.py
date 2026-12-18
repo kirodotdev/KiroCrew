@@ -82,7 +82,7 @@ async def test_a_rehydrate_begun_after_the_close_does_not_make_it_yield(tmp_path
     slot._dirty = True
     removed_keys: list[str] = []
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     state.sessions.remove = _remove  # type: ignore[assignment]
@@ -146,7 +146,7 @@ async def test_a_noter_refused_after_noting_does_not_make_the_close_yield(tmp_pa
     slot._dirty = True
     removed_keys: list[str] = []
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     state.sessions.remove = _remove  # type: ignore[assignment]

@@ -61,6 +61,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 INDEX_MODES: Final = ("off", "shadow", "on")
+#: Names the text a doc's words are cut from (:func:`fact_search_text`) and how
+#: ``memory_v2.terms`` cuts it. A build records it, so one whose words were cut
+#: another way rebuilds. ``w3``: an Indic word is kept whole across its vowel signs
+#: and counts from three code points.
+DOC_WORDS: Final = "w3"
 #: Changes applied in line before a search; more than this rebuilds instead.
 CATCH_UP_MAX: Final = 2000
 #: Applied log rows a catch-up lets pile up before it trims them, so one write
@@ -137,7 +142,7 @@ def fact_search_text(key: str, value_json: str, identity: dict | None) -> str:
         if identity and identity.get(field)
     )
     label = f"{key} ({details})" if details else key
-    return f"{label.replace('.', ' ').replace('_', ' ')} {memory_v2.visible_json(value_json)}"
+    return f"{label.replace('.', ' ').replace('_', ' ')} {memory_v2.visible_text(value_json)}"
 
 
 def semantic_kind(key: str) -> str:
@@ -249,7 +254,8 @@ class StoreIndex:
         # process stripped and reinstalled restarts its counter, and a build made
         # against the old log must not read as current against the new one.
         return EmbeddingSpace(
-            signature=f"{signature}:{store._embedding_dim}:{log_id}", dim=store._embedding_dim
+            signature=f"{signature}:{store._embedding_dim}:{log_id}:{DOC_WORDS}",
+            dim=store._embedding_dim,
         )
 
     def _index_dir(self) -> str | None:

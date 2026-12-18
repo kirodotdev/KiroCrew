@@ -53,6 +53,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/file-kinds", handlers.api_file_kinds)
     app.router.add_get("/api/file-download", handlers.api_file_download)
     app.router.add_get("/api/file-office-preview", handlers.api_file_office_preview)
+    app.router.add_get("/api/file-office-deck", handlers.api_file_office_deck)
     app.router.add_get("/api/file-office-slides", handlers.api_file_office_slides)
     app.router.add_get("/api/file-office-slide", handlers.api_file_office_slide)
     app.router.add_get("/api/file-raw", _local_files(handlers.api_file_raw))

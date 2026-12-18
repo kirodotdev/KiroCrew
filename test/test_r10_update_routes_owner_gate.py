@@ -83,7 +83,9 @@ def _stub_channel(monkeypatch: pytest.MonkeyPatch, reached: list[str]) -> None:
     monkeypatch.setattr(updates, "_do_update_check", _noop_check)
     monkeypatch.setattr(updates, "_invalidate_update_check", lambda ch: None)
     monkeypatch.setattr(
-        updates, "KiroCrewConfig", SimpleNamespace(load=lambda: SimpleNamespace(auto_update=True))
+        updates,
+        "KiroCrewConfig",
+        SimpleNamespace(load=lambda: SimpleNamespace(overnight_update=True)),
     )
 
 

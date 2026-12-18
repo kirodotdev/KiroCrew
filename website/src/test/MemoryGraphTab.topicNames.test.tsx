@@ -338,8 +338,9 @@ describe('topic names in the memories view', () => {
     expect(names().map(el => el.textContent)).toEqual([shown])
   })
 
-  it('keeps a name on the memory it stands on when a nearer memory of its topic comes on screen', async () => {
-    // At the fitted camera 'near' is just past the right edge; a pan to the left brings it in beside 'old'.
+  it('keeps a name on its memory while its home is off screen, and moves it once to the home when the home pans in', async () => {
+    // The home 'near' (the memory nearest the centre) is just past the right edge at the fitted
+    // camera; a pan to the left brings it in beside 'old'. Before, the name stayed on 'old' for good.
     const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0)]
     serve(nodes, [topic(0, 120, 0, 'topic', 2)])
     renderTab()
@@ -348,29 +349,53 @@ describe('topic names in the memories view', () => {
     for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(onScreen(g, nodes[1]).x).toBeGreaterThan(W)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
-    const [kept] = names()
     await pan(clock, -40, 0)
     expect(onScreen(g, nodes[1]).x).toBeLessThan(W - 20)
-    expect(names()).toHaveLength(1)
-    expect(names()[0]).toBe(kept)
-    expect(under(g, kept, nodes)).toEqual(['old'])
+    expect(names().map(el => under(g, el, nodes))).toEqual([['near']])
   })
 
   it('keeps that memory through a settle that held the names with none of the topic on screen', async () => {
-    const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0)]
-    serve(nodes, [topic(0, 120, 0, 'topic', 2)])
+    // The home 'home' stays past the right edge throughout, so the name keeps the memory it last stood on.
+    const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0), mem('home', 0, 200, 0)]
+    serve(nodes, [topic(0, 200, 0, 'topic', 3)])
     renderTab()
-    const g = await drawn(2)
+    const g = await drawn(3)
     const clock = cameraClock()
     for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
-    // Carry both memories off the right edge: the settle names nothing and holds the old name.
+    // Carry them all off the right edge: the settle names nothing and holds the old name.
     await pan(clock, 200, 0)
     expect(nodes.every(n => onScreen(g, n).x > W)).toBe(true)
     await pan(clock, -240, 0)
-    // Back to where both are on screen, the nearer one included.
-    expect(nodes.every(n => { const p = onScreen(g, n); return p.x > 0 && p.x < W - 20 })).toBe(true)
+    // Back to where 'old' and the nearer 'near' are on screen, the home still past the edge.
+    expect(nodes.slice(0, 2).every(n => { const p = onScreen(g, n); return p.x > 0 && p.x < W - 20 })).toBe(true)
+    expect(onScreen(g, nodes[2]).x).toBeGreaterThan(W)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
+  })
+
+  it('moves a name at most once, onto its home, through a pan in small steps across the frame edge', async () => {
+    // The centre is on screen near the right edge. 'mid' comes in before the home and is
+    // nearer the centre than 'left', so standing on the nearest memory on screen would hop twice.
+    const nodes = [mem('left', 0, 80, 0), mem('mid', 0, 138, 30), mem('home', 0, 142, 0)]
+    serve(nodes, [topic(0, 120, 0, 'topic', 3)])
+    renderTab()
+    const g = await drawn(3)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    expect(onScreen(g, { x: 120, y: 0 }).x).toBeLessThan(W)
+    expect(onScreen(g, nodes[2]).x).toBeGreaterThan(W)
+    // The memory each name stands nearest: the frame clamp can slide a name off its memory's point.
+    const nearestTo = () => names().map(el => { const s = standsAt(el); return nodes.reduce((a, b) => Math.hypot(onScreen(g, a).x - s.x, onScreen(g, a).y - s.y) <= Math.hypot(onScreen(g, b).x - s.x, onScreen(g, b).y - s.y) ? a : b).id }).join()
+    const stood = [nearestTo()]
+    let midFirst = false
+    for (let i = 0; i < 60 && onScreen(g, nodes[2]).x > W - 80; i++) {
+      await pan(clock, -4, 0)
+      if (onScreen(g, nodes[1]).x < W && onScreen(g, nodes[2]).x > W) midFirst = true
+      stood.push(nearestTo())
+    }
+    expect(midFirst).toBe(true)
+    const moves = stood.filter((s, i) => i > 0 && s !== stood[i - 1])
+    expect(moves).toEqual(['home'])
   })
 
   it('stands a lit topic name on one of the topic\'s lit memories, not on its nearest memory', async () => {

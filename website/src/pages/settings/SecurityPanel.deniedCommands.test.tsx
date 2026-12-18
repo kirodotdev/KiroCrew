@@ -178,6 +178,44 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('a fresh snapshot renders a built-in off and the card says rules ship off', async () => {
+    // What the gateway returns before the owner turns anything on: the rule is off,
+    // the pinned one stays on and locked.
+    await renderPanel(
+      snapshot({
+        builtins: [
+          { ...snapshot().builtins[0], enabled: false },
+          snapshot().builtins[1],
+        ],
+        user_added: [],
+        effective_count: 1,
+      }),
+    )
+
+    expect(screen.getByRole('switch', { name: TOGGLE_DESC })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('switch', { name: PINNED_DESC })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('denied-builtins-ship-off')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.built_in_rules_ship_off'),
+    )
+    // Turning the off rule on writes enabled=true, with no confirm modal.
+    fireEvent.click(screen.getByRole('switch', { name: TOGGLE_DESC }))
+    await waitFor(() =>
+      expect(api.toggleBuiltinDeniedCommand).toHaveBeenCalledWith(
+        'aws-destructive-cfn-delete-stack',
+        true,
+      ),
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says in the danger color that YOLO allows unlocked rules and still refuses locked ones', async () => {
+    await renderPanel()
+
+    const hint = screen.getByTestId('denied-yolo-unlocked')
+    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules'))
+    expect(hint.className).toContain('text-danger')
+  })
+
   it('pinned rows render locked and never call the mutation', async () => {
     await renderPanel()
 
@@ -469,6 +507,25 @@ describe('SecurityPanel — denied commands', () => {
     // Paired with the noted rule from the SAME render, so this cannot pass by the
     // panel having stopped rendering notes altogether.
     expect(screen.getByText(NOTED_PATTERN).parentElement!.querySelector('p')).not.toBeNull()
+  })
+
+  it('a user rule the gate checks only in part says so on its row', async () => {
+    const capped = 'wipe-tool\\s+.*--everything'
+    const full = 'wipe-tool .*--everything'
+    await renderPanel(snapshot({
+      user_added: [
+        { id: 'user-1', pattern: capped, enabled: true, capped: true },
+        { id: 'user-2', pattern: full, enabled: true, capped: false },
+        { id: 'user-3', pattern: USER_PATTERN, enabled: true },
+      ],
+    }))
+
+    const line = i18nT('pages.settings.securityPanel.custom_rule_capped')
+    expect(within(screen.getByText(capped).parentElement!).getByText(line)).toBeVisible()
+    // Only the capped row: false and an older gateway's absent field say nothing.
+    expect(screen.getAllByText(line)).toHaveLength(1)
+    expect(screen.getByText(full).parentElement!.querySelector('p')).toBeNull()
+    expect(screen.getByText(USER_PATTERN).parentElement!.querySelector('p')).toBeNull()
   })
 
   it('delete is only available on user rows', async () => {

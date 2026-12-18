@@ -217,6 +217,19 @@ describe('WorkspaceModal — creation flow', () => {
     expect(screen.getByText('Create Workspace')).toBeInTheDocument()
   })
 
+  it('clears "Workspace name is required" once a name is typed', async () => {
+    render(<WorkspaceModal open workspaceOptions={[]} onCreated={vi.fn()} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText('Workspace name is required')).toBeInTheDocument()
+    const name = screen.getByPlaceholderText('e.g. oncall')
+    // A blank name is still no name, as the submit check reads it.
+    fireEvent.change(name, { target: { value: ' ' } })
+    expect(screen.getByText('Workspace name is required')).toBeInTheDocument()
+    fireEvent.change(name, { target: { value: 'staging' } })
+    expect(screen.queryByText('Workspace name is required')).not.toBeInTheDocument()
+    expect(mockApi.createWorkspace).not.toHaveBeenCalled()
+  })
+
   // A copy whose source folder is gone still creates the (empty) workspace, and the
   // server says so in `warnings`. The dialog must show that line instead of closing
   // as if the copy happened, and whichever way it is left, the new workspace is

@@ -15,11 +15,12 @@ Instance fields read: ``_dir``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, atomic_write_at
@@ -30,6 +31,8 @@ from kiro_crew.security.credential_sources import bounded_credential_records
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+
+logger = logging.getLogger("kiro_crew.history")
 
 
 class ThreadStoreUnreadable(ValueError):
@@ -284,7 +287,9 @@ def append_thread_reply(
     (the transcript is not the one the reply was admitted against), or
     ``"unflushed"`` (the transcript holds no row with ``meta.mid == mid``).
     Every check runs under the lock so nothing can change between it and
-    the write. The identity is the metadata line's ``created_at`` -- minted
+    the write, except one read: when an admission identity was captured and
+    the parent is not in the live rows, the rotate archive is read before a
+    second locked pass. The identity is the metadata line's ``created_at`` -- minted
     when a transcript is created, carried through verbatim by a rewrite --
     so a member chat deleted and recreated under its deterministic key
     while a turn was in flight is told apart from the chat the reply
@@ -309,16 +314,61 @@ def append_thread_reply(
     and :class:`HistoryLockTimeout` when the lock cannot be taken. Blocking;
     callers run it off the event loop.
     """
-    with self._locked(key):
-        if not self._path(key).exists():
+    result = _append_thread_reply_locked(
+        self, key, mid, reply, max_replies, max_total, expected_created_at, archive="no"
+    )
+    if expected_created_at is None:
+        if result != "replaced" or not _archive_holds_mid(self, key, mid):
+            return result
+        # A transcript with no admission identity is told apart from a
+        # replacement by its rows alone, so the parent is looked up again under
+        # the lock. The read above, outside the lock, has already filled the
+        # archive cache, so this one costs a stat per segment, not a parse.
+        return _append_thread_reply_locked(
+            self, key, mid, reply, max_replies, max_total, None, archive="locked"
+        )
+    if result != "unflushed" or not _archive_holds_mid(self, key, mid):
+        return result
+    # The parent is in the rotate archive, read above outside the lock every
+    # main-chat append waits on, because it grows for the chat's whole life.
+    # This pass re-checks the file and its identity under the lock.
+    return _append_thread_reply_locked(
+        self, key, mid, reply, max_replies, max_total, expected_created_at, archive="seen"
+    )
+
+
+def _append_thread_reply_locked(
+    log: ConversationLog,
+    key: str,
+    mid: str,
+    reply: dict[str, Any],
+    max_replies: int,
+    max_total: int,
+    expected_created_at: str | None,
+    *,
+    archive: Literal["no", "seen", "locked"],
+) -> str:
+    """One locked pass of :func:`append_thread_reply`.
+
+    *archive* is ``"no"`` (live rows only), ``"seen"`` (the parent was found in
+    the rotate archive outside the lock, trusted only with an admission
+    identity) or ``"locked"`` (read the archive here, under the lock).
+    """
+    with log._locked(key):
+        if not log._path(key).exists():
             return "missing"
         if expected_created_at is not None:
-            current = self.thread_transcript_identity(key)
+            current = log.thread_transcript_identity(key)
             if current is not None and current != expected_created_at:
                 return "replaced"
-        if not self._transcript_holds_mid(key, mid):
+        held = (
+            (archive == "seen" and expected_created_at is not None)
+            or log._transcript_holds_mid(key, mid)
+            or (archive == "locked" and _archive_holds_mid(log, key, mid))
+        )
+        if not held:
             return "replaced" if expected_created_at is None else "unflushed"
-        threads = self.read_threads(key)
+        threads = log.read_threads(key)
         if sum(len(r) for r in threads.values()) >= max_total:
             return "sidecar_full"
         replies = threads.setdefault(mid, [])
@@ -330,7 +380,7 @@ def append_thread_reply(
         document = json.dumps({"version": 1, "threads": threads})
         if len(document.encode("utf-8")) > THREADS_SIDECAR_MAX_BYTES:
             return "sidecar_full"
-        _write_thread_sidecar(self.threads_sidecar_path(key), document)
+        _write_thread_sidecar(log.threads_sidecar_path(key), document)
         return "ok"
 
 
@@ -341,9 +391,29 @@ def _transcript_holds_mid(self: ConversationLog, key: str, mid: str) -> bool:
     look a parent up in. Called under :meth:`_locked` by
     :meth:`append_thread_reply`; the projection takes only its own in-process
     index lock, so this is the read-inside-the-lock pattern the metadata
-    rewrites already use.
+    rewrites already use. The rotate archive is not read here: see
+    :func:`_archive_holds_mid`.
     """
-    for row in self.read_messages_chained(key):
+    return _rows_hold_mid(self.read_messages_chained(key), mid)
+
+
+def _archive_holds_mid(log: ConversationLog, key: str, mid: str) -> bool:
+    """Whether the chain's rotate archive has a row with ``meta.mid == mid``.
+
+    A row a size rotation moved into the archive is as durable as a live one
+    and the chat still shows it. An archive that cannot be read answers as a
+    miss. Called outside the transcript lock, and under it only after an
+    outside read has filled the archive cache.
+    """
+    try:
+        return _rows_hold_mid(log.read_rotated_messages_chained(key), mid)
+    except Exception:
+        logger.warning("read_rotated_messages_chained failed for %s", key, exc_info=True)
+        return False
+
+
+def _rows_hold_mid(rows: list[dict], mid: str) -> bool:
+    for row in rows:
         meta = row.get("meta") if isinstance(row, dict) else None
         if isinstance(meta, dict) and meta.get("mid") == mid:
             return True

@@ -33,14 +33,17 @@ from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.config import live
+from kiro_crew.config.fields import _safe_nonnegative_int
 from kiro_crew.config.loader import read_merged_config_files
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.section_builders import coerce_extraction_pool_size
 from kiro_crew.effort import (
     EFFORT_LEVELS,
     is_valid_effort,
 )
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.knowledge import extraction_backend as _extraction_pick
+from kiro_crew.knowledge import llm_pool_reset as _worker_reset
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     create_subprocess_limited,
@@ -597,17 +600,13 @@ def _knowledge_spec_model() -> str | None:
 def _get_idle_ttl(config: Optional[dict] = None) -> float:
     """Seconds the pool may sit fully idle before scaling to zero.
 
-    Reads ``knowledge.pool_idle_ttl_secs`` (default 300). ``0`` disables the
-    reaper (workers stay warm indefinitely). A bool, negative, or typed-wrong
-    value falls back to the default rather than silently disabling the reaper.
+    Reads ``knowledge.pool_idle_ttl_secs`` (default 300) with the config layer's
+    coercion, so the TTL is ``cfg.knowledge.pool_idle_ttl_secs``. ``0`` disables
+    the reaper (workers stay warm indefinitely).
     """
     data = _read_config() if config is None else config
-    value = _section(data, "knowledge").get("pool_idle_ttl_secs", DEFAULT_IDLE_TTL_SECS)
-    if isinstance(value, bool):
-        return DEFAULT_IDLE_TTL_SECS
-    if isinstance(value, (int, float)) and value >= 0:
-        return float(value)
-    return DEFAULT_IDLE_TTL_SECS
+    value = _section(data, "knowledge").get("pool_idle_ttl_secs")
+    return float(_safe_nonnegative_int(value, int(DEFAULT_IDLE_TTL_SECS)))
 
 
 def _get_workload_effort(
@@ -649,15 +648,12 @@ def _get_workload_effort(
 def _get_pool_size(config: Optional[dict] = None) -> int:
     """Configured extraction pool size; defaults to ``DEFAULT_POOL_SIZE``.
 
-    Reads ``knowledge.extraction_pool_size`` (default 3, clamped 1–10).
+    Reads ``knowledge.extraction_pool_size`` (default 3, clamped 1–10) with the
+    config layer's coercion, so the width is ``cfg.knowledge.extraction_pool_size``.
     """
     data = _read_config() if config is None else config
     value = _section(data, "knowledge").get("extraction_pool_size", DEFAULT_POOL_SIZE)
-    if isinstance(value, bool):
-        return DEFAULT_POOL_SIZE
-    if isinstance(value, int) and 1 <= value <= 10:
-        return value
-    return DEFAULT_POOL_SIZE
+    return coerce_extraction_pool_size(value, DEFAULT_POOL_SIZE)
 
 
 def _normalize_effort(value: object) -> Optional[str]:
@@ -804,6 +800,10 @@ class Worker(ABC):
         """
         return 0.0
 
+    def resets_in_place(self) -> bool:
+        """True when a reset keeps the process, so the pool can reset after every call."""
+        return False
+
     @abstractmethod
     async def reset_conversation(self) -> None:
         """Drop the accumulated transcript, leaving the worker ready to serve.
@@ -835,6 +835,8 @@ class AcpWorker(Worker):
         self._effective_effort: Optional[str] = None
         # PID currently shielded from the gateway orphan sweep (see module note).
         self._protected_pid: Optional[int] = None
+        # Set when a reset in place fails, so this worker goes back to restarts.
+        self._in_place_failed = False
 
     async def start(self) -> None:
         if AcpClient is None:
@@ -1134,16 +1136,9 @@ class AcpWorker(Worker):
         except (AttributeError, TypeError, ValueError):
             return 0.0
 
-    async def reset_conversation(self) -> None:
-        """Spawn a fresh ACP session, discarding the accumulated transcript.
-
-        ``start()`` already tears the previous client down (and moves the sweep
-        shield to the new PID), so re-running it is the whole reset. It costs one
-        cold start per WORKER_RECYCLE_CALLS prompts, far less than the billed
-        auto-compaction the growing transcript would otherwise trigger.
-        """
-        await self.start()
-        self.calls_since_reset = 0
+    # Dropping the conversation, in place on kiro: ``kiro_crew.knowledge.llm_pool_reset``.
+    resets_in_place = _worker_reset.resets_in_place
+    reset_conversation = _worker_reset.reset_conversation
 
 
 #: Longest stream-json line :class:`CCWorker` reads; the ACP transports' ceiling
@@ -1395,10 +1390,23 @@ class CCWorker(Worker):
         if reader is not None:
             reader.cancel()
         if proc is not None:
+            started = time.monotonic()
+            outcome = ""
             try:
                 await platform_compat.kill_and_reap(proc)
-            except Exception:
+            except Exception as exc:
+                outcome = f"error:{type(exc).__name__}"
                 logger.debug("CCWorker shutdown error", exc_info=True)
+            # One line per stop, success included: it is what a leftover kiro-cli
+            # is matched against.
+            outcome = outcome or ("exited" if proc.returncode is not None else "still_running")
+            logger.log(
+                logging.WARNING if outcome == "still_running" else logging.DEBUG,
+                "child stop: what=knowledge_worker pid=%s outcome=%s waited=%.1fs",
+                getattr(proc, "pid", None),
+                outcome,
+                time.monotonic() - started,
+            )
 
     def is_alive(self) -> bool:
         # A reader that ended leaves nothing to deliver a reply, even while the
@@ -1890,36 +1898,8 @@ class LLMPool:
             finally:
                 self.release(idx)
 
-    async def _maybe_recycle(self, idx: int, worker: Worker) -> None:
-        """Reset *worker*'s conversation once its transcript has grown enough.
-
-        Runs while the worker is still checked out, so no other caller can send
-        into a half-reset session. Every knowledge prompt is self-contained, so a
-        reset loses nothing — and it must land BEFORE the backend's own
-        auto-compaction, which bills a summarization turn over the whole
-        transcript every time it fires.
-
-        A failed reset is not fatal: the worker is left reporting dead and
-        ``acquire()`` replaces it on the next checkout.
-        """
-        worker.calls_since_reset += 1
-        try:
-            pct = worker.context_pct()
-        except Exception:
-            pct = 0.0
-        by_pct = pct >= WORKER_RECYCLE_PCT
-        if not by_pct and worker.calls_since_reset < WORKER_RECYCLE_CALLS:
-            return
-        reason = f"context at {pct:.0f}%" if by_pct else f"{worker.calls_since_reset} calls"
-        logger.info("LLMPool: recycling worker %d conversation — %s", idx, reason)
-        try:
-            await worker.reset_conversation()
-        except Exception:
-            logger.warning(
-                "LLMPool: worker %d conversation reset failed; will be replaced on " "next acquire",
-                idx,
-                exc_info=True,
-            )
+    # When a checked-out worker's conversation is dropped: ``kiro_crew.knowledge.llm_pool_reset``.
+    _maybe_recycle = _worker_reset.maybe_recycle
 
     async def send_batch(self, prompts: list[str], timeout: float = DEFAULT_TIMEOUT) -> list[str]:
         """Send multiple prompts concurrently, bounded by pool size.

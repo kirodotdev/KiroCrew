@@ -8,6 +8,7 @@ import { useRailWidth } from '../../../hooks/useRailWidth'
 import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
+import type { SideTerminalAsk } from '../SidePanel'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
 import { api, type PlanStepInput } from '../../../api/client'
 import { safeSetItem } from '../../../utils/safeStorage'
@@ -276,21 +277,29 @@ export function useMessageActions({
     window.addEventListener('toggle-activity-panel', h)
     return () => window.removeEventListener('toggle-activity-panel', h)
   }, [toggleAct])
-  // A closed panel only reveals an existing, restored terminal. A ready,
-  // visible SidePanel handles focusing or creating a terminal itself.
+  // A closed panel reveals an existing, restored terminal. With none, it cannot
+  // start one (the chat's placement is unread here), so it asks the chat page's
+  // SidePanel to answer this press for this chat at its first ready moment;
+  // each press is a new ask, answered once.
+  // Closing the panel drops the ask. A ready, visible SidePanel handles focusing
+  // or creating a terminal itself.
   const terminalsPending = usePanelTerminalsPending()
+  const [sideTerminalAsk, setSideTerminalAsk] = useState<SideTerminalAsk | null>(null)
+  const dropSideTerminalAsk = useCallback(() => setSideTerminalAsk(null), [])
+  useEffect(() => { if (!activityOpen) setSideTerminalAsk(null) }, [activityOpen])
   useEffect(() => {
     if (activityOpen) return
     const h = () => {
       if (!terminalsPending) {
         const last = tabsCtl.tabs.filter(t => t.kind === 'terminal').at(-1)
         if (last) tabsCtl.setActive(last.id)
+        else if (activeSlot) setSideTerminalAsk({ slot: activeSlot })
       }
       dispatch(openActivityPanel())
     }
     window.addEventListener(TOGGLE_SIDE_TERMINAL_EVENT, h)
     return () => window.removeEventListener(TOGGLE_SIDE_TERMINAL_EVENT, h)
-  }, [activityOpen, terminalsPending, tabsCtl, dispatch])
+  }, [activityOpen, terminalsPending, tabsCtl, activeSlot, dispatch])
   // Bridge explicit view requests (e.g. the /side slash command dispatches
   // openActivityToTab('side')) into the tab model.
   const activityTab = useAppSelector(s => s.chat.activityTab)
@@ -329,6 +338,6 @@ export function useMessageActions({
   }, [planTaskId, navigate, showActionError])
   return {
     handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
-    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan,
+    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan, sideTerminalAsk, dropSideTerminalAsk,
   }
 }

@@ -5,12 +5,18 @@
  *  as its first view. */
 import { useCallback, useState } from 'react'
 import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 export type CrewPanelView = 'status' | 'list'
 
 export const CREW_PANEL_VIEW_EVENT = 'mc-crew-panel-view'
 
 const pending = new Map<string, CrewPanelView>()
+/** Test seam: no view requested, as at load. */
+function __resetCrewPanelRequestsForTests(): void {
+  pending.clear()
+}
+registerModuleStateReset(__resetCrewPanelRequestsForTests)
 
 /** Show *root*'s Workers list the next time its Board panel is on screen. */
 export function requestCrewPanelList(root: string): void {

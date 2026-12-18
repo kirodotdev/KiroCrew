@@ -326,6 +326,8 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
     ready = set(clean_names(report.get("ready")))
     failed = set(clean_names(report.get("failed")))
     awaiting = set(clean_names(report.get("awaiting_auth")))
+    states = report.get("states")
+    off = set(clean_names(states.get("disabled") if isinstance(states, dict) else None))
     no_tools = set(clean_names(report.get("no_tools")))
     restart = set(clean_names(report.get("restart_to_load")))
     raw_failures = report.get("failures")
@@ -337,6 +339,7 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
             *sorted(ready),
             *sorted(failed),
             *sorted(awaiting),
+            *sorted(off),
             *sorted(no_tools),
         ]
     )
@@ -344,7 +347,10 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
         return "This session has no MCP servers.", "shown"
     lines = ["MCP servers:"]
     for name in names[:_INSPECT_LIST_CAP]:
-        if name in failed:
+        # A switched-off server that waits for a sign-in keeps the sign-in reading.
+        if name in off and name not in ready and name not in awaiting:
+            status = "switched off"
+        elif name in failed:
             reason = failures.get(name) if isinstance(failures.get(name), str) else ""
             status = f"failed: {reason}" if reason else "failed"
         elif name in awaiting:
@@ -414,11 +420,20 @@ async def _inspect_usage_text() -> tuple[str, str]:
     is never shown as this one's.
     """
     # Call-time import: the session handlers import the chat package.
+    from kiro_crew.dashboard.handlers.kiro_usage_fields import window_lines
     from kiro_crew.dashboard.handlers.sessions import cached_usage_for_current_signin
 
     usage = await cached_usage_for_current_signin()
     used = _number(usage.get("credits_used"))
     plan = _number(usage.get("credits_plan"))
+    windows = window_lines(usage)
+    if (used is None or not plan) and windows:
+        # A reading of usage windows with no credit plan: the windows are the reading.
+        stale = ["This reading is from an earlier refresh; the latest one did not finish."]
+        return (
+            "\n".join(["Usage limits:", *windows, *(stale if usage.get("stale") else [])]),
+            "shown",
+        )
     if used is None or not plan:
         if usage.get("reason") == "signin_required":
             return "No credit reading: sign in again to see your credits.", "signin_required"
@@ -447,6 +462,7 @@ async def _inspect_usage_text() -> tuple[str, str]:
     resets = usage.get("resets")
     if isinstance(resets, str) and resets:
         lines.append(f"- Resets: {resets}")
+    lines.extend(windows)
     if usage.get("stale"):
         lines.append("This reading is from an earlier refresh; the latest one did not finish.")
     return "\n".join(lines), "shown"

@@ -166,7 +166,6 @@ class TestProperty1SegmentFlushOnInterrupt:
         # Broadcast the tool_call after flush.
         state.broadcast_ws("tool_call", {"slot": slot.key, "tool": tool_name, "kind": "read"})
 
-        # Verify: chat_segment comes before tool_call.
         types = [event_type for event_type, _data in state.broadcasts]
         assert "chat_segment" in types, "chat_segment must be broadcast"
         assert "tool_call" in types, "tool_call must be broadcast"
@@ -371,7 +370,6 @@ class TestProperty7PrepareMessagesChunkCollapse:
         """
         messages: list[dict] = []
 
-        # Build interleaved assistant/tool prefix
         n_pairs = min(len(assistant_texts), len(tool_names))
         for i in range(n_pairs):
             messages.append(

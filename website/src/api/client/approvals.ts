@@ -16,6 +16,7 @@ type PendingQuestion = {
     question: string
     header?: string
     multiSelect?: boolean
+    choicesOnly?: boolean
     options: { label: string; description?: string }[]
   }[]
   ts?: number
@@ -29,7 +30,25 @@ export type PendingQuestions = PendingQuestion[] & {
  *  coordinator request's decide route (its slot and instance ride the query), or
  *  a native request's slot approve route. The path a permission check reads
  *  before the decide is sent (`app-sdk/hostSessions.ts`). */
-export function decideApprovalPath(target: ApprovalTarget, action: 'approve' | 'reject' | 'reject_once'): string {
+/** A decide action: a one-shot answer, or a deny-rule override card's allow
+ *  (only a coordinator card's decide route takes one, from the owner alone). */
+export type DecideAction = 'approve' | 'reject' | 'reject_once' | 'deny_override_once' | 'deny_override_session'
+
+const DENY_OVERRIDE_FIELDS = ['deny_override_rule', 'deny_override_reason', 'deny_override_family', 'deny_override_detail', 'deny_override_command'] as const
+
+/** A coordinator record's deny-rule override fields, for its permission row's
+ *  meta: the same fields a chat's own override card carries, or none. */
+export function coordinatorDenyOverrideMeta(record: Partial<Record<(typeof DENY_OVERRIDE_FIELDS)[number], unknown>>): Record<string, string> {
+  if (typeof record.deny_override_rule !== 'string' || !record.deny_override_rule) return {}
+  const meta: Record<string, string> = {}
+  for (const field of DENY_OVERRIDE_FIELDS) {
+    const value = record[field]
+    if (typeof value === 'string') meta[field] = value
+  }
+  return meta
+}
+
+export function decideApprovalPath(target: ApprovalTarget, action: DecideAction): string {
   return target.origin === 'coordinator'
     ? '/api/approvals/' + encodeURIComponent(target.id) + '/' + action
     : '/api/chat/slots/' + encodeURIComponent(target.slot) + '/approve'
@@ -37,7 +56,7 @@ export function decideApprovalPath(target: ApprovalTarget, action: 'approve' | '
 
 export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTransport) {
   const requests = {
-    approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
+    approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
     /** Decide the one request *target* names (see types/approvalTarget). This
      *  is the dashboard client's only decide: there is no bare-id one, because
      *  an approval id recurs and names no request by itself
@@ -48,7 +67,7 @@ export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTrans
      *  mid. Either is refused once another request holds the id. `responseId`
      *  (minted here when the caller passes none) names one click, so the server replays a retry of it and answers a
      *  different collaborator's later click with the winner (409). */
-    decideApproval: (target: ApprovalTarget, action: 'approve' | 'reject' | 'reject_once', responseId: string = mintResponseId()) => target.origin === 'coordinator'
+    decideApproval: (target: ApprovalTarget, action: DecideAction, responseId: string = mintResponseId()) => target.origin === 'coordinator'
       ? post(decideApprovalPath(target, action) + '?'
         + new URLSearchParams({ origin: 'coordinator', slot: target.slot, instance: target.instance }), { response_id: responseId }).then(j)
       : post(decideApprovalPath(target, action), {

@@ -28,6 +28,7 @@ import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import AppHost from '../components/AppHost'
+import { usePreventFileDropNavigation } from '../hooks/usePreventFileDropNavigation'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { BrandingProvider } from '../hooks/useBranding'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -59,6 +60,7 @@ function DesktopWindowSocket(): null {
 
 export function DesktopWindowPage({ target, bridge }: { target: DesktopWindowTarget; bridge: DesktopWindowBridge }) {
   useTransparentDocument()
+  usePreventFileDropNavigation()
   const { data: apps, isSuccess, isError, error } = useQuery({
     queryKey: ['apps'],
     queryFn: () => api.listApps(),

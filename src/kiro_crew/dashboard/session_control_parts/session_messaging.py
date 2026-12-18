@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import deferred_steer, session_managers
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.relay_archive import (
     RELAY_ARCHIVE_CODE,
     RELAY_ARCHIVE_ERROR,
@@ -121,9 +122,14 @@ BROADCAST_VIA = "session_broadcast"
 
 @dataclass
 class _DeliveryProgress:
-    """Delivery-call-owned facts that survive cancellation into the caller."""
+    """Delivery-call-owned facts that survive cancellation into the caller.
 
-    steer_await_entered: bool = False
+    *handover_await_entered* is set right before the await that hands the text to
+    the target (the steer, or the plain peer delivery that may drain its queue).
+    Past it, a cancellation cannot tell whether the text already ran.
+    """
+
+    handover_await_entered: bool = False
 
 
 # Shielded steer deliveries whose awaiting frame was cancelled before they
@@ -401,12 +407,16 @@ async def send_to_target(
     # drops it by position. Imported here, not at module level, so the facade
     # serves no new name.
     from kiro_crew.dashboard import relay_spans
+    from kiro_crew.shared_crew.attribution import with_request_author
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
     relay_meta = {
         "senderKey": caller_key or "unknown",
         "via": via or "session_send",
         relay_spans.ENVELOPE_KEY: relay_spans.leading_span(envelope),
     }
+    request_meta = with_request_author({}) or {}
+    relay_author: dict[str, Any] | None = request_meta.get(MESSAGE_AUTHOR_META_KEY)
 
     steered = False
     requeued = False
@@ -524,9 +534,10 @@ async def send_to_target(
                 session_deliver.peer(steer=True),
                 admission=admission,
                 relay_meta=relay_meta,
+                author=relay_author,
             )
 
-        delivery_progress.steer_await_entered = True
+        delivery_progress.handover_await_entered = True
 
         # Shielded, because THIS await is what `broadcast_to_targets` cancels when a
         # target overruns `BROADCAST_TARGET_ALLOWANCE_SECS`, and
@@ -603,6 +614,7 @@ async def send_to_target(
                 session_deliver.peer(steer=False, sender=caller_session_key, at_head=at_head),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
+                author=relay_author,
             )
             logger.info(
                 "session_send: orphaned steer to %s came back unavailable and was "
@@ -675,6 +687,7 @@ async def send_to_target(
                     ),
                     admission=boundary_admission,
                     relay_meta=relay_meta,
+                    author=relay_author,
                 )
             except asyncio.CancelledError:
                 # A cancelled RPC may already have written the steer. A marked one keeps
@@ -913,6 +926,7 @@ async def send_to_target(
                     origin_meta=send_origin_meta(state, caller_key),
                     text=prompt,
                     relay_meta=relay_meta,
+                    relay_author=relay_author,
                 )
                 if hold_result == deferred_steer.FULL:
                     raise SessionControlError(
@@ -949,21 +963,32 @@ async def send_to_target(
         # below does not have: a turn that gave up waiting for a permit would leave
         # the slot's queue stranded behind it. The composer's own queued path does
         # the same (`server.py` passes `_run_chat` directly).
-        # No suspension inside: the non-steer peer arm is the synchronous
-        # queue-or-run call, so no cancellation can enter this await.
+        # The peer arm can suspend: queued behind waiting entries, it drains the
+        # target's queue under the slot lock, so a cancellation can enter here.
+        # The drain may start this very text, and then no queued copy is left to
+        # show it, so a cancellation past this point is UNKNOWN, never "safe to
+        # re-send".
+        delivery_progress.handover_await_entered = True
         started = (
-            await session_deliver.deliver(
-                state,
-                slot,
-                prompt,
-                session_deliver.peer(steer=False, sender=caller_session_key),
-                # Only the QUEUE arm keeps it (the run arm has no entry): a
-                # delivery that waits is the one a later drain can drop, and this
-                # stamp is what lets that drop be reported back to us instead of
-                # ending at the target's own transcript. The marker is what
-                # `session_queue` reads as "yours"; no steer requeue writes it.
-                queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
-                relay_meta=relay_meta,
+            await _await_authorized_delivery(
+                session_deliver.deliver(
+                    state,
+                    slot,
+                    prompt,
+                    session_deliver.peer(steer=False, sender=caller_session_key),
+                    # Only the QUEUE arm keeps it (the run arm has no entry): a
+                    # delivery that waits is the one a later drain can drop, and
+                    # this stamp is what lets that drop be reported back to us
+                    # instead of ending at the target's own transcript. The marker
+                    # is what `session_queue` reads as "yours"; no steer requeue
+                    # writes it.
+                    queue_meta={
+                        **send_origin_meta(state, caller_key),
+                        SESSION_SEND_QUEUED_META: True,
+                    },
+                    relay_meta=relay_meta,
+                    author=relay_author,
+                )
             )
             == session_deliver.DELIVERED_TURN
         )
@@ -1058,7 +1083,7 @@ def _timeout_delivery_observation(
         isinstance(entry, dict) and entry.get("content") == prompt for entry in slot._queue
     ):
         return _TIMEOUT_RETAINED
-    if delivery_progress.steer_await_entered:
+    if delivery_progress.handover_await_entered:
         return _TIMEOUT_UNKNOWN
     return _TIMEOUT_NOT_HANDED_OVER
 
@@ -1086,6 +1111,8 @@ def broadcast_audience(state: "DashboardState", caller_key: str) -> list[str]:
         key
         for key, slot in list(state._slots.items())
         if key != caller_key and session_managers.holder(slot) == caller_key
+        # An untaken ready worker is no worker yet: a broadcast must not start it.
+        and key not in unlisted_ready_workers(state)
     ]
     return sorted(out)
 
@@ -1128,8 +1155,19 @@ async def broadcast_to_targets(
     targets: "list[str] | None" = None,
     all_created: bool = False,
     caller_fenced: bool | None = None,
+    before_delivery: "Callable[[str], Awaitable[Any]] | None" = None,
+    after_delivery: "Callable[[Any, dict[str, Any]], Awaitable[object]] | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to several sessions at once, one at a time.
+
+    *before_delivery* and *after_delivery* are the route's per-target bookkeeping
+    (the work-ledger hand-back a ``session_send`` makes): the first is awaited with
+    the target right before its delivery, the second with that answer and the
+    delivered reply once a delivery succeeded. Neither fails a delivery or changes
+    its row. Each waits at most one target allowance and stays inside the delivery
+    budget below, so a stalled one costs the targets behind it no more than a stalled
+    delivery would; a stamp still writing then finishes in the background instead of
+    being cancelled.
 
     Two modes, and they are the whole point of the verb being separate from a loop
     of :func:`send_to_target` calls the model writes itself: ``queue`` lets every
@@ -1169,8 +1207,9 @@ async def broadcast_to_targets(
     that never answers is one target that starves every target behind it, and the
     urgent mode is the one that suspends on an RPC with no ceiling under it. On
     expiry that delivery is cancelled, reported as a ``delivery_timeout`` row, and
-    the loop continues. The delivery records ONE marker: that it entered the steer
-    await. Cancellation before that marker is provably before hand-over, so
+    the loop continues. The delivery records ONE marker: that it entered the
+    hand-over await (the steer, or the plain send that may drain the target's
+    queue). Cancellation before that marker is provably before hand-over, so
     re-sending is safe. Cancellation once it is set is ambiguous -- inside the
     await or after it returned are indistinguishable here, and a second marker for
     the return would not separate them, because it could only be set once this one
@@ -1330,6 +1369,19 @@ async def broadcast_to_targets(
         except SessionControlError:
             timeout_slot = None
         delivery_progress = _DeliveryProgress()
+        answered: Any = None
+        # The read leaves this target's delivery its whole allowance.
+        read_window = min(
+            BROADCAST_TARGET_ALLOWANCE_SECS,
+            BROADCAST_DELIVERY_BUDGET_SECS
+            - (time.monotonic() - started_at)
+            - BROADCAST_TARGET_ALLOWANCE_SECS,
+        )
+        if before_delivery is not None and read_window > 0:
+            try:
+                answered = await asyncio.wait_for(before_delivery(name), timeout=read_window)
+            except Exception:  # noqa: BLE001 - bookkeeping never fails a delivery
+                logger.warning("session_broadcast: read before %s failed", name, exc_info=True)
         try:
             # Each delivery gets its OWN bound. Without one a single unresponsive
             # target starves every target behind it: the steer arm suspends on
@@ -1359,7 +1411,7 @@ async def broadcast_to_targets(
             # the call. After cancellation, retained text still proves it may run,
             # but empty target containers prove nothing: consumption and a send that
             # never started both empty them. The progress marker distinguishes a
-            # pre-authorization cancellation from the ambiguous steer await and every
+            # pre-authorization cancellation from the ambiguous hand-over await and every
             # post-return await. If the object disappeared or was replaced, the
             # outcome is unknown regardless.
             #
@@ -1408,7 +1460,7 @@ async def broadcast_to_targets(
                     error = (
                         f"this target did not finish its delivery within "
                         f"{BROADCAST_TARGET_ALLOWANCE_SECS:.3g}s, so the broadcast "
-                        "stopped waiting and moved on; cancellation reached the steer "
+                        "stopped waiting and moved on; cancellation reached the hand-over "
                         "await or a later await, so whether the message has run is "
                         "UNKNOWN. Re-sending could execute it twice"
                     )
@@ -1480,6 +1532,20 @@ async def broadcast_to_targets(
                 ),
             }
         )
+        if after_delivery is not None and answered is not None:
+            # Held and shielded: a ledger write cut off halfway can commit a stamp
+            # it never records, so one that outlasts its wait runs to its end.
+            stamp = asyncio.ensure_future(after_delivery(answered, sent))
+            state._background_tasks.add(stamp)
+            stamp.add_done_callback(state._background_tasks.discard)
+            stamp_window = min(
+                BROADCAST_TARGET_ALLOWANCE_SECS,
+                BROADCAST_DELIVERY_BUDGET_SECS - (time.monotonic() - started_at),
+            )
+            try:
+                await asyncio.wait_for(asyncio.shield(stamp), timeout=max(stamp_window, 0.0))
+            except Exception:  # noqa: BLE001 - the delivery already happened
+                logger.warning("session_broadcast: stamp after %s unfinished", name, exc_info=True)
 
     delivered = sum(1 for row in results if row.get("ok"))
     _audit(

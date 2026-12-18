@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.shared_crew.contracts import SsmGuest
 from kiro_crew.shared_crew.tailscale_invite_store import MAX_ALIAS_CHARS, clean_alias
@@ -99,9 +99,14 @@ def warm() -> None:
 
 
 def _write(rows: dict[str, dict[str, Any]]) -> None:
+    """Publish *rows* and serve them; returns once the file and its folder entry are on disk."""
+    global _cache
     mkdirs_owner_only(root())
     payload = json.dumps({"schema": SCHEMA, "invites": rows}, indent=2, sort_keys=True)
-    atomic_write(root() / STATE_FILE, payload, restrict_to_owner=True)
+    atomic_write(root() / STATE_FILE, payload, restrict_to_owner=True, fsync=True)
+    # The file at the name holds *rows* now, so the copy follows it before the folder sync.
+    _cache = rows
+    fsync_dir(root())
 
 
 def _digest(secret: str) -> str:
@@ -131,20 +136,17 @@ def create(alias: object) -> tuple[str, str]:
             "created_at": time.time(),
         }
         _write(rows)
-        _cache = rows
     return invite_id, f"{invite_id}.{secret}"
 
 
 def revoke(invite_id: str) -> bool:
     """Delete an invite. ``False`` when there was none."""
-    global _cache
     with _LOCK:
         rows = dict(_invites())
         if invite_id not in rows:
             return False
         del rows[invite_id]
         _write(rows)
-        _cache = rows
     return True
 
 
@@ -167,7 +169,6 @@ def verify(credential: object) -> SsmGuest | None:
 
 def mark_joined(invite_id: str) -> None:
     """Record, once, that someone opened the Crew with this invite."""
-    global _cache
     with _LOCK:
         rows = dict(_invites())
         row = rows.get(invite_id)
@@ -175,7 +176,6 @@ def mark_joined(invite_id: str) -> None:
             return
         rows[invite_id] = {**row, "joined_at": time.time()}
         _write(rows)
-        _cache = rows
 
 
 def has_invites() -> bool:

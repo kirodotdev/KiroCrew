@@ -131,6 +131,28 @@ async def _running(client, ask: Any = None) -> _Running:
     return running
 
 
+def _stops_asked(client) -> list[dict[str, Any]]:
+    """Each engine stop's arguments, from here on."""
+    sessions = client.state.sessions
+    asked: list[dict[str, Any]] = []
+    engine_stop = sessions.stop_turn
+
+    async def _stop_turn(key: str, **kwargs: Any) -> str:
+        asked.append(kwargs)
+        return await engine_stop(key, **kwargs)
+
+    sessions.stop_turn = _stop_turn
+    return asked
+
+
+def _compacting(client) -> list[dict[str, Any]]:
+    """The running turn's session compacts from here on; each engine stop's arguments."""
+    sessions = client.state.sessions
+    sessions.is_compacting = lambda _key: True
+    sessions.compaction_waits_for_turn = lambda _key: False
+    return _stops_asked(client)
+
+
 async def _approval(client, running: _Running, request_id: str = "rid") -> tuple[Any, str]:
     """A tool prompt the running turn waits on: its future and its ``apr_`` id."""
     future = _native(client.state, request_id, slot_key=running.slot.key)

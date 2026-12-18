@@ -51,6 +51,11 @@ logger = logging.getLogger(__name__)
 #: Kept here rather than beside the other DENY_CAUSE_* in ``constants`` (at its line cap).
 DENY_CAUSE_HOOK_BLOCK = "hook_block"
 
+#: A desktop agent request's approval, declined because the desktop request it belongs
+#: to had ended (``computer_use.desktop_agent.approval_declined_as_ended``).
+#: Kept here for the same reason as ``DENY_CAUSE_HOOK_BLOCK``.
+DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -92,6 +97,14 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "was blocked by a PreToolUse hook set up for this chat before any of it ran: if "
         "it chained several shell commands, none of them ran, the earlier ones included",
         POLICY_REROUTE_TEXT,
+    ),
+    DENY_CAUSE_DESKTOP_RUN_ENDED: (
+        "was auto-declined because the desktop request it belongs to had already "
+        "ended, so no approval was asked for",
+        "nobody judged the action and nobody refused it. Do not reissue it: every "
+        "call of this chat that needs an approval is declined until the person asks "
+        "again. Say that the request ended before this step and stop; the person can "
+        "ask again from the Ask Kiro Crew panel.",
     ),
     DENY_CAUSE_INVALID_NAME: (
         "was refused because its tool name failed validation",
@@ -485,7 +498,9 @@ async def steer_notice_into_refused_turn(
 
     The probe-and-bounded-send half of :func:`steer_refusal_notice`, shared
     with callers that author their own text: ``kirocrew chat``'s ``o`` answer
-    steers the person's typed reply this way. Same ordering contract -- await it
+    steers the person's typed reply this way, and a sub-agent run steers its
+    turn-limit warning (``subagent_manager.limit_bail``) ahead of approving the
+    call it goes with. Same ordering contract -- await it
     while the ``session/request_permission`` is still unanswered -- and the same
     capability gate, ``supports_refusal_steer``. The caller owns redaction of
     whatever it put in *notice*. *origin* says who wrote it: Crew's own notice

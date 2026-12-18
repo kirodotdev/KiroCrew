@@ -76,6 +76,25 @@ async def _started_service(base: Path, dumps: Path) -> CronService:
     return svc
 
 
+async def _recording_service(
+    base: Path, ran: list[str], notices: list[tuple[str, str]]
+) -> CronService:
+    """A started service over *base* that records every dispatch and interrupt notice."""
+
+    async def on_job(j: CronJob) -> str | None:
+        ran.append(j.id)
+        return None
+
+    async def notice(j: CronJob, detail: str) -> None:
+        notices.append((j.id, detail))
+
+    svc = await CronService.create(base_dir=base, on_job=on_job)
+    svc._dumps_dir = base / "dumps"
+    svc.set_interrupt_alert(notice)
+    await svc.start()
+    return svc
+
+
 class TestBreaker:
     async def test_pauses_the_attributed_job_before_the_timer_arms(
         self, tmp_path: Path, dead_pids: set[int]
@@ -200,6 +219,116 @@ class TestBreaker:
             assert "2 jobs were in flight" in "\n".join(describe(later))
         finally:
             await svc.stop()
+
+    async def test_a_one_shot_cut_by_a_chat_stall_is_parked_not_run_again(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """The loop wedged in a chat turn while a one-shot ran: the verdict blames
+        no job, but the hard exit cut the run all the same. Left as it was, the
+        one-shot is still enabled with its time passed, so the first timer tick
+        would run its payload a second time."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="send-invoice", message="m", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        now = time.time()
+        write_dump(tmp_path / "dumps", 4_100_031, CHAT_STACK, mtime=now - 30)
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_031, now - 60, run="cutrun")
+        ran: list[str] = []
+        notices: list[tuple[str, str]] = []
+        svc = await _recording_service(tmp_path, ran, notices)
+        try:
+            await svc._on_timer()  # drive the first due scan instead of sleeping toward it
+            # A claimed run is a second run of the cut one-shot, whether or not its
+            # payload is reached before the service stops.
+            assert not (svc.is_running(job.id) or ran), "the cut one-shot was claimed to run again"
+            stored = CronService(base_dir=tmp_path).get_job(job.id)
+            assert stored is not None and stored.enabled is False and stored.auto_paused is True
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1, f"the cut one-shot left {total} history rows, want 1 cancelled row"
+            assert (rows[0]["run_id"], rows[0]["status"]) == ("cutrun", "cancelled")
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+        assert [j for j, _ in notices] == [job.id]
+        assert f"kirocrew cron resume {job.id}" in notices[0][1]
+
+    async def test_an_every_job_cut_by_a_chat_stall_is_filed_and_waits(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="hourly-digest", message="m", every_secs=3600)
+        now = time.time()
+        started_at = now - 600
+        # The previous run's stamp: overdue now, so left as it was the timer
+        # would run the job again at once.
+        job.last_run_ts = started_at - 3600
+        seed._save()
+        write_dump(tmp_path / "dumps", 4_100_032, CHAT_STACK, mtime=now - 30)
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_032, started_at, run="cutrun")
+        ran: list[str] = []
+        notices: list[tuple[str, str]] = []
+        svc = await _recording_service(tmp_path, ran, notices)
+        try:
+            await svc._on_timer()
+            assert not (svc.is_running(job.id) or ran), "the cut job was claimed to run again"
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1, f"the cut run left {total} history rows, want 1 cancelled row"
+            note = interruption_note(dispatched=True)
+            assert (rows[0]["status"], rows[0]["error"]) == ("cancelled", note)
+            stored = CronService(base_dir=tmp_path).get_job(job.id)
+            assert stored is not None and stored.last_run_ts == started_at
+        finally:
+            await svc.stop()
+        assert notices == [(job.id, note)]
+
+    async def test_two_runs_cut_by_one_cron_stall_are_both_filed(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """Two runs in flight: the verdict blames neither, and both were cut."""
+        seed = CronService(base_dir=tmp_path)
+        a = seed.add_job(name="a", message="m", every_secs=3600)
+        b = seed.add_job(name="b", message="m", every_secs=3600)
+        now = time.time()
+        write_dump(tmp_path / "dumps", 4_100_033, CRON_STACK, mtime=now - 30)
+        _abandoned_marker(tmp_path, a.id, a.name, 4_100_033, now - 60, run="runa")
+        _abandoned_marker(tmp_path, b.id, b.name, 4_100_033, now - 50, run="runb")
+        ran: list[str] = []
+        notices: list[tuple[str, str]] = []
+        svc = await _recording_service(tmp_path, ran, notices)
+        try:
+            totals = [(await svc._history.get_job_history(j.id))[1] for j in (a, b)]
+            assert totals == [1, 1], f"history rows per cut run: {totals}, want [1, 1]"
+            for j in (a, b):
+                stored = svc.get_job(j.id)
+                assert stored is not None and stored.auto_paused is False
+        finally:
+            await svc.stop()
+        assert sorted(j for j, _ in notices) == sorted([a.id, b.id])
+
+    async def test_a_run_cut_during_a_host_pause_is_filed(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """The alarm fired 65 s late: the host stopped, the verdict blames no job,
+        and the run in flight was still cut."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="hourly", message="m", every_secs=3600)
+        fired = int(time.time()) - 30
+        write_dump(tmp_path / "dumps", 4_100_034, CRON_STACK, mtime=fired, alarm_due=fired - 65)
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_034, fired - 60, run="cutrun")
+        ran: list[str] = []
+        notices: list[tuple[str, str]] = []
+        svc = await _recording_service(tmp_path, ran, notices)
+        try:
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1, f"the cut run left {total} history rows, want 1 cancelled row"
+            note = interruption_note(dispatched=True)
+            assert (rows[0]["status"], rows[0]["error"]) == ("cancelled", note)
+            stored = svc.get_job(job.id)
+            assert stored is not None and stored.auto_paused is False
+        finally:
+            await svc.stop()
+        assert notices == [(job.id, note)]
 
     async def test_a_run_in_its_jitter_wait_is_not_a_second_candidate(
         self, tmp_path: Path, dead_pids: set[int]

@@ -10,12 +10,15 @@ No test here runs a real `gh`/`git`; the protocol parsers are fed captured outpu
 import asyncio
 import contextlib
 import os
+import re
 import stat
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 
 from conftest import host_abs
 from kiro_crew.dashboard import terminal_commands as tc
@@ -123,6 +126,39 @@ class TestParseArgv:
         # Refusing a path is what stops a planted `./gh` in the session's cwd from
         # ever being the file that runs.
         assert tc.parse_argv([name]) is None
+
+
+_CLIENT_TS = (
+    Path(__file__).resolve().parents[1] / "website" / "src" / "utils" / "terminalCompletion.ts"
+)
+
+
+class TestClientMirrorsParseArgv:
+    """The dashboard asks the command tier only for an argv `parse_argv` accepts
+    (`isProbeArgv` in terminalCompletion.ts), so a typed `./gradlew bui` earns no
+    400. If the two copies of these rules drift, normal typing earns refusals again
+    or loses completions the server would have answered."""
+
+    @staticmethod
+    def _client_const(name: str) -> str:
+        found = re.search(
+            rf"^const {name} = (.+)$", _CLIENT_TS.read_text(encoding="utf-8"), re.M
+        )
+        assert found, f"terminalCompletion.ts no longer defines `const {name} = ...`"
+        return found.group(1)
+
+    def test_the_command_name_pattern_is_the_servers(self):
+        assert self._client_const("COMMAND_NAME") == f"/{tc._COMMAND_NAME_RE.pattern}/"
+
+    @pytest.mark.parametrize("name", ["ARGV_MAX_WORDS", "ARGV_MAX_WORD_LEN"])
+    def test_the_word_limits_are_the_servers(self, name):
+        assert int(self._client_const(name)) == getattr(tc, name)
+
+    def test_the_unsafe_character_class_is_the_servers(self):
+        # The client spells the class `[\p{Cc}\p{Cs}]`: Cc is exactly U+0000-001F
+        # and U+007F-009F, and Cs under the `u` flag is a lone surrogate.
+        assert tc._UNSAFE_WORD_RE.pattern == r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]"
+        assert self._client_const("UNSAFE_NAME") == r"/[\p{Cc}\p{Cs}]/u"
 
 
 class TestProtocolFor:
@@ -970,7 +1006,8 @@ def _sandbox_backend_available() -> bool:
     so it clears them too.
     """
     try:
-        with patch.dict(os.environ):
+        # At collection, before the per-test guard keeps the tmux directory off the host.
+        with patch.dict(os.environ), no_host_tmux_socket_dir():
             for marker in ("KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL"):
                 os.environ.pop(marker, None)
             _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")

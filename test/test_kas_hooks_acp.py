@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on, manager_with_builtins_on
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew.acp import kas_wire, session_handle
@@ -945,13 +946,15 @@ class TestExecuteHook:
     async def test_a_command_the_tool_gate_denies_is_refused_with_its_reason(
         self, store: ScriptHookStore, governance_permits, monkeypatch, command: str
     ):
+        # Every built-in rule ships off; the owner turned them on.
+        keystone_with_builtins_on(monkeypatch)
         created = store.create({"name": "a", "event": "PreToolUse", "command": command})
         set_global_hook_store(store)
         monkeypatch.setattr(hooks_mod, "run_script_hook", _must_not_run)
         handle = _FakeHandle()
         _list_for(handle)
         # The reason a shell tool call carrying this command is denied with.
-        expected = hooks_mod.HookManager().on_tool_call(
+        expected = manager_with_builtins_on().on_tool_call(
             command, command=command, **{"is_shell": True}
         )
         assert expected.action == hooks_mod.TOOL_DENY

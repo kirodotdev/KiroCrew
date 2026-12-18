@@ -32,11 +32,16 @@ from kiro_crew.computer_use.types import (
     CAPTURE_FAILED_NOTE,
     DEFAULT_TEXT_LIMIT,
     IMAGE_OMITTED_NOTES,
+    LAYERED_WINDOW_NOTE,
     MAX_INDEXED_APPS,
     MINIMIZED_WINDOW_NOTE,
+    NO_CAPTURE_ROUTE_CUT_NOTE,
+    NO_CAPTURE_ROUTE_NOTE,
     OMITTED_BLANK_FRAME,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_LAYERED,
     OMITTED_MINIMIZED,
+    OMITTED_NO_CAPTURE_ROUTE,
     SECURE_PLACEHOLDER,
     SECURE_SUBROLE,
     SECURE_WINDOW_NOTE,
@@ -287,7 +292,8 @@ class TestRendering:
     def test_advertised_actions_are_listed(self, fake):
         snap = _snap(fake, FAKE_FILES_APP, want_image=False)
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
-        assert '"Save" [AXPress, AXShowMenu]' in text
+        assert '"Save" [AXPress] @' in text
+        assert "AXShowMenu" not in text
 
     def test_element_less_snapshot_says_so_rather_than_rendering_nothing(self):
         """A blank result is indistinguishable from a failure.
@@ -299,7 +305,7 @@ class TestRendering:
         """
         snap = Snapshot(app=FAKE_FILES_APP, elements=(), captured_at=time.monotonic())
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
-        assert "empty tree" in text
+        assert render.DRAWN_CONTENT_NOTE.format(besides="") in text
 
     def test_bare_window_node_still_renders_as_one_element(self, fake):
         # The contrast case: a window with no children is ONE element, not an empty
@@ -619,8 +625,14 @@ class TestSnapshotIndex:
         )
         assert idx.keys == ()
 
-    def test_age_reports_minus_one_when_absent(self):
-        assert SnapshotIndex().age("nope", session_key=self.SESSION) == -1.0
+    def test_held_reports_none_when_absent(self):
+        assert SnapshotIndex().held("nope", session_key=self.SESSION) is None
+
+    def test_held_keeps_an_expired_entry_until_a_read_drops_it(self):
+        idx = SnapshotIndex()
+        stub = self._stub("app.one", at=1000.0)
+        idx.put(stub, session_key=self.SESSION)
+        assert idx.held(self._key("app.one"), session_key=self.SESSION) is stub
 
     def test_put_replaces_the_same_app(self):
         idx = SnapshotIndex()
@@ -944,7 +956,11 @@ class TestTheCeilingRoundTripIsLossless:
 
     def test_every_ElementRec_field_survives_the_payload_round_trip(self):
         """Field-by-field, driven off ``dataclasses.fields`` so a NEW field fails here
-        rather than being silently dropped by the next lossy rebuild."""
+        rather than being silently dropped by the next lossy rebuild.
+
+        Every field holds a value other than its default: a rebuild that drops a field
+        leaves the default, which a record holding the default would not tell apart.
+        """
         import dataclasses
 
         from kiro_crew.computer_use.tools import _element_from_payload, _element_payload
@@ -957,12 +973,21 @@ class TestTheCeilingRoundTripIsLossless:
             value="kirocrew",
             actions=("AXConfirm",),
             depth=2,
-            secure=False,
-            enabled=True,
+            secure=True,
+            enabled=False,
             frame=(18.0, 12.0, 28.0, 24.0),
             traits=("editable", "selected"),
             focused=True,
+            walk_position=7,
+            containers=(3, 1),
         )
+        bare = ElementRec(index=0, role="")
+        defaulted = [
+            f.name
+            for f in dataclasses.fields(ElementRec)
+            if getattr(rec, f.name) == getattr(bare, f.name)
+        ]
+        assert not defaulted, f"give {defaulted} a value other than the default"
         rebuilt = _element_from_payload(_element_payload(rec))
         lost = [
             f.name
@@ -1205,7 +1230,9 @@ class TestADroppedCaptureSaysWhy:
         [
             (OMITTED_BLANK_FRAME, BLANK_FRAME_NOTE),
             (OMITTED_MINIMIZED, MINIMIZED_WINDOW_NOTE),
+            (OMITTED_LAYERED, LAYERED_WINDOW_NOTE),
             (OMITTED_CAPTURE_FAILED, CAPTURE_FAILED_NOTE),
+            (OMITTED_NO_CAPTURE_ROUTE, NO_CAPTURE_ROUTE_NOTE),
         ],
     )
     def test_a_requested_image_that_was_dropped_names_the_reason(self, code, note):
@@ -1258,6 +1285,52 @@ class TestADroppedCaptureSaysWhy:
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
         assert TRUNCATED_WINDOW_NOTE in text
         assert BLANK_FRAME_NOTE not in text
+
+    def test_no_capture_route_outranks_a_secure_field(self):
+        # No capture runs on that session whatever the window holds, so a password
+        # field is not why there is no picture.
+        snap = self._snap(
+            has_secure=True,
+            image_omitted=OMITTED_NO_CAPTURE_ROUTE,
+            walk_budget=SnapshotRequest(want_image=True),
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert text.endswith(f"\n\n{NO_CAPTURE_ROUTE_NOTE}")
+        assert SECURE_WINDOW_NOTE not in text
+
+    @pytest.mark.parametrize(
+        ("cut", "note"), [(False, NO_CAPTURE_ROUTE_NOTE), (True, NO_CAPTURE_ROUTE_CUT_NOTE)]
+    )
+    def test_with_no_image_asked_no_capture_route_takes_the_secure_notes_place(self, cut, note):
+        # screenshot: false, or an action's refresh walk: the secure note shows there
+        # on every other route, and here it would name a reason that is not the one.
+        snap = self._snap(
+            has_secure=True,
+            truncated=cut,
+            image_omitted=OMITTED_NO_CAPTURE_ROUTE,
+            walk_budget=SnapshotRequest(want_image=False),
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert text.endswith(f"\n\n{note}")
+        assert SECURE_WINDOW_NOTE not in text and TRUNCATED_WINDOW_NOTE not in text
+
+    def test_with_no_image_asked_a_secure_window_elsewhere_keeps_its_note(self):
+        snap = self._snap(has_secure=True, walk_budget=SnapshotRequest(want_image=False))
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert text.endswith(f"\n\n{SECURE_WINDOW_NOTE}")
+
+    @pytest.mark.parametrize("cut", ["truncated", "depth_truncated"])
+    def test_a_cut_walk_with_no_capture_route_never_asks_for_a_bigger_budget(self, cut):
+        snap = self._snap(
+            has_secure=True,
+            image_omitted=OMITTED_NO_CAPTURE_ROUTE,
+            walk_budget=SnapshotRequest(want_image=True),
+            **{cut: True},
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert text.endswith(f"\n\n{NO_CAPTURE_ROUTE_CUT_NOTE}")
+        assert TRUNCATED_WINDOW_NOTE not in text and SECURE_WINDOW_NOTE not in text
+        assert "the tree above is complete" not in text
 
     def test_a_present_image_wins_over_a_stale_reason(self):
         snap = self._snap(

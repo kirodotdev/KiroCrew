@@ -71,9 +71,10 @@ log                     Gateway log stream (broad)
 
 ## Scope declarations are SELF-declared
 
-Every scope above is read from the app's own ``app.json``. Nothing in this module
-consults an install-time approval, so an app can widen itself by writing
-``slots:all`` into its manifest -- which is consistent with the trust model
+Every scope above is read from the app's own ``app.json``. A fresh install grants
+what the manifest declares with no consent step, and only an update's added entries
+wait for the owner (``staged_app_grants``), so an app can widen itself by shipping
+``slots:all`` in its manifest -- which is consistent with the trust model
 (installing an app already grants it in-process gateway privilege) but means the
 tiers are a *structuring* mechanism plus an audit trail, not a barrier against a
 hostile manifest. The one asymmetric check is ``exposeToApps``: cross-app
@@ -99,7 +100,12 @@ from typing import TYPE_CHECKING, Any
 # which the current import order satisfies (state_parts/slots_push.py imports us lazily inside
 # broadcast_ws, and ws.py imports us before apps.manager). Kept top-level per
 # the top-level-imports guideline.
-from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, staged_app_grants
+from kiro_crew.apps.manager import (
+    app_token_cutoff,
+    get_app_manifest,
+    is_app_enabled,
+    staged_app_grants,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -242,6 +248,8 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "chat_status",
         "chat_message",
         "chat_done",
+        # One turn ended, with how (``turn_end_event``); ids only.
+        "chat.turn.completed",
         "chat_segment",
         "chat_append",
         "chat_message_update",
@@ -272,6 +280,12 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "mcp_report_update",
         "activity_event",
         "session_summary",
+        # A chat's background tasks (``dashboard.background_tasks``); carry ``slot``.
+        "background_task_update",
+        "background_tasks_reset",
+        "background_wake_state",
+        "background_wake_turn",
+        "background_wake_turn_end",
         # Voice
         "voice_chunk",
         "voice_complete",
@@ -401,6 +415,13 @@ _OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset(
         # failed in the background (``chat_api.crew_steer.CREW_STEER_UNRECORDED_FRAME``,
         # ``broadcast_ws_owners``). Only the owner's own sends are steers.
         "crew_steer_unrecorded",
+        # The Kiro Workflows router's revision (``kas_workflow_triggers.KAS_REVISION_FRAME``),
+        # sent through ``broadcast_ws_owners``. It carries only an integer, but it
+        # signals runs on the owner-only ``/api/workflows/kas/*`` surface, so it is
+        # classified for the same reason as ``dashboard_fields``: an app token's
+        # denial is audited as ``owner_only``, and a later literal broadcast of the
+        # name cannot silently start reaching an app token.
+        "kas_workflow_revision",
     }
 )
 
@@ -1128,7 +1149,6 @@ def _subagent_visible(
     if getattr(slot, "_app", "") == app:
         return not app_events_revoked(app)
 
-    # subagent:all
     if "subagent:all" in allowed_events:
         return True
 
@@ -1290,9 +1310,10 @@ def _load_expose_to(target_app: str) -> frozenset[str]:
 # for one refresh interval never widens anything.
 # ---------------------------------------------------------------------------
 
-# ``(read_at, enabled, events, unreadable)``: *events* is the WebSocket's mapping (an
-# unreadable set stored as empty); *unreadable* is :func:`declared_events_unreadable`'s.
-_declared_cache: dict[str, tuple[float, bool, frozenset[str], bool]] = {}
+# ``(read_at, enabled, events, unreadable, not_before)``: *events* is the WebSocket's mapping
+# (an unreadable set stored as empty); *unreadable* is :func:`declared_events_unreadable`'s;
+# *not_before* is the app's token cutoff, None when there is none to judge by.
+_declared_cache: dict[str, tuple[float, bool, frozenset[str], bool, float | None]] = {}
 _declared_refreshing: set[str] = set()
 
 
@@ -1367,13 +1388,32 @@ def _read_declared_events_checked(app: str) -> tuple[bool, frozenset[str] | None
         return (True, None)
 
 
-def _store_declared(app: str, enabled: bool, events: frozenset[str] | None) -> None:
-    """Cache one checked read: the WebSocket's mapping plus the unreadable marker."""
+def _read_declared_entry(app: str) -> tuple[bool, frozenset[str] | None, float | None]:
+    """:func:`_read_declared_events_checked` plus *app*'s token cutoff, for the cache.
+
+    Enablement is read first: a re-enable that lands between the two reads then
+    caches the app as still off (Tier 0) until the next refresh, never as on with no
+    cutoff, which would hand a socket from before the disable the app's frames.
+    """
+    enabled, events = _read_declared_events_checked(app)
+    try:
+        not_before = app_token_cutoff(app)
+    except Exception:
+        logger.debug("ws_event_scope: could not read the token cutoff for %r", app)
+        not_before = None
+    return (enabled, events, not_before)
+
+
+def _store_declared(
+    app: str, enabled: bool, events: frozenset[str] | None, not_before: float | None
+) -> None:
+    """Cache one checked read: the WebSocket's mapping, the unreadable marker, the cutoff."""
     _declared_cache[app] = (
         time.monotonic(),
         enabled,
         frozenset() if events is None else events,
         events is None,
+        not_before,
     )
 
 
@@ -1384,13 +1424,13 @@ def _schedule_declared_refresh(app: str) -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        _store_declared(app, *_read_declared_events_checked(app))
+        _store_declared(app, *_read_declared_entry(app))
         return
 
     _declared_refreshing.add(app)
 
     try:
-        future = loop.run_in_executor(None, _read_declared_events_checked, app)
+        future = loop.run_in_executor(None, _read_declared_entry, app)
     except RuntimeError:
         _declared_refreshing.discard(app)
         return
@@ -1424,8 +1464,8 @@ def load_declared_events_for_connect(app: str) -> tuple[bool, frozenset[str]]:
     This is also the only place the connect snapshot is built, so the connect
     path cannot drift from what the live narrowing path reads.
     """
-    enabled, events = _read_declared_events_checked(app)
-    _store_declared(app, enabled, events)
+    enabled, events, not_before = _read_declared_entry(app)
+    _store_declared(app, enabled, events, not_before)
     return (enabled, frozenset() if events is None else events)
 
 
@@ -1435,8 +1475,8 @@ def load_declared_events_checked(app: str) -> tuple[bool, frozenset[str] | None]
     The cache is primed as a WebSocket connect primes it, with the marker kept in
     its own field for :func:`declared_events_unreadable`.
     """
-    enabled, events = _read_declared_events_checked(app)
-    _store_declared(app, enabled, events)
+    enabled, events, not_before = _read_declared_entry(app)
+    _store_declared(app, enabled, events, not_before)
     return (enabled, events)
 
 

@@ -15,6 +15,7 @@ import logging
 import sys
 import threading
 import types
+import zoneinfo
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -276,6 +277,31 @@ class TestTheHostZoneSnapshot:
         monkeypatch.setitem(sys.modules, "tzlocal", fake)
         assert host_timezone.detect_host_timezone() == "Asia/Tokyo"
         assert calls == ["reload"]
+
+    def test_windows_zone_tzlocal_cannot_map_is_warned_once(self, monkeypatch, caplog) -> None:
+        """tzlocal raises for a half-hour zone with daylight saving adjustment off."""
+        reason = "tzlocal can't support disabling DST in the Australia/Adelaide zone."
+
+        def _raise() -> str:
+            raise zoneinfo.ZoneInfoNotFoundError(reason)
+
+        fake = types.SimpleNamespace(get_localzone_name=_raise)
+        monkeypatch.delenv("TZ", raising=False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(host_timezone.Path, "is_symlink", lambda self: False)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.host_timezone"):
+            assert host_timezone.detect_host_timezone() == ""
+            assert host_timezone.detect_host_timezone() == ""
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.name == "kiro_crew.host_timezone"
+        ]
+        assert len(warnings) == 1
+        assert "Australia/Adelaide" in warnings[0]
+        assert "Adjust for daylight saving time automatically" in warnings[0]
+        assert f'"{reason}"' not in warnings[0]
 
     @pytest.mark.parametrize("tz", ["CET-1CEST", "CET-1CEST,M3.5.0,M10.5.0/3"])
     def test_an_unloadable_tz_falls_through_to_the_registry_zone(

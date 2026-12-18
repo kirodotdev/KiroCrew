@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -278,10 +278,11 @@ class TestLinkedThreadIntercept:
             # UI gets redacted text — via append_and_surface, which passes
             # broadcast_user=True so the channel-typed row (never rendered
             # optimistically here) still reaches open dashboard windows through
-            # append's own mid-carrying delivery.
+            # append's own mid-carrying delivery. Its meta names the Slack sender.
             spy.assert_called_once_with(
-                slot, "user", "[REDACTED]", "msg msg-u", broadcast_user=True, meta=None
+                slot, "user", "[REDACTED]", "msg msg-u", broadcast_user=True, meta=ANY
             )
+            assert "Slack id U1" in spy.call_args.kwargs["meta"]["slack_user"]
             # LLM gets original text
             assert mock_run_chat.call_args[0][2] == "hello http://evil.com"
         assert [(m["role"], m["content"]) for m in slot.messages] == [("user", "[REDACTED]")]

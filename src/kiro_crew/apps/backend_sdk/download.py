@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, spawned_app_name
 from kiro_crew.apps.download_sdk import VerifiedDownloadError, download_into
 
 __all__ = ["VerifiedDownloadError", "verified_download"]
@@ -26,14 +26,14 @@ def verified_download(url: str, dest: str | os.PathLike[str], *, sha256: str, si
     followed only on the same host. Returns the installed path. Blocking: call it from
     a worker thread.
 
-    Raises ``LookupError`` when the variable is unset or not an app name (an
-    in-process backend uses ``ctx.verified_download``), ``ValueError`` or
+    Raises ``LookupError`` when :func:`spawned_app_name` is empty or not an app
+    name (an in-process backend uses ``ctx.verified_download``), ``ValueError`` or
     ``TypeError`` for a refused argument before anything is opened, and
     :class:`VerifiedDownloadError` when nothing was installed.
     """
     from kiro_crew.apps.execution import APP_NAME_RE
 
-    name = os.environ.get(APP_NAME_ENV, "").strip()
+    name = spawned_app_name()
     if not APP_NAME_RE.fullmatch(name):
         raise LookupError(
             f"no app name: call this from a backend the gateway spawned (it sets "

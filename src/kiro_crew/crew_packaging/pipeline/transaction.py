@@ -142,9 +142,11 @@ def build_bundle(
             )
         # It IS ours, so the older content rules still apply: they catch a staging directory
         # this build made and something else then wrote into.
+        # ``any_name``: this tree is about to be deleted, not read into a bundle, so a member
+        # whose name is not valid UTF-8 is sorted here like any other and purged below.
         residue = sorted(
             p.relative_to(staging).as_posix()
-            for p in _pinned._walk_no_reparse(staging)
+            for p in _pinned._walk_no_reparse(staging, any_name=True)
             if p.relative_to(staging).parts[0] not in _STAGING_OWNED_TOP_LEVEL
             or _staging._is_shape_this_build_never_writes(p)
         )
@@ -203,6 +205,15 @@ def build_bundle(
             f"the staging path {staging} was claimed by another build in progress. "
             f"One build owns a given --out at a time; re-run once the other finishes."
         )
+    except OSError as exc:
+        # Any other failure of the create (a parent this user cannot write to, a read-only
+        # mount, a full disk) leaves no staging tree either: the staging path was never made.
+        raise ExportRefused(
+            f"cannot create the staging path {staging} ({exc.strerror or exc}). It is derived "
+            f"from --out by appending '.staging', so the directory holding --out must accept "
+            f"a new entry. No staging tree was created. Make that directory writable, or "
+            f"point --out elsewhere."
+        ) from exc
     # Retain a no-follow descriptor on the staging tree THIS build just created. Every write
     # into staging below resolves its leaf relative to this descriptor rather than by
     # re-walking ``staging`` from its path string, so a swap of ``staging`` for another
@@ -293,10 +304,10 @@ def build_bundle(
         # that way: 13 tests turned red naming UnboundLocalError instead of the ExportRefused
         # they assert.
         #
-        # The report is written before the swap on purpose -- a report failure must not land
-        # after the previous bundle is gone -- and that ordering is what leaves the other hole:
-        # a rename failure restores the previous bundle while the report still describes the new
-        # one that never landed. The transaction has to cover both files or it covers neither.
+        # Only the report's run-id temp is written before the swap. The report itself is
+        # published by exclusive hard link after promotion, and before the previous bundle is
+        # deleted, so a report failure never lands after the previous bundle is gone. The
+        # transaction has to cover both files or it covers neither.
         report_path = out_dir.parent / f"{out_dir.name}.smc-bundle.json"
         report_before: bytes | None = None
         if report_path.is_file() and not _pinned._is_redirecting_entry(report_path):
@@ -605,7 +616,8 @@ def build_bundle(
                 ),
                 resolved_parent=resolved_out_parent,
             )
-        # The report is written BEFORE the swap, which is the point of no return.
+        # The report's temp is written BEFORE the swap, which is the point of no return. The
+        # report is published from it after promotion, below.
         #
         # Written here rather than by the caller after ``build_bundle`` returns -- and by then
         # this function had already renamed the previous bundle aside AND deleted it, so a

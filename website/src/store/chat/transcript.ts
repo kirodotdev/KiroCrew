@@ -148,7 +148,7 @@ export function deduplicateByMid(msgs: ChatMessage[]): ChatMessage[] {
  *  independent of it. Returns `merged` unchanged (same reference) when nothing
  *  is carried, so a caller can skip the write.
  */
-export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledMcpOauth(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   const oauthMid = (m: ChatMessage): string | undefined => {
     if (m.role !== 'mcp_oauth') return undefined
     const mid = m.meta?.mid
@@ -336,7 +336,7 @@ export function queueAfterSupersededDrain<Q extends { content: string; queueId?:
  *
  *  Deliberately scoped to these two in-place-upsert types; it is the sibling of
  *  the stop/mcp_oauth rules, not a general merge rewrite. */
-export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledUpsertRows(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // LIVE statuses a card row may hold — the backend's `_CHANGE_LIVE` +
   // `_GUIDE_LIVE` (`chat_cards.py`). A merged row in this set is "earlier" and
   // may be carried over by a settled prior copy of the same id.
@@ -475,7 +475,7 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
  *  Scope is deliberately the stale-snapshot regression only: a backend that
  *  recorded two SEPARATE rows for one stop id is a backend-writer concern, not
  *  one this merge pass papers over. */
-export function preserveSettledStopState(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledStopState(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // Reuse the one stop-event predicate (`lib/stopEvent.ts`) rather than
   // re-checking half of it; the id is the backend's upsert key.
   const stopId = (m: ChatMessage): string | undefined => {
@@ -537,24 +537,32 @@ export function reconcileOptimisticEcho(
   echoSendId: string,
   meta: Record<string, unknown>,
   ts?: string,
+  /** The same rows as *msgs*, for the SCAN only. A caller holding an Immer
+   *  draft passes the plain base array so the backward walk does not mint a
+   *  proxy per row; the match's index addresses `msgs`, so the row this
+   *  rewrites is still the draft's and every earlier write to it survives.
+   *  Indices must line up: only a view of the same rows is a legal argument. */
+  readView: readonly ChatMessage[] = msgs,
 ): boolean {
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i]
-    if (m.role === 'queued' && m.meta?.responsiveSend && m.meta?.sendId === echoSendId) {
+  for (let i = readView.length - 1; i >= 0; i--) {
+    const r = readView[i]
+    if (r.role === 'queued' && r.meta?.responsiveSend && r.meta?.sendId === echoSendId) {
+      const m = msgs[i]
       // A crewmate send that waits behind a running turn has its row written
       // at send time (responsive_chat.write_row_at_send), after its queue entry
       // already took the bubble's place. The row takes that same place and key,
       // so the message neither moves nor is re-keyed; its queue entry, still
       // listed until the drain, draws nothing beside it (withQueuedAsBubbles).
-      const { optimistic: _o, deliveryUnconfirmed: _d, responsiveSend: _r, queueId: _q, ...kept } = m.meta
+      const { optimistic: _o, deliveryUnconfirmed: _d, responsiveSend: _r, queueId: _q, ...kept } = m.meta ?? {}
       msgs[i] = {
         role: 'user', content: m.content, cls: 'msg msg-u', ts: ts ?? m.ts,
-        meta: { ...kept, ...meta, clientTs: (m.meta.clientTs as string | undefined) || m.ts },
+        meta: { ...kept, ...meta, clientTs: (m.meta?.clientTs as string | undefined) || m.ts },
       }
       return true
     }
-    if (m.role !== 'user') continue
-    if (m.meta?.sendId === echoSendId) {
+    if (r.role !== 'user') continue
+    if (r.meta?.sendId === echoSendId) {
+      const m = msgs[i]
       // Keep the rendered row's identity when the server supplies its timestamp.
       if (ts && m.ts && ts !== m.ts) {
         m.meta = { ...(m.meta || {}), clientTs: m.meta?.clientTs ?? m.ts }
@@ -1019,7 +1027,7 @@ export function hasUnidentifiedDurableRow(rows: ChatMessage[]): boolean {
  *       normalized to 'assistant' since finalization flips the role.
  *  Returns `incoming` unchanged (reference-equal) when nothing needs carrying. */
 export function mergePreservedClientTs<M extends { role: string; content: string; ts?: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
 ): M[] {
   const norm = (r: string): string => (r === 'streaming' ? 'assistant' : r)

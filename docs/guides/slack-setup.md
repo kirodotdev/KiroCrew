@@ -485,8 +485,9 @@ setup does not change on upgrade. A missing, unreadable or malformed value reads
 channel's folder and ask you before changing files, unless that channel is set to approve
 automatically (Trust). When on, the channel's conductor can
 create worker sessions and follow them on its work ledger, only on your own messages, only for
-workers it created, one level deep, filed beside the conductor in its folder and nested under it in the sidebar. Channels shared outside the
-workspace (Slack Connect) never qualify. It applies on the next call, with no restart. If `config.local.json` sets
+workers it created, one level deep, filed beside the conductor in its folder and nested under it in the sidebar. Channels shared with
+another organisation (Slack Connect) never qualify; a channel shared only between workspaces of
+your own Enterprise org is judged like any other. It applies on the next call, with no restart. If `config.local.json` sets
 `slack.code_channel_dispatch`, that file wins: the toggle is disabled and says so, and you change
 it there.
 

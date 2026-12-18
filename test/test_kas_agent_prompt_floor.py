@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ import pytest
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import kas_bundle as kas_bundle_install
 from kiro_crew.acp.harness import kas as kas_harness
+from kiro_crew.acp.harness import kas_version_floors
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.agent_sdk.backend_cards import card_payload
@@ -31,6 +33,14 @@ OLD_CAPTURE = KAS_FRAMES / "saved-spec-live.jsonl"
 #: The crewmate worker kit, whose added prompt KAS 0.66.58 (kiro-cli 2.33.1) followed.
 NEW_CAPTURE = KAS_FRAMES / "worker-kit-live.jsonl"
 AGENTS = [{"id": "kirocrew"}]
+#: A kiro-cli Crew pins ahead of PATH (``kiro_cli.known_kiro_cli_dirs``).
+PINNED = "/home/u/.local/bin/kiro-cli"
+
+
+@pytest.fixture(autouse=True)
+def _posix_step(_floor_monkeypatch):
+    """The notice text here is the POSIX spelling; the Windows one has its own test."""
+    _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
 
 
 def _header(path: Path) -> dict:
@@ -52,15 +62,68 @@ def test_the_captures_are_the_measured_engines():
     assert (_header(NEW_CAPTURE)["agent_version"], NEW) == ("0.66.58", (2, 33, 1))
 
 
-def test_the_old_capture_warns_with_installed_minimum_and_fix():
-    issue = kas_harness.kas_agent_prompt_issue(OLD)
-    assert "kiro-cli 2.32.0 is older than 2.33.1" in issue
-    assert "'kiro-cli update'" in issue
+def test_the_old_capture_names_the_binary_and_the_step_that_updates_it():
+    issue = kas_harness.kas_agent_prompt_issue(OLD, PINNED, {})
+    assert issue == (
+        "This chat runs without its agent's own prompt: "
+        f"kiro-cli 2.32.0 at {PINNED} is older than 2.33.1. "
+        "To update that copy, run this, then restart Kiro Crew:\n"
+        f"{PINNED} update"
+    )
 
 
 @pytest.mark.parametrize("version", [NEW, (2, 35, 1), None])
 def test_the_new_capture_and_an_unknown_version_are_silent(version):
-    assert kas_harness.kas_agent_prompt_issue(version) == ""
+    assert kas_harness.kas_agent_prompt_issue(version, PINNED, {}) == ""
+
+
+def test_a_path_with_a_space_is_quoted_for_the_shell(tmp_path, monkeypatch):
+    folder = tmp_path / "Kiro CLI.app" / "Contents" / "MacOS"
+    folder.mkdir(parents=True)
+    binary = str(folder / "kiro-cli")
+    monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: None)
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
+    assert step.splitlines()[-1] == f"{shlex.quote(binary)} update"
+    assert " " in binary and shlex.quote(binary).startswith("'")
+
+
+def test_on_windows_the_step_runs_from_powershell_and_cmd():
+    binary = r"C:\Users\o'k\AppData\Local\Kiro-Cli\kiro-cli.exe"
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=True)
+    quoted = binary.replace("'", "''")
+    assert step.splitlines()[-1] == f"powershell.exe -NoProfile -Command \"& '{quoted}' update\""
+
+
+@pytest.mark.parametrize(
+    ("binary", "command"),
+    [
+        ("/opt/homebrew/Caskroom/kiro-cli/3.0.0/kiro-cli", "brew upgrade --cask kiro-cli"),
+        ("/home/u/.toolbox/tools/kiro-cli/3.0.0/kiro-cli", "toolbox update kiro-cli"),
+        (r"C:\Users\u\.toolbox\tools\kiro-cli\3.0.0\kiro-cli.exe", "toolbox update kiro-cli"),
+    ],
+)
+def test_a_managed_install_is_updated_by_its_manager(binary, command):
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=binary.startswith("C:"))
+    assert step.splitlines()[-1] == command
+
+
+def test_a_cask_app_in_applications_is_updated_by_homebrew(tmp_path, monkeypatch):
+    binary = "/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"
+    brew = tmp_path / "bin" / "brew"
+    brew.parent.mkdir()
+    brew.write_text("", encoding="utf-8")
+    (tmp_path / "Caskroom" / "kiro-cli").mkdir(parents=True)
+    monkeypatch.setattr(kas_version_floors.shutil, "which", lambda _name: str(brew))
+    step = kas_version_floors.kiro_cli_update_step(binary, {}, windows=False)
+    assert step.splitlines()[-1] == "brew upgrade --cask kiro-cli"
+
+
+def test_the_desktop_apps_own_copy_changes_with_the_app(tmp_path):
+    environ = {"KIROCREW_BUNDLED_KIRO_DIR": str(tmp_path)}
+    step = kas_version_floors.kiro_cli_update_step(
+        str(tmp_path / "kiro-cli"), environ, windows=False
+    )
+    assert step == "To update that copy, update the Kiro Crew app, then restart it."
 
 
 def _relay(monkeypatch, tmp_path, version):
@@ -72,6 +135,7 @@ def _relay(monkeypatch, tmp_path, version):
 
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
     monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: version)
+    monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _bin, **_kw: version)
     monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", _bin)
     monkeypatch.setattr(kas_harness, "vault_holds_identity_off_loop", _no_vault)
 
@@ -90,6 +154,28 @@ async def test_the_relay_spawn_records_the_notice_for_its_release(
     plan = await harness.resolve_spawn(_ctx(tmp_path))
     assert plan.argv
     assert bool(harness.agent_prompt_notice) is warns
+
+
+@pytest.mark.asyncio
+async def test_both_notices_name_the_spawned_binary_and_its_version(monkeypatch, tmp_path):
+    """The spawned file is the one both notices describe and the one their step updates."""
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, (2, 23, 1))
+    await harness.resolve_spawn(_ctx(tmp_path))
+    spawned = tmp_path / "kiro-cli"
+    for notice in (harness.agent_prompt_notice, harness.client_origin_notice):
+        assert f"kiro-cli 2.23.1 at {spawned} is older than " in notice
+        assert notice.splitlines()[-1] == f"{shlex.quote(str(spawned))} update"
+
+
+@pytest.mark.asyncio
+async def test_the_agent_prompt_notice_reads_the_spawned_binary_not_the_pin(monkeypatch, tmp_path):
+    """An old kiro-cli spawned while the pin reads newer is still warned about."""
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, OLD)
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: NEW)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert "kiro-cli 2.32.0 at " in harness.agent_prompt_notice
 
 
 def _bundle(monkeypatch, tmp_path, version="0.66.33"):
@@ -145,14 +231,14 @@ async def test_crews_own_engine_at_the_pin_applies_the_prompt_and_takes_no_head(
 @pytest.mark.parametrize(("agents", "warns"), [(AGENTS, True), ([], False), (None, False)])
 def test_a_session_carries_it_only_when_it_registered_custom_agents(agents, warns):
     harness = kas_harness.KasHarness()
-    harness.agent_prompt_notice = kas_harness.kas_agent_prompt_issue(OLD)
+    harness.agent_prompt_notice = kas_harness.kas_agent_prompt_issue(OLD, PINNED, {})
     handle = SimpleNamespace()
     harness.record_session_projection(handle, agents, "kirocrew")
     assert bool(handle.kas_agent_prompt_notice) is warns
 
 
 def test_the_provider_reads_the_session_record():
-    notice = kas_harness.kas_agent_prompt_issue(OLD)
+    notice = kas_harness.kas_agent_prompt_issue(OLD, PINNED, {})
     session = AcpSessionProvider.__new__(AcpSessionProvider)
     session._handle = SimpleNamespace(kas_agent_prompt_notice=notice)
     assert session.kas_agent_prompt_notice == notice
@@ -169,11 +255,11 @@ def _surface(monkeypatch, **client):
 
 
 def test_a_new_session_below_the_floor_gets_one_notice_row(monkeypatch):
-    notice = kas_harness.kas_agent_prompt_issue(OLD)
+    notice = kas_harness.kas_agent_prompt_issue(OLD, PINNED, {})
     rows = _surface(monkeypatch, steer_upgrade_notice="", agent_prompt_upgrade_notice=notice)
     assert len(rows) == 1
     assert rows[0][2] == "notice"
-    assert "2.33.1" in rows[0][3] and "kiro-cli update" in rows[0][3]
+    assert "2.33.1" in rows[0][3] and rows[0][3].endswith(f"{PINNED} update")
 
 
 @pytest.mark.parametrize("notice", ["", None, object()])

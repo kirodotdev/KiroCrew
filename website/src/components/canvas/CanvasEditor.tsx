@@ -1,9 +1,9 @@
 /**
- * A FigJam-style canvas editor: stickies, shapes, text, sections and connectors
- * on an infinite dot grid.
+ * A FigJam-style canvas editor: stickies, shapes, text, sections, connectors and
+ * pen strokes on an infinite dot grid.
  *
  * Layers, back to front:
- * - the world: shapes (DOM) and connectors (SVG), moved and scaled by the view;
+ * - the world: shapes (DOM), then pen strokes and connectors (SVG), moved and scaled by the view;
  * - screen chrome: selection, handles, connect dots and the selection toolbar.
  *   Placed from each shape's box on every render, so they follow drags, pans and
  *   zooms and stay crisp at any zoom;
@@ -18,13 +18,13 @@ import { useTranslation } from 'react-i18next'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { copyToClipboard } from '../../utils/clipboard'
 import {
-  ArrowUpRight, ChevronDown, Circle, Diamond, Frame, Hand, ImagePlus, Maximize2, Minus, MousePointer2, Plus, Square, StickyNote, Type, X,
+  ArrowUpRight, ChevronDown, Circle, Diamond, Frame, Hand, ImagePlus, Maximize2, Minus, MousePointer2, Pencil, Plus, Square, StickyNote, Type, X,
 } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, hasText, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, valignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, hasText, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -47,13 +47,18 @@ import ImageToolbar from './ImageToolbar'
 import { IMAGE_TYPES, lockAspect } from './canvasImages'
 import { useCanvasImages, type UploadImage } from './useCanvasImages'
 import ShapeToolbar from './ShapeToolbar'
+import StrokeLayer from './StrokeLayer'
+import StrokeToolbar from './StrokeToolbar'
+import { useCanvasPen } from './useCanvasPen'
+import { canHoldStrokes } from './canvasStrokes'
 import { textBoxType, useFittedCanvas } from './textFit'
 import {
   SIDES, connectorRoute, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
 } from './connectorGeometry'
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
-type Tool = 'select' | 'hand' | 'connector' | ShapeKind
+type Tool = 'select' | 'hand' | 'connector' | 'pen' | ShapeKind
 
 type Box = { x: number; y: number; w: number; h: number }
 
@@ -178,6 +183,11 @@ const RECT_RADIUS = 16
  * pictures where supported, see `clipForCanvas`); it never leaves the page.
  */
 let canvasClipboard: { clip: CanvasClip; from: string | undefined } | null = null
+/** Test seam: nothing copied yet, as at load. */
+function __resetCanvasClipboardForTests(): void {
+  canvasClipboard = null
+}
+registerModuleStateReset(__resetCanvasClipboardForTests)
 
 /** Below this zoom the connect dots are hidden: you are surveying the canvas, not wiring shapes. */
 const MIN_CONNECT_ZOOM = 0.5
@@ -213,6 +223,7 @@ const TOOL_KEYS: { tool: Tool; key: string }[] = [
   { tool: 'text', key: 'T' },
   { tool: 'section', key: 'F' },
   { tool: 'connector', key: 'L' },
+  { tool: 'pen', key: 'P' },
 ]
 const TOOL_BY_KEY = new Map(TOOL_KEYS.map(t => [t.key.toLowerCase(), t.tool]))
 
@@ -280,7 +291,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const closeMenu = useCallback(() => setMenu(null), [])
   const [spaceDown, setSpaceDown] = useState(false)
 
-  const tools: { tool: Tool; icon: ReactNode; label: string; key: string }[] = [
+  const dock: { tool: Tool; icon: ReactNode; label: string; key: string }[] = [
     { tool: 'select', icon: <MousePointer2 size={18} />, label: t('components.canvas.tool_select'), key: 'V' },
     { tool: 'hand', icon: <Hand size={18} />, label: t('components.canvas.tool_hand'), key: 'H' },
     { tool: 'sticky', icon: <StickyNote size={18} />, label: t('components.canvas.tool_sticky'), key: 'S' },
@@ -290,7 +301,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     { tool: 'text', icon: <Type size={18} />, label: t('components.canvas.tool_text'), key: 'T' },
     { tool: 'section', icon: <Frame size={18} />, label: t('components.canvas.tool_section'), key: 'F' },
     { tool: 'connector', icon: <ArrowUpRight size={18} />, label: t('components.canvas.tool_connector'), key: 'L' },
+    { tool: 'pen', icon: <Pencil size={18} />, label: t('components.canvas.tool_pen'), key: 'P' },
   ]
+  const tools = dock.filter(d => d.tool !== 'pen' || canHoldStrokes(canvas))
 
   // The latest values for handlers that outlive a render (window listeners).
   const canvasRef = useRef(canvas)
@@ -350,6 +363,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const v = viewRef.current
     return { x: (clientX - (r?.left ?? 0) - v.x) / v.zoom, y: (clientY - (r?.top ?? 0) - v.y) / v.zoom }
   }, [])
+  const pen = useCanvasPen({ canvas, canvasRef, viewRef, toWorld, onChange, commit, othersSelected: selected.size > 0 || !!selectedConn, readOnly, epoch })
 
   const byId = useMemo(() => new Map(canvas.shapes.map(s => [s.id, s])), [canvas.shapes])
   const selShapes = canvas.shapes.filter(s => selected.has(s.id))
@@ -394,7 +408,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   const fit = () => {
     // Free line ends count too, so a line drawn away from every shape stays in view.
-    const b = pointBounds([...canvas.shapes.flatMap(s => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]), ...freePoints(canvas.connectors)])
+    const b = pointBounds([...canvas.shapes.flatMap(s => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]), ...freePoints(canvas.connectors), ...(canvas.strokes ?? []).flatMap(s => s.points)])
     const r = root.current?.getBoundingClientRect()
     if (!b || !r) { setView({ x: 120, y: 100, zoom: 1 }); return }
     const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((r.width - 160) / b.w, (r.height - 200) / b.h, 1.4)))
@@ -751,6 +765,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     })
   }
 
+  /** Sit the text of every selected rectangle, ellipse or diamond at the top, or back in the centre. */
+  const setTextTop = (top: boolean) => {
+    const b = canvasRef.current
+    commit({
+      ...b,
+      shapes: b.shapes.map(s => {
+        if (!selected.has(s.id)) return s
+        const { valign: _old, ...rest } = s
+        void _old
+        return { ...rest, ...valignOf(s.kind, top ? 'top' : undefined) }
+      }),
+    })
+  }
+
   /** Turn every selected shape into another kind, keeping its place, text and colour; a sticky is square. */
   const changeKind = (kind: ShapeKind) => {
     const b = canvasRef.current
@@ -758,7 +786,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       ...b,
       shapes: b.shapes.map(s => {
         if (!selected.has(s.id) || s.kind === kind || s.kind === 'image') return s
-        return kind === 'sticky' ? { ...s, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...s, kind }
+        // A top text position belongs to the three kinds that centre their text; a sticky drops it.
+        const { valign: _top, ...rest } = s
+        void _top
+        const next = { ...rest, ...valignOf(kind, s.valign) }
+        return kind === 'sticky' ? { ...next, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...next, kind }
       }),
     })
   }
@@ -796,6 +828,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const world = toWorld(e.clientX, e.clientY)
     const panning = readOnly || tool === 'hand' || spaceDown || e.button === 1
     if (panning) { setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, view0: viewRef.current }); return }
+    if (pen.press(target, world, tool, doc)) { setSelected(new Set()); setSelectedConn(null); return }
 
     const handle = target.closest('[data-handle]') as HTMLElement | null
     if (handle) {
@@ -843,7 +876,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
 
-    if (tool !== 'select' && tool !== 'connector') {
+    if (tool !== 'select' && tool !== 'connector' && tool !== 'pen') {
       // The press creates a shape and focuses its text editor. Left to its
       // default, the same press then moves focus to the canvas, which ends the
       // edit at once (and an empty text box or sticky is deleted when its edit ends).
@@ -1116,7 +1149,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }
 
   const onDoubleClick = (e: React.MouseEvent) => {
-    if (readOnly || (e.target as HTMLElement).closest('[data-canvas-ui]')) return
+    if (readOnly || tool === 'pen' || (e.target as HTMLElement).closest('[data-canvas-ui]')) return
+    // A stroke is drawn over the shapes, so a double-click on it is not one on the shape beneath.
+    if ((e.target as Element).closest('[data-stroke-id]')) return
     // A line under the pointer (the first click captured the pointer, so the event
     // lands on the canvas).
     const under = document.elementsFromPoint?.(e.clientX, e.clientY) ?? []
@@ -1167,8 +1202,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       runAction(mod ? (up ? 'forward' : 'backward') : (up ? 'front' : 'back'), [...selected])
       return
     }
-    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return }
-    if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); setTool('select'); return }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (!pen.remove()) deleteSelection(); return }
+    if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); pen.deselect(); setTool('select'); return }
     if (e.key === 'Enter' && selectedConn) { e.preventDefault(); setLabeling(selectedConn); return }
     const arrow = ARROWS[e.key]
     if (arrow && !drag && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
@@ -1181,7 +1216,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     if (!mod && !e.altKey) {
       const next = TOOL_BY_KEY.get(e.key.toLowerCase())
-      if (next) setTool(next)
+      if (next && (next !== 'pen' || canHoldStrokes(canvas))) setTool(next)
     }
   }
 
@@ -1244,7 +1279,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const r = root.current!.getBoundingClientRect()
     const at = toWorld(e.clientX, e.clientY)
     // A locked shape still takes a right-click, so it can be unlocked.
-    const hit = shapeAt(doc.shapes, at, { locked: true, zoom: view.zoom })
+    // A right-click on a stroke, drawn over the shapes, has no shape under it.
+    const hit = (e.target as Element).closest('[data-stroke-id]') ? null : shapeAt(doc.shapes, at, { locked: true, zoom: view.zoom })
     let ids: string[] = []
     if (hit && selected.has(hit.id)) ids = [...selected]
     else if (hit) { ids = [hit.id]; setSelected(hit.locked ? new Set() : new Set([hit.id])) }
@@ -1311,6 +1347,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               <path d="M4,0.5 L8.5,5 L4,9.5" fill="none" stroke="context-stroke" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
             </marker>
           </defs>
+          <StrokeLayer strokes={canvas.strokes ?? []} selected={pen.selected?.id} drawing={pen.drawing} zoom={view.zoom} interactive={!readOnly && tool === 'select'} />
           {canvas.connectors.map(c => {
             const route = routeOf(c)
             if (!route) return null
@@ -1465,6 +1502,16 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         }} />
       )}
 
+      {/* The selected pen stroke's toolbar: colour, thickness, delete. */}
+      {showChrome && pen.selected && !pen.dragging && (() => {
+        const r = screenBox(pointBounds(pen.selected.points)!)
+        return (
+          <ToolbarPlace narrow={narrow} at={toolbarAt(r.x + r.w / 2, r.y, r.y + r.h)}>
+            <StrokeToolbar stroke={pen.selected} onChange={pen.restyle} onDelete={pen.remove} />
+          </ToolbarPlace>
+        )
+      })()}
+
       {/* The selection toolbar: kind, colours, outline, delete, over the whole selection. */}
       {showChrome && oneKind && selBox && !editing && (() => {
         const r = screenBox(selBox)
@@ -1483,13 +1530,13 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               onKind={changeKind} onWeight={weight => restyle({ weight: weight === 'medium' ? undefined : weight })}
               onBorder={border => restyle({ border: border === 'solid' ? undefined : border })} onBorderColor={borderColor => restyle({ borderColor, borderHex: undefined })}
               onHex={(hex, final, fresh) => restyleLive({ hex }, final, fresh)} onBorderHex={(borderHex, final, fresh) => restyleLive({ borderHex }, final, fresh)}
-              onAlign={setAlign} onSize={resizeText} onShadow={shadow => restyle({ shadow })} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
+              onAlign={setAlign} onTextTop={setTextTop} onSize={resizeText} onShadow={shadow => restyle({ shadow })} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
           </ToolbarPlace>
         )
       })()}
 
       {/* Empty canvas. */}
-      {canvas.shapes.length === 0 && canvas.connectors.length === 0 && (
+      {canvas.shapes.length === 0 && canvas.connectors.length === 0 && !canvas.strokes?.length && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="text-center text-muted">
             <div className="text-base font-medium text-text">{t('components.canvas.empty_title')}</div>
@@ -1724,6 +1771,23 @@ function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Sh
 }
 
 /** One shape in world space, with its text editor while it is being edited. */
+
+/**
+ * The text inset of a top-aligned ellipse or diamond, in pixels from the shape's own size
+ * (CSS percentage padding is width-relative, so it would be wrong for a wide or tall shape).
+ * Sized so the first line starts where the outline is wide enough to hold it.
+ */
+function topInset(s: Shape): string | undefined {
+  if (s.valign !== 'top') return undefined
+  const [top, side] = s.kind === 'ellipse' ? [s.h * 0.15, s.w * 0.22]
+    : s.kind === 'diamond' ? [s.h * 0.26, s.w * 0.28]
+      : s.kind === 'rect' ? [14, 14] : [undefined, undefined]
+  if (top === undefined || side === undefined) return undefined
+  // On a shape too short for the inset, Top never starts the first line lower than Middle would.
+  const line = (s.fontSize ?? defaultFontSize(s.kind)) * 1.35
+  return `${Math.round(Math.min(top, Math.max(0, (s.h - line) / 2)))}px ${Math.round(side)}px`
+}
+
 function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void; onEmphasis: (style: EmphasisStyle) => void }) {
   const { t } = useTranslation()
   // A shape's text is centred both ways while it is typed, as in FigJam: the field
@@ -1746,7 +1810,7 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
     ? { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: 16 }
     : s.kind === 'text'
       ? { ...textBoxType(s), color: textInk(s), textAlign: s.align ?? defaultAlign(s.kind) }
-      : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: s.kind === 'diamond' ? '18% 22%' : 14 }
+      : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: topInset(s) ?? (s.kind === 'diamond' ? '18% 22%' : 14) }
   Object.assign(text, emphasisStyle(s))
   // Each shape is its own stacking context, so its text (raised over its own
   // paint) never shows through a shape stacked above it.
@@ -1764,7 +1828,7 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
           : {}
   const align: CSSProperties = s.kind === 'sticky' || s.kind === 'text'
     ? { alignItems: 'flex-start', justifyContent: 'flex-start' }
-    : { alignItems: 'center', justifyContent: 'center' }
+    : { alignItems: s.valign === 'top' ? 'flex-start' : 'center', justifyContent: 'center' }
   return (
     <div data-shape-id={s.id} data-testid="canvas-shape" data-kind={s.kind} style={{ ...box, ...shell, ...align }}>
       {s.kind === 'sticky' && (

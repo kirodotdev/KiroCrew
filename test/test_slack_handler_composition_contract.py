@@ -182,8 +182,11 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         StatusReactionController phase_emojis refresh_phase_emojis
         """.split()),
     "stream": tuple("""
+        _safe_final_update _safe_update
+        """.split()),
+    "stream_holds": tuple("""
         _at_tag_line_start _comment_hold_is_protocol _filter_options_brackets
-        _resolve_comment_hold _safe_final_update _safe_update
+        _resolve_comment_hold
         """.split()),
     "turn": tuple("""
 
@@ -251,9 +254,15 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: ``requester`` on ``post_linked_approval`` (the shared user whose message opened
 #: the linked slot's turn may answer its card), and the keyword-only
 #: ``thread_trust`` on ``post_linked_approval`` and ``_build_approval_blocks`` (a
-#: Conductor thread's conductor's card reads "Trust this thread"), and ``bot`` on
-#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot).
-_BASE_SHAPE_DIGEST = "e2ecdfe2a66ef54328c857e4d83b699250b0cd285da4c1b07060d99374284828"
+#: Conductor thread's conductor's card reads "Trust this thread"), ``bot`` on
+#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot), and the
+#: keyword-only ``reason_sent`` on ``_steer_host_deny`` (its notice says the tool
+#: result carries Crew's own reason when the reject that follows sends one), and
+#: ``notice`` on ``_request_approval`` and keyword-only on ``_build_approval_blocks``
+#: (a held irreversible cloud command's card shows its high-risk line), and
+#: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
+#: stores with the sender's id on the row).
+_BASE_SHAPE_DIGEST = "5400a1131acaf41a13bc1d420c46e91ed39b099c854835a01be3223113b3a1d3"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

@@ -375,7 +375,7 @@ class TestCorroboration:
 
     def test_nothing_is_sufficient_alone_for_the_exec_cap(self) -> None:
         report = classify(_sample(0.0, loop_lag_ms=3000.0, free_mem_mb=500.0), TH)
-        assert report.corroborated and report.severe  # the gate's verdict
+        assert report.corroborated and report.severe  # the all-signal verdict
         assert report.exec_signals == frozenset() and not report.exec_corroborated
         report = classify(
             _sample(0.0, attributable_timeout_rate=0.5, attributable_timeouts=2, loop_lag_ms=400.0),

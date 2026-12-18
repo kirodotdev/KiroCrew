@@ -3,10 +3,11 @@
 A ``$( )`` or backtick body is a command line bash runs before the outer command, and
 the static splice in ``argv_floor_ssh`` reads only its first command (``$(echo hi; ssh
 <this host> id)`` splices to ``hi``). So each body bash runs -- unquoted, inside double
-quotes, in an unquoted heredoc, nested, or inside a ``bash -c`` / ``sh -c`` / ``eval`` /
-here-string payload -- is judged here as a command line of its own, with
-``_is_ssh_to_self``. Quote state, comments and heredoc spans come from the shared shell
-reader. This reading only adds refusals on top of the line's own verdict.
+quotes, in an unquoted heredoc, nested, inside a ``bash -c`` / ``sh -c`` / ``eval`` /
+here-string payload, or in a function body a call on the line or in a judged body binds
+-- is judged here as a command line of its own, with ``_is_ssh_to_self``. Quote state,
+comments and heredoc spans come from the shared shell reader. This reading only adds
+refusals on top of the line's own verdict.
 
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the ssh floor in
@@ -22,10 +23,14 @@ from .argv_floor_ssh import (
     _EMPTY_EXPANSION_RE,
     _HEREDOC_RESET,
     _MAIN_READING,
+    _case_pattern_globs,
+    _function_call_binds_self,
     _is_ssh_to_self,
     _may_name_ssh_verb,
     _resolve_line_assignments,
     _splice_static_substitutions,
+    _squeeze_plain_arithmetic,
+    _ssh_floor_source_text,
     _unsubstituted,
 )
 from .argv_floor_ssh_written import _written_scripts
@@ -46,6 +51,12 @@ from .shell_normalizer import (
     _self_tokens,
 )
 from .shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE
+from .shell_normalizer_windows_paths import (  # noqa: F401 -- re-exported
+    _COMMAND_SEPARATORS,
+    _PATH_SEPARATOR_BACKSLASH_RE,
+    _PROGRAM_WORD_RE,
+    _with_backslash_path_separators,
+)
 
 
 def _live_substitutions(text: str) -> "list[tuple[int, int, str]]":
@@ -147,6 +158,27 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
         # body holding ``<<`` gets no here-document data view.
         if judge and _is_ssh_to_self(view, raw_text=None if "<<" in view else cased_view):
             return True
+        # Here-document text is data to the readings below, blanked out of the walk as in
+        # ``_live_substitutions``.
+        scan = text
+        docs = read_commands(text, heredocs=True) if "<<" in text else []
+        for doc in [doc for cmd in docs for doc in cmd.heredocs]:
+            blank = "".join(c if c == "\n" else " " for c in text[doc.start : doc.end])
+            scan = scan[: doc.start] + blank + scan[doc.end :]
+        # A call binds its arguments into a function body (``f(){ echo $(...); }; f
+        # <host>``) and bash runs the bound body: on the line and on each text judged here,
+        # read it as a payload is read, so each body nested in it is judged.
+        bound: list[str] = []
+        if judge or text == text_lower:
+            source = _ssh_floor_source_text(_squeeze_plain_arithmetic(scan, None)[0])
+            # Past its definition or call cap the binder fails closed, as on the line,
+            # where only a text that may name an ssh verb is bound.
+            if _function_call_binds_self(source, bound_out=bound) and _may_name_ssh_verb(source):
+                return True
+        for found in bound:
+            if (found, None, False) not in seen:
+                seen.add((found, None, False))
+                work.append((found, None, False, True))
         if live:
             # A payload with no substitution opener holds no body; the line's own
             # frame walk already judges the payload itself.
@@ -162,14 +194,8 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
             # escaped openers live (``eval "echo \$(...)"``), and no frame walk judges it:
             # read the text again with each escaped ``$(`` or backtick opener inside double
             # quotes unescaped, as bash hands it on. Single-quoted and ANSI-C text keeps its
-            # backslashes, and so does a heredoc body, blanked out of the walk as in
-            # ``_live_substitutions``.
+            # backslashes, and so does a heredoc body, blanked above.
             if "\\$(" in text or "\\`" in text:
-                scan = text
-                docs = read_commands(text, heredocs=True) if "<<" in text else []
-                for doc in [doc for cmd in docs for doc in cmd.heredocs]:
-                    blank = "".join(c if c == "\n" else " " for c in text[doc.start : doc.end])
-                    scan = scan[: doc.start] + blank + scan[doc.end :]
                 down = "".join(
                     (
                         step.char
@@ -205,70 +231,19 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
     return False
 
 
-# A backslash before a path-name character: on Windows PowerShell runs the line, and
-# there it separates path components (``C:\Windows\System32\OpenSSH\ssh.exe``,
-# ``.\ssh.exe``) instead of escaping the next character as POSIX shell rules do.
-_PATH_SEPARATOR_BACKSLASH_RE = re.compile(r"\\(?=[\w.?*\[-])")
-# The word at a command start, past a PowerShell call operator ``&``. A quoted word is
-# taken whole (it may hold blanks).
-_PROGRAM_WORD_RE = re.compile(r"""[ \t]*(?:&[ \t]*)?('[^']*'|"[^"]*"|[^\s;&|()<>'"]+)""")
-_COMMAND_SEPARATORS = frozenset(";&|\n(")
-
-
-def _with_backslash_path_separators(text: str) -> str:
-    """*text* with each backslash before a path-name character read as ``/``, in the
-    word where each command starts.
-
-    The tokenizer drops an unquoted backslash and keeps a quoted one, and the program
-    basename splits on ``/`` only, so neither reading isolates ``ssh.exe`` at the end of
-    a Windows path. A backslash before a quote, a blank, a separator or another
-    backslash is left as written, so the quoting the tokenizer reads is unchanged. An
-    argument keeps its POSIX reading, so a file operand (``git add tools\\ssh.exe``) is
-    not read as a program. A command starts at the line's start or after an unquoted,
-    unescaped ``; & | ( newline``, so a separator inside a quoted argument
-    (``git commit -m 'a; C:\\x\\ssh.exe'``) starts nothing. One pass, linear in *text*.
-    """
-    out: list[str] = []
-    i, n, quote, at_start = 0, len(text), "", True
-    while i < n:
-        if at_start:
-            at_start = False
-            match = _PROGRAM_WORD_RE.match(text, i)
-            if match is not None:
-                word = match.group(1)
-                out.append(text[i : match.start(1)])
-                out.append(_PATH_SEPARATOR_BACKSLASH_RE.sub("/", word))
-                i = match.end()
-                continue
-        ch = text[i]
-        if quote == '"' and ch == "\\":
-            out.append(text[i : i + 2])
-            i += 2
-            continue
-        if quote:
-            quote = "" if ch == quote else quote
-        elif ch == "\\":
-            out.append(text[i : i + 2])
-            i += 2
-            continue
-        elif ch in "'\"":
-            quote = ch
-        elif ch in _COMMAND_SEPARATORS:
-            at_start = True
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bool:
+def _reaches_self_over_ssh(
+    text_lower: str, raw_text: "str | None" = None, *, join_seams: bool = True
+) -> bool:
     """:func:`_is_ssh_to_self` on *text_lower*, on each quoted assignment script in it,
     read whole (the separator mask would turn a script's own separators into data),
     and on each substitution body bash runs in it or in those scripts. Either the
     quote-aware reading or main's splice reading (*_MAIN_READING*) of the line refusing
     refuses, and so does the line read with Windows path backslashes as ``/``
-    (:func:`_with_backslash_path_separators`); the bodies are judged once, in the
-    quote-aware reading. *raw_text* is the command as submitted, for the wrapper option
-    words of the line and its bodies."""
+    (:func:`_with_backslash_path_separators`) or with each seam removed where a
+    single-quoted span that ends in ``$`` touches the next one; the bodies are judged
+    once, in the quote-aware reading.
+    *raw_text* is the command as submitted, for the wrapper option words of the line and
+    its bodies. *join_seams* false skips the seam reading."""
     scripts = _quoted_assignment_scripts(text_lower)
     # Each script is judged with its words as written where the written line yields it and
     # _unsubstituted keeps it. A kept script holds no substitution body (each is a payload
@@ -308,32 +283,55 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     # takes it with, so a payload written in a body no program runs is not read.
     if "\n" in text_lower:
         cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
-        view = text_lower
-        if (
-            cased is not None
-            and "\r" not in text_lower
-            and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
-        ):
-            view = _heredoc_data_view(cased).lower()
-        # Body bounds are found on the words as written (bash closes a heredoc only on its
-        # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
         same = cased if cased is not None and len(cased) == len(text_lower) else None
-        spans = _double_quoted_substitution_spans(same) if same else []
-        message = bool(spans) and _is_message_line(text_lower, [(a, e) for a, e, _p in spans])
-        bounds = {a + 2: e - p for a, e, p in spans if message}
-        for source in _shell_payload_sources(view):
-            if source == view or "\n" not in source:
-                continue
-            at = len(text_lower) - len(source)
-            body = text_lower[at : bounds.get(at, at)] if text_lower.endswith(source) else ""
-            if _without_quoted_heredoc_text(body, True) != _without_quoted_heredoc_text(body):
-                source = body
-            payload_cased = _cased_payload(cased, text_lower, source)
-            if payload_cased is not None:
-                payload_cased = _without_quoted_heredoc_text(payload_cased)
-            payload = _without_quoted_heredoc_text(source)
-            if _is_ssh_to_self(payload, raw_text=payload_cased):
-                return True
+        readings = [(text_lower, cased, same)]
+        # A second reading has each unquoted ``*`` and ``?`` in a plainly written case's
+        # patterns as a letter (``_case_pattern_globs``): bash matches a pattern and never
+        # runs it. The pass refuses only when both readings find an ssh, and the second
+        # runs only after the first found one, so it refuses nothing main's reading allows.
+        globs = _case_pattern_globs(same) if same else set()
+        if same and globs:
+            letters = "".join("x" if i in globs else c for i, c in enumerate(same))
+            readings.append(
+                (
+                    "".join("x" if i in globs else c for i, c in enumerate(text_lower)),
+                    letters,
+                    letters,
+                )
+            )
+        found = False
+        for lower, cased, same in readings:
+            found = False
+            view = lower
+            if (
+                cased is not None
+                and "\r" not in lower
+                and not any("<<" in ln and ln.endswith("\\") for ln in lower.split("\n"))
+            ):
+                view = _heredoc_data_view(cased, python_programs=True).lower()
+            # Body bounds are found on the words as written (bash closes a heredoc only on its
+            # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
+            spans = _double_quoted_substitution_spans(same) if same else []
+            message = bool(spans) and _is_message_line(lower, [(a, e) for a, e, _p in spans])
+            bounds = {a + 2: e - p for a, e, p in spans if message}
+            for source in _shell_payload_sources(view):
+                if source == view or "\n" not in source:
+                    continue
+                at = len(lower) - len(source)
+                body = lower[at : bounds.get(at, at)] if lower.endswith(source) else ""
+                if _without_quoted_heredoc_text(body, True) != _without_quoted_heredoc_text(body):
+                    source = body
+                payload_cased = _cased_payload(cased, lower, source)
+                if payload_cased is not None:
+                    payload_cased = _without_quoted_heredoc_text(payload_cased)
+                payload = _without_quoted_heredoc_text(source)
+                if _is_ssh_to_self(payload, raw_text=payload_cased):
+                    found = True
+                    break
+            if not found:
+                break
+        if found:
+            return True
     token = _MAIN_READING.set(True)
     try:
         if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
@@ -346,7 +344,48 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     # not an argument (``cmd /c C:\\...\\ssh.exe``), a quoted script or a substitution body;
     # widen it if a Windows path there is reported.
     path_text = _with_backslash_path_separators(text_lower)
-    if path_text == text_lower:
+    if path_text != text_lower:
+        path_raw = None if raw_text is None else _with_backslash_path_separators(raw_text)
+        if _is_ssh_to_self(path_text, own_line=True, raw_text=path_raw):
+            return True
+    # Extra pass, ADDED to the readings above: bash reads two single-quoted spans that
+    # touch as one word (``'a''b'`` is ``ab``), but the tokenizer's ``$'...'`` decoding
+    # takes a ``$`` that ends the first span, with the seam, for an empty ``$''`` and drops
+    # it, so a payload's ``$(`` split there reads as text. The line is read again with each
+    # such seam removed, found by the shared quote walk with here-document text blanked (a
+    # quote there is a plain character). Only a seam after a ``$`` is joined (any other
+    # seam gives that decoding nothing to take, and a second reading of the line spends the
+    # gate call's substitution budget again). One walk joins a chain of them, as in
+    # ``'a$''''b'``, and the joined line is read without this pass, so the line is read
+    # once more at most.
+    if not join_seams or "$''" not in text_lower:
         return False
-    path_raw = None if raw_text is None else _with_backslash_path_separators(raw_text)
-    return _is_ssh_to_self(path_text, own_line=True, raw_text=path_raw)
+    scan = text_lower
+    docs = read_commands(text_lower, heredocs=True) if "<<" in text_lower else []
+    for doc in [doc for cmd in docs for doc in cmd.heredocs]:
+        blank = "".join(c if c == "\n" else " " for c in text_lower[doc.start : doc.end])
+        scan = scan[: doc.start] + blank + scan[doc.end :]
+    steps = list(_iter_shell_chars(scan))
+    seams: "set[int]" = set()
+    last = ""
+    for close, reopen in zip(steps, [*steps[1:], None]):
+        if close.offset in seams:
+            continue
+        if (
+            last == "$"
+            and reopen is not None
+            and close.text == reopen.text == "'"
+            and close.state == 0
+            and reopen.state == 1
+            and not (close.active or close.ansi)
+        ):
+            seams.update((close.offset, reopen.offset))
+        else:
+            last = close.text[-1]
+    if not seams:
+        return False
+    joined = "".join(c for at, c in enumerate(text_lower) if at not in seams)
+    joined_raw = None
+    if raw_text is not None and len(raw_text) == len(text_lower) and raw_text.lower() == text_lower:
+        joined_raw = "".join(c for at, c in enumerate(raw_text) if at not in seams)
+    return _reaches_self_over_ssh(joined, joined_raw, join_seams=False)

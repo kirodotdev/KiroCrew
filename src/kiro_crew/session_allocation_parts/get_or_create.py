@@ -38,14 +38,16 @@ import asyncio
 import contextlib
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
-from kiro_crew.agent_sdk import kas_approve_for_me
+from kiro_crew.agent_sdk import background_tasks, kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_KAS,
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
@@ -57,6 +59,7 @@ from kiro_crew.aws_project_profiles import (
 )
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_gateway.claim import await_rekey_handoff
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     discard_session_start,
@@ -72,6 +75,7 @@ from kiro_crew.runtime_ownership import (
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
 from kiro_crew.session_allocation_parts.cold_start_reads import (
     _bot_chat_mount_key,
+    _claude_spawn_ask_needs_cold_start,
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
@@ -973,6 +977,11 @@ async def _get_or_create_impl(
     cwd_blocks_pool = bool(cwd and cwd != owner._pool_cwd)
     if not owner._pool_size:
         pool_decision = "disabled"
+    elif extra_factory_kwargs.get("required_pick") is not None:
+        # A required run (``required_harness``): a pooled child's start was built
+        # with no session key and checked against no claim, so the run cold-starts
+        # whatever else this call carries.
+        pool_decision = "bypass_required_run"
     elif preparation.revision:
         pool_decision = "bypass_member_capabilities"
     elif resume_sid or native_fork:
@@ -1059,6 +1068,18 @@ async def _get_or_create_impl(
     elif await asyncio.to_thread(_session_masks_need_cold_start, key):
         # A pooled process cannot acquire this session's masks after its spawn.
         pool_decision = "bypass_session_masks"
+    elif owner._cfg.agent.acp_backend == ACP_BACKEND_CLAUDE and await asyncio.to_thread(
+        _claude_spawn_ask_needs_cold_start, owner, key, agent, owning_app
+    ):
+        # A pooled claude process asked the spawn policy for no session; this one's
+        # profile adds the sub-agent asks, which only a session/new built for it carries.
+        pool_decision = "bypass_spawn_policy"
+    elif owner._cfg.agent.acp_backend == ACP_BACKEND_KAS and await asyncio.to_thread(
+        background_tasks.jobs_need_cold_start, key, agent
+    ):
+        # A pooled KAS session stated background jobs off (it started for no session
+        # key) and its queue reads no wake; cold-starting states them on for this chat.
+        pool_decision = "bypass_kas_jobs"
     else:
         pool_decision = ""
 
@@ -1079,6 +1100,9 @@ async def _get_or_create_impl(
     starting_pid: int | None = None
     if pooled is not None:
         provider = pooled
+        # A pooled session started for no key, so it stated jobs off: this key's
+        # contract must not keep an earlier session's jobs text.
+        background_tasks.record_session_jobs(key, False)
         launch_pin = False
         # A warm-pool claim owns a LIVE process from this line on -- the pool
         # path's spawn door. Marked exactly like a cold start past its
@@ -1092,6 +1116,8 @@ async def _get_or_create_impl(
             cast(Any, provider).member_context = member_context
             # Trusted: the caller's slot app, never transcript metadata.
             cast(Any, provider).owning_app = owning_app
+            # A session the claimed process starts again asks this app's profile too.
+            cast(Any, provider).client._governance_app = owning_app
         try:
             if self._deps.is_acp_provider(provider):
                 claim_kwarg = extra_factory_kwargs.get("crew_agent")
@@ -1109,12 +1135,15 @@ async def _get_or_create_impl(
                     return crew, self._deps.load_watchdog_settings(crew)
 
                 claim_crew, claim_watchdog = await asyncio.to_thread(resolve_claim_watchdog)
-                cast(Any, provider).client.rekey(
+                handoff = cast(Any, provider).client.rekey(
                     key,
                     channel_id,
                     crew_agent=claim_crew,
                     watchdog=claim_watchdog,
                 )
+                # The session's first request must not run under the identity
+                # gatewayd still holds for the session this runtime served before.
+                await await_rekey_handoff(handoff)
                 if model:
                     # The warm process launched on the pool template's
                     # templates.<name>.model when this harness claims it (the
@@ -1721,6 +1750,8 @@ async def _get_or_create_impl(
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
                 session.registering_task = asyncio.current_task()
+                if (registering := session.registering_task) is not None:
+                    session.registered_by = weakref.ref(registering)
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)

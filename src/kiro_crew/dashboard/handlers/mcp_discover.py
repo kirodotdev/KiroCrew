@@ -642,6 +642,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
     from kiro_crew.dashboard.handlers.mcp import (
         _agent_home_not_owned,
         _agent_home_not_owned_response,
+        _mark_live_sessions,
         _mcp_config_busy,
         _mcp_write_failed,
         _sync_mcp_to_agent,
@@ -681,6 +682,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
             return _mcp_config_busy("mcp discover install")
         except OSError:
             return _mcp_write_failed("mcp discover install", "kirocrew.json")
+    _mark_live_sessions(request)
     state = request.app["state"]
     await agent_folders.announce_written(state)
 

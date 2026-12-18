@@ -144,11 +144,15 @@ class TestPairing:
         assert not any(p.name == "dashboard_chat-link.jsonl" for p, _rel in linked)
 
 
-def _crew_log(unit_id: str, slot: str, *, closed: bool = True) -> int:
+def _crew_log(
+    unit_id: str, slot: str, *, closed: bool = True, session_key: str = "", opened: bool = True
+) -> int:
     """One session crew-log unit whose header names *slot*; its size on disk.
 
     Closed ``destroyed``, the one close the retention sweep collects, so a test that runs
-    the sweep sees a unit it would take unless something holds it.
+    the sweep sees a unit it would take unless something holds it. Its opening records
+    *session_key* when one is given; without *opened* and *closed* the unit is only its
+    header, as in the moment before its opening lands.
     """
     from crew_log_type_helpers import minimal_data
 
@@ -156,7 +160,11 @@ def _crew_log(unit_id: str, slot: str, *, closed: bool = True) -> int:
     from kiro_crew.crew_log.schema import KIND_SESSION
 
     log = CrewLog.create(KIND_SESSION, unit_id, owner="default", agent="kirocrew", slot=slot)
-    log.append("session/opened", minimal_data(KIND_SESSION, "session/opened"), src="gateway")
+    if opened:
+        data = minimal_data(KIND_SESSION, "session/opened")
+        if session_key:
+            data["session_key"] = session_key
+        log.append("session/opened", data, src="gateway")
     if closed:
         log.append("session/closed", {"reason": "destroyed"}, src="gateway")
     path = log.path
@@ -876,6 +884,186 @@ class TestCrewLogsAreTheSessions:
 
         assert session_storage.restore(batch.batch_id) == 1
         assert _crew_log_exists("acp-orphan")
+
+
+def _rows(index: SessionIndex) -> list[tuple[str, tuple[str, ...], bool]]:
+    """Each inventory row as ``(uid, crew units, active)``."""
+    return sorted(
+        (u.uid, tuple(sorted(u.crew_units)), u.active)
+        for u in session_storage.list_units(index, cached=False)
+    )
+
+
+class TestACronJobsCrewLogsAreItsSession:
+    """A persistent cron job's crew logs belong to its session, like a dashboard tab's.
+
+    The job's crew-log writers head a unit with its tab name, ``cron-<job_id>`` (a
+    sequence step's ``cron-<job_id>-<agent>``), while the conversation is written under
+    ``cron:<job_id>``, so the transcript is ``cron_<job_id>.jsonl``: neither the slot nor
+    ``dashboard_<slot>``. Each unit's opening records that key, so a unit a reset left
+    behind is still the job's, and so is the slot's record its tab reads.
+    """
+
+    _JOB = "74173071"
+
+    def _running_job(self, stores: tuple[Path, Path]) -> SessionIndex:
+        """The job ran today on ``aaaa1111``; ``acp-before-reset`` is what a reset left."""
+        crew_home, kiro_home = stores
+        _cli_half(kiro_home, "aaaa1111", log_bytes=10, age_days=0.1)
+        _transcript(crew_home, f"cron_{self._JOB}", size=50, age_days=0.1)
+        key = f"cron:{self._JOB}"
+        _crew_log("acp-before-reset", f"cron-{self._JOB}", session_key=key)
+        _crew_log("aaaa1111", f"cron-{self._JOB}", closed=False, session_key=key)
+        return _index({"aaaa1111": f"cron_{self._JOB}"}, active={"aaaa1111"})
+
+    def test_a_running_jobs_crew_logs_are_one_session_in_use(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        index = self._running_job(stores)
+
+        assert _rows(index) == [("aaaa1111", ("aaaa1111", "acp-before-reset"), True)]
+        report = session_storage.measure(index, now=_NOW)
+        assert (report.total_sessions, report.reclaimable_sessions) == (1, 0)
+        with pytest.raises(SessionStorageError, match="still in use"):
+            session_storage.move_to_trash(["aaaa1111"], reason="manual", index=index, now=_NOW)
+
+    def test_cleanup_takes_the_resets_replay_log_and_leaves_the_jobs_crew_logs(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        from kiro_crew.crew_log import store as crew_store
+
+        _, kiro_home = stores
+        index = self._running_job(stores)
+        _cli_half(kiro_home, "acp-before-reset", log_bytes=10, age_days=40)
+
+        selected = session_storage.select_reclaimable(index, 30, now=_NOW)
+        batch = session_storage.move_to_trash(
+            [unit.uid for unit in selected], reason="policy", index=index, now=_NOW
+        )
+
+        assert batch.moved == ("acp-before-reset",)
+        assert sorted(crew_store.session_units_by_slot()[f"cron-{self._JOB}"]) == [
+            "aaaa1111",
+            "acp-before-reset",
+        ], "the job's tab no longer finds its crew log from before the reset"
+        assert _crew_log_exists("acp-before-reset")
+        assert _rows(index) == [("aaaa1111", ("aaaa1111", "acp-before-reset"), True)]
+
+    def test_a_retired_jobs_trash_and_restore_carry_its_crew_logs(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        from kiro_crew.crew_log import store as crew_store
+
+        crew_home, _ = stores
+        _transcript(crew_home, f"cron_{self._JOB}", size=50, age_days=40)
+        _crew_log("acp-job", f"cron-{self._JOB}", session_key=f"cron:{self._JOB}")
+
+        batch = session_storage.move_to_trash(
+            [f"cron_{self._JOB}"], reason="manual", index=_index(), now=_NOW
+        )
+
+        assert batch.moved == (f"cron_{self._JOB}",)
+        assert crew_store.session_units_for_slot(f"cron-{self._JOB}") == ()
+        assert _rows(_index()) == [], "the job's crew log was left behind as a row of its own"
+        assert session_storage.restore(batch.batch_id) == 1
+        assert crew_store.session_units_for_slot(f"cron-{self._JOB}") == ("acp-job",)
+
+    @pytest.mark.parametrize("stem", ["slack_1785370133.085469", "1785370133.085469"])
+    def test_a_threads_crew_log_joins_its_transcript_in_either_spelling(
+        self, stores: tuple[Path, Path], stem: str
+    ) -> None:
+        """A thread's unit records ``slack:<ts>``; an older thread's transcript is ``<ts>``."""
+        crew_home, _ = stores
+        _transcript(crew_home, stem, size=50, age_days=0.1)
+        _crew_log("acp-thread", "slack_1785370133.085469", session_key="slack:1785370133.085469")
+        index = _multi_index({stem: "acp-live"}, active={"acp-live"})
+
+        assert _rows(index) == [(stem, ("acp-thread",), True)]
+        assert session_storage.select_reclaimable(index, 30, now=_NOW) == []
+
+    def test_a_sequence_steps_crew_log_joins_its_own_transcript(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """``cron-<job_id>-<agent>`` writes ``cron_<job_id>_<agent>``, not the job's own."""
+        crew_home, _ = stores
+        for stem in (f"cron_{self._JOB}", f"cron_{self._JOB}_reviewer"):
+            _transcript(crew_home, stem, size=50, age_days=40)
+        _crew_log(
+            "acp-step", f"cron-{self._JOB}-reviewer", session_key=f"cron:{self._JOB}:reviewer"
+        )
+
+        assert _rows(_index()) == [
+            (f"cron_{self._JOB}", (), False),
+            (f"cron_{self._JOB}_reviewer", ("acp-step",), False),
+        ]
+
+    def test_a_tab_a_person_named_like_the_jobs_keeps_only_its_own_crew_logs(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """With both transcripts there, the session key a unit's opening recorded decides."""
+        crew_home, _ = stores
+        tab = f"cron-{self._JOB}"
+        for stem in (f"dashboard_{tab}", f"cron_{self._JOB}"):
+            _transcript(crew_home, stem, size=50, age_days=40)
+        _crew_log("acp-job", tab, session_key=f"cron:{self._JOB}")
+        _crew_log("acp-tab", tab, session_key=f"dashboard:{tab}")
+        _crew_log("acp-unkeyed", tab)
+
+        assert _rows(_index()) == [
+            (f"cron_{self._JOB}", ("acp-job",), False),
+            (f"dashboard_{tab}", ("acp-tab", "acp-unkeyed"), False),
+        ]
+
+    def test_a_unit_whose_opening_names_another_conversation_is_not_the_jobs(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """Only the job's transcript is there, and the tab's or a linked unit keeps its own row."""
+        crew_home, _ = stores
+        tab = f"cron-{self._JOB}"
+        for stem in (f"cron_{self._JOB}", "taskrunner_other"):
+            _transcript(crew_home, stem, size=50, age_days=40)
+        _crew_log("acp-tab", tab, session_key=f"dashboard:{tab}")
+        _crew_log("acp-linked", tab, session_key="taskrunner:other")
+        _crew_log("acp-unread", tab, closed=False, opened=False)
+
+        assert _rows(_index()) == [
+            ("acp-linked", ("acp-linked",), False),
+            ("acp-tab", ("acp-tab",), False),
+            ("acp-unread", ("acp-unread",), False),
+            (f"cron_{self._JOB}", (), False),
+            ("taskrunner_other", (), False),
+        ]
+
+    def test_a_unit_whose_opening_records_no_key_keeps_its_own_row(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """With no recorded key, the name alone cannot say which conversation a unit is.
+
+        It may be an older build's, or one from a tab a person named ``cron-<job_id>``
+        whose own transcript is gone.
+        """
+        crew_home, _ = stores
+        for stem in (f"cron_{self._JOB}", "slack_1785370133.085469"):
+            _transcript(crew_home, stem, size=50, age_days=40)
+        _crew_log("acp-tab", f"cron-{self._JOB}")
+        _crew_log("acp-thread", "slack:1785370133.085469")
+
+        assert _rows(_index()) == [
+            ("acp-tab", ("acp-tab",), False),
+            ("acp-thread", ("acp-thread",), False),
+            (f"cron_{self._JOB}", (), False),
+            ("slack_1785370133.085469", (), False),
+        ]
+
+    def test_a_plain_tab_named_like_a_cron_tab_keeps_its_own_transcript(
+        self, stores: tuple[Path, Path]
+    ) -> None:
+        """``cron-foo`` is not a minted job id, so it joins ``dashboard_cron-foo``."""
+        crew_home, _ = stores
+        _transcript(crew_home, "dashboard_cron-foo", size=50, age_days=40)
+        _crew_log("acp-tab", "cron-foo")
+
+        assert _rows(_index()) == [("dashboard_cron-foo", ("acp-tab",), False)]
 
 
 class TestActiveExclusion:

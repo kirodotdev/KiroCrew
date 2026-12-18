@@ -56,6 +56,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import provider as _provider
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import (
     SCORE_MAX_LEVELS,
     SCORE_MIN_LEVELS,
@@ -589,6 +590,9 @@ REQUEST_SCOPES: dict[str, tuple[str, str]] = {
         "consented_browser_images",
         "screenshots of the agent's browser tab",
     ),
+    # A browser request that carries site notes kept from earlier runs
+    # (``browser_harness.judge``): retained text, so the recalled-memory consent.
+    _consent.STATE_KEY_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
 }
 
 
@@ -1095,13 +1099,13 @@ async def warm(point: str, *, session_key: str | None = None) -> bool:
         cfg = _snapshot()
         if cfg is None:
             return False
-        consented = await asyncio.to_thread(_consented_for, cfg, session_key, point)
+        consented = await off_loop(_consented_for, cfg, session_key, point)
         if point == JUDGE_POINT or not _sampled(point, session_key, cfg, consented=consented):
             return False
         provider = getattr(_decisions_config(cfg), "provider", None)
         model = lane_model(cfg, lane=LANE_ENDPOINT)
         # The fleet's lists bind the HEAD too: a warm-up is a request to the endpoint.
-        if await asyncio.to_thread(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
+        if await off_loop(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
             return False
         oracle = _oracle(LANE_ENDPOINT, provider, model)
         opener = getattr(oracle, "warm", None)
@@ -1269,7 +1273,7 @@ async def decide(
             return None
         # The keystone is a file read, so it leaves the event loop; everything
         # else `_sampled` checks is attribute reads on the snapshot.
-        consented = await asyncio.to_thread(_consented_for, cfg, session_key, point, scopes)
+        consented = await off_loop(_consented_for, cfg, session_key, point, scopes)
         # Which provider answers, and on whose authority. Every point but the judge
         # has exactly one lane and exactly one authority -- the keystone -- so this
         # is inert for all of them. The judge's LLM lane runs on its provider key
@@ -1279,7 +1283,7 @@ async def decide(
         # governed capability probe, which reads from disk.
         lane, authorized = LANE_ENDPOINT, consented
         if point == JUDGE_POINT:
-            lane, authorized = await asyncio.to_thread(
+            lane, authorized = await off_loop(
                 _judge_authority, cfg, session_key, endpoint_consented=consented
             )
         if not _sampled(point, session_key, cfg, consented=authorized):
@@ -1329,9 +1333,9 @@ async def decide(
             row_written = None
             append_started = time.monotonic()
             append_task = asyncio.create_task(
-                asyncio.to_thread(_log.append, row)
+                off_loop(_log.append, row)
                 if commit_event is None
-                else asyncio.to_thread(_log.append, row, commit_event=commit_event)
+                else off_loop(_log.append, row, commit_event=commit_event)
             )
             try:
                 row_written = await asyncio.wait_for(asyncio.shield(append_task), _LOG_BUDGET_SECS)
@@ -1341,10 +1345,13 @@ async def decide(
                     # what this call waits for.
                     return
                 commit_wait = asyncio.create_task(
-                    asyncio.to_thread(commit_event.wait, _LOG_COMMIT_GRACE_SECS)
+                    off_loop(commit_event.wait, _LOG_COMMIT_GRACE_SECS)
                 )
+                # Bounded on the loop: the waiter can queue behind other decision
+                # work on the pool, and the grace must not start only when it runs.
                 await asyncio.wait(
                     (append_task, commit_wait),
+                    timeout=_LOG_COMMIT_GRACE_SECS,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if commit_event.is_set():
@@ -1385,7 +1392,7 @@ async def decide(
     # the capability row in ``_consented_for``, a refusal here writes no decision
     # row (its audit is the SEL ``governance_decision`` row) and costs nothing on
     # an unconsented install, which never reaches this line.
-    if await asyncio.to_thread(_targets_denied, cfg, session_key, point, model, lane):
+    if await off_loop(_targets_denied, cfg, session_key, point, model, lane):
         return None
 
     started = time.monotonic()

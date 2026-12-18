@@ -39,6 +39,7 @@ def _conductor_line(
     """
     try:
         from kiro_crew import crew_mode
+        from kiro_crew.dashboard import ready_worker
         from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
 
         rows = crew_mode.live_stamp_rows(
@@ -52,10 +53,15 @@ def _conductor_line(
             nested = row.get(crew_mode.MATE_ROOT_FIELD) or row.get(crew_mode.WORKER_FIELD)
             if not crew_mode._row_is_mate_root(row) or nested:
                 return None
+        # An untaken ready worker is no member: the conductor's own close takes it
+        # (``close_slot``), and the close prompt does not count it.
+        ready = ready_worker.unlisted(state)
         members = frozenset(
             k
             for k, r in rows.items()
-            if k != key and key in (r.get(crew_mode.WORKER_FIELD), r.get(crew_mode.MATE_ROOT_FIELD))
+            if k != key
+            and k not in ready
+            and key in (r.get(crew_mode.WORKER_FIELD), r.get(crew_mode.MATE_ROOT_FIELD))
         )
         return members, frozenset(rows)
     except Exception:
@@ -162,6 +168,30 @@ async def _close_managed(
                 else:
                     closed.append(child.key)
                     managers.add(child.key)
+
+
+async def close_as_person(
+    state: DashboardState,
+    slot: Any,
+    name: str,
+    *,
+    pre_pop_check: Callable[[], None] | None = None,
+) -> "tuple[list[str], list[str]]":
+    """Close live *slot* the way the person's tab ✕ does, and what it manages.
+
+    Reads the conductor line while the slot is still live, closes it with
+    :func:`close_slot`, records the person's close for a cron tab set to start
+    fresh, then closes the sessions the slot still manages. Raises
+    ``SlotCloseError`` when the slot itself stays open. Returns the
+    ``(closed, failed)`` worker keys. Shared by ``DELETE /api/chat/slots/{slot}``
+    and the folder cleanup's root close, so the two cannot close differently.
+    """
+    from kiro_crew.dashboard.cron_inject import note_cron_tab_closed_by_person
+
+    line = _conductor_line(state, name)
+    await close_slot(state, slot, name, pre_pop_check=pre_pop_check)
+    await note_cron_tab_closed_by_person(state, slot)
+    return await _close_managed(state, name, line) if line else ([], [])
 
 
 async def api_chat_slot_close_preview(request: web.Request) -> web.Response:

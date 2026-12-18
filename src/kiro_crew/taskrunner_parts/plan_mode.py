@@ -26,6 +26,7 @@ from kiro_crew.task_planner import (
     PlanSandboxRefused,
     auto_name,
     decompose,
+    dep_indices,
     group_parallel_tasks,
     normalize_cross_group_deps,
     parse_tasks,
@@ -42,7 +43,7 @@ from kiro_crew.taskrunner_parts.run_inputs import (
     _resolve_workspace_dir,
     start_folder,
 )
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, release_unexecuted_run_runtime
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.workflow_memory import capture_admission_execution, inherited_step_agent
 
@@ -220,6 +221,7 @@ async def plan(
             # Only the origin this call registered: a background start's placeholder
             # keeps the one its own start recorded.
             self._run_session_keys.pop(task_id, None)
+        await release_unexecuted_run_runtime(self._sessions, task_id)
         raise
     committed = False
     try:
@@ -243,26 +245,30 @@ async def plan(
         return run
     except BaseException:
         if not committed:
-            if self._runs.get(task_id) is run:
-                self._runs.pop(task_id, None)
-            self._run_session_keys.pop(task_id, None)
-            cleanup_persist = asyncio.create_task(self._apersist_runs())
             try:
-                await asyncio.shield(cleanup_persist)
-            except asyncio.CancelledError:
-                await asyncio.shield(cleanup_persist)
-            except Exception:
-                logger.warning(
-                    "Failed to persist cancelled plan removal for %s",
-                    task_id,
-                    exc_info=True,
-                )
-            await asyncio.shield(self._workflow_delete_link(run))
-            if created_task_dir:
+                if self._runs.get(task_id) is run:
+                    self._runs.pop(task_id, None)
+                self._run_session_keys.pop(task_id, None)
+                cleanup_persist = asyncio.create_task(self._apersist_runs())
                 try:
-                    task_dir.rmdir()
-                except OSError:
-                    logger.warning("Failed to remove cancelled plan directory %s", task_dir)
+                    await asyncio.shield(cleanup_persist)
+                except asyncio.CancelledError:
+                    await asyncio.shield(cleanup_persist)
+                except Exception:
+                    logger.warning(
+                        "Failed to persist cancelled plan removal for %s",
+                        task_id,
+                        exc_info=True,
+                    )
+                await asyncio.shield(self._workflow_delete_link(run))
+                if created_task_dir:
+                    try:
+                        task_dir.rmdir()
+                    except OSError:
+                        logger.warning("Failed to remove cancelled plan directory %s", task_dir)
+            finally:
+                # Also when a second cancel cut the steps above short.
+                await release_unexecuted_run_runtime(self._sessions, task_id)
         raise
     finally:
         self._start_ids_in_flight.discard(task_id)
@@ -277,7 +283,7 @@ async def start_workflow_definition(
     author: str = "",
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
-) -> dict[str, str]:
+) -> dict[str, str | bool]:
     """Execute one saved task-plan revision through the existing TaskRunner."""
     del author  # reserved for a future TaskRunner attribution surface
     run = await self.plan(
@@ -301,6 +307,8 @@ async def start_workflow_definition(
         # must relinquish both identities so its chat caller can report the
         # rejection without leaving an inert run behind.
         await self.delete_run(run.task_id)
+        if self._admission_closed():
+            return {"error": str(exc), "admission_closed": True}
         return {"error": str(exc)}
     return {"task_id": run.task_id, "run_id": run.workflow_run_id}
 
@@ -360,9 +368,7 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         deps = updates["depends_on"]
         if not isinstance(deps, list):
             raise ValueError("depends_on must be a list")
-        changes["depends_on"] = [
-            int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < index
-        ]
+        changes["depends_on"] = dep_indices(deps, index)
     if "requires_approval" in updates:
         changes["requires_approval"] = bool(updates["requires_approval"])
     if "force_approval" in updates:

@@ -10,6 +10,7 @@ which re-validates it and falls back to a fresh directory when it is gone.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -545,6 +546,7 @@ def abandon_tree_all(tree: Path, owners: frozenset[str]) -> bool:
     """
     root = agent_scratch.scratch_root()
     with _TREE_INDEX_LOCK:
+        _revoke_admissions(tree.name)
         # Every owner known under the lock, not only the caller's snapshot: a key
         # recorded while the caller awaited the lineage also owns what it staged.
         merged = owners | _REFUSED_UNPERSISTED.get(tree.name, frozenset())
@@ -718,6 +720,7 @@ def _hold_refusal(root: Path, name: str, owners: frozenset[str]) -> bool:
     all its owners and refuses it again.
     """
     global _HOLDS_FULL_WARNED
+    _revoke_admissions(name)  # refused either way: held here, or every owner stays bound
     if not _fits_held(root, name, owners):
         # Warned once while holds do not fit; each later miss is a debug line.
         log = logger.debug if _HOLDS_FULL_WARNED else logger.warning
@@ -1066,15 +1069,102 @@ def refused_across_trees(tree: Path) -> bool:
     # One acquisition, disk first: a hold that landed before it is seen, and none
     # can land during it.
     with _TREE_INDEX_LOCK:
-        try:
-            marks = _marks_locked(root)
-            if _refused_markers(root, tree) is not None:
-                return True
-        except OSError:
+        return _refused_locked(root, tree)
+
+
+def _refused_locked(root: Path, tree: Path) -> bool:
+    """:func:`refused_across_trees` for *tree* under *root*. Lock held."""
+    try:
+        marks = _marks_locked(root)
+        if _refused_markers(root, tree) is not None:
             return True
-        if tree.name in _REFUSED_UNPERSISTED:
-            return True
-        return tree.name in marks
+    except OSError:
+        return True
+    if tree.name in _REFUSED_UNPERSISTED:
+        return True
+    return tree.name in marks
+
+
+#: Mounts of a shared directory admitted to a spawn that has not been recorded yet:
+#: ``{admission: (directory name, lineage moved)}``. A refusal of the directory
+#: written while one is pending (:func:`quarantine_tree`, :func:`abandon_tree_all`,
+#: a held refusal) removes it, so the spawn that holds it stops its child instead of
+#: keeping the mount (``acp.launch_child_stop``). A session-tree lineage move sets
+#: the flag, and the spawn weighs the directory's ownership again before it ends
+#: the admission (:func:`lineage_moved`). Bounded like the bindings: past the bound
+#: the oldest admission is dropped, which refuses it.
+_MOUNT_ADMISSIONS: dict[int, tuple[str, bool]] = {}  # process-cache-ok: spawns in flight only
+_MOUNT_ADMISSION_IDS = itertools.count(1)
+_MOUNT_ADMISSIONS_MAX = _TREE_INDEX_MAX_ENTRIES
+
+
+def admit_mount(tree: Path) -> int | None:
+    """Admit *tree* to a spawn about to mount it, or None when it is refused. Blocking.
+
+    The refusal check of :func:`refused_across_trees` and the admission are one
+    acquisition of the index lock, so a refusal written after the check finds the
+    admission and revokes it. The caller ends it with :func:`end_admission` once the
+    spawn is recorded, or drops it with :func:`forget_admission`.
+    """
+    root = agent_scratch.scratch_root()
+    with _TREE_INDEX_LOCK:
+        if tree.parent == root and _refused_locked(root, tree):
+            return None
+        while len(_MOUNT_ADMISSIONS) >= _MOUNT_ADMISSIONS_MAX:
+            del _MOUNT_ADMISSIONS[next(iter(_MOUNT_ADMISSIONS))]
+        admission = next(_MOUNT_ADMISSION_IDS)
+        _MOUNT_ADMISSIONS[admission] = (tree.name, False)
+        return admission
+
+
+def end_admission(admission: int | None, keep: bool = False) -> str:
+    """End *admission* once its spawn is recorded. Blocking.
+
+    ``"released"`` when nothing refused the directory while it was pending (None,
+    no admission, is released); *keep* leaves it pending for a later end, as a
+    suspended Windows child's does until its resume. ``"revoked"`` when a refusal
+    removed it. ``"moved"`` when a lineage move landed since it was taken or last
+    ended: the flag is cleared and the admission stays pending, and the caller
+    weighs the directory's ownership again before it ends it once more.
+    """
+    if admission is None:
+        return "released"
+    with _TREE_INDEX_LOCK:
+        held = _MOUNT_ADMISSIONS.get(admission)
+        if held is None:
+            return "revoked"
+        if held[1]:
+            _MOUNT_ADMISSIONS[admission] = (held[0], False)
+            return "moved"
+        if not keep:
+            del _MOUNT_ADMISSIONS[admission]
+        return "released"
+
+
+def forget_admission(admission: int | None) -> None:
+    """Drop *admission* without ending it: its spawn failed or was refused. Blocking."""
+    if admission is None:
+        return
+    with _TREE_INDEX_LOCK:
+        _MOUNT_ADMISSIONS.pop(admission, None)
+
+
+def lineage_moved() -> None:
+    """Flag every pending admission after a session-tree lineage move. Blocking.
+
+    A move (an adoption or a release) writes no scratch row, so it cannot revoke an
+    admission the way a mark does: it flags them all, and each spawn weighs its
+    directory's owners again before it ends its admission (:func:`end_admission`).
+    """
+    with _TREE_INDEX_LOCK:
+        for admission, (name, _moved) in list(_MOUNT_ADMISSIONS.items()):
+            _MOUNT_ADMISSIONS[admission] = (name, True)
+
+
+def _revoke_admissions(name: str) -> None:
+    """Revoke every pending admission of directory *name*: it is being refused. Lock held."""
+    for admission in [a for a, (held, _moved) in _MOUNT_ADMISSIONS.items() if held == name]:
+        del _MOUNT_ADMISSIONS[admission]
 
 
 def quarantined_keys(tree: Path) -> frozenset[str] | None:
@@ -1202,6 +1292,7 @@ def quarantine_tree(tree: Path, keys: frozenset[str]) -> bool:
     if tree.parent != root or not _is_tree_name(tree.name):
         return False
     with _TREE_INDEX_LOCK:
+        _revoke_admissions(tree.name)
         try:
             agent_scratch._refuse_linked(root, f"managed root {agent_scratch._SUBDIR!r}")
             marks = _read_marks(root)

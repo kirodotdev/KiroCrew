@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
 from kiro_crew.env import (
@@ -646,8 +646,8 @@ class GatewayManager:
         # Same code, but folding launch approvals against another gateway PATH
         # part (a package installer moved PATH across an in-place restart): its
         # checks would refuse every launch this gateway approves.
-        ours = pinned_gateway_spec_path()
-        return ours is not None and pong.get("gateway_path") != ours
+        ours, launch = pinned_gateway_spec_path(), opt2_pycache.launch_drifted(pong)
+        return launch or (ours is not None and pong.get("gateway_path") != ours)
 
     async def _repair_or_adopt(
         self, missing: list[str], stale_code: bool = False, orphaned: bool = False
@@ -987,24 +987,22 @@ class GatewayManager:
         # startup failures and stub rejections without attaching a debugger.
         log_path = self._gatewayd_log_path()
         mkdirs_owner_only(log_path.parent)
-        try:
+        with contextlib.suppress(OSError):
             log_path.parent.chmod(0o700)
-        except OSError:
-            pass
         # Nothing else rotates this file and every spawn appends to it, so bound
         # it here: past the cap it moves to ``.1`` and this spawn starts fresh.
         await asyncio.to_thread(rotate_jsonl_at, log_path, _GATEWAYD_LOG_MAX_BYTES)
-        # 0600 from creation: this log captures every pooled backend's
-        # stdout/stderr, which routinely includes tokens / API keys in error
-        # output — never world-readable on a multi-user host. fchmod also
-        # tightens a pre-existing looser file. Opened off the loop, and wrapped in
-        # the same hop: a cancellation that abandons the thread's result then
-        # drops a file object, which closes its descriptor, not a bare int that
-        # would leak it.
+        # 0600 from creation: it holds every pooled backend's stdout/stderr (tokens, API keys).
+        # Windows: an append-only handle. Opened off the loop in one hop: a cancel drops a file.
 
         def _open_log() -> BinaryIO:
-            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            return os.fdopen(fd, "ab", buffering=0)
+            from kiro_crew.owner_only_files import open_append_only
+
+            log = open_append_only(log_path, "ab", buffering=0)
+            if log is None:
+                fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                log = os.fdopen(fd, "ab", buffering=0)
+            return log
 
         log_fh = await asyncio.to_thread(_open_log)
         try:
@@ -1024,6 +1022,8 @@ class GatewayManager:
                 stderr=log_fh,
                 env=env,
                 start_new_session=True,
+                # Windows ignores start_new_session: a new group keeps console Ctrl+C off gatewayd.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             )
         finally:
             # Subprocess inherits its own copy of the fd, so closing our

@@ -29,6 +29,18 @@ describe('mcpSessionServerState', () => {
     expect(mcpSessionServerState('c', r)).toBe('awaiting_auth')
   })
 
+  it('reads a switched-off server out of states, never as failed or unreported', () => {
+    const r = report({ ready: ['a'], failed: ['b'], states: { disabled: ['off'] } })
+    expect(mcpSessionServerState('off', r)).toBe('disabled')
+    expect(mcpSessionServerState('b', r)).toBe('failed')
+    // A report from before the fix also listed it under failed: the state wins.
+    const legacy = report({ failed: ['off'], states: { disabled: ['off'] } })
+    expect(mcpSessionServerState('off', legacy)).toBe('disabled')
+    // A switched-off server that waits for a sign-in keeps the sign-in state.
+    const waiting = report({ awaiting_auth: ['off'], states: { disabled: ['off'] } })
+    expect(mcpSessionServerState('off', waiting)).toBe('awaiting_auth')
+  })
+
   it('answers no_report for an unreported name, NOT absent', () => {
     // The backend's init drain is time bounded and a late frame still arrives,
     // so "we have not heard" must never render as "it is not there".

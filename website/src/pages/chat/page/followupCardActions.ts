@@ -7,6 +7,7 @@ import { api } from '../../../api/client'
 import { mergeIntoDraft } from '../../../utils/chatDrafts'
 import { i18nT } from '../../../i18n/t'
 import type { FollowupStartMode } from '../../../components/FollowUpCard'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 interface FollowupCardActionsOptions {
   dispatch: AppDispatch
@@ -108,6 +109,11 @@ export function useFollowupCardActions({
 // a route change while the card itself lives on in Redux: a click on a remounted
 // card must not run the same prompt in a second session.
 const pendingFollowupStarts = new Set<string>()
+/** Test seam: no follow-up start in flight, as at load. */
+function __resetFollowupStartsForTests(): void {
+  pendingFollowupStarts.clear()
+}
+registerModuleStateReset(__resetFollowupStartsForTests)
 
 interface FollowupStartsOptions {
   activeSlot: string | null

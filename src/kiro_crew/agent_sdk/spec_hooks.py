@@ -74,7 +74,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
 from kiro_crew.agent_sdk.capabilities import capabilities_of
-from kiro_crew.agent_sdk.hook_file_conversion import audit_cap_truncation, convert_hook_file
+from kiro_crew.agent_sdk.claude_project_settings_gate import held_notice_first, held_settings_keys
+from kiro_crew.agent_sdk.hook_file_conversion import (
+    _regex_matcher_ok,
+    audit_cap_truncation,
+    capped_in_file_order,
+    convert_hook_file,
+    numbered_documents,
+)
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported
     CRON_SESSION_KEY_PREFIX,
     KasProjectHooks,
@@ -88,9 +95,12 @@ from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-expo
 # siblings only to keep this module under its line cap. spec_hooks_reproject imports
 # this module's seams lazily, so the two load in either order.
 from kiro_crew.agent_sdk.spec_hooks_post_tool import (  # noqa: E402,F401
+    _UNMET_POST_TOOL_KEY_PREFIX,
     PostToolIdentity,
     post_tool_hook_tool_id,
     post_tool_identity,
+    unmet_post_tool_matcher_key,
+    unmet_post_tool_matchers_sentence,
 )
 from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     ClaimToken,
@@ -118,6 +128,7 @@ from kiro_crew.hooks import (
     _normalize_hook_timeout,
 )
 from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+from kiro_crew.shell_audit_record import bundled_audit_hook_ids
 
 if TYPE_CHECKING:
     from kiro_crew.providers.mirrors.base import Concern
@@ -253,7 +264,8 @@ def _matcher_ok(matcher: object) -> bool:
     Both are length-capped. The extra kinds are accepted here only: kiro-cli runs
     its spec's ``hooks`` itself and never reaches this conversion. The materialized
     spec has its own rule (``agent_materialization.kiro_hooks._kiro_cli_matcher_ok``),
-    which also takes an app bridge's ``@<app>:<server>`` name.
+    which also takes an app bridge's ``@<app>:<server>`` name. A standalone hook
+    file's tool matcher may also be a regex (``hook_file_conversion._regex_matcher_ok``).
     """
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _MAX_MATCHER_LEN, _hook_matcher_ok
@@ -598,7 +610,14 @@ def overlong_spec_hook_commands(
 
 
 def _hook(
-    agent_id: str, event: str, index: int, entry: dict, timeout: int, max_output_size: int = 0
+    agent_id: str,
+    event: str,
+    index: int,
+    entry: dict,
+    timeout: int,
+    max_output_size: int = 0,
+    *,
+    hook_file: bool = False,
 ) -> ScriptHook | None:
     command = entry.get("command")
     if isinstance(command, str) and len(command) > _MAX_COMMAND_LEN:
@@ -614,7 +633,10 @@ def _hook(
         _reject(agent_id, event, command, "no usable command")
         return None
     matcher = entry.get("matcher") if event in _TOOL_EVENTS else None
-    if matcher is not None and not _matcher_ok(matcher):
+    plain = matcher is None or _matcher_ok(matcher)
+    # A standalone hook file's tool matcher may be a regex, as the engine reads it.
+    regex = hook_file and not plain and _regex_matcher_ok(matcher)
+    if not plain and not regex:
         # Dropped whole, as the materialized spec's merge drops it: running the
         # hook with no matcher would widen it to every tool.
         _reject(agent_id, event, command, "invalid matcher")
@@ -623,6 +645,7 @@ def _hook(
         event in _TOOL_EVENTS
         and isinstance(matcher, str)
         and matcher
+        and not regex
         and not _matcher_names_a_kas_tool(matcher)
     ):
         # Kept, not dropped: the matcher still meets a harness tool of that name (an
@@ -641,6 +664,7 @@ def _hook(
         name=f"{agent_id} spec hook ({event} #{index + 1})",
         event=event,
         matcher=matcher if isinstance(matcher, str) else "",
+        matcher_mode="regex" if regex else "glob",
         command=command,
         timeout=timeout,
         max_output_size=max_output_size,
@@ -725,6 +749,8 @@ def _from_documents(
     unconfirmable: list[int],
     cap_overflow: list[int] | None = None,
     past_cap: list[str] | None = None,
+    *,
+    hook_file: bool = False,
 ) -> list[ScriptHook]:
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _event_for_hook_trigger, normalize_spec_hooks
@@ -739,9 +765,17 @@ def _from_documents(
         )
     out: list[ScriptHook] = []
     index = -1
-    docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
     unfired = ("PreCompact", "PostCompact", "SubagentStop")
-    names = iter(with_stable_names([d for d in docs if d.get("trigger") not in unfired]))
+    if hook_file:
+        # Regex tool matchers load too, numbered and named after every other document.
+        docs, named = numbered_documents(
+            normalize_spec_hooks(hooks, matcher_ok=_matcher_ok, tool_matcher_ok=_regex_matcher_ok),
+            unfired,
+        )
+    else:
+        docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
+        named = with_stable_names([d for d in docs if d.get("trigger") not in unfired])
+    names = iter(named)
     for doc in docs:
         trigger = doc.get("trigger")
         raw_action = doc.get("action")
@@ -780,6 +814,7 @@ def _from_documents(
             index,
             {"command": command, "matcher": doc.get("matcher")},
             _normalize_hook_timeout(doc.get("timeout")),  # seconds, clamped like Hooks-page hooks
+            hook_file=hook_file,
         )
         if hook is not None:
             # Pure side-count: a runnable hook met at the cap goes in ``cap_overflow`` and is still
@@ -898,7 +933,6 @@ def user_hook_files() -> list[ScriptHook]:
     except OSError:
         logger.debug("user hook files: could not list %s", _diagnostic(str(hooks_dir)))
         return []
-    out: list[ScriptHook] = []
     dropped_files = max(0, len(files) - _MAX_HOOK_FILES)
     # A cap truncated the hooks that run. The per-file side-count (``cap_overflow``)
     # only knows a file had at least one convertible hook beyond the cap -- not how
@@ -915,6 +949,7 @@ def user_hook_files() -> list[ScriptHook]:
     for name in (p.name for p in files):
         snapshot.update(name.encode("utf-8", "replace"))
         snapshot.update(b"\0")
+    converted: list[tuple[ScriptHook, ...]] = []
     for path in files[:_MAX_HOOK_FILES]:
         raw = _hook_file_bytes(path, hooks_dir)
         if raw is None:
@@ -928,12 +963,10 @@ def user_hook_files() -> list[ScriptHook]:
             functools.partial(_hook_documents_from_bytes, path, raw),
         )
         hooks_truncated = hooks_truncated or over_cap
-        for hook in cached:
-            if len(out) >= _MAX_SPEC_HOOKS:
-                # Global cap across files: more convertible hooks than will run.
-                hooks_truncated = True
-                break
-            out.append(hook)
+        converted.append(cached)
+    # Global cap across files: more convertible hooks than will run.
+    out, capped = capped_in_file_order(converted, _MAX_SPEC_HOOKS)
+    hooks_truncated = hooks_truncated or capped
     if dropped_files or hooks_truncated:
         audit_cap_truncation(
             "user hook files",
@@ -1070,9 +1103,16 @@ def _agent_spec_with_origin(
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import agent_spec_absent, load_agent_spec
     from kiro_crew.acp.session_mcp import trusted_project_agent_spec
-    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.agent_files import LITE_AGENT_FILENAME, is_mate_service_agent
     from kiro_crew.config.paths import spec_dir_for
 
+    if kas_folder is not None and agent_id == Path(LITE_AGENT_FILENAME).stem:
+        # On KAS (*kas_folder* is set only there) Crew sends its own template for it
+        # (``lite_spec_for_kas``), so the hooks it fires come from that template. On
+        # every other harness the session runs the file, so its hooks are read there.
+        from kiro_crew.agent import lite_spec_for_kas
+
+        return lite_spec_for_kas(), "user"
     if session_key and is_mate_service_agent(agent_id):
         from kiro_crew.mate_worker import mate_service_scope_spec
 
@@ -1247,7 +1287,10 @@ def crew_fired_spec_hooks(
     )
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
-    tagged = [dataclasses.replace(h, spec_origin=origin) for h in hooks]
+    bundled = bundled_audit_hook_ids(agent_id, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
+    tagged = [
+        dataclasses.replace(h, spec_origin=origin, bundled_audit=h.id in bundled) for h in hooks
+    ]
     return tagged, lost, unconfirmable
 
 
@@ -1417,33 +1460,6 @@ def post_tool_matchers_no_builtin_meets(provider: object, hooks: Sequence[Script
     return []
 
 
-#: The prefix of a :func:`unmet_post_tool_matcher_key`.
-_UNMET_POST_TOOL_KEY_PREFIX = "hooks.postToolUse["
-
-
-def unmet_post_tool_matcher_key(matcher: str) -> str:
-    """The spec key that names a ``postToolUse`` *matcher* no built-in tool meets.
-
-    For :attr:`TurnSpecHooks.lost`, so a subagent, task-runner or cron turn names
-    it in the notice it already gives for such keys (:func:`spec_keys_notice`),
-    which says it with :func:`unmet_post_tool_matchers_sentence`.
-    """
-    return f"{_UNMET_POST_TOOL_KEY_PREFIX}{matcher}]"
-
-
-def unmet_post_tool_matchers_sentence(agent: str, matchers: Sequence[str]) -> str:
-    """The notice sentence for ``postToolUse`` *matchers* no built-in tool meets.
-
-    The hooks are not said to have no effect: an MCP tool with the same name still
-    meets them (:func:`post_tool_matchers_no_builtin_meets`).
-    """
-    return (
-        f"Agent {agent} has postToolUse hooks for {', '.join(matchers)}. No built-in "
-        "tool on this backend has that name, so these hooks run only after a call to "
-        "an MCP tool with the same name."
-    )
-
-
 class TurnSpecHooks(NamedTuple):
     """What a subagent, task-runner, cron or channel turn needs to gate its permission requests."""
 
@@ -1470,6 +1486,62 @@ class TurnSpecHooks(NamedTuple):
 _NOT_GATED = TurnSpecHooks([], None, False, False)
 
 
+#: The ``toolsSettings`` lists that only pre-approve, by kiro-cli tool group: the
+#: list's key. A call they cover asks like any other when the session does not
+#: pre-approve from them; they never refused a call outside them.
+_PRE_APPROVAL_LISTS = {"read": "allowedPaths", "write": "allowedPaths", "shell": "allowedCommands"}
+
+
+def _pre_approval_tool(key: str) -> str | None:
+    """``"read"``, ``"write"`` or ``"shell"`` when *key* names that group's pre-approval list."""
+    from kiro_crew.platform.tools_settings_aliases import (
+        _TOOLS_SETTINGS_CANONICAL,
+        _TOOLS_SETTINGS_FAMILY,
+    )
+
+    head, _, rest = key.partition(".")
+    tool, _, field = rest.partition(".")
+    # ``glob`` and ``grep`` are read tools with no alias group of their own.
+    group = _TOOLS_SETTINGS_CANONICAL.get(tool) or _TOOLS_SETTINGS_FAMILY.get(tool, "")
+    if head != "toolsSettings" or _PRE_APPROVAL_LISTS.get(group) != field:
+        return None
+    return group
+
+
+def _pre_approval_sentences(agent: str, keys: list[str], worker: bool) -> list[str]:
+    """What the session does with a call inside each named write and shell list, and
+    the switch in the agent's file that refuses the rest. A read list gets none: no
+    switch refuses reads outside it."""
+    # shortcut: a file whose own permissions deny the shell with no match refuses
+    # every command, yet its allowedCommands still get the "go through approvals"
+    # sentence; the key carries no mark for it. Have kas_agents mark that key (next
+    # to the gate-read mark) and drop the sentence if such a file is reported.
+    approvals = "this bot's approvals" if worker else "this session's approvals"
+    where = "this bot's file" if worker else f"agent {agent}'s file"
+    sentences = []
+    for group in ("write", "shell"):
+        named = [k for k in keys if _pre_approval_tool(k) == group]
+        if not named:
+            continue
+        tool = named[0].split(".")[1]
+        if group == "write":
+            sentences.append(
+                f"Writes inside {' and '.join(named)} go through {approvals}, like writes "
+                "outside them. To refuse writes outside those paths, set "
+                f'toolsSettings.{tool}.fallbackAction to "deny" in {where}.'
+            )
+        else:
+            sentences.append(
+                f"Commands in {' and '.join(named)} go through {approvals}, like any other "
+                "command. To refuse commands outside that list, set "
+                # A shell grant in allowedTools lifts denyByDefault while the
+                # kas_subagents preview is off, so the step names both halves.
+                f"toolsSettings.{tool}.denyByDefault to true in {where} and keep the "
+                "shell tool out of its allowedTools."
+            )
+    return sentences
+
+
 def spec_keys_notice(agent: str, keys: list[str]) -> str:
     """The session-start notice for spec keys this backend never receives.
 
@@ -1480,12 +1552,14 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     or ``allowedPaths`` entry (``<key>.allowedCommands: <entry> (<reason>)``): the
     other entries apply unless the list is named whole or cut by the bound. A
     ``hooks.postToolUse[<m>]`` key gets :func:`unmet_post_tool_matchers_sentence`
-    instead of "no effect". The entries past the bound Kiro Crew applies get their own sentence
-    (``kas_unread_commands.over_limit_notice``), and so do the read and write
+    instead of "no effect", and a pre-approval list :func:`_pre_approval_sentences`
+    or nothing; ``""`` when no key gets a sentence. The entries past the bound
+    Kiro Crew applies get their own sentence (``kas_unread_commands.over_limit_notice``), and so do the read and write
     ``allowedPaths`` past theirs (``kas_unread_commands.allowed_paths_notice``).
     A Bot's worker gets its own deny wording (``kas_tool_view.deny_sentences``).
     No sentence says a command runs or is not refused for an agent whose own rules
-    refuse every shell command (``kas_shell_refused.keys_say_shell_refused``).
+    refuse every shell command (``kas_shell_refused.keys_say_shell_refused``), except
+    the one in :func:`_pre_approval_sentences`'s shortcut.
     """
     from kiro_crew.acp.kas_deny_cli_forms import split_sent_as_cli
     from kiro_crew.acp.kas_shell_refused import keys_say_shell_refused
@@ -1500,6 +1574,9 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     from kiro_crew.mcp_oauth_projection import oauth_servers_in
     from kiro_crew.platform.allowed_commands import UNREADABLE_ENTRY_MARK as MARK
 
+    held, keys = held_notice_first(keys, lambda rest: spec_keys_notice(agent, rest))
+    if held:
+        return held
     shell_refused = keys_say_shell_refused(keys)
     # A deny entry sent as kiro-cli sends it says what it refuses, never "no effect".
     sent_as_cli, keys = split_sent_as_cli(agent, keys, agent == MATE_WORKER_AGENT)
@@ -1522,12 +1599,16 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     ]
     if named and not keys and not judged and not deny_rest:
         return "ℹ️ " + " ".join(named)
-    # Crew's own gate still refuses what a marked allowlist leaves out, so it is
-    # never said to have no effect.
-    allowlists = [k.removesuffix(GATE) for k in keys if k.endswith(GATE)]
+    # A marked allowlist is still applied by Crew's own gate, and the person has
+    # nothing to do about it, so it gets no sentence.
     # A deny Crew's gate refuses is not "no effect" either.
     worker = agent == MATE_WORKER_AGENT
     rest = [k for k in keys if not k.endswith(GATE)] + ([] if worker else deny_rest)
+    # An allowedPaths or allowedCommands list only pre-approves. One the session
+    # does not pre-approve from is said to go through its approvals, with the
+    # switch that refuses the rest; a read list has no such switch, so no sentence.
+    pre_approvals = _pre_approval_sentences(agent, rest, worker)
+    rest = [k for k in rest if _pre_approval_tool(k) is None]
     # A postToolUse matcher no built-in tool meets still runs on an MCP tool with
     # the same name, so it is not said to have no effect.
     unmet = [k for k in rest if k.startswith(_UNMET_POST_TOOL_KEY_PREFIX) and k.endswith("]")]
@@ -1538,18 +1619,13 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
             f"Agent {agent} sets {' and '.join(rest)}, which this backend does not "
             "receive, so they have no effect in this session."
         )
-    if allowlists:
-        sentences.append(
-            f"Agent {agent} sets {' and '.join(allowlists)}, which this backend does not "
-            "receive. Kiro Crew's own approval gate still enforces them: it refuses what "
-            "they do not cover, and what they cover may ask for approval."
-        )
+    sentences.extend(pre_approvals)
     unjudged = deny_rest if worker else []
     sentences.extend(deny_sentences(agent, judged, unjudged, worker, shell_refused))
     if unmet:
         matchers = [k[len(_UNMET_POST_TOOL_KEY_PREFIX) : -1] for k in unmet]
         sentences.append(unmet_post_tool_matchers_sentence(agent, matchers))
-    notice = "ℹ️ " + " ".join(sentences)
+    notice = " ".join(sentences)
     servers = oauth_servers_in(keys)
     if servers:
         noun = "server" if len(servers) == 1 else "servers"
@@ -1576,7 +1652,8 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
         )
     for sentence in named:
         notice += f" {sentence}"
-    return notice
+    # "" when every key was one that gets no sentence: callers then print no line.
+    return f"ℹ️ {notice.lstrip()}" if notice.strip() else ""
 
 
 def session_agent(provider: object, agent_id: str) -> str:
@@ -1696,11 +1773,13 @@ async def turn_spec_hooks(
 
 async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpecHooks:
     """:func:`turn_spec_hooks` on a backend that fires only the observer events."""
+    # The folders whose Claude settings files this session holds, for the notice.
+    not_gated = _NOT_GATED._replace(lost=await asyncio.to_thread(held_settings_keys, provider))
     cwd = getattr(provider, "cwd", "")
     work_dir = cwd if isinstance(cwd, str) and cwd else None
     agent_id = session_agent(provider, agent_id)
     if not agent_id:
-        return _NOT_GATED
+        return not_gated
     try:
         hooks, _lost, _unconfirmable = await asyncio.to_thread(
             functools.partial(
@@ -1716,13 +1795,13 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
             agent_id,
             exc_info=True,
         )
-        return _NOT_GATED
+        return not_gated
     observed = observer_spec_hooks(hooks)
     # A postToolUse matcher no built-in tool on this backend meets is named with
     # the keys the turn's notice lists (``spec_keys_notice``).
     unmet = post_tool_matchers_no_builtin_meets(provider, observed)
     lost = tuple(unmet_post_tool_matcher_key(m) for m in unmet)
-    return TurnSpecHooks(observed, work_dir, False, False, lost)
+    return TurnSpecHooks(observed, work_dir, False, False, (*not_gated.lost, *lost))
 
 
 async def hook_projection_stale(

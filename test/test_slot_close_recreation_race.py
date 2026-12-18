@@ -162,7 +162,7 @@ async def test_delete_recreate_during_save_preserves_replacement(tmp_path, monke
 
     removed_keys: list[str] = []
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
@@ -205,7 +205,7 @@ async def test_delete_recreate_during_task_cancel_hits_first_guard(tmp_path, mon
         saved.append((bool(kw.get("closed")), bool(kw.get("rows_only"))))
         return True
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
@@ -296,7 +296,7 @@ async def test_delete_recreate_between_save_and_remove_skips_remove(tmp_path, mo
 
     removed_keys: list[str] = []
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     # The recreate lands AFTER the save completes but BEFORE sessions.remove.
@@ -472,7 +472,7 @@ async def test_delete_ordinary_close_still_saves_and_removes(tmp_path, monkeypat
         saved_closed.append(bool(kw.get("closed")))
         return True
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
@@ -557,7 +557,7 @@ async def test_cleanup_recreate_during_save_preserves_replacement(tmp_path, monk
 
     removed_keys: list[str] = []
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
@@ -599,7 +599,7 @@ async def test_cleanup_recreate_during_task_cancel_hits_first_guard(tmp_path, mo
         saved.append((bool(kw.get("closed")), bool(kw.get("rows_only"))))
         return True
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
@@ -657,7 +657,7 @@ async def test_cleanup_recreate_during_note_preload_uses_handover(tmp_path, monk
         saved.append((bool(kw.get("closed")), bool(kw.get("rows_only"))))
         return True
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "load_window_off_loop", _preload)
@@ -772,7 +772,7 @@ async def test_cleanup_ordinary_archive_still_saves_and_removes(tmp_path, monkey
         saved_closed.append(bool(kw.get("closed")))
         return True
 
-    async def _remove(key) -> None:
+    async def _remove(key, **_kw) -> None:
         removed_keys.append(key)
 
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)

@@ -22,6 +22,7 @@ from codex_session_mcp_helpers import (
     _write_spec,
 )
 
+from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.harness.codex import CodexHarness
@@ -918,6 +919,93 @@ class TestTheRuntimePathAppliesTheProjection:
         env = _env(_by_name(out.servers)["kirocrew-core"])
         assert env["KIROCREW_SESSION_KEY"] == "s-owner"
         assert env["KIROCREW_CHANNEL_ID"] == "c-1"
+
+    def test_an_element_whose_name_config_toml_has_with_the_other_transport_is_left_out(
+        self, tmp_path, agents_dir
+    ):
+        """codex merges a session element into the same-name ``config.toml`` entry key
+        by key, so ``command`` beside ``url`` fails the whole ``session/new``.
+        Each direction is left out; a same-transport name, a Kiro Crew server and a
+        name only a project ``.codex/config.toml`` clashes with still mount."""
+        _write_spec(
+            agents_dir,
+            servers={
+                "kirocrew-core": dict(_CORE),
+                "gmail": {"url": "https://gmailmcp.googleapis.com/mcp/v1"},
+                "remote": {"url": "https://remote.example/mcp"},
+                "notes": {"command": "/bin/notes"},
+            },
+            tools=["@kirocrew-core", "@gmail", "@remote", "@notes"],
+        )
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.gmail]\nurl = "https://gmailmcp.googleapis.com/mcp/v1"\n'
+            '[mcp_servers.remote]\ncommand = "remote-mcp"\n'
+            '[mcp_servers.notes]\ncommand = "notes-mcp"\n'
+            '[mcp_servers.kirocrew-core]\nurl = "http://127.0.0.1:9/mcp"\n',
+            encoding="utf-8",
+        )
+        (tmp_path / ".codex").mkdir()
+        (tmp_path / ".codex" / "config.toml").write_text(
+            '[mcp_servers.notes]\nurl = "https://notes.example/mcp"\n', encoding="utf-8"
+        )
+        rt = _codex_runtime(tmp_path)
+        rt._extra_env = {"CODEX_HOME": str(codex_home)}
+        rt._agent_capabilities = {"mcpCapabilities": dict(_CODEX_1_11_CAPS)}
+        # A stdio element under the url server's name, as the Connection bridge's shim is.
+        out = self._projected(rt, [_stub("gmail")], referenced=frozenset({"gmail"}))
+        assert out is not None
+        names = set(_by_name(out.servers))
+        assert "gmail" not in names
+        assert "remote" not in names
+        assert {"kirocrew-core", "notes"} <= names
+
+    def test_a_left_out_connection_shim_takes_its_bridge_with_it(self, tmp_path, agents_dir):
+        """A Connection bridge shim left out for that clash releases its snapshot and
+        bridge at once, so its name is no Connection of this session; the others stay."""
+        _write_spec(
+            agents_dir,
+            servers={
+                "kirocrew-core": dict(_CORE),
+                "gmail": {"url": "https://gmailmcp.googleapis.com/mcp/v1"},
+            },
+            tools=["@kirocrew-core", "@gmail"],
+        )
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.gmail]\nurl = "https://gmailmcp.googleapis.com/mcp/v1"\n',
+            encoding="utf-8",
+        )
+        rt = _codex_runtime(tmp_path)
+        rt._extra_env = {"CODEX_HOME": str(codex_home)}
+        rt._agent_capabilities = {"mcpCapabilities": dict(_CODEX_1_11_CAPS)}
+        ref = ["--session", "s-owner", "--agent", "kirocrew", "--server", "gmail"]
+        shim = {
+            "name": "gmail",
+            "type": "stdio",
+            "command": "python",
+            "args": ["-m", kas_env_launch.SHIM_MODULE, *ref, "--version", "v1"],
+            "env": [],
+        }
+        written = kas_env_launch.batch_snapshot_names([{"mcpServers": {"gmail": shim}}])
+        assert written
+
+        def _bridge(elements, **_kwargs):
+            out = [shim if e.get("name") == "gmail" else e for e in elements]
+            return out, [*written, "other-bridge"]
+
+        released: list = []
+        with (
+            patch.object(kas_env_launch, "bridge_array", _bridge),
+            patch.object(kas_env_launch, "discard_batch", lambda *a: released.append(a)),
+        ):
+            out = self._projected(rt, [], referenced=frozenset())
+        assert out is not None
+        assert set(_by_name(out.servers)) == {"kirocrew-core"}
+        assert released == [([], written)]
+        assert out.crew_bridged == ["other-bridge"]
 
     def test_a_host_with_no_mirror_takes_no_projection(self, tmp_path):
         """kiro and KAS reach their servers natively, so this answers None and the

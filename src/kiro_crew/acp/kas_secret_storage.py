@@ -25,6 +25,8 @@ What is stored, and where:
   more key, ``kiro.mcp.idp.<sha256 hex>.session``, hashed from the issuer and
   client id. A stored client secret is ``kiro.mcp.client-secret.<sha256 hex>``
   and the issuer it was accepted by ``kiro.mcp.client-secret-issuer.<sha256 hex>``.
+  An owner prefix, ``kiro.mcp.owner.<sha256 hex>.``, in front of any of these
+  is stripped, so the entry is stored under the unprefixed key.
   Any other key, and a value over :data:`MAX_VALUE_CHARS`, is refused,
   so the engine cannot use Crew as a general key-value store.
 - ``client``, ``kiro-path-client`` (the client registration, under either kind),
@@ -114,6 +116,12 @@ _IDP_SESSION_RE = re.compile(r"\Akiro\.mcp\.idp\.[0-9a-f]{64}\.session\Z")
 #: connect when the read fails, so both persist.
 _CLIENT_SECRET_RE = re.compile(r"\Akiro\.mcp\.client-secret\.[0-9a-f]{64}\Z")
 _CLIENT_SECRET_ISSUER_RE = re.compile(r"\Akiro\.mcp\.client-secret-issuer\.[0-9a-f]{64}\Z")
+#: The owner namespace an engine (kiro-cli 3.10.0's KAS, ``ownedSecretStorage``)
+#: puts in front of every key above: ``kiro.mcp.owner.<sha256 hex>.<key>``, the
+#: hash of the agent's place and server name. It is stripped once, so one grant
+#: is stored under one name whichever engine wrote it: the vault is gateway-wide
+#: anyway, and the presence and Disconnect checks read the unprefixed name.
+_OWNER_PREFIX_RE = re.compile(r"\Akiro\.mcp\.owner\.[0-9a-f]{64}\.(?=kiro\.mcp\.)")
 #: Kinds that outlive the engine process. The rest stay in runtime memory.
 _PERSISTED_KINDS = frozenset(PERSISTED_KINDS)
 _KNOWN_KINDS = _PERSISTED_KINDS | frozenset(_MEMORY_KINDS)
@@ -337,6 +345,7 @@ class SecretStorageServer:
         key = params.get("key")
         if not isinstance(key, str):
             raise SecretStorageRefused("key is outside the MCP sign-in namespace")
+        key = _OWNER_PREFIX_RE.sub("", key, count=1)
         if (match := _KEY_RE.match(key)) is not None:
             kind = match.group(1)
             if kind not in _KNOWN_KINDS:
@@ -406,6 +415,9 @@ class SecretStorageServer:
             self._memory[key] = value
             return
         subject = _log_subject(key)
+        if _CLIENT_SECRET_RE.match(key) is not None and await self._removed_on_row(key, value):
+            logger.info("%s: not saved: removed on its MCP Servers row", subject)
+            return
         pair = _token_pair_digest(value) if _is_sign_in_key(key) else None
         if pair is not None and pair == self._seen_pair.get(key):
             logger.info(
@@ -415,10 +427,34 @@ class SecretStorageServer:
             )
             return
         self._seen[key] = await self._guarded(self._store.store(key, value))
+        if _CLIENT_SECRET_RE.match(key) is not None and await self._removed_on_row(key, value):
+            # Removed while this write was on its way: the removal writes its
+            # marker before it deletes anything, so a write it did not delete is
+            # one that sees the marker here, and only this write's revision goes.
+            await self._guarded(self._store.delete(key, self._seen[key]))
+            self._seen[key] = None
+            logger.info("%s: not kept: removed on its MCP Servers row", subject)
+            return
         if _is_sign_in_key(key):
             self._seen_pair[key] = pair
         if subject is not None:
             logger.info("%s: %s", subject, "saved" if _is_secret_key(key) else "sign-in saved")
+
+    async def _removed_on_row(self, key: str, value: str) -> bool:
+        """Whether the owner removed this very secret on its MCP Servers row.
+
+        A hand-off that began before the removal can reach the engine after it;
+        the marker the removal left for that value (``mcp_client_secret_store.clear``)
+        keeps the engine from saving it again. Saving it again on the row, or a
+        server config naming it, lifts that one marker.
+        """
+        from kiro_crew import mcp_client_secret_store as row_store
+
+        digest = key.rsplit(".", 1)[1]
+        found = await self._guarded(
+            asyncio.to_thread(self._store.get, row_store.removed_key_for_digest(digest, value))
+        )
+        return row_store.is_fenced(None if found is None else found[0])
 
     async def _delete_persisted(self, key: str) -> None:
         if key not in self._seen:

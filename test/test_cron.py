@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import (
     _TIMER_POLL_SECS,
     CronJob,
@@ -427,11 +428,15 @@ class TestCronService:
         calls: list[str] = []
 
         def recording_atomic_write(path: Path, content: str, **kwargs: object) -> None:
-            calls.append("atomic_write")
-            observed.update(kwargs)
+            if Path(path).name == "crons.json":  # not the grant vouch (auto_vouch)
+                calls.append("atomic_write")
+                observed.update(kwargs)
             real_atomic_write(path, content, **kwargs)
 
         def recording_fsync_dir(path: Path | str, *, best_effort: bool = False) -> None:
+            if Path(path).name != "cron-store":  # the grant vouch syncs its own directories
+                real_fsync_dir(path, best_effort=best_effort)
+                return
             calls.append("fsync_dir")
             observed["fsync_dir"] = Path(path)
             observed["best_effort"] = best_effort
@@ -1082,7 +1087,7 @@ class TestCancelAgainstFinishedTask:
         stale_claim = svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 3600,
-            started_monotonic=time.monotonic() - 3600,
+            started_monotonic=platform_compat.awake_now() - 3600,
             jitter=0.0,
             task=stale,
         )

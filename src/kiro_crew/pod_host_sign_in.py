@@ -16,8 +16,9 @@ LTS build (``edition_locks.preview_on``). It covers the bundle route only.
   a sandboxed shell inside the pod is refused. Each request re-checks that, the
   owner's grant to an enabled pod app and the preview. The answer comes from the
   host's own Crew vault only (never a workload identity, kiro-cli's sign-in or an
-  API key) and carries :data:`ANSWER_KEYS` alone: the access token, its expiry and
-  the account metadata sent with it, never a refresh token or client secret.
+  API key) and carries :data:`ANSWER_KEYS` and :data:`IDENTITY_KEY` alone: the
+  access token, its expiry, the account metadata sent with it and the vault's
+  identity digest, never a refresh token or client secret.
   Renewal stays on the host, under its vault's refresh lock.
 
 No secret is written into the pod: the pod is recognised by its process, so
@@ -33,7 +34,6 @@ load ``cryptography`` (see :mod:`kiro_crew.acp.kas_host_auth`).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -69,6 +69,12 @@ HOST_HOME_KEY = "HOST_HOME"
 #: is among them, so no change to the answer's builder widens what leaves.
 ANSWER_KEYS = ("accessToken", "expiresAt", "profileArn", "provider", "authMethod")
 
+#: The answer key naming which account the host lent: its vault identity fingerprint
+#: (``auth.bridge.vault_identity_fingerprint``), a SHA-256 hex digest. Kept by the pod
+#: as its model-catalog key and not handed to the engine, so it is not in
+#: :data:`ANSWER_KEYS`.
+IDENTITY_KEY = "vaultIdentity"
+
 #: The keys an answer must carry to be used.
 REQUIRED_KEYS = ("accessToken", "expiresAt")
 
@@ -95,6 +101,8 @@ REFUSAL_BACKOFF_SECS = 15.0
 #: ``time.monotonic()`` until which the last refusal (:data:`_refusal`) is repeated.
 _refused_until = 0.0
 _refusal = ""
+#: The :data:`IDENTITY_KEY` of the last lend, or ``""`` when none carried one.
+_lent_identity = ""
 #: Serialises host token requests and the cache they set, so a refusal that lands
 #: after an overlapping lend still clears it, and concurrent ready() misses ask once.
 _lend_lock = threading.Lock()
@@ -261,16 +269,15 @@ def active() -> bool:
 
 
 def catalog_identity() -> str:
-    """The borrowed sign-in's model-catalog key, or ``""`` when not active.
+    """The borrowed sign-in's model-catalog key, or ``""``.
 
-    shortcut: the host socket is the key, so a host account switch keeps the
-    cached catalog until the pod restarts; upgrade by having the host answer
-    its vault fingerprint with the token.
+    The host account the last lend named (:data:`IDENTITY_KEY`), so a host account
+    switch moves the key with the next lend. ``""`` when not active or before a lend
+    carried one, which no catalog is recorded or served under.
     """
-    target = _socket() if active() else None
-    if target is None:
+    if not active() or not _lent_identity:
         return ""
-    return "pod-host-sign-in:" + hashlib.sha256(os.fsencode(target[0])).hexdigest()
+    return "pod-host-sign-in:" + _lent_identity
 
 
 def ready(*, fresh: bool = True) -> bool:
@@ -384,13 +391,14 @@ def _fetch_answer_locked() -> dict[str, str]:
     so an engine retrying against a signed-out host neither spends the host's rate
     budget nor fills its Security Event Log.
     """
-    global _ready_until, _refused_until, _refusal
+    global _ready_until, _refused_until, _refusal, _lent_identity
     if time.monotonic() < _refused_until:
         raise HostSignInError(_refusal)
     _ready_until = 0.0
     try:
         return _ask_host()
     except HostSignInError as exc:
+        _lent_identity = ""
         _refused_until = time.monotonic() + REFUSAL_BACKOFF_SECS
         _refusal = str(exc)
         raise
@@ -398,12 +406,14 @@ def _fetch_answer_locked() -> dict[str, str]:
 
 def _ask_host() -> dict[str, str]:
     """One token request to the host; sets the ready cache on a lend."""
-    global _ready_until
+    global _ready_until, _lent_identity
     status, body = _post(TOKEN_ROUTE, {"pod": _pod_name()})
     if status == 200 and isinstance(body, dict):
         answer = filter_answer(body)
         if all(k in answer for k in REQUIRED_KEYS):
             _ready_until = _cache_until(answer["expiresAt"])
+            identity = body.get(IDENTITY_KEY)
+            _lent_identity = str(identity) if is_digest(identity) else ""
             return answer
         raise HostSignInError("host sign-in answer malformed")
     code = body.get("code") if isinstance(body, dict) else None

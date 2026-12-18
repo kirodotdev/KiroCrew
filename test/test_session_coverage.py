@@ -808,6 +808,7 @@ def _parked_provider(parked: float, *, since: object = 1.0, awaiting: bool = Fal
         parked_for_secs=lambda: parked,
         parked_since=since,
         awaiting_permission=awaiting,
+        rebind_watchdog=lambda *_a, **_k: None,  # the sweep's lookup reads a live ACP handle
     )
     provider = _stub_provider()
     provider._handle = handle
@@ -949,6 +950,7 @@ class TestStuckTurnCheck:
             parked_for_secs=lambda: "not-a-number",
             parked_since=1.0,
             awaiting_permission=False,
+            rebind_watchdog=lambda *_a, **_k: None,
         )
         await _busy(mgr, "d1", provider)
         with caplog.at_level(logging.ERROR, logger="kiro_crew.session"):

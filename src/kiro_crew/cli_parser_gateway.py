@@ -8,7 +8,8 @@ calls every registrar in the command line's registration order, so a new command
 sections gets a registrar here and a call there. The ``gateway`` command's own arguments
 stay in ``cli.py``: ``pod.runtime_boot.target_supports_flag`` reads them from that file.
 
-Parser construction only: the handlers live where ``main`` dispatches them, and nothing
+Parser construction only (with the argparse actions those arguments use): the handlers
+live where ``main`` dispatches them, and nothing
 here reads a name a test patches through ``kiro_crew.cli``
 (``test/test_cli_split_facade.py`` pins that).
 """
@@ -29,16 +30,62 @@ if TYPE_CHECKING:
 _fmt = argparse.RawDescriptionHelpFormatter
 
 
+class _ModeDroppedNote(argparse.Action):
+    """Store a mode option; once its pair is on the line too, name the mode that is skipped.
+
+    The handler runs one mode of the pair and returns, so the line still parses and
+    exits as it does with that mode alone; the note says so instead of dropping the
+    other mode silently. *note* builds the stderr line from the namespace.
+    """
+
+    def __init__(self, option_strings, dest, *, other, note, flag=False, **kwargs):
+        if flag:
+            kwargs.update(nargs=0, default=False)
+        super().__init__(option_strings, dest, **kwargs)
+        self._flag, self._other, self._note = flag, other, note
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        import sys  # local: tests patch ``sys`` through ``kiro_crew.cli``
+
+        repeated = getattr(namespace, self.dest, None) not in (None, False)
+        setattr(namespace, self.dest, True if self._flag else values)
+        if not repeated and getattr(namespace, self._other, None) not in (None, False):
+            print(self._note(namespace), file=sys.stderr)
+
+
+def _bundle_dropped(_ns: argparse.Namespace) -> str:
+    return (
+        "  ⚠️  --bundle is ignored with --reconcile-memory: no diagnostics zip is "
+        "written. Run 'kirocrew doctor --bundle' for it."
+    )
+
+
+def _output_dropped(ns: argparse.Namespace) -> str:
+    from kiro_crew.terminal_safe import safe_terminal_line
+
+    shown = safe_terminal_line(str(ns.output)) or "''"
+    return (
+        f"⚠️  -o/--output is ignored with --url: {shown} was not written. "
+        "Run it again without --url to save the manifest."
+    )
+
+
 def register_doctor_parser(sub: _Commands) -> None:
     _doctor_parser = cli_help.add_command(sub, "doctor")
     _doctor_parser.add_argument(
         "--bundle",
-        action="store_true",
+        action=_ModeDroppedNote,
+        flag=True,
+        other="reconcile_memory",
+        note=_bundle_dropped,
         help="Collect logs + crash reports into a redacted diagnostics zip",
     )
     _doctor_parser.add_argument(
         "--reconcile-memory",
-        action="store_true",
+        action=_ModeDroppedNote,
+        flag=True,
+        other="bundle",
+        note=_bundle_dropped,
         help="Re-check every memory row's record metadata now (the full pass a start skips)",
     )
 
@@ -140,10 +187,20 @@ def register_setup_parser(sub: _Commands) -> None:
 def register_manifest_parser(sub: _Commands) -> None:
     manifest_parser = cli_help.add_command(sub, "manifest")
     manifest_parser.add_argument("--alias", help="Override alias (default: auto-detect)")
-    manifest_parser.add_argument("-o", "--output", help="Output file (default: stdout)")
+    manifest_parser.add_argument(
+        "-o",
+        "--output",
+        action=_ModeDroppedNote,
+        other="url",
+        note=_output_dropped,
+        help="Output file (default: stdout)",
+    )
     manifest_parser.add_argument(
         "--url",
-        action="store_true",
+        action=_ModeDroppedNote,
+        flag=True,
+        other="output",
+        note=_output_dropped,
         help="Print a one-click Slack app creation URL",
     )
 
@@ -378,13 +435,20 @@ Only needed on hosts with kernel.apparmor_restrict_unprivileged_userns=1
 
 def register_kas_parser(sub: _Commands) -> None:
     # kas — Kiro Crew's own KAS engine bundle (agent.kas_bundle route).
+    from kiro_crew.cli_kas import KAS_PIN_VERSION, add_kas_parser
+
+    # The --version example names the pin itself: ``kas install`` refuses any other
+    # version without --unpinned, and ``scripts/kas_pin_bump.py`` rewrites only
+    # ``acp/kas_pin.py``. shortcut: a Linux host below glibc 2.28 runs its own pin
+    # (``host_pin_version``) and still sees this one; reading that while every CLI
+    # start builds the parser costs about 70 ms, so it waits for a lazy epilog.
     kas_parser = cli_help.add_command(
         sub,
         "kas",
-        epilog="""
+        epilog=f"""
 Examples:
   kirocrew kas install                   # latest pinned engine + Node, from agent.kas_bundle_url
-  kirocrew kas install --version 0.66.157-node22.23.4
+  kirocrew kas install --version {KAS_PIN_VERSION}
   kirocrew kas install --from ./bundle   # offline: manifest.json + artifacts in a directory
   kirocrew kas status
   kirocrew kas remove
@@ -400,8 +464,6 @@ The engine signs in through Kiro Crew's own login (dashboard → Sign in, or `ka
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    from kiro_crew.cli_kas import add_kas_parser
-
     add_kas_parser(kas_parser)
 
 
@@ -422,6 +484,107 @@ def register_logs_parser(sub: _Commands) -> None:
     )
 
 
+def register_grants_parser(sub: _Commands) -> None:
+    """``kirocrew grants``: answer an app's grant request and manage the grants apps
+    hold, from a terminal (``cli_grants``, ``cli_grants_held``)."""
+    from kiro_crew.cli_grants import MEMORY_SETTINGS
+
+    # No flag abbreviations here or on a verb: the deny floor reads these words, and an
+    # accepted ``--po`` for ``--port`` is one more spelling it would have to know.
+    grants = cli_help.add_command(sub, "grants", allow_abbrev=False)
+    grants.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
+    )
+    verbs = grants.add_subparsers(dest="grants_command", metavar="<command>", required=True)
+    listed = verbs.add_parser(
+        "requests", help="List the grant requests that wait for an answer", allow_abbrev=False
+    )
+    listed.add_argument("--json", action="store_true", help="Print JSON instead of a table")
+    shown = verbs.add_parser(
+        "show", help="Show one grant request: who asks, and for what", allow_abbrev=False
+    )
+    shown.add_argument("request_id", help="The request's id (greq_...)")
+    shown.add_argument("--json", action="store_true", help="Print JSON instead of text")
+    approve = verbs.add_parser(
+        "approve",
+        help="Approve one request; asks you to type the code the app shows",
+        description=(
+            "Approve one grant request. It shows the request, then asks you to type the "
+            "code the app shows on its own screen. It needs an interactive terminal and "
+            "does not run from an agent session. With no --scope it gives every scope the "
+            "app asked for except bots:chat; with no --bot it gives no Bot."
+        ),
+        allow_abbrev=False,
+    )
+    approve.add_argument("request_id", help="The request's id (greq_...)")
+    approve.add_argument(
+        "--scope",
+        action="append",
+        metavar="SCOPE",
+        help="Give this scope; repeat it. Named once, only the named scopes are given",
+    )
+    approve.add_argument(
+        "--bot", action="append", metavar="BOT", help="Give this Bot; repeat it (default: none)"
+    )
+    approve.add_argument(
+        "--memory",
+        choices=MEMORY_SETTINGS,
+        help="What a Bot's turn for this app does with the Bot's memory (default: read)",
+    )
+    approve.add_argument(
+        "--no-chat-titles", action="store_true", help="Hide chat titles from the chat list"
+    )
+    approve.add_argument(
+        "--entitlement",
+        action="append",
+        metavar="NAME",
+        help="Give this entitlement; repeat it (default: none)",
+    )
+    approve.add_argument(
+        "--memory-global",
+        action="store_true",
+        help="Let the app search your Global memory (needs memory:read and memory.global)",
+    )
+    deny = verbs.add_parser("deny", help="Deny one request", allow_abbrev=False)
+    deny.add_argument("request_id", help="The request's id (greq_...)")
+    deny.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    held = verbs.add_parser(
+        "list", help="List the grants apps hold: active and paused", allow_abbrev=False
+    )
+    held.add_argument("--status", choices=("active", "paused"), help="List only these grants")
+    held.add_argument("--json", action="store_true", help="Print JSON instead of a table")
+    person = "It needs an interactive terminal and does not run from an agent session."
+    pause = verbs.add_parser(
+        "pause",
+        help="Pause one grant: its credential is refused until you resume it",
+        description=f"Pause one grant. {person}",
+        allow_abbrev=False,
+    )
+    pause.add_argument("grant_id", help="The grant's id (grt_...)")
+    resume = verbs.add_parser(
+        "resume",
+        help="Resume one paused grant; shows it and asks first",
+        description=f"Resume one paused grant. {person} --yes skips only the question.",
+        allow_abbrev=False,
+    )
+    resume.add_argument("grant_id", help="The grant's id (grt_...)")
+    resume.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    revoke = verbs.add_parser(
+        "revoke",
+        help="Revoke one grant for good; shows it and asks first",
+        description=(
+            f"Revoke one grant and every token under it. It cannot be undone. {person} "
+            "--yes skips only the question."
+        ),
+        allow_abbrev=False,
+    )
+    revoke.add_argument("grant_id", help="The grant's id (grt_...)")
+    revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+
+
 def register_token_parser(sub: _Commands) -> None:
     token_parser = cli_help.add_command(sub, "token")
 
@@ -431,7 +594,17 @@ def register_token_parser(sub: _Commands) -> None:
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
-    token_parser.add_argument("--ttl", default="20h", help="Token TTL, e.g. 1h, 30m (default: 20h)")
+    token_parser.add_argument(
+        "--ttl",
+        default="20h",
+        help=(
+            "Lifetime of the credential, e.g. 1h, 30m (default: 20h). Not a "
+            "sign-in limit: a browser that opened the link keeps renewing its "
+            "session, and stays signed in until `kirocrew logout` unless it "
+            "goes unused for 30 days. A printed link must itself be opened "
+            "within 5 minutes"
+        ),
+    )
     token_parser.add_argument(
         "--bearer",
         action="store_true",
@@ -528,8 +701,13 @@ Reads this install's usage store directly; no running gateway is needed.
 Examples:
   kirocrew usage                     # spend per day, last 7 days
   kirocrew usage --by model          # the same window, one row per model
+  kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
+  kirocrew usage --days 30 models    # sub-agent runs per model, credits per clean run
+  kirocrew usage models --by-effort  # the same, one row per model and reasoning effort
+  kirocrew usage models --by-kind    # the same, one row per model and kind of work
+  kirocrew usage models --by-tier    # the same, one row per model and routed difficulty tier
 """,
     )
     window = usage_parser.add_mutually_exclusive_group()
@@ -548,12 +726,44 @@ Examples:
     )
     usage_parser.add_argument(
         "--by",
-        choices=("model", "agent", "channel", "session"),
+        choices=("model", "agent", "channel", "session", "effort"),
         default=None,
         help="Group the window's totals by this field instead of by day",
     )
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of a table"
+    )
+    views = usage_parser.add_subparsers(dest="usage_view", metavar="{models}")
+    models = views.add_parser(
+        "models",
+        help="Sub-agent runs per model: how they ended, credits per clean run, median time",
+        description=(
+            "Sub-agent runs per model over the window: runs, clean, partial and error "
+            "endings, credits, credits per clean run and the median run time."
+        ),
+    )
+    # The window stays on the parent, so --days and --since stay one either-or pair.
+    # SUPPRESS: --json given before the view name keeps its value.
+    models.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print one JSON document instead of a table",
+    )
+    models.add_argument(
+        "--by-effort",
+        action="store_true",
+        help="One row per model and reasoning effort instead of one per model",
+    )
+    models.add_argument(
+        "--by-kind",
+        action="store_true",
+        help="Split each row by the kind of work the spawn named (research, coding, ...)",
+    )
+    models.add_argument(
+        "--by-tier",
+        action="store_true",
+        help="Split each row by the difficulty tier a routed sub-agent start was put in",
     )
 
 

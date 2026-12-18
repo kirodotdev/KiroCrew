@@ -111,6 +111,7 @@ class AcpSessionHandle:
 
     # The session's stale/stall watchdog: ``kiro_crew.acp.session_handle_watchdog``.
     parked_for_secs = _sh_watchdog.parked_for_secs
+    first_event_wait_secs = _sh_watchdog.first_event_wait_secs
     _end_human_wait = _sh_watchdog._end_human_wait
     note_keepalive = _sh_watchdog.note_keepalive
     _runtime_idle_secs = _sh_watchdog._runtime_idle_secs
@@ -170,6 +171,7 @@ class AcpSessionHandle:
     # What KAS speaks beyond ACP on a session: ``kiro_crew.acp.session_handle_kas``.
     discard_unanswered_prompt = _sh_kas.discard_unanswered_prompt
     kas_command_call = _sh_kas.kas_command_call
+    kas_job_call = _sh_kas.kas_job_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
     _answer_kas_hook_execute = _sh_kas._answer_kas_hook_execute
@@ -179,6 +181,7 @@ class AcpSessionHandle:
     advertised_commands = _sh_kas.advertised_commands
     _note_kas_advertised_commands = _sh_kas._note_kas_advertised_commands
     _handle_kas_session_info = _sh_kas._handle_kas_session_info
+    _observed_turn_boundary = _sh_kas._observed_turn_boundary
     _apply_kas_context_pct = _sh_kas._apply_kas_context_pct
     _apply_kas_turn_completion = _sh_kas._apply_kas_turn_completion
     # Harness-native child sessions: ``kiro_crew.acp.session_handle_native_children``.
@@ -235,6 +238,7 @@ class AcpSessionHandle:
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
     _take_injected_steers = _sh_steering._take_injected_steers
     _release_proven_steers = _sh_steering._release_proven_steers
+    _close_after_own_cancel = _sh_steering._close_after_own_cancel
     _note_steering_denial = _sh_steering._note_steering_denial
     _steer_via_goose_request = _sh_steering._steer_via_goose_request
     _note_goose_run = _sh_steering._note_goose_run
@@ -319,6 +323,7 @@ class AcpSessionHandle:
     _forget_sent_images = _sh_turn._forget_sent_images
     stream_command = _sh_turn.stream_command
     command_is_native = _sh_turn.command_is_native
+    observe_turn = _sh_turn.observe_turn
     _run_turn = _sh_turn._run_turn
     _close_abandoned_turn = _sh_turn._close_abandoned_turn
     close_abandoned_turn = _sh_turn.close_abandoned_turn
@@ -405,10 +410,14 @@ class AcpSessionHandle:
         # the backend.
         self.prompts_written: int = 0
         # Whether the engine may hold state for this session that Kiro Crew did not
-        # write itself: set before a prompt or a KAS command goes out, and on a load
-        # that replayed turns. ``kas_record_retirement`` deletes the engine record of
-        # a session that ends with it still False.
+        # write itself: set before a prompt or a KAS command goes out, before a
+        # launch starts a workflow run under the session, and on a load that
+        # replayed turns. ``kas_record_retirement`` deletes the engine record of a
+        # session that ends with it still False.
         self.holds_engine_state: bool = False
+        # The id the engine answered this handle's own ``session/new`` with; empty on a
+        # ``session/load`` handle. Read by ``kas_record_retirement.minted_session``.
+        self.minted_session_id: str = ""
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.
@@ -437,6 +446,11 @@ class AcpSessionHandle:
         # or a workflow worker from ``session.kas_delete_delay_secs``; 0 ends the
         # session with the teardown, which on KAS deletes the record at once.
         self.delete_delay_secs = 0.0
+        # Set by ``new_conversation`` on KAS: end with the release and leave the
+        # delete, due at once, to the ``released_sessions`` sweep.
+        self.defer_record_delete = False
+        # Crew's own ``_bg`` one-liner (``create_session(bg_runtime_start=True)``).
+        self.crew_background = False
         # The release ``destroy()`` started, kept so a second ``destroy()`` waits for
         # it instead of releasing again (``_release_ending``).
         self._release_task: asyncio.Future[None] | None = None
@@ -661,22 +675,28 @@ class AcpSessionHandle:
         # during the oracle await voids one verdict without restarting the
         # tool-stall window.
         self._own_ingress_seq: int = 0
-        # Consumer-park accounting, read by the idle clocks in _dispatch_events
-        # and by external observers via parked_for_secs(). `_parked_total` is
-        # cumulative for the turn; `_parked_since` is set only while suspended at
-        # a yield in prompt().
+        # Consumer-park accounting, on platform_compat.awake_now(), read by the
+        # idle clocks in _dispatch_events and by external observers via
+        # parked_for_secs(). `_parked_total` is cumulative for the turn;
+        # `_parked_since` is set only while suspended at a yield in prompt().
         self._parked_total: float = 0.0
         self._parked_since: float | None = None
-        # Last /api/session-keepalive touch addressed to THIS session (monotonic,
-        # 0.0 for none), and `_parked_total` when it landed. Written by
-        # note_keepalive(); folded into both idle clocks in _dispatch_events.
+        # When this turn's prompt went out (on platform_compat.awake_now()), until
+        # its first own event arrives; None otherwise. Read from outside via
+        # first_event_wait_secs().
+        self._first_event_due_since: float | None = None
+        # Last /api/session-keepalive touch addressed to THIS session (on
+        # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
+        # it landed. Written by note_keepalive(); folded into both idle clocks
+        # in _dispatch_events.
         # Never reset per turn: a touch from an earlier turn is older than this
         # turn's own frames, so the fold can never pick it up.
         self._keepalive_ts: float = 0.0
         self._keepalive_parked: float = 0.0
-        # Monotonic timestamp of a `failed` compaction status seen this turn
-        # (None otherwise). Arms the post-failure budget in _dispatch_events,
-        # which ends an abandoned turn instead of draining to the ceiling.
+        # When a `failed` compaction status was seen this turn, on
+        # platform_compat.awake_now() (None otherwise). Arms the post-failure
+        # budget in _dispatch_events, which ends an abandoned turn instead of
+        # draining to the ceiling.
         self._compaction_failed_at: float | None = None
         # The request id of a prompt whose consumer left before its turn ended
         # (a cancelled or closed stream), or None. The backend may still be
@@ -991,6 +1011,9 @@ class AcpSessionHandle:
         # this set to hand it back promptly (vs. dropping / holding to turn end).
         self._awaited_responses: set[int] = set()
         self.last_prompt_stats = AcpPromptStats()
+        # The tool_call ids ``last_prompt_stats.tool_calls`` already counts this
+        # turn; cleared with that list at the turn's start.
+        self._counted_tool_call_ids: set[str] = set()
         # State tracking (populated from session/new response via store_session_config)
         self._model: str = ""
         self.active_agent: str = ""
@@ -1050,6 +1073,12 @@ class AcpSessionHandle:
         # True while a start's early pin (``kas_start_pin``) is out: the served-default
         # check is the pin task's to make once the write ends.
         self.served_default_after_pin = False
+        # The start's early pin task, which can outlive the start while it waits
+        # for a late answer; ``destroy`` cancels it.
+        self.start_pin_task: asyncio.Task[Any] | None = None
+        # Config-option writes sent, by option id, so a late answer can tell a
+        # later write replaced it (``kas_start_late_answer``).
+        self.config_writes_sent: dict[str, int] = {}
         # Read-path revalidation bookkeeping (see maybe_refresh_available_models).
         # The session-init snapshot is one unconfirmed answer captured at one
         # instant, and the read path (the dashboard picker filter) has no
@@ -1102,7 +1131,7 @@ class AcpSessionHandle:
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the runtime last routed a frame for this session."""
+        """Monotonic time the runtime last routed a frame for this session, re-sent state aside."""
         return self._runtime.session_activity_at(self._session_id)
 
     @property
@@ -1166,13 +1195,21 @@ class AcpSessionHandle:
 
     @property
     def parked_since(self) -> float | None:
-        """Monotonic timestamp the current park began, or None if not parked.
+        """When the current park began (``platform_compat.awake_now()``), or None if not parked.
 
         Exposed so an observer can latch on a park's IDENTITY rather than its
         duration: a park that outlives the observer's tick would otherwise be
         re-reported on every pass.
         """
         return self._parked_since
+
+    @property
+    def first_event_due_since(self) -> float | None:
+        """When this turn's prompt went out (``awake_now()``), until its first own event.
+
+        The identity an observer latches on, like :attr:`parked_since`.
+        """
+        return getattr(self, "_first_event_due_since", None)
 
     @property
     def awaiting_permission(self) -> bool:
@@ -1295,7 +1332,9 @@ class AcpSessionHandle:
         codex (``ACP_BACKENDS_STEERING_REQUEST``) drops injected text when a later
         approval in the turn is denied or the turn is cancelled, so an accepted
         steer is reported consumed only at a clean terminal and the caller must
-        keep and requeue it otherwise. Only the dashboard composer, whose pending
+        keep and requeue it otherwise. A claude steer is held to the same rule,
+        except that a stopped turn reports the ones a model cycle had started on,
+        which claude keeps. Only the dashboard composer, whose pending
         entry the turn's teardown requeues, steers such a session; the
         provider-wrapper surfaces (messaging channels, Side Chat, ``spawn_steer``)
         read this and queue instead.

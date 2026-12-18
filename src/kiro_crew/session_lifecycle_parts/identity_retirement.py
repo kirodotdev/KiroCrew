@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING, AbstractSet, Any
 
+from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.kiro_prerequisite import (
     identity_component_dropped,
     identity_park_grace_remaining,
@@ -106,8 +107,8 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
     the sweep's own idle-runtime reapers, narrowed by a predicate -- this
     gate never calls ``release_subagent_runtime`` itself, keeping those
     reapers the module's only such path outside the paired parent-end
-    sites. A busy runtime is never killed mid-turn (killing live
-    work is the defect this change exists to remove); instead the reapers
+    sites. A busy runtime is never killed mid-turn, because that would
+    kill live work; instead the reapers
     DISPLACE it out of the claimable slot -- popped from the registry (or
     the ``_bg`` slot) and parked on a drain list -- so a new acquisition
     spawns a replacement under the live account rather than demuxing
@@ -357,6 +358,7 @@ async def retire_kiro_identity_sessions(
                         del owner._sessions[key]
                         owner._advance_session_generation(key)
                         owner._compact_cooldown_until.pop(key, None)
+                        owner._compact_timeout_backoff.pop(key, None)
                         self._suppress_replay.discard(key)
                         self._origin_links.pop(key, None)
                         self.state.stop_requests.pop(key, None)
@@ -509,6 +511,7 @@ async def retire_kiro_identity_sessions(
                             del owner._sessions[key]
                             owner._advance_session_generation(key)
                             owner._compact_cooldown_until.pop(key, None)
+                            owner._compact_timeout_backoff.pop(key, None)
                             self._suppress_replay.discard(key)
                             self._origin_links.pop(key, None)
                             self.state.stop_requests.pop(key, None)
@@ -571,7 +574,9 @@ async def retire_kiro_identity_sessions(
             children = teardown_children_by_key.get(key, ())
             try:
                 try:
-                    await asyncio.shield(provider.shutdown())
+                    await asyncio.shield(
+                        shutdown_retiring_unused(owner._session_map, key, provider)
+                    )
                 finally:
                     # See ``destroy``: a shutdown that raises must not skip
                     # the cancel. Shielded so a cancel of the sweep still
@@ -842,9 +847,9 @@ async def _retire_kiro_bg_runtime(
             return complete
         if should_retire is None and spawned_under(runtime, live):
             return complete
-        if should_retire is not None and not should_retire(runtime):
-            return complete
         if should_retire is not None:
+            if not should_retire(runtime):
+                return complete
             # Proven wrong-account: free the slot NOW so the next
             # acquisition spawns under the live account, and park the
             # runtime on the existing drain list -- busy or idle alike.

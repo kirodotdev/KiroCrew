@@ -396,7 +396,6 @@ def _mask_code_spans(text: str, iter_fence_spans) -> str:
     return "".join(_MASKED if m != o and m == " " else m for m, o in zip(masked, text, strict=True))
 
 
-#: One line of text, newline excluded.
 _LINE_RE = re.compile(r"[^\n]+")
 
 
@@ -405,10 +404,11 @@ def mask_literal_spans(text: str, *, first_line_indent_is_code: bool = True) -> 
 
     A literal span is one a reader takes as text ABOUT a path rather than a
     reference to a picture: a closed fenced block and inline code
-    (:func:`_mask_code_spans`), a four-column-indented line (indented code), and
-    escaped ``\\![x](...)`` markup. The last two are judged by the same
-    predicate :func:`~kiro_crew.messaging.outbound_files.iter_local_refs` uses
-    for a markdown marker. Every masked character becomes :data:`_MASKED`,
+    (:func:`_mask_code_spans`), a four-column-indented line that is not a list
+    item's content (indented code), and escaped ``\\![x](...)`` markup. The last
+    two are judged by the same predicate
+    :func:`~kiro_crew.messaging.outbound_files.iter_local_refs` uses for a
+    markdown marker. Every masked character becomes :data:`_MASKED`,
     which no path class holds, and newlines are kept, so offsets from a scan of
     the result index straight into *text*.
 
@@ -432,11 +432,8 @@ def mask_literal_spans(text: str, *, first_line_indent_is_code: bool = True) -> 
     line in an attached file's body cannot close it after them.
     """
     # Deferred: see this module's IMPORT RULE.
-    from kiro_crew.messaging.outbound_files import (
-        _MarkerReader,
-        is_code_indent,
-        iter_image_destinations,
-    )
+    from kiro_crew.messaging.literal_markers import is_code_indent, list_content_lines
+    from kiro_crew.messaging.outbound_files import _MarkerReader, iter_image_destinations
     from kiro_crew.messaging.split import iter_fence_spans
 
     fenced = list(iter_fence_spans(text))
@@ -448,11 +445,13 @@ def mask_literal_spans(text: str, *, first_line_indent_is_code: bool = True) -> 
         if probe and probe[-1][1] == len(text) + 2:
             fenced.pop()
     masked = _mask_code_spans(text, lambda _text: fenced)
+    listed = list_content_lines(text) if "\n " in text or "\n\t" in text else frozenset()
     spans: list[tuple[int, int]] = [
         m.span()
         for m in _LINE_RE.finditer(text)
         if (first_line_indent_is_code or m.start() > 0)
         and is_code_indent(text[m.start() : m.start() + 4])
+        and m.start() not in listed
     ]
     if "![" in text:
         reader = _MarkerReader(text, fenced)
@@ -503,6 +502,32 @@ def mask_user_literal_text(message: str) -> str:
     return "".join(pieces)
 
 
+def last_token_path_start(text: str, start: int, end: int) -> int | None:
+    """Where the span *text*[start:end]'s last token starts, when that token is a path.
+
+    The grammar admits a space or tab inside a path (``Screen Shot 2024.png``), so a
+    span can run from a path-like word in prose to a picture: "check /var/log and
+    /tmp/a.png" spans both. When the span's last token is a path on its own, THAT is
+    the reference. It has to be the whole token, bar an opening delimiter the token
+    is written inside ("why (/tmp/a.png) is broken"); a match further in is only the
+    tail of a longer name ("photos (1)/img.png" matches from "/img.png"). Any
+    sub-match ends where the span does: the grammar is non-greedy, so the span's own
+    suffix is the only one it holds.
+
+    Both readers of a spaced span apply this one rule: the replay scrubber, which
+    has no file to ask, replaces this token rather than the span, and the prompt
+    builder reads it when the whole span is not a file it may read. None when the
+    span holds no space or tab, or its last token is not a path on its own.
+    """
+    spaced = max(text.rfind(" ", start, end), text.rfind("\t", start, end)) + 1
+    if not spaced:
+        return None
+    last = _PATH_RE.search(text, spaced, end)
+    if last is None or not _OPENERS_RE.fullmatch(text, spaced, last.start(1)):
+        return None
+    return last.start(1)
+
+
 def _bare_path_spans(text: str) -> list[tuple[int, int]]:
     """Spans of *text* holding a standalone local image path, in order."""
     # Deferred: see this module's IMPORT RULE. kiro_crew.messaging.__init__
@@ -529,17 +554,12 @@ def _bare_path_spans(text: str) -> list[tuple[int, int]]:
         start, end = match.span(1)
         spaced = max(masked.rfind(" ", start, end), masked.rfind("\t", start, end)) + 1
         if spaced:
-            # The span's last token can be a path on its own -- "check /var/log
-            # and /tmp/a.png" spans both -- and then THAT is the reference. It
-            # has to be the whole token, bar an opening delimiter the token is
-            # written inside ("why (/tmp/a.png) is broken"); a match further in
-            # is only the tail of a longer name ("photos (1)/img.png" matches
-            # from "/img.png"), and the full span stays the candidate. Any
-            # sub-match ends where the span does: the grammar is non-greedy, so
-            # the span's own suffix is the only one it holds.
-            last = _PATH_RE.search(masked, spaced, end)
-            if last is not None and _OPENERS_RE.fullmatch(masked, spaced, last.start(1)):
-                start, spaced = last.start(1), 0
+            # The span's last token can be a path on its own, and then THAT is
+            # the reference (see last_token_path_start); otherwise the full span
+            # stays the candidate.
+            last = last_token_path_start(masked, start, end)
+            if last is not None:
+                start, spaced = last, 0
         if start > 0 and not _STANDALONE_LEAD_RE.match(text[start - 1]):
             continue
         raw = text[start:end]

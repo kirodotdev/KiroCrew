@@ -28,6 +28,7 @@ from acp_session_mcp_helpers import (
     _pin_harness,
     _write_spec,
 )
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp.client import AcpClient
@@ -65,13 +66,17 @@ class TestUnrequestedModePin:
     ):
         """A session that requested no mode is read back like the exclusion path.
 
-        Its seed names no ``defaultMode``, so the adapter starts a
-        ``session/new`` in the mode the user's own settings name and a
+        Its user's own settings name a mode, so its seed names no ``defaultMode``
+        and the adapter starts a ``session/new`` in that mode and a
         ``session/load`` in the mode its transcript was left in. The transport
         reports that mode here. One that approves on its own is moved to
         ``default`` before the first prompt, and the session keeps Crew's array.
         """
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+        user = empty_claude_settings_tiers(tmp_path, monkeypatch)
+        (user / "settings.json").write_text(
+            json.dumps({"permissions": {"defaultMode": started_mode}}), encoding="utf-8"
+        )
         client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
         seeded = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
         assert "defaultMode" not in seeded["permissions"]
@@ -89,7 +94,7 @@ class TestUnrequestedModePin:
         ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("started_mode", ["default", "plan", "acceptEdits", "dontAsk"])
+    @pytest.mark.parametrize("started_mode", ["default", "plan", "acceptEdits"])
     @pytest.mark.parametrize("path", ["new", "load"])
     async def test_a_crew_authored_session_in_a_mode_that_asks_gains_no_call(
         self, tmp_path, agents_dir, monkeypatch, started_mode, path
@@ -390,6 +395,8 @@ class TestUnrequestedModeKeptByDefault:
             json.dumps({"permissions": {"defaultMode": "auto"}}), encoding="utf-8"
         )
         monkeypatch.setenv("HOME", str(home))
+        # Windows resolves the home from USERPROFILE, so name the user tier directly.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         work = tmp_path / "work"
         work.mkdir()

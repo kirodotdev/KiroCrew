@@ -132,21 +132,26 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         return
     # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
     # facade serves this module's names and does not own this one.
+    import socket
+
     from kiro_crew.shell_quoting import shell_quoted
 
     # Quoted, so a data home with a space in its path still pastes as one argument.
     checkout = shell_quoted(str(fetched.checkout))
+    # The same test as the `app update` refusal, so the hint never names a
+    # command that refuses on this platform.
+    if hasattr(socket, "AF_UNIX"):
+        then = f"then kirocrew app update {fetched.name}"
+    else:
+        then = "then press Update (or Sync) on the app's page in the dashboard"
     if fetched.branch:
-        print(
-            f"   To update it later: git -C {checkout} pull, "
-            f"then kirocrew app update {fetched.name}"
-        )
+        print(f"   To update it later: git -C {checkout} pull, {then}")
         return
     # A tag clone fetches only that tag, so a pull would never move it.
     print(
         f"   It is pinned to a tag. To move it to another one: "
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
-        f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
+        f"git -C {checkout} checkout <tag>, {then}"
     )
 
 
@@ -491,15 +496,18 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
     least every ``_TIMER_POLL_SECS``, picking up externally-added jobs by
     design. ``register_app_crons_with_service`` applies the same trust gate and
     command/script vetting as the gateway paths and is idempotent (jobs already
-    present by name are skipped). Returns the newly registered job names.
+    present by name are skipped). Returns the newly registered job names; each
+    entry it refused is printed to stderr with its reason, as a gateway enable's
+    warnings are.
     """
     svc = CronService(base_dir=config_dir())
     svc._load()
+    refused: list[str] = []
     try:
         # register_app_crons_with_service is async (routes through the async
         # CronSDK mutators). The CLI is a loop-less process, so drive it with a
         # one-shot event loop. No scheduler is running here, so nothing is armed.
-        registered = asyncio.run(register_app_crons_with_service(app_name, svc))
+        registered = asyncio.run(register_app_crons_with_service(app_name, svc, refused))
         sel().log_api_access(
             caller="cli",
             operation="app_crons_register",
@@ -517,6 +525,8 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
         raise
     if registered:
         print(f"  registered {len(registered)} cron job(s) with scheduler")
+    for line in refused:
+        print(f"⚠️  {safe_terminal_line(line)}", file=sys.stderr)
     return registered
 
 

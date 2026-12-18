@@ -7,13 +7,15 @@ The start now sends the pin when the mode is set (``create_session``'s
 ``on_mode_set``), and ``set_config_option`` reads its answer straight from the
 runtime: the MCP wait drains the session queue and throws every response on it
 away. Its wait lasts the bound from the send, or until the start's MCP wait ends
-when that is later.
+when that is later. A pin's write still unanswered then lets the start go on, and
+the pin's task keeps waiting for the answer (``kas_start_late_answer``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -623,7 +625,427 @@ async def test_an_unanswered_pin_does_not_hold_the_mcp_wait(monkeypatch) -> None
         handled, _waited_ms = await finished(
             kas_start_pin.finish_early_pin(slot), "the unanswered early pin"
         )
+        # The start went on; the pin's task still waits for its answer.
+        assert not slot.task.done()
     finally:
+        await _cancel_pin(slot)
         await _stop_reader(reader_task)
     assert handled is True
     assert handle.served_model != PIN
+
+
+# A write still unanswered at the start's deadline: the start goes on, and the pin's
+# task keeps waiting for the answer, then ends the write as an on-time one would.
+
+#: A model this session serves besides the pin, for a write that replaces the pin's.
+OTHER = "claude-sonnet-5.5"
+
+
+async def _cancel_pin(slot) -> None:
+    if slot.task is not None:
+        slot.task.cancel()
+        await asyncio.wait({slot.task})
+
+
+async def _released_start(proc, slot, drain_done: asyncio.Event) -> dict:
+    """End the start's MCP wait with the model write unanswered; return that write."""
+    kas_start_pin = _pin_module()
+    model = await _written_write(proc, "model")
+    drain_done.set()
+    handled, _waited_ms = await finished(
+        kas_start_pin.finish_early_pin(slot), "the start, which goes on at its deadline"
+    )
+    assert handled is True
+    assert slot.task is not None and not slot.task.done()
+    return model
+
+
+def _effort_writes(proc) -> list[str]:
+    return [
+        w["params"]["value"]
+        for w in _written(proc)
+        if (w.get("params") or {}).get("configId") == "effortLevel"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_model_answer_after_the_start_went_on_records_the_model_and_its_effort(
+    monkeypatch, caplog
+) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    caplog.set_level(logging.DEBUG)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        model = await _released_start(proc, slot, drain_done)
+        # The start leaves the effort to the pin's task, which has not sent it yet.
+        assert handle.served_model != PIN
+        assert provider._start_effort_applied is True
+        assert _effort_writes(proc) == []
+        _answer(reader, model, {"configOptions": OPTIONS_WITH_MODEL})
+        effort = await _written_write(proc, "effortLevel")
+        _answer(reader, effort, {"configOptions": OPTIONS_WITH_MODEL})
+        await finished(asyncio.wait({slot.task}), "the late pin and its effort")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert (handle.model, handle.served_model) == (PIN, PIN)
+    assert effort["params"]["value"] == "xhigh"
+    assert provider._start_effort_applied is True
+    assert rt._pending_requests == {}
+    assert "Failed to set model" not in caplog.text
+    assert "Unmatched response" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_effort_answer_after_the_start_went_on_still_counts(monkeypatch, caplog) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    effort_set = [
+        OPTIONS_WITH_MODEL[0],
+        dict(OPTIONS_WITH_MODEL[1], currentValue="xhigh"),
+    ]
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        _answer(reader, await _written_write(proc, "model"), {"configOptions": OPTIONS_WITH_MODEL})
+        effort = await _written_write(proc, "effortLevel")
+        drain_done.set()
+        await finished(kas_start_pin.finish_early_pin(slot), "the start, at its deadline")
+        assert not slot.task.done()
+        _answer(reader, effort, {"configOptions": effort_set})
+        await finished(asyncio.wait({slot.task}), "the late effort")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert handle._config_options == effort_set
+    assert provider._start_effort_applied is True
+    assert "ACP initial effort apply failed" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_late_answer_behind_a_later_model_write_changes_nothing(
+    monkeypatch, caplog
+) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    caplog.set_level(logging.INFO)
+    rt, reader, proc, handle = _rig()
+    select = dict(AUTO_SELECT, options=[{"value": v, "name": v} for v in ("auto", PIN, OTHER)])
+    handle.absorb_config_options([select])
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    on_other = [dict(select, currentValue=OTHER), OPTIONS_WITH_MODEL[1]]
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        pin = await _released_start(proc, slot, drain_done)
+        # Someone picks another model while the pin's answer is still out.
+        monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 30.0)
+        pick = asyncio.ensure_future(handle.set_model(OTHER))
+        _answer(reader, await _model_write(proc, 1), {"configOptions": on_other})
+        await finished(pick, "the later pick")
+        _answer(reader, pin, {"configOptions": OPTIONS_WITH_MODEL})
+        await finished(asyncio.wait({slot.task}), "the pin, answered behind the pick")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert handle.model == OTHER
+    assert handle._config_options == on_other
+    assert _model_writes(proc) == [PIN, OTHER]
+    assert _effort_writes(proc) == []
+    assert "Failed to set model" not in caplog.text
+    assert "the later write stands" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_late_answer_behind_another_option_write_still_counts(monkeypatch, caplog) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    caplog.set_level(logging.INFO)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        pin = await _released_start(proc, slot, drain_done)
+        # The first prompt settles an option the model's offer does not depend on.
+        monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 30.0)
+        other = asyncio.ensure_future(handle.set_config_option("approveForMe", "on"))
+        _answer(reader, await _written_write(proc, "approveForMe"))
+        await finished(other, "the unrelated option write")
+        _answer(reader, pin, {"configOptions": OPTIONS_WITH_MODEL})
+        _answer(
+            reader, await _written_write(proc, "effortLevel"), {"configOptions": OPTIONS_WITH_MODEL}
+        )
+        await finished(asyncio.wait({slot.task}), "the late pin and its effort")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert handle.model == PIN
+    assert _effort_writes(proc) == ["xhigh"]
+    assert "the later write stands" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_late_refusal_behind_a_later_effort_write_steps_no_further(
+    monkeypatch, caplog
+) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    caplog.set_level(logging.INFO)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        _answer(reader, await _written_write(proc, "model"), {"configOptions": OPTIONS_WITH_MODEL})
+        effort = await _written_write(proc, "effortLevel")
+        drain_done.set()
+        await finished(kas_start_pin.finish_early_pin(slot), "the start, at its deadline")
+        # Someone picks another level while the start's effort is still out.
+        monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 30.0)
+        pick = asyncio.ensure_future(handle.set_config_option("effortLevel", "low"))
+        await async_wait_until(lambda: len(_effort_writes(proc)) == 2, describe=lambda: "no pick")
+        _answer(reader, _written(proc)[-1], {"configOptions": OPTIONS_WITH_MODEL})
+        await finished(pick, "the later pick")
+        # The engine refuses the start's level only now: a step down would land on the pick.
+        refusal = {"code": -32602, "message": "Invalid value for config option effortLevel: xhigh"}
+        _answer(reader, effort, error=refusal)
+        await finished(asyncio.wait({slot.task}), "the start's effort, refused behind the pick")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert _effort_writes(proc) == ["xhigh", "low"]
+    assert "the later write stands" in caplog.text
+    assert "ACP initial effort apply failed" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_set_model_phase_leaves_out_a_late_effort(monkeypatch) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    clock = [100.0]
+    monkeypatch.setattr(kas_start_pin, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, _provider(), PIN, slot, handle)
+        finish = asyncio.ensure_future(kas_start_pin.finish_early_pin(slot))
+        model = await _written_write(proc, "model")
+        clock[0] = 102.0
+        _answer(reader, model, {"configOptions": OPTIONS_WITH_MODEL})
+        await _written_write(proc, "effortLevel")
+        clock[0] = 107.0
+        drain_done.set()
+        sent, waited_ms = await finished(finish, "the start, released by its late effort")
+        assert not slot.task.done()
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert (sent, waited_ms) == (True, 2000.0)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_fails_after_its_start_went_on_is_logged(monkeypatch, caplog) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    provider._apply_initial_effort = AsyncMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        pin = await _released_start(proc, slot, drain_done)
+        _answer(reader, pin, {"configOptions": OPTIONS_WITH_MODEL})
+        await finished(asyncio.wait({slot.task}), "the late pin, whose effort push fails")
+        await async_wait_until(
+            lambda: "failed after the start went on" in caplog.text,
+            describe=lambda: f"no failure line in {caplog.text!r}",
+        )
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+
+
+@pytest.mark.asyncio
+async def test_a_late_served_default_switch_leaves_the_effort_to_the_start(monkeypatch) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    # The account cannot run the pin, so nothing is written for it.
+    monkeypatch.setattr(kas_start_pin, "apply_configured_model", AsyncMock(return_value=None))
+    rt, _reader, proc, handle = _rig(select=False)
+    _absorb_select_without_auto(handle)
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        assert (await _model_write(proc, 0))["params"]["value"] == SERVED
+        drain_done.set()
+        await finished(kas_start_pin.finish_early_pin(slot), "the start, its switch unanswered")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    # The switch timed out on its own deadline and released nothing, so ``start()``
+    # pushes the effort itself.
+    assert not slot.progress.released.is_set()
+    assert slot.task is not None and slot.task.done() and not slot.task.cancelled()
+    assert provider._start_effort_applied is False
+    assert _effort_writes(proc) == []
+
+
+@pytest.mark.asyncio
+async def test_an_on_time_refusal_after_the_start_went_on_steps_no_further(
+    monkeypatch, caplog
+) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    caplog.set_level(logging.INFO)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    provider = _provider()
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, provider, PIN, slot, handle)
+        pin = await _released_start(proc, slot, drain_done)
+        # From here every write gets its full deadline, so the effort is answered on time.
+        monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 30.0)
+        _answer(reader, pin, {"configOptions": OPTIONS_WITH_MODEL})
+        effort = await _written_write(proc, "effortLevel")
+        # The session is in use now: someone picks another level first.
+        pick = asyncio.ensure_future(handle.set_config_option("effortLevel", "low"))
+        await async_wait_until(lambda: len(_effort_writes(proc)) == 2, describe=lambda: "no pick")
+        _answer(reader, _written(proc)[-1], {"configOptions": OPTIONS_WITH_MODEL})
+        await finished(pick, "the pick")
+        # The start's level is refused, still within its deadline: no step down follows.
+        refusal = {"code": -32602, "message": "Invalid value for config option effortLevel: xhigh"}
+        _answer(reader, effort, error=refusal)
+        # The task ends, or a step-down write goes out over the pick.
+        await async_wait_until(
+            lambda: slot.task.done() or len(_effort_writes(proc)) > 2,
+            describe=lambda: f"neither an end nor a step down: {_effort_writes(proc)}",
+        )
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert _effort_writes(proc) == ["xhigh", "low"]
+    assert "the later write stands" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_write_is_counted_before_its_frame_goes_out() -> None:
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    counted: list[dict[str, int]] = []
+    send = rt.send_request_for_answer
+
+    async def _send(*args, **kwargs):
+        counted.append(dict(handle.config_writes_sent))
+        return await send(*args, **kwargs)
+
+    rt.send_request_for_answer = _send  # type: ignore[method-assign]
+    write = asyncio.ensure_future(handle.set_config_option("model", PIN))
+    try:
+        _answer(reader, await _written_write(proc, "model"), {"configOptions": OPTIONS_WITH_MODEL})
+        await finished(write, "the model write")
+    finally:
+        await _stop_reader(reader_task)
+    # An older answer the reader resolves while this frame drains already sees it.
+    assert counted == [{"model": 1}]
+
+
+@pytest.mark.asyncio
+async def test_a_pin_never_answered_fails_at_the_late_bound(monkeypatch, caplog) -> None:
+    from kiro_crew.acp import kas_start_late_answer as late_answer
+
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    monkeypatch.setattr(late_answer, "LATE_ANSWER_BOUND", 0.0)
+    rt, _reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, _provider(), PIN, slot, handle)
+        await _written_write(proc, "model")
+        drain_done.set()
+        handled, _waited_ms = await finished(
+            kas_start_pin.finish_early_pin(slot), "the start, at its deadline"
+        )
+        await finished(asyncio.wait({slot.task}), "the pin, out of time")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert handled is True
+    assert handle.served_model != PIN
+    assert rt._pending_requests == {}
+    assert _effort_writes(proc) == []
+    assert caplog.text.count("Failed to set model") == 1
+
+
+@pytest.mark.asyncio
+async def test_an_error_answer_after_the_start_went_on_is_a_failed_pin(monkeypatch, caplog) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    rt, reader, proc, handle = _rig()
+    reader_task = await _start_reader(rt)
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, _provider(), PIN, slot, handle)
+        pin = await _released_start(proc, slot, drain_done)
+        _answer(reader, pin, error={"code": -32603, "message": "boom"})
+        await finished(asyncio.wait({slot.task}), "the pin, refused late")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert handle.served_model != PIN
+    assert _effort_writes(proc) == []
+    assert caplog.text.count("Failed to set model") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_ends_stops_waiting_for_its_pin(monkeypatch, caplog) -> None:
+    kas_start_pin = _pin_module()
+    monkeypatch.setattr(model_selection, "_CONFIG_OPTION_REPLY_TIMEOUT", 0.0)
+    rt, _reader, proc, handle = _rig()
+    rt.terminate_session = AsyncMock()  # type: ignore[method-assign]
+    handle.memory_mode = "persistent"
+    handle.keep_transcript = True
+    reader_task = await _start_reader(rt)
+    slot = kas_start_pin.EarlyPinSlot()
+    drain_done = asyncio.Event()
+    try:
+        _as_on_mode_set(drain_done, kas_start_pin.start_pin_early, _provider(), PIN, slot, handle)
+        await _released_start(proc, slot, drain_done)
+        assert handle.start_pin_task is slot.task
+        await finished(handle.destroy(), "the session's teardown")
+        await finished(asyncio.wait({slot.task}), "the pin, cancelled with its session")
+    finally:
+        await _cancel_pin(slot)
+        await _stop_reader(reader_task)
+    assert slot.task.cancelled()
+    assert rt._pending_requests == {}
+    assert _effort_writes(proc) == []
+    assert "Failed to set model" not in caplog.text

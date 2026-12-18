@@ -58,7 +58,6 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _KILL_GRACE_PERIOD,
     _STRICT_SSH_ROUTE_CODE,
     _STRICT_SSH_ROUTE_REGISTRY_ERROR,
-    _communicate_with_timeout,
     _kill_process_group,
     _resolved_clone_commit,
 )
@@ -86,11 +85,13 @@ from kiro_crew.apps.registry_pipeline.install_rollback import (
     _unpoison_rejected_checkout,
 )
 from kiro_crew.apps.registry_pipeline.manifests import _contained_join, _fetch_app_manifest
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.recovery import (
     _restorable_or_none,
     _restore_moved_aside,
     _sweep_stale_checkouts,
     app_source_dir,
+    checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.sources import (
     _owner_designated_repo_target,
@@ -286,6 +287,7 @@ async def install_from_registry(
     before_replace: Callable[[], Awaitable[None]] | None = None,
     via: str = "store",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
+    grants_consent: object = None,
 ) -> dict[str, Any]:
     """Clone an app from its git repo and install it.
 
@@ -325,6 +327,10 @@ async def install_from_registry(
         agent_tools_consent: The ``agentTools`` entries the owner's trust card
             listed, approved by a fresh install where the manifest declares them
             (``install_app``). An update approves no tool of its own.
+        grants_consent: The request's ``grantsConsent``, as sent: the ``pods`` and
+            ``api`` entries the owner's trust card listed. A fresh install records the
+            held ones the resolved row's card lists too (``builtin_owner_held``); an
+            update records none.
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -388,6 +394,15 @@ async def install_from_registry(
         except Exception as exc:  # an audit failure must never mask the refusal
             logger.debug("SEL audit failed for %s market refusal: %s", name, exc)
         return {"ok": False, "name": name, "code": "app_update_market_source", "error": error}
+
+    # An installed app whose folder is a git checkout keeps its files: refuse that
+    # here too, before any clone and before the take-down.
+    from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
+
+    if installed is not None:
+        checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
+        if checkout:
+            return {"ok": False, "name": name, "code": "app_update_git_checkout", "error": checkout}
 
     entry: dict[str, Any] | None
     if resolved_entry is not None:
@@ -626,6 +641,7 @@ async def install_from_registry(
         git_url=owner_designated_target or git_url,
         owner_designated=manifest_owner_designated,
         commit=commit,
+        wait_on_progress=True,
     )
 
     # Admission: gate AFTER the manifest fetch (so a signed manifest is verified)
@@ -863,6 +879,8 @@ async def install_from_registry(
         # cleanup state for later gates (_checkout_preexisted /
         # _pre_pull_commit) rides on build_result — it describes the ACTIVE
         # checkout, accounting for a move-aside re-clone.
+        # The credential-free URL the clone below runs against; every rollback pins to it.
+        clone_git_url = _strip_git_target_userinfo(owner_designated_target or git_url)
         build_result = await _clone_build_app(
             owner_designated_target or git_url,
             name,
@@ -942,6 +960,7 @@ async def install_from_registry(
                         name,
                         app_source_dir(name),
                         log_lines,
+                        git_url=clone_git_url,
                         checkout_preexisted=False,
                         pre_pull_commit="",
                         restore_from=_restorable_or_none(
@@ -996,6 +1015,7 @@ async def install_from_registry(
                 _strip_git_target_userinfo(repo),
                 clone_root,
                 log_lines,
+                git_url=clone_git_url,
                 created_this_run=not bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
                 manifest_relpath=(f"{subdirectory}/app.json" if subdirectory else "app.json"),
@@ -1042,6 +1062,7 @@ async def install_from_registry(
                 name,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
                 manifest_relpath=(f"{subdirectory}/app.json" if subdirectory else "app.json"),
@@ -1121,6 +1142,8 @@ async def install_from_registry(
                 mode="standard",
                 _prepare=wrap_argv,
                 extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+                # The script builds in its own checkout; ``app-sources`` is read-only.
+                extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, clone_root),
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
             proc = await create_subprocess_limited(
@@ -1269,6 +1292,7 @@ async def install_from_registry(
                     _strip_git_target_userinfo(repo),
                     clone_root,
                     log_lines,
+                    git_url=clone_git_url,
                     created_this_run=not bool(build_result.get("_checkout_preexisted")),
                     pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
                     manifest_relpath=(f"{subdirectory}/app.json" if subdirectory else "app.json"),
@@ -1316,6 +1340,7 @@ async def install_from_registry(
                     app_source,
                     app_source_dir(name),
                     log_lines,
+                    git_url=clone_git_url,
                     layout_before=layout_before,
                     checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                     pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1387,6 +1412,7 @@ async def install_from_registry(
                 app_source,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 layout_before=layout_before,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1421,6 +1447,7 @@ async def install_from_registry(
                 app_source,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 layout_before=layout_before,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1486,6 +1513,7 @@ async def install_from_registry(
                 app_source,
                 app_source_dir(name),
                 log_lines,
+                git_url=clone_git_url,
                 layout_before=layout_before,
                 checkout_preexisted=bool(build_result.get("_checkout_preexisted")),
                 pre_pull_commit=str(build_result.get("_pre_pull_commit", "") or ""),
@@ -1639,8 +1667,14 @@ async def install_from_registry(
             if existing:
                 result = await asyncio.to_thread(update_app, str(app_source))
             else:
+                # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps.builtin_owner_held import card_consent
+
                 result = await asyncio.to_thread(
-                    install_app, str(app_source), agent_tools_consent=agent_tools_consent
+                    install_app,
+                    str(app_source),
+                    agent_tools_consent=agent_tools_consent,
+                    held_consent=card_consent(name, entry, grants_consent),
                 )
         log_lines.append(result.message or result.error or "done")
         if not result.ok:

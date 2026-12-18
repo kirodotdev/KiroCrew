@@ -19,6 +19,7 @@ from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import abort as abort_mod
@@ -183,8 +184,8 @@ class TestRecycleIfIdle:
                 return 99999  # our own pgid — must differ from target
             return pid  # target process pgid
 
-        with patch("os.getpgid", side_effect=fake_getpgid), \
-             patch("os.killpg") as mock_killpg:
+        with patch_on_this_thread("os.getpgid", side_effect=fake_getpgid), \
+             patch_on_this_thread("os.killpg") as mock_killpg:
             result = await backend.recycle_if_idle()
 
         assert result is True
@@ -218,8 +219,8 @@ class TestRecycleIfIdle:
         backend.refcount = 0
         backend.process.pid = 1
 
-        with patch("os.killpg") as mock_killpg, \
-             patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.killpg") as mock_killpg, \
+             patch_on_this_thread("os.kill") as mock_kill:
             result = await backend.recycle_if_idle()
 
         assert result is False

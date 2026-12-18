@@ -236,7 +236,8 @@ async def reproject_unattended_claim(
     The replay gap opens before the first reset, so a Stop while the key has no
     session is still recorded and every other claim on the key waits for this
     turn (``SessionManager.open_replay_gap``); the caller closes it after its
-    release. A reset or claim that raises closes the gap here.
+    release. A reset or claim that raises closes the gap here, unless the gap was
+    already open when this turn reached it: that hold is its opener's to end.
 
     *scheduled* (a scheduled cron fire) also re-projects a batch a person's turn
     projected that recorded withholding what the scheduled turn auto-approves
@@ -251,17 +252,24 @@ async def reproject_unattended_claim(
         return scheduled and scheduled_turn_reprojects(provider)
 
     opened = False
+    # Whether the gap this turn holds is one it opened. A gap already open on the
+    # key is its opener's hold, and only its opener closes it: a cron run's ACP
+    # retry holds one across its re-run, a channel replay across its reset.
+    owns_gap = False
     superseded = False
     still_stale = False
     expect = token.entry if token.entry is not None else _NO_FENCE
 
     def _open_gap() -> None:
         # Probed: a session stand-in may predate the gap.
-        nonlocal opened
+        nonlocal opened, owns_gap
+        probe = getattr(sessions, "has_open_replay_gap", None)
+        held = callable(probe) and probe(session_key) is True
         opener = getattr(sessions, "open_replay_gap", None)
         if callable(opener):
             opener(session_key)
         opened = True
+        owns_gap = not held
 
     try:
         for _ in range(_MAX_REPROJECTIONS):
@@ -300,9 +308,10 @@ async def reproject_unattended_claim(
         else:
             still_stale = await _stale(claimed[0])
     except BaseException:
-        # The caller learns of no re-projection, so it closes no gap: this does.
+        # The caller learns of no re-projection, so it closes no gap: this does,
+        # when the gap is this turn's own.
         closer = getattr(sessions, "close_replay_gap", None)
-        if opened and callable(closer):
+        if owns_gap and callable(closer):
             closer(session_key)
         raise
     if still_stale:

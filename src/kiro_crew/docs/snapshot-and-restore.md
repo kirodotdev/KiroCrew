@@ -59,15 +59,16 @@ declares more than the free space where it extracts.
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
 | crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
-| skills | `skills/` directory |
+| skills | `skills/` directory, `skill-usage.json` (when each skill was last used; a replace installs it, and a bundle without one leaves this install's) |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
-| notifications | `notifications.jsonl` |
+| notifications | `notifications.jsonl`, without the notes of Incognito and Temporary chats (notes an earlier version stored still travel) |
 | dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
+| app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is. A data folder holding files Kiro Crew hides from its agents (AWS Control's, a folder with an app's declared credential files) is not carried and a restore leaves it as it is; copy it by hand |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
 
@@ -78,7 +79,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,app-data,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly
@@ -110,8 +111,21 @@ such folder. The bundle's agent config inside those folders is held back exactly
 said on the source machine, and this install's `workspace_dir` is kept.
 
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
-Restoring `config` prints a warning that chats from the source machine will not
-appear.
+Creating a bundle that carries `config` prints a notice that chat history is not
+in it, while the source machine is still there, and restoring `config` prints a
+warning that chats from the source machine will not appear.
+
+A chat an app's schedule opened belongs to that app and schedule, by name, so the
+same schedule reaches it on another machine where the app's install gave it a new id.
+Chats from before this release record the schedule's id instead. A restore that
+includes `crons` gives each such chat in this machine's `sessions/` back to its app,
+using the ids in the bundle's `crons.json`, so unpack a sessions archive there before
+you run `kirocrew restore`. A chat whose id names a different schedule on this
+machine keeps it.
+
+An app's schedule is known by its name, so renaming one an app owns is refused. A new
+name for the job in the app's own `app.json` makes a new schedule, which does not reach
+the chats the old one opened.
 
 `kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
 (`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
@@ -120,6 +134,12 @@ its "Include agent templates" box is on. Keys and passwords in their tool settin
 you import; anything inside a command or web address is copied as is. After an
 export the dashboard names the templates your crews use that it left out (all of
 them with the box off), and on import it names the ones this machine is missing.
+On import, each template you can tick shows, in full, the MCP servers, hooks and
+tool approvals it sets, with invisible and text-direction characters shown as visible
+escapes: once ticked, its servers and hooks run on this machine when its agent
+starts, so read them before you tick one from an archive someone else made.
+If they are too large to show, or not plain JSON, the card says so and names the
+template's file in the archive to read first. For a template that sets none, it says so.
 A memory-only export carries none and names none.
 
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data
@@ -376,7 +396,8 @@ component was being replaced.
   bundle's settings, re-run with `--mode replace --components config`, which
   saves the current files in the pre-restore backup first.
 - **Workspace and skills**: only files that do not exist at the destination are
-  copied
+  copied. `skill-usage.json` is merged per skill instead: each keeps its later last
+  use and its larger use count, so neither machine's last use of a skill is lost
 - **Crew teams**: `teams.json` is installed only where the destination has none.
   A replace from a bundle with no `crew-teams/` tree removes the live team
   document (saved to the pre-restore backup first), unless the bundle's
@@ -419,7 +440,9 @@ and prompt). Its tags, steering folders, and any app, crew member or channel
 it belonged to stay behind. A folder is not added where its parent already
 holds one of the same name, and one that would land inside a crew member's
 home goes to the top level. At most 500 folders are kept, and the import warns
-with how many folders it did not add.
+with how many folders it did not add. With the sidebar's folder order on
+**Custom** (the default), the folders it adds show after this install's own, in
+the order you dragged them into on the old computer.
 
 Installed apps and their data are not carried. Once the download starts, the
 dashboard export names every app that is on and every app you installed

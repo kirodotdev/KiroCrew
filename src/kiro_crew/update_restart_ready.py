@@ -1,13 +1,13 @@
 """The "update ready, restart to use it" state.
 
-A running gateway is never restarted by an update (the decision entry
-"updates never restart a running gateway" in ``docs/decisions``).
-What the paths can do instead is leave a note here: an update was
+Only the overnight update (:mod:`kiro_crew.update_overnight`) restarts a running
+gateway on its own, shortly after local midnight, even while work runs (the chats
+it cuts resume after it). What the paths do is leave a note here: an update was
 staged beside the running install (by the scheduler, by an approved in-app
 wheel, or by another process such as ``kirocrew update``, which
 ``updates_check.note_installed_beside`` notices), or the running install's
 served assets are gone, and a person decides when
-to restart. The dashboard reads the note through
+to restart, or the night's cycle does it. The dashboard reads the note through
 the status frame (``update_restart_ready*``) and shows it on the update pill and
 in the update dialog, and a diagnostics bundle it collects compares the staged
 version with the running one while a restart would still run it; the next user

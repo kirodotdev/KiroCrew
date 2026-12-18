@@ -1,4 +1,4 @@
-"""Tests for _count_lessons: JSONL + vector store combined count."""
+"""Tests for _count_lessons: the one tier the lessons list reads."""
 
 from __future__ import annotations
 
@@ -51,14 +51,38 @@ class TestCountLessons:
         assert state._count_lessons() == 3
 
     def test_both_jsonl_and_vector_store(self):
-        """Sum of JSONL + vector store lessons."""
+        """A vector store that holds lessons answers alone, as the lessons list
+        does: the JSONL file it was migrated from is not added to it."""
         jsonl = [
             Lesson(ts="", rule="a", category="knowledge"),
             Lesson(ts="", rule="b", category="tool"),
         ]
         vs = [{"rule": "c"}, {"rule": "d"}, {"rule": "e"}]
         state = _make_state(jsonl_lessons=jsonl, vector_lessons=vs)
-        assert state._count_lessons() == 5
+        assert state._count_lessons() == 3
+
+    def test_jsonl_answers_while_the_vector_store_is_empty(self):
+        """Before the migration lands, the JSONL file is the only tier with rows."""
+        jsonl = [Lesson(ts="", rule="a", category="knowledge")]
+        state = _make_state(jsonl_lessons=jsonl, vector_lessons=[])
+        assert state._count_lessons() == 1
+
+    def test_an_empty_v2_store_answers_zero(self):
+        """A V2 store is the only tier, so the list reads it even when empty."""
+        jsonl = [Lesson(ts="", rule="a", category="knowledge")]
+        state = _make_state(jsonl_lessons=jsonl, vector_lessons=[])
+        state.context_builder.memory.vector_store.algorithm_version = "v2"
+        assert state._count_lessons() == 0
+
+    def test_a_v1_store_of_undecodable_lessons_counts_the_jsonl_rows(self):
+        """The list falls back to the JSONL file when no V1 lesson row decodes,
+        so the count does too, whatever the store's COUNT(*) says."""
+        jsonl = [Lesson(ts="", rule="a", category="knowledge")]
+        state = _make_state(jsonl_lessons=jsonl, vector_lessons=[{"rule": "x"}] * 4)
+        vs = state.context_builder.memory.vector_store
+        vs.algorithm_version = "v1"
+        vs.has_any_decodable_lesson.return_value = False
+        assert state._count_lessons() == 1
 
     def test_both_empty(self):
         """Zero when both stores are empty."""
@@ -66,7 +90,7 @@ class TestCountLessons:
         assert state._count_lessons() == 0
 
     def test_status_snapshot_uses_count_lessons(self):
-        """_count_lessons totals JSONL + vector store; this is the count the
+        """_count_lessons reads the populated vector store; this is the count the
         off-loop status cache (status_counts._load_status_counts) reports."""
         vs_lessons = [{"rule": f"r{i}"} for i in range(10)]
         state = _make_state(vector_lessons=vs_lessons)

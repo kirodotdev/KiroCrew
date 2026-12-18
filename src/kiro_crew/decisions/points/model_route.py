@@ -70,6 +70,7 @@ from kiro_crew import decisions as core
 from kiro_crew import model_registry
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import build_history, history_budget, prior_turns
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -730,8 +731,8 @@ async def routed_model(
         # The budget FIRST, off the loop: it reads the keystone as well as the
         # config, and at the shipped default of 0 there is nothing for a
         # transcript read to contribute.
-        budget = await asyncio.to_thread(history_budget)
-        rows = await asyncio.to_thread(prior_turns, history_source) if budget > 0 else []
+        budget = await off_loop(history_budget)
+        rows = await off_loop(prior_turns, history_source) if budget > 0 else []
         history_rows = build_history(rows, text, history_budget_chars=budget, trace=trace)
         state = build_state(text, history_rows)
         extra: dict[str, Any] = {
@@ -774,7 +775,7 @@ async def routed_model(
         # sweeps expired files, and THIS function runs on the event loop. Its own
         # docstring says a caller here hands it to a thread, which is what the
         # runner already does for the two error rows it writes.
-        await asyncio.to_thread(
+        await off_loop(
             record_error,
             session_key,
             turn_id=turn_id,
@@ -1044,7 +1045,7 @@ async def routed_spawn_model(
         current=known_window(current_model),
         target=known_window(chosen),
     ):
-        await asyncio.to_thread(
+        await off_loop(
             record_error,
             session_key,
             turn_id=str(routed.get("turn_id") or ""),
@@ -1056,5 +1057,5 @@ async def routed_spawn_model(
         return "", tier
     outcome = dict(routed)
     outcome["model_chosen"] = chosen
-    await asyncio.to_thread(record_spawn_outcome, session_key, outcome, run_id)
+    await off_loop(record_spawn_outcome, session_key, outcome, run_id)
     return chosen, tier

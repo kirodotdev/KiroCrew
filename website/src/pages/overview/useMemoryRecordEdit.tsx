@@ -28,7 +28,8 @@ export type MemoryEditSelection = {
   clear: () => void
 }
 
-/** Hand-picked records past this need "select all matching" instead. */
+/** Hand-picked records past this need "select all matching" instead. The server's own cap
+ *  (`memory_edit.MAX_EXPLICIT_ROWS`, `memory_record_facets._MAX_REFS`); a backend test pins them equal. */
 export const MANUAL_LIMIT = 500
 type QuerySelection = { query: MemoryRecordQuery; count: number; exclude: Map<string, MemoryRecord> }
 

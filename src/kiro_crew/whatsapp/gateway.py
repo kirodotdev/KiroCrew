@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.config.paths import data_home
 from kiro_crew.messaging.dispatch import warn_if_toolless_turns_unservable
 from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
+from kiro_crew.messaging.spool_notice_after_connect import NoticeAfterConnect
 from kiro_crew.whatsapp.client import (
     FAILED_STATES,
     STATE_CONNECTED,
@@ -223,6 +224,10 @@ async def maybe_start_whatsapp(orch: "GatewayOrchestrator") -> "WhatsAppClient |
             pending.add(task)
             task.add_done_callback(pending.discard)
 
+        # connect() only starts connecting, so the boot pass can run before this
+        # client is up; this owes the client one more pass once it is.
+        notice_after_connect = NoticeAfterConnect(orch)
+
         # ONE observer for both jobs. ``on_state_change`` is a single slot, so a
         # second assignment would silently drop whichever was installed first.
         def _on_state(new_state: str, detail: str) -> None:
@@ -230,13 +235,22 @@ async def maybe_start_whatsapp(orch: "GatewayOrchestrator") -> "WhatsAppClient |
             if state is not None:
                 state.whatsapp_connected = new_state == STATE_CONNECTED
                 # The structured verdict the settings panel reads; the error
-                # text below is the human detail only.
-                state.whatsapp_connect_failed = new_state in FAILED_STATES
+                # text below is the human detail only. A never-paired device
+                # that failed stays `unpaired`, so the client flags that one.
+                state.whatsapp_connect_failed = new_state in FAILED_STATES or client.connect_failed
                 state.whatsapp_connect_error = (
                     ""
                     if new_state in (STATE_CONNECTED, STATE_STOPPED)
                     else f"{new_state}: {detail}"[:120]
                 )
+            try:
+                loop.call_soon_threadsafe(
+                    notice_after_connect.connected
+                    if new_state == STATE_CONNECTED
+                    else notice_after_connect.disconnected
+                )
+            except RuntimeError:
+                logger.debug("whatsapp: spool notice state not recorded, loop closed")
             if new_state != STATE_CONNECTED or checked_groups:
                 return
             checked_groups = True

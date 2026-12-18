@@ -96,6 +96,10 @@ _S_IFREG = 0o100000
 #: ``tempfile``'s name alphabet, so no stand-in's random suffix starts with this text.
 _STAGE_MARK = "stage-"
 
+#: The environment name that carries the number of a descriptor the spawner reads: the
+#: child writes one byte to it when the launcher stops before the command runs.
+LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"
+
 
 def _load_libc():
     """The libc ALREADY loaded into this interpreter, with the calls this launcher makes.
@@ -170,6 +174,13 @@ class Launch:
         self.operator_readonly_dirs = plan.get("operator_readonly_dirs", [])
         self.operator_writable_dirs = plan.get("operator_writable_dirs", [])
         self.sensitive_files = plan["sensitive_files"]
+        #: Session-bus socket names to mask (:func:`mask_sensitive_files`). Absent from
+        #: the payload on a host with none.
+        self.bus_sockets = plan.get("bus_sockets", [])
+        #: Whether this spawn keeps the caller's bus address (the gateway's pod CLI).
+        self.keep_session_bus = bool(plan.get("keep_session_bus", 0))
+        #: The tmux socket directory to hand the agent, or "" for none.
+        self.tmux_tmpdir = plan.get("tmux_tmpdir", "")
         self.fail_closed_file_masks = plan["fail_closed_file_masks"]
         self.alias_credential_ids = plan["alias_credential_ids"]
         #: The directory to enter after the seals and before exec, or "" for none.
@@ -210,6 +221,9 @@ class Launch:
         self.ssh_known_hosts = plan["ssh_known_hosts"]
         self.hide_ssh = bool(plan["hide_ssh"])
         self.sandbox_level = plan["sandbox_level"]
+        #: The ``config.json`` a refusal tells the operator to edit. The plan carries it
+        #: only for a data home other than the default one.
+        self.config_file_display = plan.get("config_file_display", "~/.kiro/crew/config.json")
         self.unreadable_masks = plan["unreadable_masks"]
         self.strict_host_key_opt = plan["strict_host_key_opt"]
         self.stand_in_roots = plan["stand_in_roots"]
@@ -271,6 +285,9 @@ class Launch:
         self.stand_in_sources = {}
         #: Whether this process made itself non-dumpable before unsharing its mounts.
         self.nondumpable = False
+        #: ``(name, (dev, ino))`` of each root-owned file the system ssh config includes,
+        #: read on the host before the fork (:func:`find_system_ssh_includes`).
+        self.system_ssh_includes = []
 
 
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
@@ -748,7 +765,10 @@ def run_child(launch, argv):
     copies every mount already below it, and a copy of the stage would keep each
     stand-in reachable, writable, at its host path after the stage was detached by its
     descriptor. Those inside the operator's read-only layer are pinned on top of it
-    (:func:`place_masks`). When a test sets ``KIROCREW_SANDBOX_MOUNT_REPORT=1``, the mounts are
+    (:func:`place_masks`). The system ssh config's root-owned includes get their read-only
+    copies after every mask, so a mask over one of them is seen and the copy skipped, and
+    before the stage is retired, which holds the copies (:func:`stand_in_system_ssh_includes`).
+    When a test sets ``KIROCREW_SANDBOX_MOUNT_REPORT=1``, the mounts are
     reported once they are built or a stage refused (:func:`report_mount_view`).
     """
     pick_stand_in_root(launch)
@@ -758,6 +778,7 @@ def run_child(launch, argv):
         pin_seal_parents(launch)
         stage_stand_ins_privately(launch)
         place_masks(launch)
+        stand_in_system_ssh_includes(launch)
         retire_stand_in_stage(launch)
         confirm_sealed_roots(launch)
         confirm_crew_home_aliases(launch)
@@ -775,7 +796,9 @@ def main(plan, libc=None, argv=None):
     """Fork; the parent maps the child's ids and waits, the child builds the sandbox and execs.
 
     *plan* is this launch's data, *libc* the C library to mount through (the process's
-    own when omitted) and *argv* the agent command (``sys.argv[1:]`` when omitted).
+    own when omitted) and *argv* the agent command (``sys.argv[1:]`` when omitted). When
+    the environment names a descriptor under :data:`LAUNCH_REFUSED_FD_ENV`, the name is
+    taken out of it and the child writes one byte there if it stops before the exec.
     """
     launch = Launch(plan, _load_libc() if libc is None else libc)
     argv = sys.argv[1:] if argv is None else argv
@@ -788,14 +811,20 @@ def main(plan, libc=None, argv=None):
     # look the file up directly via this env var instead of walking /proc -- which breaks
     # whenever the subtree's view of pids diverges from the host's.
     launch.environ["KIROCREW_HOST_PID"] = str(os.getpid())
+    # Before the fork and the user namespace, while root still reads as uid 0.
+    find_system_ssh_includes(launch)
 
     # Two pipes for parent<->child synchronization.
     c2p_r, c2p_w = os.pipe()  # child signals "unshare done"
     p2c_r, p2c_w = os.pipe()  # parent signals "maps written"
+    refused = launch.environ.pop(LAUNCH_REFUSED_FD_ENV, None)
+    refused_fd = None if refused is None else int(refused)
 
     pid = os.fork()
 
     if pid > 0:
+        if refused_fd is not None:
+            os.close(refused_fd)
         # Parent: write the identity uid/gid map.
         os.close(c2p_w)
         os.close(p2c_r)
@@ -815,8 +844,19 @@ def main(plan, libc=None, argv=None):
     # Child: unshare, wait for the maps, mount, exec.
     os.close(c2p_r)
     os.close(p2c_w)
-    enter_namespaces(launch, c2p_w, p2c_r)
-    run_child(launch, argv)
+    if refused_fd is not None:
+        os.set_inheritable(refused_fd, False)  # the exec closes it
+    try:
+        enter_namespaces(launch, c2p_w, p2c_r)
+        run_child(launch, argv)
+    except SystemExit:
+        # Every stop before the exec is a sys.exit; a successful exec never returns.
+        if refused_fd is not None:
+            try:
+                os.write(refused_fd, b"x")
+            except OSError:
+                pass
+        raise
 
 
 _PLAN = None  # the renderer substitutes the plan here
@@ -850,10 +890,13 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
 )
 from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _close_stand_in_source,
+    _exposed_parents_below,
+    _glob_leaf_matches,
     _held_below,
     _hold_seal_parent,
     _hold_sealed_mount,
     _make_sealed_mount_points,
+    _mask_bus_sockets,
     _mask_order,
     _mask_spelling,
     _mount_id_of,
@@ -865,16 +908,21 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _pin_over_themselves,
     _pinned_inside_layer,
     _reach_stand_in,
+    _read_ssh_config_file,
     _reattach_sealed_masks,
     _record_sealed_source,
     _retire_unreadable_stage,
     _seal_masked_dir_if_windowless,
     _seal_path,
     _sealed_mounts_under,
+    _ssh_include_matches,
+    _ssh_include_warning,
     _stage_is_fresh_mount,
+    _stand_in_system_ssh_include,
     _unescape_mount_point,
     apply_carveouts,
     check_crew_home_aliases,
+    find_system_ssh_includes,
     mask_sensitive,
     mask_sensitive_files,
     mask_ssh_keys,
@@ -885,6 +933,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     seal_operator_readonly,
     seal_readonly,
     stage_private_windows,
+    stand_in_system_ssh_includes,
     verify_fail_closed_aliases,
 )
 from kiro_crew.sandbox_launcher_parts.pinned_mounts import (  # noqa: E402

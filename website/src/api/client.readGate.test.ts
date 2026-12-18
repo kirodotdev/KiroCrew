@@ -5,13 +5,15 @@
  * the board, the roster) used to hold all six, and a send then waited in the
  * browser's queue until the composer's timer gave up on it.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from './client'
 import { READ_GATE_WIDTH, __resetReadGateForTests, asFrontRead, gatedRead } from './readGate'
 import { readCrewWorkers, resetCrewWorkersPoll } from '../lib/crewWorkersPoll'
 import { fetchSlots } from '../store/dashboardSlice'
 import { switchSlot } from '../store/chatSlice'
 import { createTestStore } from '../test/helpers'
+import { claimOutageBanner, getTransportOutage, isOutageMessage } from './transportHealth'
+import { friendlyErrText } from './apiError'
 
 interface Call { url: string; method: string; answer: (r: Response) => void; fail: (e: unknown) => void }
 let calls: Call[] = []
@@ -53,6 +55,45 @@ describe('reads to the gateway', () => {
     for (const call of calls) call.answer(json({ workers: [] }))
     await Promise.all(lists)
     expect(reads()).toBe(6)
+  })
+
+  it('a read still in line when the relay refuses the ones ahead is held, not sent', async () => {
+    const relay429 = () => new Response('{"reason":"rate_limited"}', { status: 429, headers: { 'Retry-After': '30' } })
+    const lists = Array.from({ length: 6 }, (_, i) => api.crewWorkers(`root-${i}`).catch(() => undefined))
+    expect(reads()).toBe(READ_GATE_WIDTH)
+    for (const call of calls) call.answer(relay429())
+    await Promise.all(lists)
+    expect(reads()).toBe(READ_GATE_WIDTH)
+  })
+
+  it('a read the relay refused waits; a write refused the same way keeps its plain sentence', async () => {
+    onTestFinished(claimOutageBanner())
+    const relay429 = () => new Response('{"reason":"rate_limited"}', { status: 429 })
+    const read = api.crewWorkers('root').catch((e: Error) => e.message)
+    calls[0].answer(relay429())
+    const readMessage = await read
+    const relaySentence = friendlyErrText(429, '{"reason":"rate_limited"}')
+    expect(relaySentence).toContain('Kiro relay')
+    expect(readMessage).toBe(`${relaySentence} Waiting for your Crew to answer.`)
+    expect(isOutageMessage(getTransportOutage(), readMessage as string)).toBe(true)
+    const write = api.channelCreate('topic', []).catch((e: Error) => e.message)
+    await settle()
+    calls.at(-1)!.answer(relay429())
+    const writeMessage = await write
+    expect(writeMessage).toBe(relaySentence)
+    expect(isOutageMessage(getTransportOutage(), writeMessage as string)).toBe(false)
+  })
+
+  it('a read refused with a bodiless 503 keeps its bare status and records no message', async () => {
+    onTestFinished(claimOutageBanner())
+    const read = api.crewWorkers('root').catch((e: Error) => e.message)
+    calls[0].answer(new Response('', { status: 503 }))
+    expect(await read).toBe('HTTP 503')
+    expect(getTransportOutage()?.messages).toEqual([])
+    const write = api.channelCreate('topic', []).catch((e: Error) => e.message)
+    await settle()
+    calls.at(-1)!.answer(new Response('', { status: 503 }))
+    expect(await write).toBe('HTTP 503')
   })
 
   it('a failed read gives its place to the next one', async () => {

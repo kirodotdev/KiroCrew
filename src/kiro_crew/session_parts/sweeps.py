@@ -53,8 +53,8 @@ member: the class binds it by name (``kiro_crew.session``), so it reads and writ
 manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
-Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_injection_probe``,
-``_subagent_probe``.
+Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_idle_hold``,
+``_idle_holds``, ``_injection_probe``, ``_rss_job_relief``, ``_subagent_probe``.
 
 Instance fields read: none.
 """
@@ -64,7 +64,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import platform_compat, released_sessions, shutdown_event
@@ -76,6 +76,7 @@ from kiro_crew.pycache_gc import PYCACHE_GC_INTERVAL_SECS, prune_pycache
 from kiro_crew.sandbox import cleanup_stale_sandbox_profiles
 from kiro_crew.sel import sel
 from kiro_crew.session_cleanup import CleanupDeps, SessionCleanup
+from kiro_crew.session_idle_clock import SweepTally
 from kiro_crew.session_parts.policy import (
     _CHANNEL_PREFIX,
     _PERSISTENT_KEYS,
@@ -179,6 +180,10 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         has_attached_subagents=lambda key: self._has_attached_subagents(key),
         # Same reason, different owner: the gateway installs this one.
         has_pending_injection=lambda key: self._has_pending_injection(key),
+        # And again: the dashboard installs the idle hold.
+        idle_held_keys=lambda: self._idle_held_keys(),
+        # And again: the dashboard installs the background-job relief.
+        rss_job_relief=lambda key, rss, limit, pid: self._rss_job_relief_for(key, rss, limit, pid),
     )
 
 
@@ -273,6 +278,78 @@ def _has_pending_injection(self: SessionManager, key: str) -> bool:
     return bool(probe(key))
 
 
+def set_idle_hold(
+    self: SessionManager,
+    fn: "Callable[[], Iterable[str]] | None",
+    *,
+    name: str = "kas_workflows",
+) -> None:
+    """Install one "which session keys must the idle clock not expire right now?" source.
+
+    The idle sweep adds what they name to ``session.idle_exempt_keys`` for that
+    sweep only, and asks again just before each idle reset; nothing is written to
+    the config. ``remove_if_unclaimed`` (the pre-warm limit and eviction) keeps a
+    key one names too. Nothing else asks: a held session whose slot has closed is
+    still reaped as orphaned, and the RSS recycle never asks. Each source has a
+    *name*, and the hold is the union of every installed source: the dashboard
+    installs one for chats whose Kiro Workflows run is working or waiting on a
+    person in the chat's own process (``kas_workflows``) and one for chats with a
+    background job running (``background_jobs``), and installing one never drops
+    the other. Synchronous and must not raise: a raising source stops that sweep,
+    which then expires nothing. ``None`` uninstalls the source of that *name*.
+    """
+    holds = self.__dict__.get("_idle_holds")
+    if not isinstance(holds, dict):
+        holds = {}
+        self._idle_holds = holds
+    if fn is None:
+        holds.pop(name, None)
+    else:
+        holds[name] = fn
+    self._idle_hold = _union_hold(holds) if holds else None
+
+
+def _union_hold(holds: "dict[str, Callable[[], Iterable[str]]]") -> "Callable[[], Iterable[str]]":
+    def held() -> set[str]:
+        keys: set[str] = set()
+        for source in list(holds.values()):
+            keys.update(source())
+        return keys
+
+    return held
+
+
+def _idle_held_keys(self: SessionManager) -> frozenset[str]:
+    """The keys the installed idle holds name, folded onto the live sessions; none without one."""
+    hold = getattr(self, "_idle_hold", None)
+    if hold is None:
+        return frozenset()
+    return frozenset(self._fold_key(key) for key in hold())
+
+
+def set_rss_job_relief(
+    self: SessionManager, fn: "Callable[[str, int, int, int], bool] | None"
+) -> None:
+    """Install what the RSS recycle asks before it recycles a session over its ceiling.
+
+    Called with the session key, the measured tree RSS, the limit (MB) and the
+    pid of the engine process the tree was measured from. True
+    means the source freed memory another way (it stopped one of the session's
+    background jobs), so this tick leaves the session running; the next tick
+    measures again. The dashboard installs it for chats with background jobs
+    (``dashboard.background_tasks``). Synchronous and must not raise. ``None``
+    uninstalls it, and the recycle then runs as before.
+    """
+    self._rss_job_relief = fn
+
+
+def _rss_job_relief_for(self: SessionManager, key: str, rss: int, limit: int, pid: int = 0) -> bool:
+    fn = getattr(self, "_rss_job_relief", None)
+    if fn is None:
+        return False
+    return bool(fn(key, rss, limit, pid))
+
+
 def set_idle_compaction_probe(
     self: SessionManager, fn: "Callable[[str, float | None], str | None] | None"
 ) -> None:
@@ -365,5 +442,13 @@ def set_active_dashboard_slots(self: SessionManager, slot_keys: set[str]) -> Non
 
 
 async def _expire_idle(self: SessionManager, timeout_secs: int) -> None:
-    """Expire idle and orphaned sessions using the cleanup policy."""
-    await self._cleanup_boundary()._expire_idle(timeout_secs)
+    """Expire idle and orphaned sessions, then write the sweep's one summary line.
+
+    The line is written here, in a ``finally``, so a sweep that raises or is
+    cancelled part way still reports what it ended and where it stopped.
+    """
+    tally = SweepTally()
+    try:
+        await self._cleanup_boundary()._expire_idle(timeout_secs, tally)
+    finally:
+        tally.log(logger)

@@ -112,6 +112,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         cleanup_home,
         is_link_or_junction,
         is_scenario_ref,
+        left_behind_homes,
         open_file_no_reparse,
         orphan_homes,
         pin_directory,
@@ -125,6 +126,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_lifecycle import (  # noqa: F401
         DRAIN_TIMEOUT_SECS,
+        HOME_IN_USE_MARKER,
         RECLAIMED_MARKER,
         cgroup_procs_file,
         drain_cgroup,
@@ -289,7 +291,7 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     unreadable pods dir and a comments-only file all yield the same empty
     mapping, so a caller that must tell "absent" from "exists but cannot be
     positively read" MUST NOT read the pin through here -- see
-    ``dev_fleet._read_pin_strict``, which propagates the failure instead.
+    Dev Fleet's ``_read_pin_strict``, which propagates the failure instead.
 
     Takes the pod NAME, so the path read is one an operator named. A caller that
     instead reads whatever files happen to be in the pods directory is choosing its
@@ -437,7 +439,7 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
         for key, val in data.items():
             if not env_overrides.is_single_line_env_value(val):
                 raise PodError(f"pod env value for {key!r} must be single-line")
-        cfg.pods_dir.mkdir(parents=True, exist_ok=True)
+        cfg.make_owner_only_pods_dir()
         # Keep a UTF-8 byte-order mark the file was saved with: it is what makes
         # read_env_file decode the file as UTF-8, and dropping it would leave a
         # non-ASCII value to the locale decode on the next read. Read off the base's
@@ -886,11 +888,42 @@ def _no_user_manager_remedy() -> str:
     )
 
 
+#: The first Dev Fleet release whose pod tools ask to keep the user service manager.
+#: An installed copy older than this runs every pod command under the bus mask.
+DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE = "1.1.0"
+
+
+def _in_crew_bus_mask() -> bool:
+    """Whether Kiro Crew's own sandbox launcher hid the session services from this process.
+
+    The launcher sets this address (``sandbox_launcher_parts.exec_lockdown``) on every
+    spawn not planned with the session services kept, so a pod command that sees it
+    was started by a caller that did not ask to keep the user service manager. The
+    launcher's ``KIROCREW_SANDBOX_ACTIVE`` marker cannot tell instead: this CLI's entry
+    point drops it before a verb runs (``cli.main``).
+    """
+    return os.environ.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:"
+
+
 def user_bus_failure_message(result: UserBusProbe) -> str:
     """Render one actionable pod error and retain any systemctl diagnostic."""
     raw = result.detail.strip()
     reason = raw.rsplit(":", 1)[-1].strip() if raw else "probe failed without a diagnostic"
-    if result.status == USER_BUS_SANDBOXED_AWAY:
+    if _in_crew_bus_mask():
+        # The host is fine; the mask is ours. Telling the reader to fix the host sends
+        # them after the wrong thing. A Dev Fleet installed before it learned to ask
+        # (``keep_session_services``, App Kit level 93) lands here from its pod tools.
+        message = (
+            f"Cannot reach the systemd user bus at {result.socket} ({reason}). "
+            "This command's bus address is `disabled:`: Kiro Crew's sandbox hides the "
+            "user service manager from it, because the program that started it did "
+            "not ask to keep it.\n"
+            + AGENT_POD_TOOLS_HINT
+            + "\nIf a pod tool itself gave this answer, the installed Dev Fleet app "
+            f"is older than {DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE} and does not ask: "
+            "update Dev Fleet in Apps."
+        )
+    elif result.status == USER_BUS_SANDBOXED_AWAY:
         message = (
             f"Cannot reach the systemd user bus at {result.socket} ({reason}). "
             "An outer layer, such as a container or launcher shim, blocks this "
@@ -1180,6 +1213,14 @@ def active_names(cfg: PodConfig) -> set[str]:
         return win_backend.active_names(cfg)
     pat = f"{cfg.unit_prefix}@*.service"
     cp = systemctl("list-units", pat, "--state=active", "--no-legend", "--plain", "--no-pager")
+    if cp.returncode != 0:
+        # A query that failed printed nothing, and nothing is not "no pods": `pod ls`
+        # would answer an empty list, and an orphan sweep would judge every live
+        # pod's HOME an orphan. An unreachable manager is named the way a verb entry
+        # names it; one that answered and still failed gets its own diagnostic.
+        require_backend()
+        detail = (cp.stderr or cp.stdout or "").strip() or f"exit {cp.returncode}"
+        raise PodError(f"`systemctl --user list-units` failed: {detail}")
     rx = re.compile(rf"{re.escape(cfg.unit_prefix)}@(.+)\.service")
     names: set[str] = set()
     for ln in cp.stdout.splitlines():
@@ -1760,6 +1801,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "cleanup_home",
         "is_link_or_junction",
         "is_scenario_ref",
+        "left_behind_homes",
         "open_file_no_reparse",
         "orphan_homes",
         "pin_directory",
@@ -1773,6 +1815,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_lifecycle": (
         "DRAIN_TIMEOUT_SECS",
+        "HOME_IN_USE_MARKER",
         "RECLAIMED_MARKER",
         "_CGROUP_ROOT",
         "_install_pod_dropin",

@@ -252,8 +252,16 @@ async def test_loopback_second_tab_after_sign_in_gets_a_page(tmp_path, loopback_
 
 
 @pytest.mark.asyncio
-async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_shape):
+async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_shape, monkeypatch):
     """The next sign-in takes the port back, as a container maps only a few."""
+    held: list[socket.socket] = []
+
+    def _bind_and_hold():
+        sock, port = _bind_ephemeral()
+        held.append(sock)
+        return sock, port
+
+    monkeypatch.setattr(portal, "bind_allowed_port", _bind_and_hold)
     ok = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
     service, _ = _service(tmp_path, responses=[_FakeResp(200, ok)])
     first = await service.begin_loopback("google")
@@ -262,7 +270,9 @@ async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_sha
     assert (await _poll_until_terminal(service, first["login_id"]))["status"] == "authorized"
     second = await service.begin_loopback("google")
     try:
-        assert _port_is_closed(first["port"])
+        # The first listener's own socket, not its port number: the second listener
+        # (or another test worker) can be handed that ephemeral port again.
+        assert held[0].fileno() == -1
     finally:
         await service.cancel(second["login_id"])
 

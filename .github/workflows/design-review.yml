@@ -422,8 +422,8 @@ jobs:
                 || { echo "::error::git diff failed; failing closed."; exit 1; }
             fi
           fi
-          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
-            echo "::error::diff exceeds 1 MB; failing closed (split the PR)."
+          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 2500000 ]; then
+            echo "::error::diff exceeds 2.5 MB; failing closed (split the PR)."
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then

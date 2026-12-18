@@ -2,9 +2,10 @@
 
 It reads the keyword index's own window (``_searchable`` and
 ``_facade_search_scan_window``) and quiet period (``_INDEX_QUIET_WINDOW_SECS``),
-judges freshness by file identity, and drops a session that leaves the window. Each session is read under its own lock, through the
-derivation guard, so an incognito or temporary session is never chunked and loses
-any rows it had.
+judges freshness by file identity, and drops a session that leaves the window. Each session's privacy is checked before its read, and
+its rows are written under its lock only if its files did not move since
+(``history_index_hold``), so an incognito or temporary session is never chunked
+and loses any rows it had.
 
 Tokens are counted with the embedding model's tokenizer loaded vocabulary-only:
 no weights are read, so the worker never holds a second copy of the model.
@@ -106,7 +107,10 @@ def _usable_model_path() -> Path | None:
 
     The tokenizer is opened by native llama.cpp, so this applies the same gates as
     the embedder: a custom path the resolver rejected is not used, and a path the
-    sensitive-path gate covers is never handed over.
+    sensitive-path gate covers is never handed over. With the Ollama provider
+    selected no model file is active: that backend wins over a model path, and the
+    fill embeds only on the in-process model, so a chunk cut then would wait for a
+    vector that never comes.
     """
     from kiro_crew import embedding_source_governance as source_gov
     from kiro_crew.embeddings_model import (
@@ -115,7 +119,10 @@ def _usable_model_path() -> Path | None:
         model_file_present,
         resolve_custom_model,
     )
+    from kiro_crew.embeddings_ollama import ollama_backend_selected
 
+    if ollama_backend_selected():
+        return None
     spec = resolve_custom_model()
     if spec is not None and spec.error:
         return None
@@ -184,23 +191,30 @@ def chunk_session(
 ) -> str:
     """Chunk *key* into *store*; returns one of the outcome constants above."""
     from kiro_crew.history_derivation import TranscriptBusy, TranscriptWithheld
+    from kiro_crew.history_index_hold import files_state, read_hold, write_unless_moved
     from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
-    from kiro_crew.history_search import _history_lock_timeout
 
+    # Read, cut and written with no lock held, then confirmed under it: on a long
+    # chat the read and the token counts take seconds (see ``history_index_hold``).
     try:
-        with log._locked(key):
-            try:
-                st = log._path(key).stat()
-            except OSError:
-                store.drop([key])
-                return GONE
+        before = files_state(log, key)
+        if before is None:
+            store.drop([key])
+            return GONE
+        st = log._path(key).stat()
+    except OSError:
+        return RETRY
+    # Every read of the chat's files, its privacy line included, is under the
+    # same ``read_hold``: on Windows an open reader makes a delete fail.
+    try:
+        with read_hold(log, key):
             try:
                 log._withhold_if_restricted(key)
             except TranscriptBusy:
                 # Its privacy could not be read: nothing derived from it stays
-                # until it can be. A first line that is damaged (not UTF-8 or not
-                # JSON) is never fixed by reading it again, so that is no work to
-                # come back to; any other cause may pass.
+                # until it can be. A first line that is damaged (not UTF-8 or
+                # not JSON) is never fixed by reading it again, so that is no
+                # work to come back to; any other cause may pass.
                 store.drop([key])
                 if log.metadata_line_state(key) == METADATA_LINE_CORRUPT:
                     return WITHHELD
@@ -208,15 +222,16 @@ def chunk_session(
             except TranscriptWithheld:
                 store.drop([key])
                 return WITHHELD
-            try:
-                texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
-            except OSError:
-                return RETRY
-            chunks = chunk_messages(texts, tokenizer.count_tokens)
-            store.sync_session(key, st, chunker_value(tokenizer), chunks)
-    except _history_lock_timeout():
+            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
+    except OSError:  # HistoryLockTimeout too
         return RETRY
-    return INDEXED
+    chunks = chunk_messages(texts, tokenizer.count_tokens)
+    # A chat turned private since the check above rewrote its metadata line, so
+    # its files moved and nothing is written.
+    wrote = write_unless_moved(
+        log, key, before, lambda: store.sync_session(key, st, chunker_value(tokenizer), chunks)
+    )
+    return INDEXED if wrote else RETRY
 
 
 def session_embeddable(log: "ConversationLog", key: str) -> bool | None:
@@ -275,6 +290,7 @@ def backfill_chunks(
     runs: an owed WAL truncate is retried, and private sessions, sessions whose
     first line cannot be read and sessions that left the window lose their rows,
     so the store keeps the keyword index's privacy contract whatever the flag.
+    A folder that could not be listed drops nothing as departed.
     With no store file nothing runs, so a host that never turned the flag on
     never gets one. Returns the same counts as ``backfill_index`` so the worker
     paces on them.
@@ -285,7 +301,7 @@ def backfill_chunks(
     if tokenizer is None and not store.store_exists():
         return {"indexed": 0, "dropped": 0, "remaining": 0, "deferred": 0}
     store.settle()
-    window = search_window(log)
+    window, listed = log._catalog_projection._index_pass_window()
     held = store.indexed_keys()
     # A private session is dropped here, before the quiet window: making a session
     # private rewrites its file, and deferring it would keep its rows meanwhile.
@@ -293,7 +309,7 @@ def backfill_chunks(
     private_dropped = len(private & held) if store.drop(private & held) else 0
     window = [meta for meta in window if meta["key"] not in private]
     window_keys = {meta["key"] for meta in window}
-    departed = held - window_keys - private
+    departed = held - window_keys - private if listed else set()
     departed_dropped = len(departed) if store.drop(departed) else 0
     # The listing reads an unreadable first line as persistent, so neither set
     # above holds such a session. Its privacy is unknown, so its rows go, as

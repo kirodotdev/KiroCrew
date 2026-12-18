@@ -38,12 +38,13 @@ from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 _T = TypeVar("_T")
 
 #: A hook fire at or above this many milliseconds, matcher to verdict, logs one
-#: warning with its phases; an event's whole fire at or above it logs one more.
+#: warning with its phases; an event's whole fire at or above it logs one more,
+#: unless its only hook logged its own and the time outside that hook was under it.
 SLOW_FIRE_WARN_MS = 1000.0
 
-#: A healthy hop (a governance check, the deny-list vet, a matcher, the status
-#: write) takes milliseconds, so this bounds how many can be wedged at once, not
-#: throughput: a started call cannot be cancelled and keeps its worker.
+#: A healthy hop (a governance check, the deny-list vet, a matcher) takes
+#: milliseconds, so this bounds how many can be wedged at once, not throughput: a
+#: started call cannot be cancelled and keeps its worker.
 _MAX_HOOK_HOP_WORKERS = 8
 
 #: A sandbox prepare is tens of milliseconds of pure-Python path planning, and
@@ -51,19 +52,47 @@ _MAX_HOOK_HOP_WORKERS = 8
 #: sessions' prepares from queueing behind each other.
 _MAX_HOOK_PREPARE_WORKERS = 8
 
+#: The bundled audit hook's in-gateway append is one append write, so two
+#: workers keep healthy appends from queueing. Its own pool because a write stalled
+#: on the data home's filesystem cannot be cancelled and keeps its worker: stalled
+#: appends then hold only these workers, never the hop pool every hook's governance
+#: checks run on.
+_MAX_AUDIT_APPEND_WORKERS = 2
+
+#: The most appends queued behind those workers. A healthy append takes milliseconds,
+#: so the queue fills only while both workers are stuck. A queued call holds its
+#: record, its environment and a copy of the caller's context until a worker takes
+#: it, even after its hook timed out, so past this many an append is skipped.
+_MAX_AUDIT_APPENDS_WAITING = 16
+
+#: The Hooks page's status save writes ``hooks.json`` under its store's lock, so one
+#: worker is enough. Its own pool for the audit pool's reason: a save stalled on the
+#: data home's filesystem then holds this worker, never the hop pool.
+_MAX_HOOK_PERSIST_WORKERS = 1
+
 _pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data
 _prepare_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
+_audit_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
+_persist_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
 _pool_lock = threading.Lock()
 
 
-def _lazy_pool(name: str, workers: int, prefix: str) -> ThreadPoolExecutor:
-    """Return the module global *name*, creating its pool on first use."""
+def _lazy_pool(
+    name: str, workers: int, prefix: str, *, join_at_exit: bool = True
+) -> ThreadPoolExecutor:
+    """Return the module global *name*, creating its pool on first use.
+
+    *join_at_exit* is :class:`EnqueueOnlyThreadPoolExecutor`'s: ``False`` for a pool
+    whose work may never return, so a stuck worker cannot hold up interpreter exit.
+    """
     pool: ThreadPoolExecutor | None = globals()[name]
     if pool is None:
         with _pool_lock:
             pool = globals()[name]
             if pool is None:
-                pool = EnqueueOnlyThreadPoolExecutor(max_workers=workers, thread_name_prefix=prefix)
+                pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix=prefix, join_at_exit=join_at_exit
+                )
                 atexit.register(pool.shutdown, wait=False, cancel_futures=True)
                 globals()[name] = pool
     return pool
@@ -86,6 +115,37 @@ def hook_prepare_executor() -> ThreadPoolExecutor:
     delays a hop.
     """
     return _lazy_pool("_prepare_pool", _MAX_HOOK_PREPARE_WORKERS, "mc-hookprep")
+
+
+def hook_audit_executor() -> ThreadPoolExecutor:
+    """Return the process-wide pool for the bundled audit hook's in-gateway append.
+
+    Threads are named ``mc-hookaudit``. Kept off :func:`hook_hop_executor` so an
+    append stalled on a stuck filesystem never takes a worker the governance and
+    deny-list hops of other hooks need. Left out of the exit join, so a stuck
+    append cannot hold up the gateway's shutdown; an append still in flight then is
+    one audit line lost.
+    """
+    return _lazy_pool("_audit_pool", _MAX_AUDIT_APPEND_WORKERS, "mc-hookaudit", join_at_exit=False)
+
+
+def audit_append_queue_full() -> bool:
+    """Whether :func:`hook_audit_executor` already queues the most appends it may.
+
+    Read from the pool's own queue, so a call counts until a worker takes it, a
+    timed-out call whose await was cancelled included.
+    """
+    return hook_audit_executor()._work_queue.qsize() >= _MAX_AUDIT_APPENDS_WAITING
+
+
+def hook_persist_executor() -> ThreadPoolExecutor:
+    """Return the process-wide pool for the Hooks page's ``hooks.json`` status save.
+
+    Threads are named ``mc-hookpersist``. Kept off :func:`hook_hop_executor` so a
+    save stalled on a stuck filesystem never takes a worker the governance and
+    deny-list hops of other hooks need.
+    """
+    return _lazy_pool("_persist_pool", _MAX_HOOK_PERSIST_WORKERS, "mc-hookpersist")
 
 
 def _gc_collections() -> list[int]:
@@ -135,6 +195,8 @@ class HookFireTiming:
         self._started = time.perf_counter()
         self._gc_at_start = _gc_collections()
         self._phases: list[FirePhase] = []
+        #: Set once :meth:`warn_if_slow` has logged this fire's line.
+        self.warned = False
 
     def elapsed(self) -> float:
         """Seconds since this hook's fire started."""
@@ -149,15 +211,24 @@ class HookFireTiming:
     def end(phase: FirePhase) -> None:
         phase.ended = time.perf_counter()
 
-    async def hop(self, name: str, fn: Callable[..., _T], /, *args: Any) -> _T:
-        """Run ``fn(*args)`` on :func:`hook_hop_executor`, timed as the phase *name*.
+    async def hop(
+        self,
+        name: str,
+        fn: Callable[..., _T],
+        /,
+        *args: Any,
+        executor: ThreadPoolExecutor | None = None,
+    ) -> _T:
+        """Run ``fn(*args)`` on *executor* (:func:`hook_hop_executor` when omitted),
+        timed as the phase *name*.
 
         Like ``asyncio.to_thread``, the call runs in a copy of the caller's context.
         """
         phase = self.begin(name)
         try:
             bound = functools.partial(copy_context().run, phase.worker(fn), *args)
-            return await asyncio.get_running_loop().run_in_executor(hook_hop_executor(), bound)
+            pool = executor if executor is not None else hook_hop_executor()
+            return await asyncio.get_running_loop().run_in_executor(pool, bound)
         finally:
             self.end(phase)
 
@@ -184,6 +255,7 @@ class HookFireTiming:
             _ms(max(total - in_phases, 0.0)),
             gc_runs,
         )
+        self.warned = True
 
 
 class EventFireTiming:
@@ -193,30 +265,36 @@ class EventFireTiming:
         self.event = event
         self._started = time.perf_counter()
         self._hooks: list[tuple[str, float]] = []
+        self._only_hook_warned = False
 
     def add(self, hook: HookFireTiming) -> None:
         """Record *hook* as one that ran, with its total up to now."""
         self._hooks.append((hook.subject, hook.elapsed()))
+        self._only_hook_warned = len(self._hooks) == 1 and hook.warned
 
     def warn_if_slow(self, log: logging.Logger) -> None:
         """Log one warning when hooks ran and the whole fire took the threshold or longer.
 
         ``other`` is the fire's time in no hook that ran: matchers that did not
-        match, the bookkeeping between hooks, and the status write.
+        match, the bookkeeping between hooks, and the status write. When one hook
+        ran and already logged its own line, this line adds only ``other``, so it
+        is not logged while ``other`` is under the threshold.
         """
         if not self._hooks:
             return
         total = time.perf_counter() - self._started
         if total * 1000 < SLOW_FIRE_WARN_MS:
             return
-        in_hooks = sum(secs for _, secs in self._hooks)
+        other = max(total - sum(secs for _, secs in self._hooks), 0.0)
+        if self._only_hook_warned and other * 1000 < SLOW_FIRE_WARN_MS:
+            return
         log.warning(
             "Slow hook event: %s took %dms; hooks=%d: %s; other=%dms",
             self.event,
             _ms(total),
             len(self._hooks),
             ", ".join(f"{name}={_ms(secs)}ms" for name, secs in self._hooks),
-            _ms(max(total - in_hooks, 0.0)),
+            _ms(other),
         )
 
 

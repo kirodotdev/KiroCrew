@@ -417,6 +417,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, user_id: 'str', thread_id: 'str') -> 'bool'"),
     ),
+    "_is_owner": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_interaction_reply": (
         "function",
         False,
@@ -430,8 +431,8 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         "function",
         True,
         (
-            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any') "
-            "-> 'None'"
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any', "
+            "*, gen: 'int') -> 'None'"
         ),
     ),
     "_model_choices": (

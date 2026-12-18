@@ -33,3 +33,23 @@ def _forget_remote_crew_versions():
     _clear()
     yield
     _clear()
+
+
+@per_test_guard
+def _forget_pending_close_scans():
+    """Give every test an empty ``work_ledger_remote._PENDING_CLOSE_MEMO``.
+
+    The close sweep's scan keeps each board's answer by its items directory's
+    stamp for the life of the process, so a board a test settled would be answered
+    from an earlier test's walk on the same worker.
+    """
+
+    def _clear() -> None:
+        mod = sys.modules.get("kiro_crew.work_ledger_remote")
+        memo = getattr(mod, "_PENDING_CLOSE_MEMO", None)
+        if memo is not None:
+            memo.clear()
+
+    _clear()
+    yield
+    _clear()

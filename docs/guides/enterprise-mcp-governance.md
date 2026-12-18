@@ -495,12 +495,18 @@ calling from the TCP peer:
 
 The peer lookup is `/proc` on Linux, `lsof` on macOS and the owner-pid table on
 Windows, and the owner it finds must be one of the engine pids the gateway
-recorded. It runs off the event loop, once per TCP connection, at most four at
+recorded. On Windows the engine below kiro-cli is found in a process tree whose
+every parent link is checked against the start times (a process that names a
+parent it never had is left out) and by the image path the kernel records for
+each process. When any part of that tree cannot be read or proven, only the
+process Kiro Crew started is served, so that chat is refused. It runs off the event loop, once per TCP connection, at most four at
 a time; a connection waits up to three seconds for a turn and three more for
 the answer, and is refused past either. A
 recorded process is matched by its start id as well as its pid, and a pid
 whose start id cannot be read is refused, so a reused pid never inherits a
-chat's record. The listener is exclusive (`SO_EXCLUSIVEADDRUSE` on Windows), so
+chat's record. When the gateway cannot read the start id of a chat's engine,
+it records nothing for that chat, and the chat's start notice says Crew's own
+servers are not served to it and that a new session tries again. The listener is exclusive (`SO_EXCLUSIVEADDRUSE` on Windows), so
 no other program can bind 5470 beside it. To keep the one-session rule true, a gateway that holds the port
 starts every KAS chat, sub-agent, workflow step and task-run step in a process
 of its own (no runtime sharing), a new conversation in a chat restarts that
@@ -523,11 +529,6 @@ What this does not cover:
   kiro-cli 3.6.2 and 3.7.1 unpack engines 0.66.127-hotfix.1 and 0.66.145, which
   read it: their sessions are marked, and the site finds the engine below
   kiro-cli;
-- the kiro-cli relay on Windows: the engine runs below kiro-cli there and is
-  not looked for, so the site cannot serve those sessions. Their Crew servers
-  keep the registry marker in the agent's own block; once the catalog lists the
-  entries above, an engine that resolves them is refused by the site (not run:
-  read from the code);
 - a second gateway on the same machine, or a port another program holds: only
   the gateway that holds the port marks its sessions, and the other one's start
   without Kiro Crew's servers, as before;
@@ -593,7 +594,7 @@ sandbox. That is not new: the process the engine starts today is only a pipe to
 the gateway. Every server the engine does start itself, yours included, stays
 under the organization's rule. When the engine could not read the
 organization's rules, nothing changes and the chat stays stopped. It also stays
-stopped on Windows, where Kiro Crew does not look for the engine below kiro-cli.
+stopped on Windows, where this second start has not been run.
 
 A muted server is dropped on the same wire for a similar reason: the schema
 accepts `"disabled": true` and then discards it, so Kiro Crew does not declare a

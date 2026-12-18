@@ -71,6 +71,8 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cpu_affinity import affinity_cpu_count
 from kiro_crew.resource_status_agent_ceiling import AgentCeiling, gb_text
 from kiro_crew.resource_status_agent_ceiling import read_agent_ceiling as _read_agent_ceiling
+from kiro_crew.resource_status_gateway_cap import GatewayCap
+from kiro_crew.resource_status_gateway_cap import read_gateway_cap as _read_gateway_cap
 from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_PHRASE
 
 logger = logging.getLogger(__name__)
@@ -467,6 +469,17 @@ class ResourceStatus:
     # True when this process sees a child cgroup without the memory controller:
     # ``available_gb`` is then the host figure, not the container's headroom.
     memory_limit_out_of_view: bool = False
+    # A limit on this gateway process alone (resource_status_gateway_cap): it is
+    # reported and alerted on, never part of ``available_gb``.
+    gateway_cap: GatewayCap | None = None
+
+    @property
+    def gateway_cap_low(self) -> bool:
+        """Whether the gateway's own cap is low; the line and its own alert read it."""
+        return self.gateway_cap is not None and self.gateway_cap.low(self.pressure_gb)
+
+    def _gateway_clause(self) -> str:
+        return self.gateway_cap.clause() if self.gateway_cap and self.gateway_cap_low else ""
 
     @property
     def decision_posture(self) -> str:
@@ -594,10 +607,15 @@ class ResourceStatus:
             return self._remote_line(workspace_memory)
         if not self.under_pressure:
             if self.memory_pressure_held:
-                return self._kernel_pressure_line()
-            return self._tasks_only_line()
+                line = self._kernel_pressure_line()
+            else:
+                line = self._tasks_only_line()
+            gateway = self._gateway_clause()
+            if gateway and not line:
+                return "[RESOURCES]" + gateway
+            return line + gateway
         reading = f"{self.memory_reading()}{self._load_suffix()}"
-        suffix = self._pressure_clause() + self._tasks_clause()
+        suffix = self._pressure_clause() + self._tasks_clause() + self._gateway_clause()
         if self.posture == POSTURE_CRITICAL:
             return (
                 f"[RESOURCES] {self.memory_subject} is CRITICALLY low ({reading}). "
@@ -654,10 +672,11 @@ class ResourceStatus:
         # The macOS kernel pressure level describes the gateway, like the figure.
         gateway_pressed = self.under_pressure or self.memory_pressure_held
         if not gateway_pressed and not ws_tight:
+            gateway = self._gateway_clause()
             if self.slice_tasks_tight:
                 tasks_line = self._tasks_only_line().removeprefix("[RESOURCES] ")
-                return "[RESOURCES] (gateway machine) " + tasks_line
-            return ""
+                return "[RESOURCES] (gateway machine) " + tasks_line + gateway
+            return "[RESOURCES]" + gateway if gateway else ""
         parts = []
         if self.under_pressure:
             level = "CRITICALLY low" if self.posture == POSTURE_CRITICAL else "tight"
@@ -687,7 +706,12 @@ class ResourceStatus:
                 "Your workspace is a separate remote machine this does not measure, so "
                 "do not narrow builds, tests or shells there for it."
             )
-        return "[RESOURCES] " + " ".join(parts) + self._tasks_clause(name_gateway=True)
+        return (
+            "[RESOURCES] "
+            + " ".join(parts)
+            + self._tasks_clause(name_gateway=True)
+            + self._gateway_clause()
+        )
 
     def _tasks_clause(self, *, name_gateway: bool = False) -> str:
         """Sentence appended to a memory advisory when tasks are ALSO near the cap.
@@ -754,6 +778,8 @@ class ResourceStatus:
             )
             if ceiling.shmem_notable:
                 lines.append(f"  {ceiling.shmem_sentence()}")
+        if self.gateway_cap is not None:
+            lines.append(self.gateway_cap.summary_line(self.pressure_gb))
         load = f"{self.load_per_cpu}/core" if self.load_per_cpu is not None else "unknown"
         lines.append(f"  CPU cores: {self.cpu_count}   1-min load: {load}")
         lines.append(f"  Posture: {self.posture.upper()}")
@@ -883,7 +909,11 @@ def temp_headroom(root: str) -> TempHeadroom | None:
         st = statvfs(root)
     except OSError:
         return None
-    free_space_pct = 100.0 * st.f_bavail / st.f_blocks if st.f_blocks else 100.0
+    free_blocks = st.f_bavail
+    volume_free = platform_compat.macos_volume_available_bytes(root)
+    if volume_free and st.f_frsize:
+        free_blocks = min(st.f_blocks, max(free_blocks, volume_free // st.f_frsize))
+    free_space_pct = 100.0 * free_blocks / st.f_blocks if st.f_blocks else 100.0
     if st.f_files:
         return TempHeadroom(
             root, free_space_pct, 100.0 * st.f_favail / st.f_files, int(st.f_favail)
@@ -1393,6 +1423,7 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         memory_pressure_level=read_memory_pressure_level(),
         agent_ceiling=agent_ceiling,
         memory_limit_out_of_view=memory_limit_out_of_view,
+        gateway_cap=_read_gateway_cap(pressure_gb),
     )
 
 
@@ -1630,7 +1661,24 @@ _PREWARM_BY_POSTURE: dict[str, int] = {
 }
 
 
-def prewarm_allowance(available_gb: float | None = None, cfg: object | None = None) -> int:
+#: Memory one pre-warmed session takes once it is up, in GB: the agent runtime
+#: and the MCP servers it starts, before any turn. Measured at about 0.39 GiB
+#: PSS on Linux (runtime about 0.18, four Kiro Crew servers about 0.2); rounded
+#: up because a Windows process keeps more of its memory private.
+PREWARM_START_COST_GB = 0.5
+
+
+def prewarm_allowance_for_posture(posture: str) -> int:
+    """The pre-warm allowance of one posture bucket (``unknown`` keeps the fixed cap)."""
+    return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+
+
+def prewarm_allowance(
+    available_gb: float | None = None,
+    cfg: object | None = None,
+    *,
+    start_cost_gb: float = 0.0,
+) -> int:
     """How many pre-warmed agent sessions the host can afford to hold idle.
 
     *available_gb* is the cgroup-clamped available memory; when omitted it is
@@ -1639,16 +1687,19 @@ def prewarm_allowance(available_gb: float | None = None, cfg: object | None = No
     :func:`probe` loads it, so the bands follow the configured thresholds. An
     unreadable probe (``< 0``) returns :data:`PREWARM_MAX_LIVE` — the pre-fix
     behaviour, so a host the probe cannot measure is never made worse by it.
-    Never raises.
+    *start_cost_gb* is taken off a real reading first: the allowance the host
+    would have once a session that size has started. Never raises.
     """
     try:
         if available_gb is None:
             available_gb = _read_available_gb()
+        if available_gb >= 0 and start_cost_gb > 0:
+            available_gb = max(0.0, available_gb - start_cost_gb)
         if cfg is None:
             cfg = _load_config()
         pressure_gb, critical_gb = _resolve_thresholds(cfg)
         posture = _classify(available_gb, pressure_gb, critical_gb)
-        return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+        return prewarm_allowance_for_posture(posture)
     except Exception:  # pragma: no cover - defensive; must never raise
         logger.debug("prewarm allowance probe failed — using the fixed cap", exc_info=True)
         return PREWARM_MAX_LIVE

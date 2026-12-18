@@ -746,6 +746,59 @@ class TestAHarnessChangeReloadsTheLiveChat:
         assert outcome["meta"]["kind"] == "session_reload"
 
     @pytest.mark.asyncio
+    async def test_a_reload_with_a_changed_effort_queues_no_second_restart(self, chat):
+        from kiro_crew.config.live import ConfigChange, diff_config_docs, watch_document
+        from kiro_crew.dashboard.bot_chat_follow import follow_config_change
+
+        before = KiroCrewConfig.load()
+
+        async def refresh(*_args, **_kwargs):
+            # The config watcher's follow sees the write while the reload still runs.
+            new = KiroCrewConfig.load()
+            changed = diff_config_docs(watch_document(before), watch_document(new))
+            follow_config_change(chat.state, ConfigChange(old=before, new=new, changed=changed))
+
+        chat.state.sessions.refresh_defaults.side_effect = refresh
+        status, data = await self._put(
+            chat.app, {"acp_backend": "claude", "model": "", "reasoning_effort": "low"}
+        )
+        follows = [t for t in chat.state._background_tasks if t.get_name() == "bot-chat-follow"]
+        await asyncio.wait_for(asyncio.gather(*follows), timeout=30)
+
+        assert status == 200, data
+        assert KiroCrewConfig.load().agents["atlas"].reasoning_effort == "low"
+        chat.eager.assert_called_once()
+        # The respawn already starts on the saved level: neither follow restarts it.
+        assert not chat.slot._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_reload_that_sets_the_bot_to_auto_queues_no_second_restart(self, chat):
+        from kiro_crew.config.live import ConfigChange, diff_config_docs, watch_document
+        from kiro_crew.dashboard.bot_chat_follow import follow_config_change
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["atlas"].model = "claude-opus-4.8"
+        cfg.save()
+        before = KiroCrewConfig.load()
+
+        async def refresh(*_args, **_kwargs):
+            # The config watcher's follow sees the write while the reload still runs.
+            new = KiroCrewConfig.load()
+            changed = diff_config_docs(watch_document(before), watch_document(new))
+            follow_config_change(chat.state, ConfigChange(old=before, new=new, changed=changed))
+
+        chat.state.sessions.refresh_defaults.side_effect = refresh
+        status, data = await self._put(chat.app, {"acp_backend": "claude", "model": ""})
+        follows = [t for t in chat.state._background_tasks if t.get_name() == "bot-chat-follow"]
+        await asyncio.wait_for(asyncio.gather(*follows), timeout=30)
+
+        assert status == 200, data
+        assert KiroCrewConfig.load().agents["atlas"].model == ""
+        chat.eager.assert_called_once()
+        # The respawn already starts on Auto: neither follow restarts it.
+        assert not chat.slot._pending_reset_history_key
+
+    @pytest.mark.asyncio
     async def test_an_unchanged_harness_reloads_nothing(self, chat):
         before = [dict(m) for m in chat.slot.messages]
         status, data = await self._put(chat.app, {"acp_backend": "", "description": "changed"})
@@ -1370,6 +1423,83 @@ class TestHotReload:
         )
         await config_apply._on_config_change(_Manager(), change)
         assert refreshed == [new]
+
+
+class TestALiveBotChatFollowsItsHarness:
+    """The rebuilt factory reaches new sessions only, so the Bot's own chat whose live
+    session runs another harness than a new one would start on takes the slot reset."""
+
+    @pytest.mark.parametrize(
+        "chat, pin, member_backend, live, reset",
+        [
+            # The Bot follows the Settings harness, which moved off the live one.
+            (f"member-{MEMBER_ID}", "", "claude", "kas", True),
+            (f"member-{MEMBER_ID}", "", "kas", "kas", False),
+            # The Bot's own pin outranks Settings, from any writer.
+            (f"member-{MEMBER_ID}", "claude", "kas", "claude", False),
+            (f"member-{MEMBER_ID}", "claude", "kas", "kas", True),
+            # A pin this gateway cannot start resets nothing.
+            (f"member-{MEMBER_ID}", "codex", "kas", "kas", False),
+            # Any other chat keeps the session it runs.
+            ("w", "", "claude", "kas", False),
+        ],
+    )
+    def test_the_next_turn_resets_it_onto_the_harness(
+        self, tmp_path, chat, pin, member_backend, live, reset
+    ):
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.dashboard.chat_runner import _live_session_off_slot_backend
+
+        cfg = self._config(pin, member_backend)
+        state = _make_state(tmp_path)
+        mode = "member" if chat.startswith("member-") else ""
+        slot = state.get_or_create_slot(chat, agent="atlas", mode=mode)
+        provider = SimpleNamespace(capabilities=capabilities_for(live))
+        state.sessions = SimpleNamespace(
+            get_provider=lambda key: provider, _cfg=cfg, _factory_cfg=cfg
+        )
+
+        assert _live_session_off_slot_backend(state, slot) is reset
+
+    @pytest.mark.parametrize(
+        "factory_backend, adopted_backend, reset",
+        [
+            ("kas", "claude", False),
+            ("claude", "kas", True),
+        ],
+    )
+    def test_it_asks_the_config_the_factory_was_built_from(
+        self, tmp_path, factory_backend, adopted_backend, reset
+    ):
+        """A change outside the factory's paths adopts ``_cfg`` alone, and the claim
+        starts through the factory: judged on ``_cfg`` the chat would reset on every turn."""
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.dashboard.chat_runner import _live_session_off_slot_backend
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot(f"member-{MEMBER_ID}", agent="atlas", mode="member")
+        provider = SimpleNamespace(capabilities=capabilities_for("kas"))
+        state.sessions = SimpleNamespace(
+            get_provider=lambda key: provider,
+            _cfg=self._config("", adopted_backend),
+            _factory_cfg=self._config("", factory_backend),
+        )
+
+        assert _live_session_off_slot_backend(state, slot) is reset
+
+    @staticmethod
+    def _config(pin: str, member_backend: str) -> KiroCrewConfig:
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = "kas"
+        cfg.agent.member_acp_backend = member_backend
+        cfg.agents["atlas"] = KiroCrewAgentConfig(
+            member_id=MEMBER_ID, kiro_agent="atlas", acp_backend=pin
+        )
+        return cfg
 
 
 class TestModelsRoute:

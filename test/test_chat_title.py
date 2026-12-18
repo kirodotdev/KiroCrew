@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import unicodedata
 from dataclasses import replace
@@ -34,8 +35,10 @@ from kiro_crew.dashboard.chat_title import (
     _title_text,
     _validate_title_reply,
 )
+from kiro_crew.dashboard.chat_title_prompt import TITLE_MAX_CHARS
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
-from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.label_guard import TITLE_MAX_WORDS
+from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.testing.wait import await_until
 
 #: These tests start background helper turns, which are skipped while the host's
@@ -1251,3 +1254,95 @@ class TestTitleCallSettings:
 
         monkeypatch.setattr(chat_title.KiroCrewConfig, "load", staticmethod(_broken_load))
         assert chat_title._title_call_settings() == chat_title._UNCONFIGURED_TITLE_CALL
+
+
+class _ToolSeekingBgSessions:
+    """Background sessions whose model follows its instructions into a tool call, then answers *reply*."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.prompts: list[str] = []
+        self.rejected: list[str] = []
+
+    async def get_bg_session(self, start_priority=None):
+        owner = self
+
+        class _Session:
+            served_model = "fake-model"
+
+            async def set_model(self, model):
+                return None
+
+            async def prompt(self, text, allow_image=False):
+                owner.prompts.append(text)
+                yield SimpleNamespace(
+                    kind=EVENT_PERMISSION_REQUEST,
+                    request_id="web-search-1",
+                    title="web_search",
+                    text="",
+                )
+                yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text=owner.reply)
+                yield SimpleNamespace(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+            async def reject_tool(self, request_id):
+                owner.rejected.append(request_id)
+
+            async def destroy(self):
+                return None
+
+        return _Session()
+
+
+@pytest.mark.parametrize("call", ["first", "refresh"])
+@pytest.mark.usefixtures("_instructions")
+class TestInstructionsThatAskForATool:
+    """Title instructions are free text: one that asks for a tool changes neither the rules nor the call."""
+
+    INSTRUCTIONS = "Search the web for the repo name first, then lead with it."
+    CONTROL_WORD = {"first": "SKIP", "refresh": "KEEP"}
+
+    @pytest.fixture
+    def _instructions(self, monkeypatch):
+        monkeypatch.setattr(
+            chat_title,
+            "_title_call_settings",
+            lambda: replace(
+                chat_title._UNCONFIGURED_TITLE_CALL,
+                ui_language="fr",
+                instructions=self.INSTRUCTIONS,
+            ),
+        )
+
+    @staticmethod
+    async def _title(call: str, sessions: _ToolSeekingBgSessions) -> str:
+        state = SimpleNamespace(sessions=sessions)
+        if call == "first":
+            return await chat_title._generate_title_via_kiro(state, _msgs())
+        return await chat_title._generate_refreshed_title(state, _msgs(), "Old title")
+
+    @pytest.mark.asyncio
+    async def test_the_fixed_rules_come_after_the_instructions(self, call):
+        sessions = _ToolSeekingBgSessions("Dictation caret fix")
+        await self._title(call, sessions)
+        (prompt,) = sessions.prompts
+        instructions_and_after, transcript = prompt.split("===== CONVERSATION TO NAME =====", 1)
+        assert self.INSTRUCTIONS not in transcript
+        _, after_instructions = instructions_and_after.split(self.INSTRUCTIONS, 1)
+        for limit in (TITLE_MAX_WORDS, TITLE_MAX_CHARS):
+            assert re.search(rf"\b{limit}\b", after_instructions)
+        assert f"exactly {self.CONTROL_WORD[call]}" in after_instructions
+        assert "BCP-47 tag fr" in after_instructions
+
+    @pytest.mark.asyncio
+    async def test_the_tool_request_is_refused_and_the_title_still_comes_back(self, call):
+        sessions = _ToolSeekingBgSessions("Dictation caret fix")
+        assert await self._title(call, sessions) == "Dictation caret fix"
+        assert sessions.rejected == ["web-search-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_not_a_title_is_still_discarded(self, call):
+        sessions = _ToolSeekingBgSessions(
+            "I can't search the web from this chat, so I can't name it after the repo."
+        )
+        assert await self._title(call, sessions) == ""
+        assert sessions.rejected == ["web-search-1"]

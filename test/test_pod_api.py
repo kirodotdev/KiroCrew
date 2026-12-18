@@ -9,6 +9,7 @@ import inspect
 import json
 import os
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from loopback_servers import LoopbackHTTPServer
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 import kiro_crew
-from kiro_crew import platform_compat
+from kiro_crew import loopback_http, platform_compat
 from kiro_crew.dashboard.urls import dashboard_socket_path
 from kiro_crew.instances import run_marker
 from kiro_crew.pod import cli as pod_cli
@@ -181,7 +182,7 @@ def stub_gateway(monkeypatch: pytest.MonkeyPatch) -> _RecordingUnixServer:
             threads.append(thread)
         monkeypatch.setattr(rt, "is_active", lambda cfg, name: True)
         monkeypatch.setattr(rt, "derive_port", lambda cfg, name: port)
-        monkeypatch.setattr(rt, "mint_token", lambda cfg, name, ttl="2h": unix.token)
+        monkeypatch.setattr(rt, "mint_token", lambda cfg, name, ttl="2h", **_kw: unix.token)
         yield unix
         # Reached on every test outcome (pytest finalization); the stack above
         # covers only the setup-failure window. Explicit teardown keeps the
@@ -948,6 +949,48 @@ class TestPodApiAuditAndCli:
             data=kwargs.get("data", ""),
             allow_write=kwargs.get("allow_write", False),
         )
+
+    def test_without_a_deadline_the_request_carries_nothing_of_the_bounded_hold(
+        self,
+        stub_gateway: _RecordingUnixServer,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The owner's CLI sets no deadline, so nothing of the bounded hold reaches it:
+        the mint is asked exactly as before, the transport is passed no ``deadline=`` and
+        the request rides a plain socket, each wait bounded by its own timeout only."""
+        monkeypatch.setattr(pod_cli, "_audit", lambda *args, **kwargs: None)
+        fixture_mint = rt.mint_token
+        mints: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        def _mint(*args: object, **kwargs: object) -> str:
+            mints.append((args[1:], kwargs))
+            return fixture_mint(*args, **kwargs)
+
+        real_open = rt.unix_socket_urlopen
+        opens: list[dict[str, object]] = []
+
+        def _open(*args: object, **kwargs: Any) -> object:
+            opens.append(kwargs)
+            return real_open(*args, **kwargs)
+
+        real_connect = loopback_http._UnixHTTPConnection.connect
+        kinds: list[type] = []
+
+        def _connect(conn: Any) -> None:
+            real_connect(conn)
+            kinds.append(type(conn.sock))
+
+        monkeypatch.setattr(rt, "mint_token", _mint)
+        monkeypatch.setattr(rt, "unix_socket_urlopen", _open)
+        monkeypatch.setattr(loopback_http._UnixHTTPConnection, "connect", _connect)
+        pod_cli._api(PodConfig.load(), self._args("sessions"))
+        document = json.loads(capsys.readouterr().out)
+        assert (document["status"], document["ok"]) == (200, True)
+        assert mints == [(("wt",), {})]
+        assert [sorted(kwargs) for kwargs in opens] == [["socket_path", "timeout", "verify_peer"]]
+        assert opens[0]["timeout"] == rt.API_TIMEOUT_SECS
+        assert kinds == [socket.socket]
 
     def test_refused_caller_token_never_reaches_audit_or_stderr(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

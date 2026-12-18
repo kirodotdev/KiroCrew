@@ -235,6 +235,23 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
             probe_error=f"{type(exc).__name__}: {exc}"[:400],
             cli_too_old=service.cli_too_old,
         )
+        snapshot_failed = True
+    else:
+        snapshot_failed = False
+    from kiro_crew.edition import is_lts
+
+    if is_lts() and "kas_bundle_route" not in snapshot:
+        from kiro_crew.agent_sdk import kas_bundle
+
+        # The fallback snapshot above has no LTS facts and no sandbox facts: say
+        # the check failed, so the gate shows that before reading the rest, and
+        # names no kiro-cli step. Off-loop: the route reads config.
+        snapshot = {
+            **snapshot,
+            "kiro_cli_offered": False,
+            "kas_bundle_route": await asyncio.to_thread(kas_bundle.kas_bundle_route),
+            "status_check_failed": snapshot_failed,
+        }
     if _setup_left_only_kiro_cli(snapshot) and await workload_turns_ready():
         # A workload host's chat runs on KAS with its JWT-SVID, which kiro-cli's
         # probe cannot see; ``authenticated`` stays kiro-cli's own answer.
@@ -266,6 +283,17 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
                     "lts_sign_in_command": BARE_SIGN_IN_COMMAND,
                 }
                 if snapshot.get("lts_login_required")
+                else {}
+            ),
+            # LTS only, like the owner's snapshot: whether KAS runs on Crew's own
+            # engine, so the "ask the owner" screen does not name a kiro-cli install.
+            # It names a route, not host state, and an ``oss`` payload keeps its shape.
+            **(
+                {
+                    "kiro_cli_offered": False,
+                    "kas_bundle_route": bool(snapshot.get("kas_bundle_route")),
+                }
+                if "kas_bundle_route" in snapshot
                 else {}
             ),
             "repair_required": False,

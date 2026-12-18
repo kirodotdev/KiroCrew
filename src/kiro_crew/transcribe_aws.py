@@ -205,8 +205,9 @@ def _proxy_target(proxy: str | None) -> Any:
     """*proxy* as a ``urlsplit`` result the streaming client can tunnel through, or None.
 
     A bare ``host:port`` reads as ``http://host:port``, as httpx reads it. Only an
-    ``http`` or ``https`` proxy can carry the HTTP/2 stream; any other scheme (a
-    SOCKS proxy) or an unparsable value leaves the client dialing directly.
+    ``http`` or ``https`` proxy can carry the HTTP/2 stream. The shared resolver
+    refuses a configured unsupported scheme before this helper is called; an
+    unparsable value reaching this helper leaves the client dialing directly.
     """
     from urllib.parse import urlsplit
 
@@ -277,7 +278,9 @@ async def _use_configured_proxy(client: Any, region: str) -> None:
     # Local import: a module-level name would be served by this module's facade.
     from kiro_crew.http_proxy import resolve_proxy
 
-    target = _proxy_target(await asyncio.to_thread(resolve_proxy, _streaming_endpoint(region)))
+    target = _proxy_target(
+        await asyncio.to_thread(resolve_proxy, _streaming_endpoint(region), for_aiohttp=False)
+    )
     if target is None:
         return
     session_manager = getattr(client, "_session_manager", None)

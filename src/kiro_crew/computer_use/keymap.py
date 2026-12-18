@@ -18,6 +18,12 @@ Two layers, and the split is load-bearing rather than tidiness:
   reinterpret this one: a Windows ``VK_*`` code and a ``kVK_*`` code are different
   numbers for the same key, and a tuple that silently means different things per
   OS is how a wrong keystroke reaches a live window.
+* **A character key's code is a US key position.** ``kVK_ANSI_A`` names where the
+  US ``A`` is, and a French layout types ``q`` there, with Command held too, so
+  :func:`parse_key`'s code for ``cmd+a`` is Quit on that layout. The macOS driver
+  therefore sends the code of a character key (:data:`KEY_CHARACTERS`) through
+  ``macos_keyboard_layout``, which asks the current layout which key types it; a
+  named key (Return, an arrow, F5) keeps the code below on every layout.
 
 Every synthesized key event must carry an EXPLICIT flag mask built from zero and
 OR-ed with only the modifiers the caller asked for. Skipping that step made a
@@ -60,7 +66,9 @@ MODIFIERS: dict[str, int] = {
 }
 
 # ── Virtual keycodes (kVK_*), full US layout ──
-# Keys are lowercase so lookup is case-insensitive after normalization. The
+# The letter, digit and punctuation codes are where those keys are on a US layout
+# (see the module docstring). Keys are lowercase so lookup is case-insensitive after
+# normalization. The
 # named keys carry several aliases each (``esc``/``escape``, ``enter``/
 # ``return``, ``pgup``/``pageup``, …) because models are inconsistent and a
 # ``KeyParseError`` for a spelling difference is a pointless failure.
@@ -155,9 +163,12 @@ MODIFIER_NAMES: frozenset[str] = frozenset(MODIFIERS)
 #: Save and on Windows that is Ctrl+S. Sending the logo key instead opens Search,
 #: leaves the document unsaved, and a close after it loses the edits — a data-loss
 #: path from a spec the model was told to write. ``win`` is the one spelling that
-#: names the physical logo key and therefore stays itself, so ``win+d`` still reaches
-#: Show Desktop. macOS is unaffected: ``MODIFIERS`` maps every one of these to
-#: ``FLAG_COMMAND`` there, and ``parse_key`` reads that table, not this one.
+#: names the physical logo key and therefore stays itself, so ``win+d`` still parses
+#: as the logo key with D. Parsing is all this table decides: on Windows the chords
+#: whose effect is on the user's whole desktop, ``win+d`` among them, are refused
+#: before any input by ``policy.check_session_chord``. macOS is unaffected:
+#: ``MODIFIERS`` maps every one of these to ``FLAG_COMMAND`` there, and ``parse_key``
+#: reads that table, not this one.
 MODIFIER_ALIASES: dict[str, str] = {
     # ``cmd``/``command`` canonicalize to CTRL, not to the logo key. What a caller
     # MEANS by cmd+s is Save, and on Windows that is Ctrl+S — Win+S opens Search,
@@ -167,7 +178,7 @@ MODIFIER_ALIASES: dict[str, str] = {
     # ``super``/``meta`` are the X11/emacs spellings of the same intent and follow it.
     "super": "ctrl", "meta": "ctrl",
     # ``win`` is the ONE spelling that names the physical logo key, so it stays
-    # itself: a caller who writes win+d wants Show Desktop, not Ctrl+D.
+    # itself: a caller who writes win+d means the logo key, not Ctrl+D.
     "win": "win",
     "shift": "shift",
     "option": "alt", "opt": "alt", "alt": "alt",
@@ -268,6 +279,10 @@ class KeySpec:
     ``"shift" in spec.modifiers`` and cannot forget a second flag. A provenance field
     would also break the equality above, since two specs that produce the same
     keystroke must compare equal.
+
+    The folded ``key`` of a shifted glyph is its US base key (``@`` is ``2``, ``I``
+    is ``i``), the keystroke only on a US layout. A platform that reads the live
+    layout takes the glyph itself from :func:`shifted_glyph`.
     """
 
     key: str
@@ -310,6 +325,48 @@ def parse_spec(spec: str) -> KeySpec:
         # platform table reads ``modifiers`` alone and cannot forget a second flag.
         names.add(canonical_modifier("shift"))
     return KeySpec(key=resolved, modifiers=frozenset(names))
+
+
+#: Canonical key name -> the one character the key names: the letters, the digits
+#: and the punctuation keys (``slash`` is ``/``). These are the keys whose
+#: :data:`KEYCODES` entry is a US key position, so a driver that reads the live
+#: layout presses the key that types the character instead (:func:`key_character`).
+#: Every other key is a named key, whose code no layout moves.
+KEY_CHARACTERS: dict[str, str] = {
+    canonical_key(name): name for name in KEYCODES if len(name) == 1 and not name.isspace()
+}
+
+
+def key_character(spec: str) -> str | None:
+    """The character *spec*'s key token types, or None for a named key.
+
+    A shifted glyph is itself (the ``@`` of ``cmd+@``, the ``A`` of ``A``), as
+    :func:`shifted_glyph` gives it, and a character key is its character (``a``,
+    ``slash`` is ``/``). A written ``shift+`` is not part of the character:
+    ``shift+2`` names the ``2`` key, held with Shift. Raises :class:`KeyParseError`
+    for a spec :func:`parse_spec` refuses.
+    """
+    glyph = shifted_glyph(spec)
+    if glyph is not None:
+        return glyph
+    return KEY_CHARACTERS.get(parse_spec(spec).key)
+
+
+def shifted_glyph(spec: str) -> str | None:
+    """The shifted glyph *spec*'s key token names (the ``@`` of ``ctrl+@``), or None.
+
+    A shifted glyph is a key token whose Shift :func:`parse_spec` implies: one of
+    :data:`SHIFTED_CHARS` or an uppercase letter. None for every other key token, a
+    written ``shift+2`` included: that names the ``2`` key. :func:`parse_spec` folds
+    ``@`` into Shift and ``2``, which types ``"`` on a UK layout, and ``I`` into
+    Shift and ``i``, which types a dotted capital on a Turkish one, so a driver that
+    looks keys up in the live layout presses this glyph instead. Raises
+    :class:`KeyParseError` only for a spec :func:`parse_spec` refuses too, through
+    the same tokenizer.
+    """
+    key = _tokenize(spec)[-1]
+    resolved, implied = _resolve_name(key)
+    return key if resolved is not None and implied else None
 
 
 def _resolve_name(key: str) -> tuple[str | None, bool]:
@@ -362,7 +419,9 @@ def parse_key(spec: str) -> tuple[int, int]:
 
     The macOS-shaped counterpart to :func:`parse_spec`: the numbers are Carbon
     keycodes and CoreGraphics flag masks, so this is for the macOS driver and its
-    tests, NOT for a cross-platform caller.
+    tests, NOT for a cross-platform caller. A character key's code here is its US
+    position; ``macos_keyboard_layout.parse_key`` replaces it with the key the
+    current layout types the character on.
 
     The mask is built from ZERO — never from the current modifier state — so a
     synthesized event carries exactly the modifiers that were requested.
@@ -386,21 +445,6 @@ def parse_key(spec: str) -> tuple[int, int]:
     if keycode is None:
         raise KeyParseError(f"unknown key {key!r} in {spec!r}")
     return keycode, flags | extra
-
-
-def char_keystroke(char: str) -> tuple[int, int] | None:
-    """Return ``(keycode, flag_mask)`` for a single printable character.
-
-    For the keystroke-synthesis path (typing text into a target that exposes no
-    settable value). Returns ``None`` for a character the US layout cannot
-    reach with one keystroke — callers must skip it rather than substitute
-    something else, since typing the wrong character into a live app is worse
-    than typing nothing.
-    """
-    if not char:
-        return None
-    keycode, flags = _resolve_key(char)
-    return None if keycode is None else (keycode, flags)
 
 
 def _resolve_key(key: str) -> tuple[int | None, int]:

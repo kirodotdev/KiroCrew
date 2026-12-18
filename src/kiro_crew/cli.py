@@ -32,7 +32,6 @@ drop_inherited_lib_path()
 
 import argparse
 import asyncio
-import faulthandler
 import functools
 import importlib
 import importlib.machinery
@@ -78,6 +77,7 @@ from kiro_crew.constants import (  # noqa: F401
     node_version_meets_floor,
     parse_node_version,
 )
+from kiro_crew.crash_guard import enable_faulthandler
 from kiro_crew.crash_guard import install as _install_crash_guard
 from kiro_crew.dashboard.loop_watchdog import disarm_inherited_alarm
 from kiro_crew.env import git_build_info
@@ -89,6 +89,7 @@ from kiro_crew.platform import (  # noqa: F401
     current_context,
 )
 from kiro_crew.platform_compat_offloop_spawn import gateway_loop_factory
+from kiro_crew.port_env import refuse_unusable_port
 from kiro_crew.preflight import run_preflight_checks
 from kiro_crew.project_dir import PROJECT_MARKERS, detect_project_dir
 from kiro_crew.seed import seed_cmd
@@ -124,8 +125,10 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
-def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
-    """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
+def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException | None) -> None:
+    """Show the sign-in screen when nobody is signed in or the sign-in has lapsed.
+
+    *exc* is the gateway boot failure, or ``None`` when the boot passed.
 
     Returns, having done nothing, for any other failure and in an ``oss`` build.
     Otherwise it exits: 0 once a sign-in landed (start again to load the rules),
@@ -181,6 +184,21 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
         )
     finally:
         lock.release()
+
+
+def _sign_in_after_refusal(args: argparse.Namespace, refused: SystemExit | None) -> None:
+    """After a gateway its own sign-in check *refused*, the sign-in screen if it applies.
+
+    An LTS gateway whose rules loaded (from the cache, say) can still be refused
+    by its sign-in check before the bind (``lts_boot.SignInRefused``). Called once
+    the gateway has unwound and released its lock: nobody signed in or a lapsed
+    sign-in gets the sign-in screen, which exits; any other refusal is re-raised.
+    Returns when nothing was refused.
+    """
+    if refused is None:
+        return
+    _serve_sign_in_first(args, None)
+    raise refused
 
 
 def _restart_args(args: argparse.Namespace) -> tuple[str, ...]:
@@ -423,7 +441,9 @@ def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
             "explicitly set to a non-default location); 'interactive' uses "
             "the standard Slack/dashboard prompt flow. When omitted, config "
             "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
+            "every channel tool call the tool gate allows, without asking. "
+            "Whatever the mode, a dynamic workflow's agent steps (workflow_run) "
+            "approve every tool call the tool gate allows, without asking."
         ),
     )
     gw_parser.add_argument(
@@ -474,24 +494,7 @@ def main() -> None:
     # unbindable port into a service definition and report success, leaving a
     # gateway that dies on every start. Rejecting here keeps ONE policy for
     # every entry point rather than a second one per consumer.
-    _raw_port = os.environ.get("KIROCREW_PORT")
-    if _raw_port is not None:
-        try:
-            _port_val = int(_raw_port)
-        except ValueError:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is not a valid integer.\n"
-                f"   Unset it or provide a numeric port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if not 1 <= _port_val <= 65535:
-            print(
-                f"❌ KIROCREW_PORT={_raw_port!r} is outside the valid port range 1-65535.\n"
-                f"   Unset it or provide a bindable port (e.g. KIROCREW_PORT=6777).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+    refuse_unusable_port()
 
     parser = argparse.ArgumentParser(
         prog="kirocrew",
@@ -575,6 +578,9 @@ def main() -> None:
 
     _register_remote_control(sub)
     cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
     cli_parser_admin.register_policy_parser(sub)
 
     register_perf_parser(sub)
@@ -600,6 +606,7 @@ def main() -> None:
     cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
     cli_parser_gateway.register_logout_parser(sub)
     cli_parser_gateway.register_status_parser(sub)
@@ -981,7 +988,7 @@ def main() -> None:
         # log) on demand, and it is the signal the dashboard's stall watchdog
         # keys off to decide whether to arm itself (see start_dashboard). Cheap
         # and gateway-only — other CLI subcommands are short-lived and skip it.
-        faulthandler.enable()
+        enable_faulthandler()
         # Count crew-log records this process decodes per read (report mode by
         # default; see crew_log/read_budget.py). Gateway-only for the same reason as
         # faulthandler: a child or another subcommand never marks itself, so its
@@ -1047,6 +1054,9 @@ def main() -> None:
             # the supervisor stand down. Every other refusal is one a later
             # attempt may find cleared, so it keeps the restartable exit 1.
             sys.exit(LIVE_HOLDER_EXIT_CODE if exc.live_holder else 1)
+        from kiro_crew.lts_boot import SignInRefused
+
+        sign_in_refused: SignInRefused | None = None
         try:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
@@ -1055,8 +1065,12 @@ def main() -> None:
                 logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
+        except SignInRefused as refused:
+            sign_in_refused = refused
         finally:
             _gw_lock.release()
+        # Once the lock is released: the sign-in screen takes its own.
+        _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
         _lazy_command("_setup")(
             agent_only=getattr(args, "agent_only", False),
@@ -1122,9 +1136,14 @@ def main() -> None:
 
         _learn(args)
     elif args.command == "trace":
-        from kiro_crew.tracing.render import trace_show
+        if args.trace_action == "list":
+            from kiro_crew.tracing.render import trace_list
 
-        trace_show(args)
+            trace_list(args)
+        else:
+            from kiro_crew.tracing.render import trace_show
+
+            trace_show(args)
     elif args.command == "skills":
         from kiro_crew.cli_skills import _skills
 
@@ -1232,6 +1251,10 @@ def main() -> None:
         from kiro_crew.cli_commands import _tailnet
 
         _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
     elif args.command == "remote-control":
         from kiro_crew.remote_control.cli import run as _remote_control
 
@@ -1284,7 +1307,8 @@ def main() -> None:
             # The desktop app's pid-pinned stop, which it runs before an update and to
             # restart a stuck gateway, and its "Stop and restart" of an older gateway
             # (``--keeps-grants``): not a stop the user chose, so grants are kept.
-            _stop(args.port, expect_pid=args.expect_pid)
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home
@@ -1355,9 +1379,15 @@ def main() -> None:
 
         _logs_cmd(args)
     elif args.command == "token":
-        from kiro_crew.cli_server import _token
+        # From the owner, not the ``cli_server`` facade: the facade's own imports
+        # (session, context, vector memory) cost ~1,200 modules ``token`` never uses.
+        from kiro_crew.cli_server_requests import _token
 
         _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server import _grants
+
+        _grants(args)
     elif args.command == "connected-computer":
         from kiro_crew.connected_computers.cli import run as connected_computer_cmd
 
@@ -1378,7 +1408,8 @@ def main() -> None:
         else:
             _logout(port, link)
     elif args.command == "status":
-        from kiro_crew.cli_server import _status
+        # From the owner, as ``token`` above.
+        from kiro_crew.cli_server_status import _status
 
         _status(args)
     elif args.command == "usage":
@@ -1578,6 +1609,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
+        _FileLogQueueListener,
+        _flush_file_log_queue,
         _forget_at_shutdown,
         _held_back_by,
         _kept_on_console,
@@ -1591,7 +1624,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_console_queue_listener,
         _stop_file_log_listener,
         _stop_log_queue_listener,
+        _under_kiro_crew,
         drain_log_queue_before_hard_exit,
+        flush_log_queue_before_exec,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401

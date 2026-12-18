@@ -3,8 +3,7 @@
 ``python -m kiro_crew.memory_graph_build_child build <store.db> <out> <gateway pid>`` runs
 :func:`kiro_crew.memory_graph_layout.build_sidecar` and files the build's own
 time in the output's meta; only :func:`kiro_crew.memory_graph_layout.spawn_rebuild`
-starts it, where :func:`kiro_crew.memory_graph_files.child_tied_to_gateway`
-holds, which is on every platform.
+starts it, on every platform.
 
 Its stdin is a pipe whose only writer is the gateway, as for the embedding child
 (:mod:`kiro_crew.embeddings_child`). The kernel closes that writer when the

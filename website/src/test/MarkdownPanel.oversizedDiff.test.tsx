@@ -128,10 +128,22 @@ describe('MarkdownPanel diff view of an over-budget code file', () => {
   })
 
   it('T1e: auto-starts only while the tab is the visible one', async () => {
+    // A tab never shown builds no view at all (MarkdownPanel.hiddenView.test.tsx);
+    // one shown and then hidden keeps its diff, with auto-start off.
+    const { rerender } = render(<Panel active />)
+    expect(await screen.findByTestId('pierre-diff')).toHaveAttribute('data-auto', 'true')
+    rerender(<Panel active={false} />)
+    expect(screen.getByTestId('pierre-diff')).toHaveAttribute('data-auto', 'false')
+  })
+
+  it('T1g: a tab that mounts hidden builds no diff until it is shown', async () => {
     const { rerender } = render(<Panel active={false} />)
-    expect(await screen.findByTestId('pierre-diff')).toHaveAttribute('data-auto', 'false')
+    // The baseline read settles first: the diff would mount once it has.
+    await waitFor(() => expect(qc.getQueryData(['file-diff', '/repo/big.ts'])).toBeDefined())
+    await act(async () => {})
+    expect(screen.queryByTestId('pierre-diff')).toBeNull()
     rerender(<Panel active />)
-    expect(screen.getByTestId('pierre-diff')).toHaveAttribute('data-auto', 'true')
+    expect(await screen.findByTestId('pierre-diff')).toBeInTheDocument()
   })
 
   it("T1f: forgets one file's verdict when the tab moves to another file", async () => {

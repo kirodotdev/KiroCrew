@@ -1061,6 +1061,54 @@ def test_idle_delivery_stamps_meta_relay_on_the_user_row(tmp_path, monkeypatch):
     assert rows[0]["content"][end:] == "do the thing"
 
 
+@pytest.mark.asyncio
+async def test_idle_and_steered_relays_keep_the_same_request_author(tmp_path, monkeypatch):
+    """A relay names its server-derived author on every delivery path."""
+    from kiro_crew.shared_crew import attribution
+    from kiro_crew.shared_crew.contracts import ActorContext, Principal, Transport
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    idle = _peer_target(state, "chat-2", caller)
+    running = _busy(_peer_target(state, "chat-3", caller))
+    queued = _busy(_peer_target(state, "chat-4", caller))
+    running._acp_client = _steerable(accepted=True)
+
+    async def _fake_run_chat(_state, _slot, _prompt, **_kwargs):
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    actor = ActorContext(
+        principal=Principal.system("internal"), request_id="r", transport=Transport.INTERNAL
+    )
+    attribution.bind_request_author(actor)
+
+    idle_out = await sc.send_to_target(
+        state, caller_session_key=_key(caller), target="chat-2", message="idle relay"
+    )
+    steered_out = await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-3",
+        message="steered relay",
+        steer=True,
+    )
+    queued_out = await sc.send_to_target(
+        state, caller_session_key=_key(caller), target="chat-4", message="queued relay"
+    )
+    await idle.task
+
+    assert idle_out["started"] is True and steered_out["steered"] is True
+    assert queued_out["started"] is False
+    idle_row = next(m for m in idle.messages if "idle relay" in m.get("content", ""))
+    steered_row = next(m for m in running.messages if "steered relay" in m.get("content", ""))
+    queued_entry = next(q for q in queued._queue if "queued relay" in q.get("content", ""))
+    expected = attribution.author_meta(actor)
+    assert idle_row["meta"].get("author") == expected
+    assert steered_row["meta"].get("author") == expected
+    assert queued_entry["meta"].get("author") == expected
+
+
 def test_busy_target_carries_meta_relay_on_the_queue_entry(tmp_path):
     """A busy target queues; the entry carries ``meta.relay`` so the drain unions
     it onto the row it later appends."""

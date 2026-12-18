@@ -48,7 +48,11 @@ A build that served lessons no receipt will name stamps its store in its own fil
 under ``unreceipted/`` beside the shards (:func:`note_served_without_receipt`,
 :func:`stamp_unreceipted`): a build outside any collection (a channel, cron,
 heartbeat, hook or CLI turn, under :func:`open_probe`), an incognito chat's build
-(``collect(recorded=False)``) and an incognito ``memory_recall``. A stamp is the
+(``collect(recorded=False)``), an incognito ``memory_recall``, an agent's
+own ``memory_recall`` in a mode other than auto, and three reads that are not
+builds: an agent's own ``learn_list`` page that lists a keyed lesson, a
+pinned memory send that carries a lesson whole and a lesson trigger's notice
+that was delivered. A stamp is the
 store name and a UTC instant, no lesson and no session; it is written only while
 ``memory.dream`` is ``propose``, at most once per store every
 ``UNRECEIPTED_EVERY_SECS``. Dreaming reads it (:func:`unreceipted_at`) as
@@ -72,6 +76,7 @@ from typing import Any, Final
 
 from kiro_crew import memory_kind_routing as _caps
 from kiro_crew import memory_shadow_trace as _trace
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener_for
 
@@ -560,14 +565,18 @@ def build_outcome_line(
     session_key: str,
     store: str,
     ids: Iterable[object],
+    lessons: int = 0,
+    fact_ranks: Iterable[int] = (),
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """One outcome line for :func:`schedule_write`, or ``None`` when it names no key.
 
     The line carries the session's tag (:func:`kiro_crew.memory_shadow_trace.session_tag`),
     never its key, and at most ``OUTCOME_IDS_CAP`` memory keys, never a query or a
-    rule. The caller writes one only while a memory stage is on and never for an
-    incognito or temporary session.
+    rule. A ``recall`` line also carries *lessons*, how many of its leading keys
+    are lessons, and *fact_ranks*, each remaining fact key's position in the
+    delivered facts block, so the report can rank each key within its own block. The caller writes one only
+    while a memory stage is on and never for an incognito or temporary session.
     """
     if kind not in OUTCOME_KINDS:
         raise ValueError(f"unknown outcome kind {kind!r}")
@@ -575,16 +584,19 @@ def build_outcome_line(
     if not keys:
         return None
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    keys = keys[: _trace.OUTCOME_IDS_CAP]
+    field: dict[str, Any] = {"mode": "trace", "policy": _trace.TRACE_VERSION, "ids": keys}
+    if kind == RECALL:
+        field["lessons"] = min(max(lessons, 0), len(keys))
+        ranks = [r for r in fact_ranks if isinstance(r, int) and not isinstance(r, bool)]
+        if len(ranks) == len(keys) - field["lessons"]:
+            field["fact_ranks"] = ranks
     return {
         "ts": stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "sk": _trace.session_tag(session_key),
         "phase": kind,
         "memory_store": store or "",
-        kind: {
-            "mode": "trace",
-            "policy": _trace.TRACE_VERSION,
-            "ids": keys[: _trace.OUTCOME_IDS_CAP],
-        },
+        kind: field,
     }
 
 
@@ -683,9 +695,14 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
         stage = _as_dict(stages.get(kind))
         raw_start = stage.get("started_at")
         started = _caps._parse_instant(raw_start) if isinstance(raw_start, str) else None
-        if stage.get("policy") != entry.get("policy") or started is None:
+        # The shadow report scores the store-counted stages only on samples of the
+        # current trace version, so a new trace version restarts their window too.
+        retraced = kind in _STORE_COUNTED_KINDS and stage.get("trace") != _trace.TRACE_VERSION
+        if stage.get("policy") != entry.get("policy") or started is None or retraced:
             started = now
             stage = {"policy": entry.get("policy"), "started_at": now.isoformat()}
+            if kind in _STORE_COUNTED_KINDS:
+                stage["trace"] = _trace.TRACE_VERSION
         # ``{day: [lines, bytes]}`` of fields written under this policy version.
         samples = _as_dict(stage.get("samples"))
         if kind in OUTCOME_KINDS:
@@ -751,7 +768,17 @@ def write_line(line: dict[str, Any]) -> None:
         if not path.parent.exists():
             mkdirs_owner_only(path.parent)
         text = json.dumps(line, ensure_ascii=False, separators=(",", ":"))
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as fh:
+        # The Windows C runtime emulates append with a seek then a write, so two
+        # turns can write over each other's line; an append-only handle has the
+        # filesystem place each write at end-of-file.
+        if platform_compat.IS_POSIX:
+            shard = open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path))
+        else:
+            fd = platform_compat.win_open_no_reparse(
+                path, directory=False, links_only=True, append=True
+            )
+            shard = open(fd, "a", encoding="utf-8")
+        with shard as fh:
             fh.write(text + "\n")
     except Exception:  # noqa: BLE001 -- an observation must never fail the turn
         logger.warning(

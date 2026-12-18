@@ -4,7 +4,8 @@
 the ``revision`` its node pages were read at, or ``{"status": "building"}``
 while the first build runs, with ``progress``, how far that build is from 0
 to below 1, and its ``phase``, ``rows`` and, in a counted phase,
-``done``/``total``, once it wrote its status.
+``done``/``total``, once it wrote its status; ``{"status": "failed"}`` when that
+build failed and no new one runs.
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list lists for the same words and ``mode`` (words or meaning).
@@ -128,9 +129,15 @@ def _gone(graph: Any, since: str | None) -> dict:
     """``gone_at``, the token a later overview names its removals from, and with
     *since* (an earlier ``gone_at``) ``gone``: the graph ids (:func:`_graph_id`)
     of every row that left the layout after it, or None when
-    that cannot be told (another build, process or redaction set, a token older
-    than the kept removals, or one this route did not write). The page drops a
-    gone row from every cached picture at once and reloads on None."""
+    that cannot be told (another build or redaction set, a token older than
+    the kept removals, or one this route did not write). The page drops a gone
+    row from every cached picture at once and reads again on None.
+
+    The process part does not decide: the removals are the layout file's
+    (``LayoutSidecar.removed_since``) and a graph id is keyed by the file's own
+    salt, so a token from before a gateway restart is still answered. The
+    redaction digest does: titles the page holds were redacted under it, and a
+    set that masks more must make the page drop them (None)."""
     exempt = _exempt_digest()
     parts = (since or "").rsplit(".", 3)
     # A counter this route wrote: ASCII digits, at most as long as a 64-bit count, so
@@ -140,7 +147,7 @@ def _gone(graph: Any, since: str | None) -> dict:
         counter.isascii()
         and counter.isdigit()
         and len(counter) <= _COUNTER_DIGITS
-        and parts[2:] == [_PROCESS, exempt]
+        and parts[3] == exempt
     )
     built_at, removals, raws = graph.sidecar.removed_since(int(parts[1]) if mine else None)
     if mine and parts[0] != built_at:

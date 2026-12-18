@@ -61,7 +61,11 @@ async def test_backend_param_serves_that_backends_list_under_a_kiro_default(monk
         body = await resp.json()
 
     assert resp.status == 200
-    assert body == claude_rows
+    # The [1m] row is one the wake judge's pin refuses at save, so the list marks it.
+    assert body == [
+        {"model_name": "auto"},
+        {"model_name": "global.anthropic.claude-opus-5-5[1m]", "judge_pinnable": False},
+    ]
 
 
 @pytest.mark.asyncio

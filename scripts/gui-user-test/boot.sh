@@ -109,12 +109,16 @@ KIROCREW_HOME="$HOME_DIR" python3 "$(dirname "$0")/seed_home.py" --fixture "$GUI
 # boot): isolated data + agent homes, the packaged fake ACP backend as the
 # "kiro-cli", yolo approval so the tester never meets an approval prompt, no
 # crons, and --test-mode (= --port auto --no-open --json-ready) so the READY
-# line carries the port and the one-time token.
+# line carries the port and the one-time token. The workspace root is pinned
+# inside the scratch home as well: a fresh home has no saved workspace_dir, so
+# workspace_root() would fall back to ~/workplace/kirocrew-workspace under the
+# real HOME, and an inherited KIROCREW_WORKSPACE names another instance's root.
 FAKE_BACKEND="$(python3 "$(dirname "$0")/seed_home.py" --print-fake-backend)"
 GATEWAY_LOG="$GUI_OUT/gateway.log"
 env \
   KIROCREW_HOME="$HOME_DIR" \
   KIRO_HOME="$HOME_DIR/kiro" \
+  KIROCREW_WORKSPACE="$HOME_DIR/kirocrew-workspace" \
   KIROCREW_FAKE_ACP_TEST_MODE=1 \
   KIROCREW_KIRO_BIN="$FAKE_BACKEND" \
   KIROCREW_SKIP_MODEL_DOWNLOAD=1 \

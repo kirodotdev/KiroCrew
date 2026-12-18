@@ -32,6 +32,14 @@ export const {
   useBrowserSites,
   // Keep the routed page running, hidden, while the app is busy (level 16).
   useKeepAlive,
+  // Mark a declared control a guide may point at (level 80).
+  useGuideTarget,
+  // Show a hover card's chat link on the routed page instead of moving to /chat (level 86).
+  useClaimChatLinks,
+  // Hold an app send that waits for drafts while the page keeps one (level 95).
+  useDraftReport,
+  // A startup app's own box beside the docked composer's send button (level 99).
+  useComposerSpots,
   // The live view of the app's own slot, take over and hand back, coordinates (level 11).
   BrowserView, useBrowserView, useBrowserCoords,
   // The dashboard's project file tree, behind the app's declared tree read (level 19).

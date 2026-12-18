@@ -42,6 +42,12 @@ _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
 #: The ask rules every claude session envelope but a zero-tool or Side Chat one
 #: carries for Claude Code's own scheduler tools.
 _SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
+#: The adapter's own idle compaction, off in every claude session's settings.
+_IDLE_OFF = {"idleCompaction": False}
 
 
 def _client(tmp_path, mode: str, **kw) -> AcpClient:
@@ -60,7 +66,7 @@ def test_a_restricted_session_turns_auto_memory_off(tmp_path, mode):
     assert _options(_client(tmp_path, mode)) == {
         "settingsDelivery": "argv",
         "env": _OFF,
-        "settings": {"env": _OFF, "permissions": {"ask": _SCHEDULER_ASKS}},
+        "settings": {"env": _OFF, "permissions": {"ask": _CREW_ASKS}, **_IDLE_OFF},
     }
 
 
@@ -83,7 +89,7 @@ def test_a_persistent_session_keeps_its_empty_envelope(tmp_path):
         "claudeCode": {
             "options": {
                 "settingsDelivery": "argv",
-                "settings": {"permissions": {"ask": _SCHEDULER_ASKS}},
+                "settings": {"permissions": {"ask": _CREW_ASKS}, **_IDLE_OFF},
             },
             "emitRawSDKMessages": _RAW_SDK_FILTER,
         }
@@ -97,7 +103,9 @@ def test_the_switch_composes_with_a_zero_tool_session(tmp_path, mode):
     options = _options(client)
     assert options["strictMcpConfig"] is True
     assert options.get("env") == (None if mode == "persistent" else _OFF)
-    assert options.get("settings") == (None if mode == "persistent" else {"env": _OFF})
+    assert options.get("settings") == (
+        _IDLE_OFF if mode == "persistent" else {"env": _OFF, **_IDLE_OFF}
+    )
 
 
 @pytest.mark.parametrize("mode", [*_RESTRICTED, "persistent"])
@@ -123,7 +131,11 @@ def test_the_switch_composes_with_the_exclusion_path(tmp_path, mode):
     options = _options(client)
     assert options["settingSources"] == ["user"]
     assert options["allowDangerouslySkipPermissions"] is False
-    asked = {**inline, "permissions": {**inline["permissions"], "ask": _SCHEDULER_ASKS}}
+    asked = {
+        **inline,
+        "permissions": {**inline["permissions"], "ask": _CREW_ASKS},
+        **_IDLE_OFF,
+    }
     if mode == "persistent":
         assert options["settings"] == asked
     else:
@@ -205,7 +217,7 @@ def test_a_memory_withholding_subagent_turns_auto_memory_off(tmp_path):
     assert _options(provider._client) == {
         "settingsDelivery": "argv",
         "env": _OFF,
-        "settings": {"env": _OFF, "permissions": {"ask": _SCHEDULER_ASKS}},
+        "settings": {"env": _OFF, "permissions": {"ask": _CREW_ASKS}, **_IDLE_OFF},
         "strictMcpConfig": True,
     }
 

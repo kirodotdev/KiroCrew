@@ -7,6 +7,7 @@ semantics, and the --approval yolo safety rail.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import sys
 from pathlib import Path
 
@@ -427,7 +428,7 @@ def test_gateway_cli_refuses_only_the_incompatible_pair(monkeypatch, capsys, fla
     monkeypatch.setattr(cli, "_start_gateway_log_after_lock", MagicMock())
     monkeypatch.setattr(cli, "_install_child_watcher", MagicMock())
     monkeypatch.setattr(cli, "_install_crash_guard", MagicMock())
-    monkeypatch.setattr(cli.faulthandler, "enable", MagicMock())
+    monkeypatch.setattr(faulthandler, "enable", MagicMock())
     monkeypatch.setattr(
         cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
     )
@@ -469,7 +470,7 @@ def test_a_live_target_hand_over_is_logged_once_the_gateway_log_is_up(
     monkeypatch.setattr(cli, "_start_gateway_log_after_lock", lambda: order.append("log started"))
     monkeypatch.setattr(cli, "_install_child_watcher", MagicMock())
     monkeypatch.setattr(cli, "_install_crash_guard", MagicMock())
-    monkeypatch.setattr(cli.faulthandler, "enable", MagicMock())
+    monkeypatch.setattr(faulthandler, "enable", MagicMock())
     monkeypatch.setattr(
         cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
     )

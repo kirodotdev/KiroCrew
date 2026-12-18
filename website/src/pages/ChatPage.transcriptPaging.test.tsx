@@ -69,7 +69,7 @@ function props(el: HTMLElement, over: Partial<Props> = {}): Props {
 
 function mount(el: HTMLElement, over: Partial<Props> = {}, { follow = false, measured = true } = {}) {
   h.virt = {
-    scrollerRef: { current: el }, getFollow: () => follow, scrollToBottom: vi.fn(), farmIsMeasured: () => measured,
+    scrollerRef: { current: el }, getFollow: () => follow, scrollToBottom: vi.fn(), farmIsMeasured: () => measured, farmInReach: () => true,
     mountIndex: () => false, estimateRowTop: () => null, isAtBottom: true, virtualItems: [], retainRange: vi.fn(),
   }
   const p = props(el, over)
