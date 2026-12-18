@@ -847,6 +847,13 @@ def _anchored_home_targets(
     targets: set[str] = {
         os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in kept
     }
+    # Git for Windows' home (``paths_resolver._git_home_root``), both spellings, for
+    # Git's own credential leaves only. The mask labels real files, so a stale value
+    # that names no folder adds no root; this runs off the loop.
+    for git_home in (r for r in resolved.git_home if os.path.isdir(r)):
+        targets.update(
+            os.path.join(git_home, *_leaf_segments(d)) for d in kept if d in _GIT_HOME_LEAVES
+        )
     # KIROCREW_HOME: the crew secrets (signing keys, governance ceiling, .env)
     # live directly under the override, not under either default crew prefix.
     if resolved.crew_home:
@@ -1002,6 +1009,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 
 from .paths_lists import (  # noqa: E402
     _CREW_HOME_PREFIXES,
+    _GIT_HOME_LEAVES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KEYSTONE_ARTIFACT_SUFFIXES,
@@ -1096,12 +1104,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _expanded_env_root,
         _expanded_spellings,
         _extend_cooldown,
         _fold_same_file_alias,
+        _git_home_root,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _lexical_root,
         _load_arm_budget_spent,
         _mark_stalled,
         _outside_bounded_call,
@@ -1112,6 +1123,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _realpath_or_none,
         _realpaths_or_none,
         _resolve_on_calling_thread,
+        _resolved_env_root,
         _resolved_forms_bounded,
         _resolved_spellings,
         _resolved_spellings_inline,
@@ -1151,14 +1163,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _caller_canonical,
         _declarations_generation,
         _env_float,
-        _expanded_env_root,
+        _git_home_anchored,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,
         _home_targets_pin_state,
         _home_targets_tier,
         _home_targets_ttl,
-        _lexical_root,
         _list_app_credential_mask_rows,
         _list_app_readonly_dir_rows,
         _list_for_home,
@@ -1167,7 +1178,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _on_event_loop,
         _rebuild_targets_bounded,
         _report_expiry_pin,
-        _resolved_env_root,
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,

@@ -1180,3 +1180,86 @@ def _realpath_inline(path: str) -> str | None:
 def _realpath_or_none(path: str) -> str | None:
     """``os.path.realpath`` for one target anchor; see :func:`_realpaths_or_none`."""
     return _realpaths_or_none([path])[0]
+
+
+def _git_home_root(logical_home: str) -> str | None:
+    """Git for Windows' ``HOME`` when it names a folder other than *logical_home*.
+
+    ``Path.home()`` reads ``USERPROFILE`` on Windows and never ``HOME``, while Git
+    for Windows takes ``HOME`` unconditionally when it is set. When that folder
+    differs, the ``.git-credentials``, ``.netrc`` and ``.ssh`` Git reads live there,
+    so ``paths_targets`` anchors the read floor and publish-artifact parents
+    (``_GIT_HOME_LEAVES``) under it too. Off Windows ``Path.home()`` already reads
+    ``HOME``, so nothing is added.
+
+    ``HOMEDRIVE`` plus ``HOMEPATH`` is not read: Git uses that pair only when it
+    names an existing folder, and checking that would probe a home share, which
+    may be disconnected, on every gate decision.
+    shortcut: a ``HOME``-unset domain home is not covered; add it with a directory
+    check run in the resolver child if such hosts need it.
+
+    It reads the environment only. A value naming no folder still anchors read-gate
+    targets, which refuse names that hold nothing; the sandbox mask, which labels
+    real files, drops such a root itself (``paths._anchored_home_targets``).
+    """
+    if not _ON_WINDOWS:
+        return None
+    raw = os.environ.get("HOME", "")
+    if not raw:
+        return None
+    root = os.path.normpath(os.path.expanduser(raw))
+    if not os.path.isabs(root):
+        return None
+    if os.path.normcase(root) == os.path.normcase(os.path.normpath(logical_home)):
+        return None
+    return root
+
+
+def _lexical_root(expanded: str) -> str:
+    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
+
+    Deliberately not ``os.path.abspath``: on Windows that calls
+    ``GetFullPathName``, which strips a trailing space or dot -- and the
+    verbatim contract of :func:`_resolved_env_root` says the anchor must keep it, because the owning
+    resolvers run out of exactly the spelling the variable carries.
+    """
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(os.getcwd(), expanded)
+    return os.path.normpath(expanded)
+
+
+def _resolved_env_root(name: str) -> str | None:
+    """Resolve an environment home override, or ``None`` when it is unset.
+
+    Falls back to the unresolved absolute form on OSError/ValueError the same way
+    the builder does. No validity check: an unsafe override falls back to its
+    default inside the owning helper, and that default is already covered by the
+    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
+    and fail-safe.
+
+    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
+    POSIX path character, and the owning resolvers take the variable raw
+    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
+    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
+    anchor the target set on ``<root>`` while the process actually runs out of
+    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
+    outside the floor this set defines. Emptiness is the only test, so an unset
+    or empty override still resolves to ``None``.
+    """
+    expanded = _expanded_env_root(name)
+    if expanded is None:
+        return None
+    # One child round trip; the gate itself batches every root through
+    # _resolve_root_anchors instead, so go through _resolved_root_key from the
+    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
+    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
+    # resolved spelling is unchanged.
+    return _realpath_or_none(expanded) or _lexical_root(expanded)
+
+
+def _expanded_env_root(name: str) -> str | None:
+    """The ``~``-expanded value of an environment home override, or ``None``."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return None
+    return os.path.expanduser(raw)

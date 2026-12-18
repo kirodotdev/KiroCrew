@@ -1,0 +1,225 @@
+"""The folder Git for Windows takes as home is a root of the credential floor and mask.
+
+``Path.home()`` reads ``USERPROFILE`` on Windows, while Git for Windows reads
+``HOME`` first. These tests stand
+``Path.home()`` on one folder (the profile) and Git's home on another, then ask the
+read gate and the sandbox mask about Git's copy of the credential files.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import security
+from kiro_crew.security import paths, paths_resolver
+from kiro_crew.security.paths_resolver import PathResolutionStalled, StallCause, StallStage
+from kiro_crew.testing.links import make_dir_link
+
+_LEAVES = (".git-credentials", ".ssh/id_ed25519", ".netrc")
+
+
+@pytest.fixture
+def homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    profile = tmp_path / "up"
+    git_home = tmp_path / "githome"
+    for root in (profile, git_home):
+        (root / ".ssh").mkdir(parents=True)
+        for leaf in _LEAVES:
+            (root / leaf).write_text("dummy", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
+    for name in ("HOME", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    security._home_targets_cache.clear()
+    yield profile, git_home
+    security._home_targets_cache.clear()
+
+
+def _covered(root: Path) -> list[bool]:
+    """Per leaf: the read gate refuses it AND the mask lists it or a parent folder."""
+    masked = set(paths.sandbox_credential_targets())
+    out = []
+    for leaf in _LEAVES:
+        path = root.joinpath(*leaf.split("/"))
+        in_mask = any(str(p) in masked for p in (path, *path.parents))
+        out.append(security.is_sensitive_path(str(path)) and in_mask)
+    return out
+
+
+def _set_homedrive(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Split *folder* the way Windows does (``H:`` plus ``\\home``), on any OS."""
+    monkeypatch.setenv("HOMEDRIVE", str(folder.parent))
+    monkeypatch.setenv("HOMEPATH", os.sep + folder.name)
+
+
+def test_home_is_a_root(homes, monkeypatch) -> None:
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    assert _covered(git_home) == [True, True, True]
+    assert _covered(profile) == [True, True, True]
+
+
+def test_a_linked_home_is_covered_under_both_spellings(homes, monkeypatch, tmp_path) -> None:
+    """The mask denies the paths it is handed, so it needs the link's spelling too."""
+    _profile, git_home = homes
+    link = tmp_path / "githome-link"
+    make_dir_link(link, git_home)
+    monkeypatch.setenv("HOME", str(link))
+    assert _covered(link) == [True, True, True]
+    assert _covered(git_home) == [True, True, True]
+
+
+def test_a_linked_leaf_under_git_home_is_refused_at_its_real_path(
+    homes, monkeypatch, tmp_path
+) -> None:
+    """A dotfile-managed ``.ssh`` link under Git's home: the key's real path is refused."""
+    _profile, git_home = homes
+    store = tmp_path / "dotfiles-ssh"
+    store.mkdir()
+    (store / "id_ed25519").write_text("dummy", encoding="utf-8")
+    (git_home / ".ssh" / "id_ed25519").unlink()
+    (git_home / ".ssh").rmdir()
+    make_dir_link(git_home / ".ssh", store)
+    monkeypatch.setenv("HOME", str(git_home))
+    assert security.is_sensitive_path(str(store / "id_ed25519"))
+
+
+def test_a_git_home_that_stalls_refuses_rather_than_drop_a_linked_leaf(
+    homes, monkeypatch, tmp_path
+) -> None:
+    """A stalled Git home fails closed: its ``.ssh`` link's real target stays refused.
+
+    The gate compares only against roots resolved fresh, so it refuses while Git's
+    home cannot be resolved, as for every other home root.
+    """
+    profile, git_home = homes
+    store = tmp_path / "dotfiles-ssh"
+    store.mkdir()
+    (store / "id_ed25519").write_text("dummy", encoding="utf-8")
+    (git_home / ".ssh" / "id_ed25519").unlink()
+    (git_home / ".ssh").rmdir()
+    make_dir_link(git_home / ".ssh", store)
+    monkeypatch.setenv("HOME", str(git_home))
+    real = paths._realpaths_or_none
+    asked: list[str] = []
+
+    def stall_on_git_home(batch: list[str]) -> list[str | None]:
+        if batch[0] == str(git_home):
+            asked.append(batch[0])
+            raise PathResolutionStalled(batch[0], str(git_home), cause=StallCause.FILESYSTEM_STALL)
+        return real(batch)
+
+    monkeypatch.setattr(paths, "_realpaths_or_none", stall_on_git_home)
+    assert security.is_sensitive_path(str(store / "id_ed25519"))
+    assert security.is_sensitive_path(str(profile / ".netrc"))
+    assert asked
+
+
+def test_a_git_home_stall_is_reported_as_a_root_stall(homes, monkeypatch) -> None:
+    """The audit row names the root that wedged: stage ROOTS, its cause, its prefix."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    real = paths._realpaths_or_none
+
+    def stall_on_git_home(batch: list[str]) -> list[str | None]:
+        if batch[0] == str(git_home):
+            raise PathResolutionStalled(batch[0], str(git_home), cause=StallCause.FILESYSTEM_STALL)
+        return real(batch)
+
+    monkeypatch.setattr(paths, "_realpaths_or_none", stall_on_git_home)
+    with pytest.raises(PathResolutionStalled) as info:
+        paths._resolved_root_key()
+    assert info.value.stage == StallStage.ROOTS
+    assert info.value.cause == StallCause.FILESYSTEM_STALL
+    assert info.value.prefix == paths._stall_prefix(str(git_home))
+
+
+def test_only_gits_own_files_are_guarded_under_git_home(homes, monkeypatch) -> None:
+    """Other floor rows under Git's home, such as a Docker config, stay readable."""
+    _profile, git_home = homes
+    docker = git_home / ".docker" / "config.json"
+    docker.parent.mkdir()
+    docker.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(git_home))
+    assert not security.is_sensitive_path(str(docker))
+    masked = set(paths.sandbox_credential_targets())
+    assert not any(str(p) in masked for p in (docker, docker.parent))
+    assert _covered(git_home) == [True, True, True]
+
+
+def test_the_target_build_never_touches_git_home(homes, monkeypatch) -> None:
+    """Git's leaves resolve in Git's home's own call, so a hang there never charges $HOME."""
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    real = paths._realpaths_or_none
+    batches: list[list[str]] = []
+
+    def recording(batch: list[str]) -> list[str | None]:
+        batches.append(list(batch))
+        return real(batch)
+
+    monkeypatch.setattr(paths, "_realpaths_or_none", recording)
+    assert security.is_sensitive_path(str(git_home / ".netrc"))
+    assert not security.is_sensitive_path(str(profile / "notes.txt"))
+    for batch in batches:
+        if batch[0] != str(git_home):
+            assert not any(p.startswith(str(git_home)) for p in batch), batch
+
+
+def test_a_relative_home_adds_no_root(homes, monkeypatch) -> None:
+    profile, _git_home = homes
+    monkeypatch.setenv("HOME", "githome")
+    assert paths_resolver._git_home_root(str(profile)) is None
+
+
+def test_homedrive_homepath_naming_a_missing_folder_adds_no_root(
+    homes, monkeypatch, tmp_path
+) -> None:
+    """Git uses this pair only for an existing folder, so it never becomes a root.
+
+    A disconnected home share must not be probed on every gate decision.
+    """
+    profile, _git_home = homes
+    _set_homedrive(monkeypatch, tmp_path / "disconnected-share")
+    assert paths._resolve_root_anchors(str(profile)).git_home == ()
+    assert not security.is_sensitive_path(str(profile / "notes.txt"))
+
+
+def test_home_wins_over_homedrive_homepath(homes, monkeypatch, tmp_path) -> None:
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    _set_homedrive(monkeypatch, tmp_path / "elsewhere")
+    assert paths_resolver._git_home_root(str(Path.home())) == str(git_home)
+
+
+def test_the_profile_folder_adds_no_root(homes, monkeypatch) -> None:
+    profile, _git_home = homes
+    monkeypatch.setenv("HOME", str(profile) + os.sep)
+    assert paths_resolver._git_home_root(str(profile)) is None
+    assert paths._resolve_root_anchors(str(profile)).git_home == ()
+
+
+@pytest.mark.parametrize("leaf", ["nope", ".netrc"])
+def test_a_value_naming_no_folder_adds_no_mask_target(homes, monkeypatch, leaf) -> None:
+    """The mask labels real files, so a stale value must give it no new root."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home / leaf))
+    assert not any(t.startswith(str(git_home)) for t in paths.sandbox_credential_targets())
+
+
+def test_unset_keeps_the_roots_and_targets_unchanged(homes) -> None:
+    profile, git_home = homes
+    roots = paths._resolve_root_anchors(str(profile))
+    assert roots.git_home == ()
+    assert _covered(git_home) == [False, False, False]
+
+
+def test_not_windows_adds_no_root(homes, monkeypatch) -> None:
+    _profile, git_home = homes
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", False)
+    monkeypatch.setenv("HOME", str(git_home))
+    assert paths_resolver._git_home_root(str(Path.home())) is None
