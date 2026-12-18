@@ -197,26 +197,30 @@ _FRAMES = [
 ]
 
 
+#: Each frame as the client writes it: the child reads these bytes as they are, because
+#: they go in as bytes (a text ``input`` is sent with "\r\n" line ends on Windows).
+_LINES = [(json.dumps(f) + "\n").encode("utf-8") for f in _FRAMES]
+
+
 def _edge(mode: str, switch: str = "1") -> tuple[list, str]:
-    lines = [json.dumps(f) + "\n" for f in _FRAMES]
     env = dict(os.environ, KIROCREW_RUNTIME_FABRIC=switch)
     env["PYTHONPATH"] = os.pathsep.join([str(_ROOT / "src"), str(_ROOT / "test")])
     done = subprocess.run(
         [sys.executable, "-c", _EDGES, mode],
         env=env,
         cwd=_ROOT,
-        input="".join(lines[3:] if mode == "once" else lines[:2] + lines[3:]),
+        input=b"".join(_LINES[3:] if mode == "once" else _LINES[:2] + _LINES[3:]),
         capture_output=True,
-        encoding="utf-8",
         timeout=FALLBACK_TIMEOUT_SECS,
     )
-    out = [x for x in done.stdout.splitlines() if x.startswith("RESULT ")]
-    assert done.returncode == 0 and out, done.stdout + done.stderr
-    answers = "\n".join(x for x in done.stdout.splitlines() if not x.startswith("RESULT "))
-    return json.loads(out[-1][len("RESULT ") :]), answers + done.stderr
+    stdout, stderr = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
+    out = [x for x in stdout.splitlines() if x.startswith("RESULT ")]
+    assert done.returncode == 0 and out, stdout + stderr
+    answers = "\n".join(x for x in stdout.splitlines() if not x.startswith("RESULT "))
+    return json.loads(out[-1][len("RESULT ") :]), answers + stderr
 
 
-_CALL_BYTES = len(json.dumps(_FRAMES[3])) + 1
+_CALL_BYTES = len(_LINES[3])
 
 
 def test_on_at_import_the_loop_keeps_the_sized_reader_and_counts_once():
