@@ -576,7 +576,7 @@ def _stop_names_to_resume(
 
 
 def recorded_slot_names() -> frozenset[str]:
-    """The chats this start's records would resume, read without consuming them. BLOCKING.
+    """The chats this start's records name for the restore, read without consuming them. BLOCKING.
 
     The open-tab restore builds these past its budget: a recorded chat it left in
     History would be dropped by the resume, which acts only on built tabs. So are

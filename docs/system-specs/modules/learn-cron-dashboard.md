@@ -496,7 +496,8 @@ step still leaves the next boot nothing to resume. A mark can land after the
 record is written (a Ctrl+C that forces a stop already under way), so the verdict
 writes `user_stop` into the stop's chat and sub-agent records before it deletes
 the mark (`restart_resume.record_user_stop`, keeping each file's mtime); a record
-it cannot rewrite is logged and the mark still goes. The 30-minute bound of
+it cannot rewrite is logged and does not keep the mark; a grant record that could
+not be removed does (`kept_grants.boot_verdict`). The 30-minute bound of
 the planned restart's record applies, counted from the stop (the rewrite keeps
 the file's mtime). Before acting, the boot rewrites the record with `boot_seen`,
 whatever it decides; a seen record is never acted on again, so a crash mid-resume
