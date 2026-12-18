@@ -22,6 +22,7 @@ def bind_step(
     backend: str | None,
     session: str | None = None,
     cwd: str | None = None,
+    origin: str = "",
 ) -> None:
     """:meth:`WorkflowScope.prepare`'s bind with the runtime fabric on. Blocking.
 
@@ -56,9 +57,10 @@ def bind_step(
                 f"another session",
                 FIXED_CODE,
             )
-        execution = automated_mcp_scope.step_execution(
-            execution, mcp_servers, agent=step_agent, backend=backend, cwd=cwd
-        )
+        if mcp_servers is not None or not automated_mcp_scope.person_own_chat(origin, execution):
+            execution = automated_mcp_scope.step_execution(
+                execution, mcp_servers, agent=step_agent, backend=backend, cwd=cwd
+            )
     else:
         # The turn's own re-bind (no *step_agent*) after a step's prepare: a session
         # that already holds a record of this run's store keeps it, whatever it is,

@@ -890,8 +890,9 @@ async def api_spawn(request: web.Request) -> web.Response:
     if fabric:
         from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
 
+        me = {"caller": parent_session} if parent_session == caller_session else {}
         admitted_execution, mcp_receipt, mcp_refusal = await spawn_mcp_scope(
-            body.get("mcp_servers"), admitted_execution, agent=agent, backend=backend, cwd=cwd
+            body.get("mcp_servers"), admitted_execution, agent=agent, backend=backend, cwd=cwd, **me
         )
         if mcp_refusal is not None:
             return mcp_refusal

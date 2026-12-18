@@ -438,9 +438,8 @@ class WorkflowScope:
         if runtime_fabric_on():  # a step's own MCP scope is the fabric's
             from kiro_crew.workflow_memory_fabric import bind_step  # noqa: PLC0415
 
-            await asyncio.to_thread(
-                bind_step, key, execution, step_agent, mcp_servers, backend, session, cwd
-            )
+            args = (key, execution, step_agent, mcp_servers, backend, session, cwd, self.origin)
+            await asyncio.to_thread(bind_step, *args)
         else:
             await asyncio.to_thread(bind_session_execution, key, execution)
         modes = getattr(context, "_session_memory_modes", None)

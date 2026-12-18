@@ -403,9 +403,10 @@ async def start_background(
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():  # a run's step MCP scope is the fabric's
-        from kiro_crew.automated_mcp_scope import scopes_task_run, step_execution
+        from kiro_crew.automated_mcp_scope import person_own_chat, scopes_task_run, step_execution
 
-        if scopes_task_run(source, mcp_servers):
+        own = mcp_servers is None and person_own_chat(session_key, execution)
+        if scopes_task_run(source, mcp_servers) and not own:
             execution = await asyncio.to_thread(
                 step_execution, execution, mcp_servers, agent=agent, cwd=picked or None
             )
