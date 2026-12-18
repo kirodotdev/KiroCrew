@@ -146,7 +146,11 @@ when `session/new` or `session/load` carries
 `_meta.kiro.settings.workflows.enabled: true` (`chat.workflow_settings`). Kiro Crew
 sends it for a dashboard chat only (`chat.wants_workflows`, a `dashboard` session
 key), only on a runtime with a sink, and only while `chat_workflows_enabled()`
-holds. A chat's session that starts while the gateway start still installs the turn
+holds. The start then records what it sent, after the sink check
+(`chat.record_session_workflows`), and that record is what `chat.has_kas_workflows`
+reads: a chat whose router could not be built at its start is recorded without the
+tools, so Kiro Crew's authoring routes take its request and its turns name no chat
+while the switch is off. A chat's session that starts while the gateway start still installs the turn
 starter waits for that install first (`chat.note_dashboard_wiring`), so it gets what
 a later one gets. Sub-agents, cron turns and task-runner steps never get it: KAS's steering
 tells the model to hand work to workflows, and a headless worker would start runs

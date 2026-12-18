@@ -728,6 +728,7 @@ async def create_session(
 
         kas_wants = await kas_chat.wants_workflows(session_key)
         kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
+        kas_chat.record_session_workflows(session_key, kas_workflows_on)
         if kas_workflows_on:
             wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
         if kas_chat.is_chat_session_key(session_key):

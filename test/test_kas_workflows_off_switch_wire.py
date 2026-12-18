@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_acp_harness_wire_parity import (  # noqa: F401 - the fixture is used by name
@@ -195,16 +196,17 @@ async def _new_and_load(
     router_fails: str = "",
     failed_before_start: bool = False,
     router_recovers: bool = False,
+    recorded: list[bool] | None = None,
 ) -> tuple[dict, dict]:
     """The chat's ``session/new`` and ``session/load`` on a Kiro Agent runtime with the stand-in.
 
     *router_fails* says how building the router fails (:func:`_break_router`). A
     ``get_router()`` call elsewhere, such as a chat turn's, fails that way before the
     runtime starts when *failed_before_start*, else after it started. The failure lasts
-    through the chat's session start and load unless *router_recovers*.
+    through the chat's session start and load unless *router_recovers*. *recorded*
+    gets ``chat.has_kas_workflows`` for the chat as each of the two requests is sent.
     """
     from pathlib import PurePosixPath
-    from types import SimpleNamespace
 
     from kiro_crew.acp.harness import SessionExtras
     from kiro_crew.acp.types import METHOD_SESSION_LOAD
@@ -237,6 +239,8 @@ async def _new_and_load(
 
     async def _fake_send(method, params, timeout=None):
         sent.append({"method": method, "params": params})
+        if recorded is not None and method in (METHOD_SESSION_NEW, METHOD_SESSION_LOAD):
+            recorded.append(kas_chat.has_kas_workflows("dashboard:chat-7"))
         if method == METHOD_SESSION_NEW:
             return {"sessionId": "pinned-new-sid", "modes": _MODES}
         if method == METHOD_SESSION_LOAD:
@@ -313,9 +317,58 @@ async def test_a_switched_on_chat_with_no_dashboard_wiring_is_sent_workflows_off
 
 @pytest.mark.asyncio
 async def test_a_switched_on_chat_with_the_dashboard_wired_is_sent_workflows_on(monkeypatch):
-    for params in await _new_and_load(monkeypatch, starter=True):
+    recorded: list[bool] = []
+    for params in await _new_and_load(monkeypatch, starter=True, recorded=recorded):
         assert _settings(params)["workflows"]["enabled"] is True
         assert "run_workflow" in _tools(params)
+    # Each start records that the session has the workflow tools.
+    assert recorded == [True, True]
+
+
+@pytest.mark.parametrize("router_fails", ["import", "constructor"])
+@pytest.mark.asyncio
+async def test_a_chat_whose_router_could_not_be_built_is_not_recorded_as_having_the_tools(
+    monkeypatch, router_fails
+):
+    # Given: a switched-on chat on a Kiro Agent runtime whose router cannot be built
+    from aiohttp.test_utils import make_mocked_request
+    from kas_workflow_helpers import ChatProvider, FakeRuntime
+
+    from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
+    from kiro_crew.dashboard.handlers.workflows import _kas_chat_redirect
+    from kiro_crew.kas_workflows import router as router_mod
+
+    real_get_router = router_mod.get_router
+    real_router_class = router_mod.KasWorkflowRouter
+
+    # When: the chat's session starts and loads without the workflow tools, the router
+    # can be built again, and the chat's next turn reads the switch off at admission
+    recorded: list[bool] = []
+    await _new_and_load(monkeypatch, starter=True, router_fails=router_fails, recorded=recorded)
+    monkeypatch.setattr(router_mod, "get_router", real_get_router, raising=False)
+    monkeypatch.setattr(router_mod, "KasWorkflowRouter", real_router_class)
+    refused = _kas_chat_redirect(
+        make_mocked_request(
+            "POST", "/api/workflows/run_intent", headers={"X-Session-Key": "dashboard:chat-7"}
+        )
+    )
+    turn = SimpleNamespace(
+        client=ChatProvider(FakeRuntime()),
+        is_new=False,
+        message="hello",
+        slot=SimpleNamespace(key="chat-7", append=lambda *_row: None),
+        state=SimpleNamespace(push_slots_update=lambda: None),
+        _kas_observe=False,
+        session_key="dashboard:chat-7",
+    )
+    off = SimpleNamespace(agent=SimpleNamespace(acp_backend=ACP_BACKEND_KAS, kas_workflows=False))
+    flow = await _turn_kas_workflows(turn, off, reconnect=False, observes_run_parent=False)
+
+    # Then: neither start recorded the tools, Crew's authoring route takes the chat's
+    # request, and the turn builds no router and names no chat
+    assert recorded == [False, False]
+    assert refused is None
+    assert flow is None and router_mod.built_router() is None
 
 
 @pytest.mark.parametrize(

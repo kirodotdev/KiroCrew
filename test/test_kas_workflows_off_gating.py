@@ -424,6 +424,8 @@ async def _session_started_with_switch(monkeypatch, on: bool) -> None:
 
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: on)
     assert await kas_chat.wants_workflows("dashboard:chat-1") is on
+    # The router builds in these tests, so the start sends what the switch asked for.
+    kas_chat.record_session_workflows("dashboard:chat-1", on)
 
 
 def _step_asks(runtime: FakeRuntime) -> bool:

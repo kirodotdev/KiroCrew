@@ -622,6 +622,7 @@ async def load_session(
         kas_wants = await kas_chat.wants_workflows(session_key)
         # Asked only for a chat that wants the tools: it may build the router (see create_session).
         kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
+        kas_chat.record_session_workflows(session_key, kas_workflows_on)
         if kas_workflows_on:
             attach_kas_custom_agents(
                 load_params,
