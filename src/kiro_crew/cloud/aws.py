@@ -490,8 +490,9 @@ def env_credentials_hint() -> str:
         return (
             "Detected temporary AWS credentials in environment variables — the "
             "launcher's sandbox does not pass those through. Use a profile instead: "
-            "`aws configure --profile <name>`, then store the session token too with "
-            "`aws configure set aws_session_token <token> --profile <name>` (or use "
+            "`aws configure --profile <name>`, then add the line "
+            "`aws_session_token = <token>` with your AWS_SESSION_TOKEN to that profile "
+            "in ~/.aws/credentials, never on a command line (or use "
             "`aws configure sso` if they come from IAM Identity Center), then rerun "
             "with --profile <name>."
         )

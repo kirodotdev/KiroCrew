@@ -1513,8 +1513,10 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   then says it in the reader's language with the CLI's own error folded behind
   Details under it. When `AWS_SESSION_TOKEN` is among them it also returns
   `env_session_token`, and both the hint and the row add
-  `aws configure set aws_session_token`, because the interactive `aws configure`
-  never asks for the token.
+  the line `aws_session_token = <token>` for that profile in
+  `~/.aws/credentials`, because the interactive `aws configure` never asks for
+  the token; the token is never put on a command line. With `--profile` the
+  check names neither: the profile's own failure gets the profile advice.
 - **The credential recipient is confirmed at launch.** `cloud.json` is dangerous
   only because of what it decides: `fargate.image` chooses the container a launch
   runs, and the task's execution role delivers the model credential into it. So the

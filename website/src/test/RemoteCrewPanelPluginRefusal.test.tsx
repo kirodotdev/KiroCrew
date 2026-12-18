@@ -480,7 +480,7 @@ describe('RemoteCrewPanel env-var AWS credentials', () => {
     const row = await credentialsRow(failed({ env_credentials: true, env_session_token: true }))
     const lead = within(row).getByText(envCredentialsSentence(true))
     expect(lead).toHaveTextContent('aws configure --profile <name>')
-    expect(lead).toHaveTextContent('aws configure set aws_session_token <token> --profile <name>')
+    expect(lead).toHaveTextContent('aws_session_token = <token>')
     expect(within(row).queryByText(envCredentialsSentence())).toBeNull()
   })
 

@@ -1273,9 +1273,10 @@ def reachability_check(profile: str, region: str = "") -> dict[str, Any]:
         result["detail"] = (err or "could not resolve credentials").strip()[:300]
         helper = missing_credential_helper(err) or _windows_missing_helper(err, profile)
         result["credential_helper_missing"] = helper
-        env_hint = aws.env_credentials_hint()
-        # An explicit --profile drops the CLI's environment-credential step.
-        result["env_credentials"] = not profile and bool(env_hint)
+        # An explicit --profile drops the CLI's environment-credential step, so
+        # advice about env credentials would point at a session the check never used.
+        env_hint = "" if profile else aws.env_credentials_hint()
+        result["env_credentials"] = bool(env_hint)
         result["env_session_token"] = result["env_credentials"] and bool(
             os.environ.get("AWS_SESSION_TOKEN")
         )

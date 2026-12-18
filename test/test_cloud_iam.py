@@ -804,7 +804,7 @@ class TestReachabilityCheck:
         r = iam.reachability_check(profile)
         assert r.get("env_credentials") is expected
         assert r.get("env_session_token") is False
-        assert r["note"] == aws.env_credentials_hint()
+        assert (r["note"] == aws.env_credentials_hint()) is expected
         assert r["detail"] == err
 
     @pytest.mark.parametrize("profile, expected", [("", True), ("work", False)])
@@ -816,7 +816,8 @@ class TestReachabilityCheck:
         r = iam.reachability_check(profile)
         assert r.get("env_credentials") is expected
         assert r.get("env_session_token") is expected
-        assert "aws configure set aws_session_token" in r["note"]
+        # A named profile's failure gets profile advice, not the env session's.
+        assert ("aws_session_token = <token>" in r["note"]) is expected
 
     def test_a_credential_helper_missing_from_path_is_named(self, monkeypatch):
         # The AWS CLI's own words when the profile's credential_process command is

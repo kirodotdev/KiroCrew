@@ -19744,7 +19744,7 @@
         "copy_word": "কপি",
         "credentials_bad": "এই প্রোফাইল দিয়ে AWS-এ পৌঁছানো যায়নি। তোমার ক্রেডেনশিয়াল দেখো, তারপর আবার যাচাই করো।",
         "credentials_env_vars": "একটি AWS প্রোফাইল তৈরি করো: যে কম্পিউটারে {{productName}} চলছে তার টার্মিনালে {{sso}} বা {{configure}} চালাও, প্রোফাইলের নাম \"AWS প্রোফাইল\" ঘরে লেখো, তারপর আবার যাচাই করো। তোমার ক্রেডেনশিয়াল এনভায়রনমেন্ট ভেরিয়েবলে আছে, আর {{productName}} সেখান থেকে AWS সিক্রেট কী বা সেশন টোকেন AWS CLI-কে দেয় না।",
-        "credentials_env_vars_session_token": "{{productName}} অস্থায়ী AWS ক্রেডেনশিয়াল AWS CLI-কে দেয় না। যে কম্পিউটারে এটি চলছে তার টার্মিনালে {{configure}} চালাও, তারপর AWS_SESSION_TOKEN-এর মান দিয়ে {{setToken}} চালাও, প্রোফাইলের নাম \"AWS প্রোফাইল\" ঘরে লেখো আর আবার যাচাই করো। IAM Identity Center-এর জন্য {{sso}} চালাও।",
+        "credentials_env_vars_session_token": "{{productName}} অস্থায়ী AWS ক্রেডেনশিয়াল AWS CLI-কে দেয় না। যে কম্পিউটারে এটি চলছে তার টার্মিনালে {{configure}} চালাও, তারপর {{credentialsFile}}-এ সেই প্রোফাইলে AWS_SESSION_TOKEN-এর মান দিয়ে {{setToken}} যোগ করো, প্রোফাইলের নাম \"AWS প্রোফাইল\" ঘরে লেখো আর আবার যাচাই করো। IAM Identity Center-এর জন্য {{sso}} চালাও।",
         "credentials_helper_missing": "তোমার AWS কনফিগ ফাইলের (সাধারণত {{file}}) credential_process লাইনে {{name}}-এর পুরো পাথ লেখো, তারপর আবার যাচাই করো। AWS CLI গেটওয়ের PATH-এ এটি খুঁজে পায়নি। পুরো পাথ পেতে, যে কম্পিউটারে {{productName}} চলছে সেখানে, যে অ্যাকাউন্ট থেকে এটি চলছে সেই অ্যাকাউন্টে টার্মিনালে {{command}} চালাও।",
         "aws_cli_install_page": "AWS CLI ইনস্টলেশন গাইড খোলো",
         "credentials_cli_missing": "যে কম্পিউটারে {{productName}} চলছে সেখানে AWS CLI ইনস্টল করা নেই।",

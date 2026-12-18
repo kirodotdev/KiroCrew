@@ -220,7 +220,9 @@ class TestRunAws:
         monkeypatch.setenv("AWS_SESSION_TOKEN", "y")
         hint = aws.env_credentials_hint()
         assert "temporary" in hint
-        assert "aws configure set aws_session_token <token> --profile <name>" in hint
+        assert "`aws_session_token = <token>`" in hint
+        assert "~/.aws/credentials" in hint
+        assert "aws configure set" not in hint
 
     def test_env_credentials_hint_empty_without_env_auth(self, monkeypatch):
         monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
