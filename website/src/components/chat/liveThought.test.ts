@@ -275,3 +275,100 @@ describe('thoughtLine masks the newest paragraph before it leaves out its last r
     expect(thoughtLine(`${text} `)).toBe('I will clone [REDACTED]example.com')
   })
 })
+
+describe('thoughtLine masks the whole trace once, before it picks a paragraph', () => {
+  const fill = [
+    'Then I compare it with the config in the second region and note the result.',
+    'After that I read the handler and check how it builds the request body.',
+    'Next I look at the tests that cover the retry path and what they assert.',
+  ]
+
+  it("masks a user-info whose '@' comes four blank lines after its ':'", () => {
+    const text = `I will clone https://deploy:\n\n${fill.join('\n\n')}\n\nhunter2-s3cret@git.example.com is the remote I push to after that.`
+    expect(leaks(text, 'hunter2-s3cret').filter((state) => state.includes('@'))).toEqual([])
+  })
+
+  it('masks a base64 credential when a span pulls two longer runs holding its text into the shown paragraph', () => {
+    // Each pass of the base64 check masks the first copy of the chunk's text, here one "A…A" run each.
+    const chunk = btoa('AKIAIOSFODNN7EXAMPLE and more text here')
+    const text = `x A${chunk}A A${chunk}A, see https://docs.example.com/p: ok.\n\n${fill[0]}\n\nI mail ops@example.com and pass ${chunk} on.`
+    const line = thoughtLine(text)
+    expect(line).not.toContain(chunk)
+    expect(line).toContain('pass [REDACTED: encoded credential] on.')
+  })
+
+  it('starts the line in an earlier paragraph when a masked span swallows the blank lines before it (a known shortcut)', () => {
+    const text = `First I read https://docs.example.com/page: the format section.\n\n${fill.join('\n\n')}\n\nFinally I mail the result to ops@example.com so that they know.`
+    expect(thoughtLine(text)).toBe('First I read [REDACTED]example.com so that they know.')
+  })
+})
+
+describe('thoughtLine masks a private-key block from its BEGIN line, before it picks a paragraph', () => {
+  const keyBody = [
+    'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun',
+    'VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK',
+    'kqM9w2vVhpTb=',
+  ]
+  const body = keyBody.join('\n')
+  const labels = ['RSA PRIVATE KEY', 'DSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']
+  // A legacy encrypted key has header lines and a blank line inside its block.
+  const legacy = ['Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-128-CBC,3F17F5316E2BAC89', '']
+  const blockLines = (label: string, headers: string[] = []) => [`-----BEGIN ${label}-----`, ...headers, ...keyBody, `-----END ${label}-----`]
+  const blocks = [...labels.map((label) => blockLines(label)), blockLines('RSA PRIVATE KEY', legacy)].map((lines) => lines.join('\n'))
+  const lead = 'I read the deploy key file from the repository and it says:'
+  const after = 'Then I check that its permissions are 600 before I use it for the push.'
+
+  it('never shows the key body in any state of the stream, for every label and layout', () => {
+    const layouts = [
+      (block: string) => `${lead}\n\n${block}\n\n${after}`,
+      (block: string) => `Now I print the key, which reads ${block} and then I check its permissions.`,
+      // A short newest paragraph after the block: the line falls back to the block's.
+      (block: string) => `${lead}\n\n${block}\n\nThen`,
+      (block: string) => `${lead}\n\n${block}\n\n${after}\n\nNext I push the branch and open the pull request for review.`,
+    ]
+    for (const block of blocks) {
+      for (const layout of layouts) expect(leaks(layout(block), body)).toEqual([])
+    }
+  })
+
+  it('streams a PEM block line by line and never shows a body line, nor four characters of one, in the caption', () => {
+    // The tooltip is the same string as the line (`title={thought}` in CrewmateLiveActivity).
+    for (const lines of [...labels.map((label) => blockLines(label)), blockLines('RSA PRIVATE KEY', legacy)]) {
+      let text = `${lead}\n\n`
+      for (const line of [...lines.map((l) => `${l}\n`), `\n${after}`]) {
+        text += line
+        const shown = thoughtLine(text)
+        for (let i = 0; i + 4 <= body.length; i++) expect(shown).not.toContain(body.slice(i, i + 4))
+        if (!text.endsWith(after)) expect(shown).toBe(lead)
+      }
+      expect(thoughtLine(text)).toBe(after)
+    }
+  })
+
+  it('still shows the text before a block once the block is masked', () => {
+    for (const block of blocks) {
+      expect(thoughtLine(`Now I print the key, which reads ${block} and then I check its permissions.`))
+        .toBe('Now I print the key, which reads [REDACTED] and then I check its permissions.')
+      // Mid-body, the block's paragraph is held whole and the line keeps the paragraph before it.
+      expect(thoughtLine(`${lead}\n\n${block.slice(0, block.indexOf(keyBody[1]) + 10)}`)).toBe(lead)
+    }
+  })
+
+  it('masks a block with four dashes, no dashes, a space before BEGIN, other whitespace in its label, or CRLF line ends', () => {
+    const variants = [
+      ['----BEGIN RSA PRIVATE KEY----', ...keyBody, '----END RSA PRIVATE KEY----'].join('\n'),
+      ['BEGIN RSA PRIVATE KEY', ...keyBody, 'END RSA PRIVATE KEY'].join('\n'),
+      ['---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----', 'Comment: "rsa-key-20240101"', ...keyBody, '---- END SSH2 ENCRYPTED PRIVATE KEY ----'].join('\n'),
+      // The shared mask takes any one whitespace character between a header's words.
+      blockLines('RSA\tPRIVATE\u00a0KEY').join('\n'),
+      blockLines('RSA PRIVATE KEY').join('\r\n'),
+    ]
+    for (const block of variants) expect(leaks(`${lead}\n\n${block}\n\n${after}`, body)).toEqual([])
+  })
+
+  it('masks the rest of the burst after a private-key label named in prose with no END (a known shortcut)', () => {
+    const text = 'The file starts with BEGIN OPENSSH PRIVATE KEY, so it is an OpenSSH key and not a PEM one.\n\nNext I check that the permissions on the key file are 600 and that I own it.'
+    expect(thoughtLine(text)).toBe('The file starts with')
+    expect(thoughtLine(`${text} `)).toBe('The file starts with [REDACTED]')
+  })
+})

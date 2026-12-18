@@ -21,8 +21,11 @@
  * `dashboard/redaction_audience.py` (`for_socket`, `_streamed_frame`), which
  * runs only while the setting is off. Once the setting is on, a stream that
  * began while it was off stays on that redactor until the slot's `chat_done`.
- * Whatever the setting, `thoughtLine` masks credential values before the cut,
- * and leaves out a run of text that may be a credential still arriving.
+ * Whatever the setting, `thoughtLine` first masks every private-key block,
+ * from its BEGIN line to its END line or to the end of the trace while END has
+ * not arrived, then masks credential values over the whole trace, both before
+ * any cut, and leaves out a run of text that may be a credential still
+ * arriving.
  */
 import type { ChatMessage } from '../../types'
 import { isStopEvent } from '../../lib/stopEvent'
@@ -92,7 +95,9 @@ const PLAIN_WORD = /^(?:(?![#%&*/@\\])[\p{Ps}\p{Pi}\p{Po}])*\p{L}\p{M}*(?:[\p{Ll
  *  (`AKIA`, `xoxb-`, `eyJ`, `https://`), and so does its base64 encoding, so a
  *  plain word is at most a head such as "xoxb", "ey" or "https:". A key
  *  assignment's value can be a plain word, but the mask hides it from its
- *  first character, since it reads the value with its name (`maskedParts`).
+ *  first character, since it reads the whole trace, the value with its name
+ *  (`thoughtLine`). A private-key body never reaches here: its block is masked
+ *  from the moment its label is whole (`PRIVATE_KEY_BLOCK`).
  *
  *  shortcut: a run in a script written without spaces that has a capital, a
  *  digit or a punctuation mark between its letters (a Chinese sentence with
@@ -105,70 +110,69 @@ function withoutUnfinishedRun(line: string): string {
   return PLAIN_WORD.test(line.slice(start)) ? line : line.slice(0, start)
 }
 
-/** The bodies of *last* and of at most *count* - 1 paragraphs of *text*
- *  before it, in order. */
-function bodiesThrough(text: string, last: { start: number; body: string }, count: number): string[] {
-  const bodies = [last.body]
-  for (let end = last.start; bodies.length < count && end > 0; ) {
-    const before = paragraphBefore(text, end)
-    if (!before.body) break
-    bodies.push(before.body)
-    end = before.start
-  }
-  return bodies.reverse()
-}
+/** A private-key block: a BEGIN line whose label ends in PRIVATE KEY or
+ *  PRIVATE KEY BLOCK (RSA, DSA, EC, OPENSSH, PKCS#8, ENCRYPTED, SSH2, PGP),
+ *  through the END line with the same label, or through the end of the text
+ *  while that END has not arrived. The shared mask hides only an RSA, DSA, EC
+ *  or OPENSSH header line, never the key under it. This matches once the label
+ *  is whole, before its closing dashes, and a key body only follows a whole
+ *  label, so no streamed state shows one. A blank line inside the block, after
+ *  the Proc-Type and DEK-Info headers of a legacy encrypted key, is masked
+ *  with it. The dashes are optional, for a block with four, none, or a space
+ *  before BEGIN (SSH2), and any one whitespace character may part the words,
+ *  as the shared mask allows. Its placeholder holds no line break, space, ':'
+ *  or '@', so it cannot make a blank line or give a URL's user-info its ':' or
+ *  '@'.
+ *
+ *  shortcut: a label named in prose with no END masks the rest of the burst.
+ *  End the block where its key body stops if that is reported. */
+const PRIVATE_KEY_BLOCK = /-{0,5}BEGIN\s((?:[A-Z0-9]+\s){0,3}PRIVATE\sKEY(?:\sBLOCK)?)[\s\S]*?(?:END\s\1-*|$)/g
 
-/** *text* through its *newest* paragraph with credential values masked, split
- *  into its paragraphs, oldest first. Both paragraphs the line can show are
- *  cut from this one mask, which reads the newest paragraph with the three
- *  before it, so the paragraph before the newest has its own two. A key
- *  assignment's pattern spans blank lines, so its name, its ':' or '=' and its
- *  value can sit in three paragraphs in a row, and a value that opens a
- *  paragraph is masked only when the mask sees the name. A span can also end
- *  in the newest paragraph, as a URL's user-info does at its '@', and then it
- *  stays masked in the paragraph before too. No paragraph body holds a blank
- *  line and no placeholder the mask writes holds a line break, so the blank
- *  lines in the masked text are exactly the joins no masked span swallowed,
- *  and counting them is exact. When a span swallowed one, a part starts in an
- *  earlier paragraph, whose own key name can sit outside the four, so the
- *  whole trace through the newest paragraph is masked instead, joined the same
- *  way. A part that starts at an earlier join shows nothing unmasked either.
- *  The caller masks the part it shows once more on its own, because the
- *  base64 check masks the first copy of a chunk's text, which can sit inside a
- *  longer run in a paragraph before, and would then leave the shown copy as
- *  written. */
-function maskedParts(text: string, newest: { start: number; body: string }): string[] {
-  const near = bodiesThrough(text, newest, 4)
-  let masked = sanitizeLlmOutput(near.join('\n\n'))
-  if (masked.split('\n\n').length < near.length) {
-    masked = sanitizeLlmOutput(bodiesThrough(text, newest, Infinity).join('\n\n'))
-  }
-  return masked.split('\n\n')
+/** *part* masked until a pass changes nothing. One pass is not enough: the
+ *  base64 check masks the first copy of a chunk's text, and a copy inside a
+ *  longer run before the shown one takes that pass. The loop ends, since a
+ *  pass that changes the part turns text outside the placeholders into one. */
+function maskedPart(part: string): string {
+  for (let next = sanitizeLlmOutput(part); next !== part; next = sanitizeLlmOutput(part)) part = next
+  return part
 }
 
 /** One line for a reasoning trace: its newest paragraph (each paragraph of a
  *  summarised trace is one step of the model's thinking), with credential
  *  values masked, whitespace collapsed and clamped. '' for an empty trace.
  *
- *  The mask is the one the status line gives a tool's purpose
- *  (`sanitizeLlmOutput`), whatever the redaction setting is. It reads the
- *  newest paragraph with the three before it (`maskedParts`), so a key named
- *  in one paragraph masks a value that opens the next, and the fallback to the
- *  paragraph before is cut from the same masked text, so a span the newest
- *  paragraph completes stays masked in it. It runs before the clamp, so a cut
- *  can never leave part of a credential the mask no longer recognises. While
- *  the trace does not end in a space or line break, its newest paragraph is
- *  still streaming: after the mask, the run it ends in is left out unless it
- *  is a plain word (`withoutUnfinishedRun`). When what is left is short, the
- *  line falls back to the paragraph before, which is complete and never cut.
- *  So neither the line nor the caption's tooltip, which shows it whole, holds
- *  that run. A URL stays as written, as plain text: nothing here is a link. */
+ *  One mask reads the whole trace before any cut: first every private-key
+ *  block (`PRIVATE_KEY_BLOCK`), then the mask the status line gives a tool's
+ *  purpose (`sanitizeLlmOutput`), whatever the redaction setting is. The shown
+ *  paragraph and its fallback are both cut from that one result, so a span
+ *  that crosses a blank line (a key named in one paragraph and its value in
+ *  the next, a URL's user-info that a later '@' completes) stays masked in
+ *  each, and the clamp can never leave part of a credential the mask no
+ *  longer recognises. Each shown part is masked once more on its own
+ *  (`maskedPart`). While the trace does not end in a space or line break, its
+ *  newest paragraph is still streaming: after the mask, the run it ends in is
+ *  left out unless it is a plain word (`withoutUnfinishedRun`). When what is
+ *  left is short, the line falls back to the paragraph before, which is
+ *  complete and never cut. So neither the line nor the caption's tooltip,
+ *  which shows it whole, holds that run. A URL stays as written, as plain
+ *  text: nothing here is a link.
+ *
+ *  shortcut: the mask reads the whole burst on every render, about 0.08 ms per
+ *  KB. Bound it to a tail, tested against this whole-trace mask as the
+ *  reference, if a long burst is reported slow.
+ *
+ *  shortcut: a masked span that swallows blank lines merges paragraphs, so the
+ *  line can start in an earlier one. This is the URL over-match: an early URL
+ *  with a ':' and a later '@'. Start the line after the span if that is
+ *  reported. */
 export function thoughtLine(text: string): string {
-  const parts = maskedParts(text, paragraphBefore(text, text.length))
-  let line = sanitizeLlmOutput(parts[parts.length - 1])
+  const masked = sanitizeLlmOutput(text.replace(PRIVATE_KEY_BLOCK, '[REDACTED]'))
+  const newest = paragraphBefore(masked, masked.length)
+  let line = maskedPart(newest.body)
   if (!SPACE.test(text.slice(-1))) line = withoutUnfinishedRun(line)
-  if (line.trim().length < MIN_PARAGRAPH_CHARS && parts.length > 1) {
-    line = sanitizeLlmOutput(parts[parts.length - 2])
+  if (line.trim().length < MIN_PARAGRAPH_CHARS && newest.start > 0) {
+    const before = paragraphBefore(masked, newest.start).body
+    if (before) line = maskedPart(before)
   }
   return clampActivityText(line, THOUGHT_MAX_CHARS)
 }

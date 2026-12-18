@@ -5019,10 +5019,10 @@ which folds a finished turn's reasoning rows away while it is off. With it
 off, the default, the thinking line is "Thinking…" and the count, with no
 reasoning text, although the main chat's live reasoning row keeps its
 one-line tail either way. The text is masked as the status line masks a tool's
-purpose (`sanitizeLlmOutput`, before the cut, together with the three paragraphs
-before the newest one, or with every paragraph before it when a masked span
-crosses a blank line, and a fallback to the paragraph before is cut from that
-same mask), with the masked newest paragraph's
+purpose (`sanitizeLlmOutput`, in one mask over the whole burst before the
+cut, after each private-key block is masked from its BEGIN line to its END
+line, or to the end while END has not arrived; the shown paragraph and its
+fallback are both cut from that one result), with the masked newest paragraph's
 unfinished last run of non-space characters left out until it is complete
 unless it is a plain word, whatever the owner's
 credential-redaction setting is. That setting is off by default
