@@ -26,6 +26,11 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * line says which release this host has instead of "Install it": the command
  * below replaces it with the verified one.
  *
+ * A harness whose own CLI resolves while its ACP adapter does not
+ * (`present_components`) is not "Install Codex": the first line names the
+ * adapter, and the next one says the CLI was found, so a reader who has the CLI
+ * does not go and reinstall it.
+ *
  * An `npm ...` command gets one more line naming Node.js and linking its
  * download page: npm ships with Node.js, so on a host without it the command
  * fails with "npm: command not found" and nothing else on the card says why.
@@ -38,6 +43,7 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * card says "Install it" and gives the reader nothing to install it with.
  */
 export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: string; probe: AcpBackendProbe; installGuideUrl?: string }) {
+  const cliFound = (probe.present_components?.length ?? 0) > 0
   return (
     <>
       <p className="text-[13px] font-medium text-text">
@@ -46,8 +52,18 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
               name,
               version: probe.found_version,
             })
-          : i18nT('components.kiroPrerequisiteGate.agent_install_on_host', { name })}
+          : cliFound
+            ? i18nT('components.kiroPrerequisiteGate.agent_install_adapter_on_host', {
+                name,
+                components: fmtList(probe.missing_components, { style: 'narrow' }),
+              })
+            : i18nT('components.kiroPrerequisiteGate.agent_install_on_host', { name })}
       </p>
+      {cliFound && (
+        <p className="text-[12px] text-muted">
+          {i18nT('components.kiroPrerequisiteGate.agent_cli_found', { name })}
+        </p>
+      )}
       {probe.install_command ? (
         <>
           <CopyCommand>

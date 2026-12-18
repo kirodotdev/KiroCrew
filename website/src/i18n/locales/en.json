@@ -5715,6 +5715,7 @@
         "mcp_deny_exception": "One exception: {{productName}}'s own servers, such as kirocrew-core, keep working tool by tool on {{name}}.",
         "mcp_deny_manage_link": "Open the MCP Servers list",
         "mcp_deny_rule": "Turning off one MCP tool on {{name}} stops every tool on the same server, not just the one you turned off.",
+        "missing_adapter_components": "ACP adapter missing on this machine: {{components}}",
         "missing_components": "Missing on this machine: {{components}}",
         "not_offered_by_this_build": "This build does not offer this agent.",
         "note_crew_command_channel": "Slash commands travel on the {{productName}} command channel.",
