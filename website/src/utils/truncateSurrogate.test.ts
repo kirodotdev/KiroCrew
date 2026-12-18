@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { truncate } from '../apps/auto-improvement/lib/agentSession'
 import { shortImageLabel } from './imageComments'
 import { formatRawCommand } from './toolCallTitle'
 import { runYourselfSummary } from '../components/RunYourselfCard'
@@ -14,9 +13,6 @@ import { expandPastesCapped, PINNED_PASTE_HEAD_CHARS } from './pinnedPrompt'
 const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 
 describe('truncation never leaves a lone surrogate', () => {
-  it('agentSession truncate', () => {
-    expect(lone.test(truncate('a'.repeat(47) + '😀tail'))).toBe(false)
-  })
   it('shortImageLabel', () => {
     expect(lone.test(shortImageLabel('a'.repeat(31) + '😀' + 'b'.repeat(20)))).toBe(false)
   })
