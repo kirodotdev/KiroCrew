@@ -239,7 +239,7 @@ Kiro Memory row is a later phase of the RFC.
 
 **The Kiro Memory read routes** (`dashboard/handlers/memory_kiro.py`,
 `dashboard/kiro_memory_engine.py`; design in
-[the RFC in #50392](https://github.com/kirodotdev/KiroCrew/pull/50392)).
+[the Kiro Memory source RFC](../../request-for-change/rfc-kiro-memory-source.md)).
 Three owner-only GET routes, `/api/memory/kiro`, `/api/memory/kiro/items/{id}` and
 `/api/memory/kiro/sync`, send the engine's session-less `_kiro/memory/list`, `get`
 and `getSyncStatus`, and no other method. The caller gates run first, so a caller

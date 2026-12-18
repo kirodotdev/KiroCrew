@@ -106,7 +106,7 @@ COMPUTER_USE_LIVE_PATH_PREFIXES = ("/api/computer-use/live",)
 #: desktop, which only the person at the machine can watch.
 COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES = ("/api/computer-use/desktop-agent",)
 
-#: The Memory page's Kiro Memory source (``dashboard/handlers/memory_kiro.py``): the
+#: The Kiro Memory read routes (``dashboard/handlers/memory_kiro.py``): the
 #: machine owner's own Kiro account memories, which no teammate reads. The handler
 #: refuses a teammate as well; this keeps the boundary in the one table.
 KIRO_MEMORY_PATH_PREFIXES = ("/api/memory/kiro",)

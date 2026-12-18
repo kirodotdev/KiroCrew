@@ -1,7 +1,7 @@
 """``/api/memory/kiro``: the person's Kiro memories, read through the engine that holds them.
 
-The read half of the RFC in https://github.com/kirodotdev/KiroCrew/pull/50392 (Phase 1). Three
-routes, all GET, all for the machine owner only:
+The read half of the RFC in ``docs/request-for-change/rfc-kiro-memory-source.md`` (Phase 1).
+Three routes, all GET, all for the machine owner only:
 
 | Route | Sends |
 |---|---|

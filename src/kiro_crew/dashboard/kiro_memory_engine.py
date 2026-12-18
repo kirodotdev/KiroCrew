@@ -1,7 +1,7 @@
 """Borrow a live Kiro agent engine process for a session-less ``_kiro/memory/*`` read.
 
-The Memory page's Kiro Memory source (RFC: https://github.com/kirodotdev/KiroCrew/pull/50392)
-reads the person's Kiro memories through the engine that holds them. A page load never
+The Kiro Memory read routes (RFC: ``docs/request-for-change/rfc-kiro-memory-source.md``)
+read the person's Kiro memories through the engine that holds them. A page load never
 starts an engine: a cold start costs seconds and memory. So :func:`borrow` only takes a
 KAS runtime that is already up, from two places, in this order:
 
