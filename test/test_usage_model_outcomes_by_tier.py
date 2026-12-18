@@ -125,12 +125,12 @@ def _run(capsys, *argv: str) -> str:
 def test_the_view_prints_the_tier_table_and_the_same_rows_as_json(home, capsys):
     assert _run(capsys, "--days", "3", "models", "--by-tier") == (
         "Sub-agent runs by model and tier 2026-11-12 .. 2026-11-14 (3 days)\n"
-        "Model    Tier            Runs  Clean  Partial  Error  Credits  Per clean  Median\n"
-        "model-a  simple             3      2        0      1     1.50       0.75       -\n"
-        "model-a  medium             1      1        0      0     1.00       1.00       -\n"
-        "model-a  complex            1      1        0      0     3.00       3.00       -\n"
-        "model-a  (unattributed)     2      2        0      0     0.50       0.25       -\n"
-        "model-b  simple             1      1        0      0     0.50       0.50       -\n"
+        "Model    Tier            Runs  Clean  Partial  Error  Limit  Credits  Per clean  Median\n"
+        "model-a  simple             3      2        0      1      0     1.50       0.75       -\n"
+        "model-a  medium             1      1        0      0      0     1.00       1.00       -\n"
+        "model-a  complex            1      1        0      0      0     3.00       3.00       -\n"
+        "model-a  (unattributed)     2      2        0      0      0     0.50       0.25       -\n"
+        "model-b  simple             1      1        0      0      0     0.50       0.50       -\n"
     )
     out = json.loads(_run(capsys, "--days", "1", "models", "--by-tier", "--json"))
     assert [r["routed_tier"] for r in out["rows"]] == ["simple", "medium", "complex", "", "simple"]
