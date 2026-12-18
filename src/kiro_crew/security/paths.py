@@ -516,6 +516,8 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision, a stall
     still refuses, worded as the stall :func:`sensitive_path_refusal` words it."""
+    if _is_device_namespace(path_str):
+        return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:
         # One candidate and one anchor-root resolution for every list below.
         candidates = _candidate_forms(path_str, base_dir) if path_str else set()

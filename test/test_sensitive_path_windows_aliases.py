@@ -136,7 +136,19 @@ def test_contains_gate_refuses_alias_spellings(path: str) -> None:
 
 VOLUME = "\\\\?\\Volume{1b2e5f3a-7c4d-4e8f-9a6b-c3d2e1f0a9b8}"
 GLOBALROOT = "\\\\.\\GLOBALROOT\\Device\\HarddiskVolume3"
-DEVICE_ROOTS = (VOLUME, GLOBALROOT, "//?/GLOBALROOT/Device/HarddiskVolume3", "\\??\\" + VOLUME[4:])
+#: A drive spelling whose ``..`` climbs past the drive: Windows folds it up to the device prefix.
+CLIMBS = (
+    "\\\\.\\C:\\..\\GLOBALROOT\\Device\\HarddiskVolume3",
+    "//?/C:/../GLOBALROOT/Device/HarddiskVolume3",
+    "\\\\.\\C:\\a\\..\\..\\" + VOLUME[4:],
+)
+DEVICE_ROOTS = (
+    VOLUME,
+    GLOBALROOT,
+    "//?/GLOBALROOT/Device/HarddiskVolume3",
+    "\\??\\" + VOLUME[4:],
+    *CLIMBS,
+)
 
 
 def _on_device(path: str, root: str) -> str:
@@ -157,6 +169,12 @@ def test_a_device_namespace_spelling_is_refused_by_every_floor(root: str) -> Non
 def test_off_windows_a_device_namespace_spelling_is_not_refused(monkeypatch, root: str) -> None:
     monkeypatch.setattr(security.paths, "_ON_WINDOWS", False)
     assert not security.paths._is_device_namespace(root + "\\x")
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", ["\\\\.\\C:\\a\\x\\..\\y", "//?/C:/a/../b", "\\\\?\\C:\\.\\x"])
+def test_a_drive_spelling_whose_dots_stay_on_the_drive_is_not_a_device_path(path: str) -> None:
+    assert not security.paths._is_device_namespace(path)
 
 
 @pytest.mark.usefixtures("windows")
