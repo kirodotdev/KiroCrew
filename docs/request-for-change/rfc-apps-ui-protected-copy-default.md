@@ -26,6 +26,17 @@ copy of each app's UI scripts and the setting `agent.apps_ui_protected_copy`,
 shipped off. This RFC proposes to change that default to on. The setting stays,
 so an owner can turn it off. No stored value is rewritten.
 
+This reverses two maintainer rulings on #35528. The off default was asked for
+in [the review that requested changes](https://github.com/kirodotdev/KiroCrew/pull/35528#pullrequestreview-5890916982)
+("This repo does not take added strictness by default ... Please keep main's
+behaviour as the default"), and the off fallback on an unreadable config was
+ruled the same way in [a later comment](https://github.com/kirodotdev/KiroCrew/pull/35528#issuecomment-6900101799).
+Section 5.2 items 1 and 2 reverse both. What has changed since: the copy has
+been taken on every install since #35528, so the protected path is already
+exercised, and section 2 sets out why an opt-in leaves the weaker path on the
+installs that need it most. Because this changes a default, it needs a design
+sign-off from a maintainer.
+
 ## 2. Motivation
 
 The dashboard imports an app's UI module (`/apps/<name>/ui/<entry>`) into its own
@@ -88,6 +99,12 @@ do not fully trust) are the least likely to have turned it on.
 | New install, or config with no stored value | Scripts come from the copy. |
 | Upgraded install with a stored `false` | No change. `doctor` reports the setting and how to turn it on. |
 | Upgraded install that never stored the key | Scripts come from the copy. |
+
+The limit of this change: section 5.2 item 3 says most upgraded installs already
+store `false` without having chosen it, and this RFC leaves those unchanged. So
+the new default mainly reaches fresh installs. Upgraded installs still reach the
+protected path only when their owner acts on the `doctor` note, which is the
+same gap section 2 argues against. Q2 asks whether that note should be louder.
 
 ### 5.4 What an owner can notice
 
