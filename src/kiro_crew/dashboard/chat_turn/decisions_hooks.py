@@ -7,6 +7,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import LIMIT_STOP_REASONS
 from kiro_crew.llm_helpers import (
     ROUTE_BASELINE_ATTR,
     TURN_FALLBACK_ATTR,
@@ -193,7 +194,7 @@ _JEV_ROUTE_BASELINE_ATTR = ROUTE_BASELINE_ATTR
 #: Stop reasons that say the MODEL ran out of room or steps before it finished --
 #: the length limit and the step limit. The only endings derived-tier escalation
 #: reads as evidence a turn's tier was too low.
-_JEV_ROUTE_CAPABILITY_STOPS = frozenset({"max_tokens", "max_turn_requests"})
+_JEV_ROUTE_CAPABILITY_STOPS = LIMIT_STOP_REASONS
 
 
 def _jev_route_turn_ok(terminal: "dict[str, Any] | None") -> bool | None:
