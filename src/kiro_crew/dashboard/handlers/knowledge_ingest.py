@@ -21,6 +21,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.handlers._shared import (
+    next_part,
     open_multipart,
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -243,7 +244,7 @@ async def ingest_file(request: web.Request) -> web.Response:
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return not_multipart  # type: ignore[return-value]
-    field = await reader.next()
+    field = await next_part(reader)
     if not field or not hasattr(field, "read_chunk") or field.name != "file":  # type: ignore[union-attr]
         return web.json_response({"error": "missing 'file' field"}, status=400)
 

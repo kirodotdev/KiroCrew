@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import { addSlotOptimistic } from '../store/dashboardSlice'
@@ -89,7 +89,7 @@ describe('LinkedSurfacesSection menu error hand-offs', () => {
     expect(handoff.getAttribute('title')).toBeTruthy()
     expect(handoff.querySelector('svg')).toHaveClass('text-muted')
 
-    handoff.focus()
+    act(() => handoff.focus())
     await user.keyboard('{Enter}')
     expect(consumeChatHandoff()).toContain('Couldn’t load the channels this session can connect to.')
   })
@@ -103,17 +103,17 @@ describe('LinkedSurfacesSection menu error hand-offs', () => {
     mount([link()])
 
     const row = await screen.findByRole('menuitem', { name: /pause replies to discord/i })
-    row.focus()
+    act(() => row.focus())
     await user.keyboard('{Enter}')
     const alert = await screen.findByTestId('linked-surfaces-error-discord')
     expect(mocks.pauseMirror).toHaveBeenCalledTimes(1)
 
-    row.focus()
+    act(() => row.focus())
     await user.keyboard('{Enter}')
     await waitFor(() => expect(mocks.pauseMirror).toHaveBeenCalledTimes(2))
     await screen.findByTestId('linked-surfaces-error-discord')
 
-    row.focus()
+    act(() => row.focus())
     await user.keyboard('{ArrowDown}')
     const handoff = screen.getByRole('menuitem', { name: /^ask the agent$/i })
     expect(handoff).toHaveFocus()

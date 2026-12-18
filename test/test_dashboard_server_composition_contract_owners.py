@@ -386,7 +386,8 @@ def test_an_invalid_skill_note_is_dropped_and_the_queue_still_refreshes(
 
 
 class _Recorder:
-    """A diagnostic recorder double: the source it is given, and its start."""
+    """A diagnostic recorder double: the source it is given, its start, and the stop
+    the boot registers with the pre-exec seam."""
 
     instances: list[_Recorder] = []
     refuse_start = False
@@ -403,6 +404,9 @@ class _Recorder:
         if _Recorder.refuse_start:
             raise RuntimeError("no disk")
         self.loops.append(loop)
+
+    async def stop_before_exec(self) -> None:
+        return None
 
 
 @pytest.mark.asyncio

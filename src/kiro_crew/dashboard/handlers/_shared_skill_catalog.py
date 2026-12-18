@@ -26,11 +26,15 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _canonical_skill_roots,
     _edition_package_roots,
     _leaf_is_contained,
+    _names_another_share,
     _path_at_or_under,
     _resolved_set,
     fold_package_keys,
 )
-from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
+from kiro_crew.dashboard.handlers._shared_workspace import (
+    active_project_dir,
+    requesting_slot_project,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.platform_compat import is_link_or_junction
@@ -352,11 +356,24 @@ def skill_key_for_uri(
     rewriting or dropping them.
 
     Pass *catalog* (from :func:`enumerate_skill_catalog`) to reuse one walk
-    across many URIs.
+    across many URIs, walked for the same *session_key*: the chat whose own
+    project a workspace-relative URI resolves against, when it has one.
     """
     if any(c in uri for c in _GLOB_CHARS):
         return None
-    expanded = expand_skill_uri(uri, agent_path)
+    # A workspace-relative URI resolves against a chat's own project --
+    # kiro-cli's cwd -- as the runtime scope (``agent_skill_globs``) expands it.
+    # A request with a chat's session key reads it as that chat runs it: one with
+    # no project falls back to the root inferred from *agent_path*, as the runtime
+    # does, where ``active_project_dir`` would answer with another chat's project.
+    # A key naming no chat (the Agent Templates page sends none, a closed chat's
+    # names no slot, and the detail handler reads a card step's ``dashboard:ui``
+    # as none) gets the project the catalog keys ``kiro-workspace/`` from.
+    if session_key.split(":", 1)[-1] in (getattr(state, "_slots", {}) or {}):
+        project = requesting_slot_project(state, session_key)
+    else:
+        project = active_project_dir(state)
+    expanded = expand_skill_uri(uri, agent_path, project_dir=project)
     if not expanded:
         return None
     entries = catalog if catalog is not None else enumerate_skill_catalog(state, session_key)
@@ -429,7 +446,7 @@ def agent_skill_views(
     unmanaged: list[str] = []
     seen: set[str] = set()
     for uri in skill_resource_uris(data):
-        key = skill_key_for_uri(uri, agent_path, state, entries)
+        key = skill_key_for_uri(uri, agent_path, state, entries, session_key)
         if key is None:
             unmanaged.append(uri)
         elif key not in seen:
@@ -495,6 +512,7 @@ def apply_skill_mapping(
       original relative order and are never touched.
     * Unmanaged ``skill://`` URIs (wildcards, hand-authored paths) are preserved.
     * The managed set is fully replaced, so removing a key removes the mapping.
+    * A kept key the spec maps only workspace-relative keeps its first such URI.
     """
     applied: list[str] = []
     unknown: list[str] = []
@@ -505,11 +523,33 @@ def apply_skill_mapping(
     # cannot make the two halves disagree mid-request.
     snapshot = walk_skill_catalog(state, session_key)
     catalog = snapshot.entries
+    resources = data.get("resources") or []
+    if not isinstance(resources, list):
+        resources = []
+    managed: set[str] = set()
+    # Per mapped key, its first workspace-relative URI, or None once a ~/ or
+    # absolute URI also maps it.
+    relative: dict[str, str | None] = {}
+    for r in resources:
+        if isinstance(r, str) and r.startswith(SKILL_URI_PREFIX):
+            k = skill_key_for_uri(r, agent_path, state, catalog, session_key)
+            if k is not None:
+                managed.add(r)
+                # expand_skill_uri's own two tests: a URI neither ~/ nor absolute
+                # is the form it reads against the chat's project.
+                raw = r[len(SKILL_URI_PREFIX) :]
+                if raw.startswith(("~/", "/")) or Path(raw).is_absolute():
+                    relative[k] = None
+                else:
+                    relative.setdefault(k, r)
     for key in keys:
         if key in seen:
             continue
         seen.add(key)
-        uri = skill_uri_for_key(key, state, catalog)
+        # A workspace-relative mapping follows the project each chat runs in, as
+        # kiro-cli reads it; re-rendered as a path it would name one folder for
+        # good. A key a path also maps is rendered afresh, as before.
+        uri = relative.get(key) or skill_uri_for_key(key, state, catalog)
         if uri is None:
             unknown.append(key)
             continue
@@ -518,15 +558,7 @@ def apply_skill_mapping(
     if unknown:
         return applied, unknown, uris, snapshot
 
-    resources = data.get("resources") or []
-    if not isinstance(resources, list):
-        resources = []
-    kept = [
-        r
-        for r in resources
-        if not (isinstance(r, str) and r.startswith(SKILL_URI_PREFIX))
-        or skill_key_for_uri(r, agent_path, state, catalog) is None
-    ]
+    kept = [r for r in resources if not (isinstance(r, str) and r in managed)]
     merged = kept + [u for u in uris if u not in kept]
     if merged:
         data["resources"] = merged
@@ -626,6 +658,9 @@ def read_skill_file(skill_root: Path, rel_path: str) -> tuple[str, str | None]:
     """
     if not rel_path or ".." in rel_path.split("/") or rel_path.startswith("/"):
         return "", "invalid path"
+    if _names_another_share(rel_path, skill_root):
+        # The answer the containment check below gives, without resolving the join.
+        return "", "not found"
     target = skill_root / rel_path
     try:
         resolved = target.resolve(strict=True)

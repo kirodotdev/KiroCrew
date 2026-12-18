@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import cli_perf, gateway_lock, perf_sampler
+from kiro_crew.instances import run_marker
 
 # ── The debug gate ──
 
@@ -277,9 +278,9 @@ class TestPySpy:
     def test_unavailable_message_explains_macos_and_the_dependency(self):
         message = perf_sampler.pyspy_unavailable_message()
         assert "task_for_pid" in message
-        # Names py-spy itself. `pip install kirocrew[perf]` cannot resolve --
-        # this project is published on no index -- so advising it would send the
-        # user to a guaranteed failure.
+        # Names py-spy itself. Installing `kirocrew[perf]` by name can fetch a
+        # different project -- Kiro Crew is not on PyPI -- so advising it would
+        # install the wrong software.
         assert "py-spy" in message
         assert "pip install" in message
         assert "kirocrew[" not in message
@@ -478,6 +479,15 @@ class TestCliSample:
 
 # ── Gateway PID resolution ──
 
+_RECORD_PORT = 6123
+
+
+def _probe_error(*, held: bool):
+    def probe(home: Path) -> gateway_lock.LockHolder:
+        raise gateway_lock.LockProbeError(home / "gateway.lock", OSError("stamp hidden"), held=held)
+
+    return probe
+
 
 class TestGatewayPid:
     def test_reads_the_recorded_pid_when_the_lock_is_held(self, monkeypatch, tmp_path):
@@ -510,6 +520,40 @@ class TestGatewayPid:
             "lock_holder",
             lambda _home: gateway_lock.LockHolder(pid=4242, alive=False, source="flock_owner"),
         )
+        assert cli_perf._read_gateway_pid() is None
+
+    @pytest.fixture
+    def run_record_home(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        monkeypatch.setenv("KIROCREW_PORT", str(_RECORD_PORT))
+        monkeypatch.setattr(cli_perf, "config_dir", lambda: tmp_path)
+        return tmp_path
+
+    def test_a_held_lock_hiding_its_stamp_is_named_from_the_fresh_run_record(
+        self, monkeypatch, run_record_home
+    ):
+        """A Windows mandatory lock hides the pid stamp from every other handle.
+
+        The gateway's own run record for its port, whose start token still
+        matches the live pid, names it instead, as ``kirocrew stop`` does.
+        """
+        monkeypatch.setattr(cli_perf.gateway_lock, "lock_holder", _probe_error(held=True))
+        run_marker.write_identity_record(_RECORD_PORT)
+        assert cli_perf._read_gateway_pid() == os.getpid()
+
+    @pytest.mark.parametrize(
+        ("held", "record"), [(True, "none"), (True, "stale"), (False, "fresh")]
+    )
+    def test_no_fresh_record_or_an_indeterminate_probe_is_none(
+        self, monkeypatch, run_record_home, held, record
+    ):
+        monkeypatch.setattr(cli_perf.gateway_lock, "lock_holder", _probe_error(held=held))
+        if record != "none":
+            run_marker.write_identity_record(_RECORD_PORT)
+        if record == "stale":
+            # The recorded pid number now belongs to a process started at another time.
+            start = run_marker._start_path_for(run_marker.pid_path(_RECORD_PORT))
+            start.write_text("another-start\n", encoding="utf-8")
         assert cli_perf._read_gateway_pid() is None
 
     def test_missing_file_is_none(self, monkeypatch, tmp_path):

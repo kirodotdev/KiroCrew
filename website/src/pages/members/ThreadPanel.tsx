@@ -382,6 +382,13 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
           <ErrorNotice variant="inline" message={shownError} testId="thread-send-error" />
         </div>
       )}
+      {/* A thread's turn can't make changes because this panel has no approval
+          prompt. Said before the first reply, so the limit does not read as a
+          setting left off. Worded to hold on every backend posture, including
+          one with no lookup tools. */}
+      <p className="px-3 pt-2 text-[11px] text-muted" data-testid="thread-read-only-note">
+        {t('pages.chat.thread.read_only_note', { name: crewmateLabel || crewmateName })}
+      </p>
       <div className="shrink-0 px-3 pb-3 pt-2">
         <div
           className={

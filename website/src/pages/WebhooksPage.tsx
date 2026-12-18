@@ -40,7 +40,7 @@ import type {
   WebhookTestResult, WebhookTokenCreated, WebhookTokenEntry, WebhooksView,
 } from '../api/client'
 import AgentSelector, { type KiroCrewAgent } from '../components/AgentSelector'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { copyToClipboard, copyCode } from '../utils/clipboard'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import Tablist, { type TablistTab } from '../components/Tablist'
@@ -1403,7 +1403,7 @@ export default function WebhooksPage() {
                   message={loadError}
                   askAgent={!hasSourceDraft}
                 />
-                <Btn onClick={reload} className="shrink-0">{i18nT('pages.webhooksPage.retry')}</Btn>
+                <HiddenWhileWaiting message={loadError}><Btn onClick={reload} className="shrink-0">{i18nT('pages.webhooksPage.retry')}</Btn></HiddenWhileWaiting>
               </div>
               <p className="text-[12px] text-muted">
                 {i18nT('pages.webhooksPage.reference_below_still_describes_the_endpoint')}
@@ -1430,9 +1430,11 @@ export default function WebhooksPage() {
               )}
               {/* busy, not native `disabled`: a disabled button leaves the tab
                   order, dropping a keyboard user to the page body for the retry. */}
-              <Btn busy={agentsQuery.isFetching} onClick={() => { void agentsQuery.refetch() }} className="shrink-0">
-                {i18nT('pages.webhooksPage.retry')}
-              </Btn>
+              <HiddenWhileWaiting message={rosterError}>
+                <Btn busy={agentsQuery.isFetching} onClick={() => { void agentsQuery.refetch() }} className="shrink-0">
+                  {i18nT('pages.webhooksPage.retry')}
+                </Btn>
+              </HiddenWhileWaiting>
             </div>
           )}
           {mutationMessage && (

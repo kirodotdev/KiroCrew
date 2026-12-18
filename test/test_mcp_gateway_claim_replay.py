@@ -57,6 +57,12 @@ def _daemon_in_process(_floor_monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
     _floor_monkeypatch.setattr(
         claim_mod.platform_compat, "get_process_start_id", lambda pid: f"start-{pid}"
     )
+    # gatewayd's register-time snapshot reads the same process the claim names.
+    _floor_monkeypatch.setattr(
+        gw,
+        "_get_process_start_id",
+        lambda pid: claim_mod.platform_compat.get_process_start_id(pid),
+    )
     return delivered
 
 

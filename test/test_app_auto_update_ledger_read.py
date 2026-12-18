@@ -6,7 +6,9 @@ file for that read would otherwise erase every other app's settled outcome, and
 the next gateway start would retry each of those versions and post its note again.
 A failed update's count read is retried the same way, so a short hold neither
 restarts the count nor posts the failed note again, and a longer one never lowers
-the count and repeats the note at most once per run.
+the count and repeats the note at most once per run. A check's read of which
+versions are settled is retried too, and a check that still cannot read the file
+updates no app instead of trying every settled version again.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import errno
 import json
 import logging
+import types
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +30,7 @@ from windows_sim import (
 )
 
 from kiro_crew.apps import auto_update
+from kiro_crew.config.integration_sections import AppUpdatesConfig
 
 _B = auto_update.Candidate("app-b", "1.0.0", "2.0.0")
 _C = auto_update.Candidate("app-c", "1.0.0", "1.4.0")
@@ -295,3 +299,89 @@ class TestTheFailedCountRead:
         await _fail_x(bell)
         assert bell.titles == [_X_NOTE]
         assert _on_disk(ledger) == {"app-x": {**_X_TWICE["app-x"], "attempts": "1"}}
+
+
+@pytest.fixture()
+def due(monkeypatch):
+    """A check that finds app-b, app-c and app-x pending; returns the apps it updated."""
+    updated: list[str] = []
+
+    async def _refresh() -> None:
+        return None
+
+    async def _update_one(state, candidate):  # type: ignore[no-untyped-def]
+        updated.append(candidate.name)
+        return auto_update.OUTCOME_UPDATED
+
+    monkeypatch.setattr(auto_update, "refresh_published", _refresh)
+    monkeypatch.setattr(auto_update, "find_candidates", lambda config: [_B, _C, _X])
+    monkeypatch.setattr(auto_update, "update_one", _update_one)
+    return updated
+
+
+async def _check() -> dict[str, str]:
+    config = types.SimpleNamespace(app_updates=AppUpdatesConfig(mode="on"), apps={})
+    return await auto_update.run_check(_Bell(), config)
+
+
+class TestTheSettleRead:
+    """``run_check`` decides which versions are tried from the file, never from a refused read."""
+
+    @pytest.mark.asyncio
+    async def test_a_short_hold_is_waited_out_and_settled_versions_stay_settled(self, ledger, due):
+        with _ledger_held(times=2):
+            assert await _check() == {"app-x": auto_update.OUTCOME_UPDATED}
+        assert due == ["app-x"]
+
+    @pytest.mark.asyncio
+    async def test_a_hold_past_the_retry_updates_no_app_and_says_so(self, ledger, due, caplog):
+        caplog.set_level(logging.WARNING, logger=auto_update.__name__)
+        with _ledger_held(times=10_000):
+            assert await _check() == {}
+        assert due == []
+        named = [
+            r
+            for r in caplog.records
+            if r.name == auto_update.__name__ and auto_update.LEDGER_FILENAME in r.getMessage()
+        ]
+        assert len(named) == 1
+        assert _on_disk(ledger) == _OTHERS
+        # The next check reads the file again and tries only the version not settled.
+        assert await _check() == {"app-x": auto_update.OUTCOME_UPDATED}
+        assert due == ["app-x"]
+
+    @pytest.mark.asyncio
+    async def test_a_read_error_that_is_not_a_hold_updates_no_app(self, ledger, due):
+        def _failing(read):  # type: ignore[no-untyped-def]
+            def _read(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+                if path.name == auto_update.LEDGER_FILENAME:
+                    raise OSError(errno.EIO, "Input/output error", str(path))
+                return read(path, *args, **kwargs)
+
+            return _read
+
+        with (
+            patch.object(Path, "read_text", _failing(Path.read_text)),
+            patch.object(Path, "read_bytes", _failing(Path.read_bytes)),
+        ):
+            assert await _check() == {}
+        assert due == []
+
+    @pytest.mark.asyncio
+    async def test_a_missing_ledger_tries_every_pending_version(self, ledger_home, due):
+        with atomic_write_retries_as_on_windows():
+            await _check()
+        assert due == ["app-b", "app-c", "app-x"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", [b"{not json", b"[]", b"\xff"])
+    async def test_a_malformed_ledger_tries_every_pending_version_as_before(self, ledger, due, raw):
+        ledger.write_bytes(raw)
+        await _check()
+        assert due == ["app-b", "app-c", "app-x"]
+
+    @pytest.mark.asyncio
+    async def test_a_version_this_run_settled_stays_settled_over_the_file(self, ledger, due):
+        auto_update.record("app-x", "1.1.0", auto_update.OUTCOME_NO_CHANGE)
+        assert await _check() == {}
+        assert due == []

@@ -6,7 +6,9 @@ Beside a plain shell grant, ``{"capability": "shell", "match": ["sudo *"],
 lifts the grant into the spec-denies record with the rule's globs
 (``askedCommands``), and the gate answers only a command none of them may match
 and that KAS itself, on that request, judged and matched to no rule
-(``kas_spec_denies.with_kas_verdict``).
+(``kas_spec_denies.with_kas_verdict``). Under a PreToolUse hook on the shell, KAS
+naming the hook's own unscoped ``ask`` counts as no rule, and a rule's ``exclude``
+carves the commands it names back out (``askedRules``).
 """
 
 from __future__ import annotations
@@ -93,10 +95,18 @@ def _params(consent: dict[str, Any] | None) -> dict[str, Any]:
     return {"sessionId": "s", "_meta": {"kiro": kiro}}
 
 
-def _judge(spec: dict[str, Any], command: str, consent: dict[str, Any] | None = None):
-    """*command* judged under *spec*, its request carrying *consent* (by default:
-    KAS found no rule for it, so only Crew's own reading of the asked globs decides)."""
-    out = kas_agents.to_client_custom_agent("a", spec, "p")
+def _judge(
+    spec: dict[str, Any],
+    command: str,
+    consent: dict[str, Any] | None = None,
+    hooks: tuple[str, ...] = (),
+    own_request: bool = True,
+):
+    """*command* judged under *spec* with PreToolUse hooks on *hooks*, its request
+    carrying *consent* (by default: KAS found no rule for it, so only Crew's own
+    reading of the asked globs decides), raised by the session's own agent unless
+    *own_request* is false."""
+    out = kas_agents.to_client_custom_agent("a", spec, "p", pre_tool_hook_matchers=hooks)
     event: AcpEvent = _kas_builtin_flow(
         "run_command", title="Run Command", kind="execute", raw_input={"command": command}
     )
@@ -105,6 +115,7 @@ def _judge(spec: dict[str, Any], command: str, consent: dict[str, Any] | None = 
     event.spec_denied_grant = kas_spec_denies.with_kas_verdict(
         projected_spec_denies([out], "a", ""),
         _params(_unmatched(command) if consent is None else consent),
+        own_request=own_request,
     )
     return HookManager(HooksConfig()).on_tool_call(event.title, **hook_gate_kwargs(event))
 
@@ -241,3 +252,113 @@ def test_the_session_handle_stamps_kas_verdict_on_its_own_request_only() -> None
         stamped.append(event.spec_denied_grant.kas_unmatched)
     assert stamped == ["make build", ""]
     assert handle.kas_spec_denies.kas_unmatched == ""
+
+
+_ALLOWS = ["cat *", "git status"]
+_REDIRECT_DENY = {"capability": "shell", "match": ["* >*", "*>>*"], "effect": "deny"}
+_CATCH_ALL = {"capability": "shell", "match": ["*"], "exclude": _ALLOWS, "effect": "deny"}
+_HOOK_ASK = {"capability": "shell", "effect": "ask"}
+_SHELL_HOOK = ("execute_bash",)
+
+
+def _allow_spec(*rules: dict[str, Any]) -> dict[str, Any]:
+    allow = {"capability": "shell", "match": _ALLOWS, "effect": "allow"}
+    return {
+        "name": "a",
+        "prompt": "p",
+        "tools": ["read", "shell"],
+        "permissions": {"rules": [allow, *rules]},
+    }
+
+
+def _matched(command: str, rule: dict[str, Any] = _HOOK_ASK) -> dict[str, Any]:
+    """KAS's consent for a shell command whose most restrictive matching rule is *rule*."""
+    return {**_unmatched(command), "askType": "explicit", "matchedRule": rule}
+
+
+@pytest.mark.parametrize(
+    "rules", [(_REDIRECT_DENY,), (_REDIRECT_DENY, _CATCH_ALL)], ids=["scoped-deny", "catch-all"]
+)
+def test_a_shell_hook_leaves_a_spec_allowed_command_answered(rules: tuple[Any, ...]) -> None:
+    spec = _allow_spec(*rules)
+    out = kas_agents.to_client_custom_agent("a", spec, "p", pre_tool_hook_matchers=_SHELL_HOOK)
+    assert _HOOK_ASK in out["permissions"]["rules"]
+    assert out[CREW_SPEC_DENIES_KEY].get("hookShellAsk") is True
+    granted = _judge(spec, "git status", _matched("git status"), _SHELL_HOOK)
+    assert (granted.action, granted.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+    for command in ("cat x > f", "make build"):
+        assert _judge(spec, command, _matched(command), _SHELL_HOOK).action != TOOL_AUTO_APPROVE
+
+
+@pytest.mark.parametrize(
+    "hooks, rules, matched, own_request",
+    [
+        ((), (_REDIRECT_DENY,), _HOOK_ASK, True),
+        (_SHELL_HOOK, (_REDIRECT_DENY, _SUDO_ASK), _SUDO_ASK, True),
+        (_SHELL_HOOK, (_REDIRECT_DENY, _HOOK_ASK), _HOOK_ASK, True),
+        (_SHELL_HOOK, (_REDIRECT_DENY,), _HOOK_ASK, False),
+    ],
+    ids=["no-hook", "author-scoped-ask", "author-unscoped-ask", "sub-agent-request"],
+)
+def test_only_the_hooks_own_ask_counts_as_no_rule(
+    hooks: tuple[str, ...], rules: tuple[Any, ...], matched: dict[str, Any], own_request: bool
+) -> None:
+    spec = _allow_spec(*rules)
+    consent = _matched("git status", matched)
+    judged = _judge(spec, "git status", consent, hooks, own_request=own_request)
+    assert judged.action != TOOL_AUTO_APPROVE
+
+
+def test_the_session_handle_counts_the_hooks_ask_on_its_own_agents_request_only() -> None:
+    from test_kas_spec_builtin_grant import _handle
+
+    from kiro_crew.acp.types import JsonRpcMessage
+
+    spec = _allow_spec(_REDIRECT_DENY)
+    out = kas_agents.to_client_custom_agent("a", spec, "p", pre_tool_hook_matchers=_SHELL_HOOK)
+    handle = _handle(ACP_BACKEND_KAS)
+    handle.kas_spec_denies = projected_spec_denies([out], "a", "")
+    stamped = []
+    for requester in ({}, {"requester": {"subagent": {"agentName": "b", "depth": 1}}}):
+        params = _params(_matched("git status"))
+        params["_meta"]["kiro"].update(requester)
+        params.update(
+            sessionId="own-sid",
+            toolCall={"toolCallId": "tc-1", "status": "pending", "title": "Run Command"},
+            options=[{"optionId": "accept", "name": "Allow", "kind": "allow_once"}],
+        )
+        msg = JsonRpcMessage(id=7, method="session/request_permission", params=params)
+        event = handle._build_permission_event(msg)
+        assert event is not None
+        unmatched = getattr(event.spec_denied_grant, "kas_unmatched", "")
+        stamped.append((event.native_child_call, unmatched))
+    assert stamped == [(False, "git status"), (True, "")]
+
+
+def test_rules_too_many_to_carry_with_their_excludes_still_lift_by_their_match() -> None:
+    carve_outs = [f"git cmd{n}" for n in range(64)]
+    spec = _allow_spec(
+        {"capability": "shell", "match": ["git *"], "exclude": carve_outs, "effect": "deny"}
+    )
+    record = kas_agents.to_client_custom_agent("a", spec, "p")[CREW_SPEC_DENIES_KEY]
+    assert (record["askedCommands"], "askedRules" in record) == (["git .*"], False)
+    assert _judge(spec, "cat x").action == TOOL_AUTO_APPROVE
+    assert _judge(spec, "git status").action != TOOL_AUTO_APPROVE
+
+
+@pytest.mark.parametrize(
+    "spec, command, answered",
+    [
+        (_allow_spec(_CATCH_ALL), "git status", True),
+        (_allow_spec(_CATCH_ALL), "cat x", True),
+        (_allow_spec({**_CATCH_ALL, "exclude": ["cat *"]}), "git status", False),
+        (_allow_spec({**_CATCH_ALL, "exclude": ["git st?tus"]}), "git status", False),
+        (_issue_spec({**_CATCH_ALL, "exclude": ["make *"]}), "make build", True),
+        (_issue_spec({**_CATCH_ALL, "exclude": ["make *"]}), "make build; rm x", False),
+    ],
+    ids=["excluded", "excluded-glob", "not-excluded", "unread-exclude", "builtin", "chain"],
+)
+def test_a_lifted_rule_covers_what_its_exclude_does_not_carve_out(
+    spec: dict[str, Any], command: str, answered: bool
+) -> None:
+    assert (_judge(spec, command).action == TOOL_AUTO_APPROVE) is answered

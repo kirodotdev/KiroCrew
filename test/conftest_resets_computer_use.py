@@ -40,7 +40,10 @@ def _fresh_computer_use_driver_runtime():
     which window, when a model capture last returned an image, the key fold the routes
     install and every hub's listener. A later test on the same worker would otherwise
     send through an earlier test's senders, or read its model image as the macOS
-    capture consent. A test that never imported a module pays one dict lookup.
+    capture consent. ``desktop_agent.hold._HOLD`` is the gateway's one desktop agent
+    latch, whose run keeps a poll thread, and ``desktop_agent.identity._lookups`` the
+    lookups a dashboard app installed; left over, a later test would read an earlier
+    test's run or slots. A test that never imported a module pays one dict lookup.
     """
 
     def clear():
@@ -71,6 +74,12 @@ def _fresh_computer_use_driver_runtime():
         source = sys.modules.get("kiro_crew.computer_use.live_source")
         if source is not None:
             source._shared_driving = source.DrivingRegistry()
+        hold = sys.modules.get("kiro_crew.computer_use.desktop_agent.hold")
+        if hold is not None:
+            hold._HOLD.reset()
+        identity = sys.modules.get("kiro_crew.computer_use.desktop_agent.identity")
+        if identity is not None:
+            identity.clear_lookups()
 
     clear()
     try:
@@ -81,17 +90,47 @@ def _fresh_computer_use_driver_runtime():
 
 @per_test_guard
 def _fresh_computer_use_gateway_facts():
-    """Start and end every test with no Windows gateway fact remembered.
+    """Start and end every test with no gateway fact remembered.
 
     ``windows_program_identity._facts`` keeps the WOW64 and elevation answers for the
     life of the process, so an answer a test scripted would otherwise decide the
-    allowed-apps check of a later test on the same worker.
+    allowed-apps check of a later test on the same worker. ``lifecycle_hooks._gateway``
+    says this process is a gateway, which lets the private desktop's owner start, and
+    ``private_desktop._shared`` is the owner a read made, with its offer read from an
+    earlier test's environment and home; each goes back to none, the owner stopped.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
         if module is not None:
             module.reset_gateway_facts()
+        hooks = sys.modules.get("kiro_crew.computer_use.lifecycle_hooks")
+        if hooks is not None:
+            hooks._gateway = False
+        desktop = sys.modules.get("kiro_crew.computer_use.private_desktop")
+        if desktop is not None:
+            desktop.shutdown_shared(forget=True)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_accessibility_child_reading():
+    """Start and end every test with no child's Accessibility reading kept.
+
+    ``ax_trust_probe`` keeps the last child's answer process-wide, a ``granted`` one for
+    the life of the process, so an answer one test's fake child gave would otherwise
+    decide whether a later test's root element is made.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.ax_trust_probe")
+        if module is not None:
+            module.reset()
 
     clear()
     try:

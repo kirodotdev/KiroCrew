@@ -21,7 +21,7 @@ import { backendRefusedNotice } from './backendRefused'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useImeGuard } from '../../hooks/useImeGuard'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 export default function SourcesPopover({ open, onOpenChange, onError, onInstalled }: {
   open: boolean
@@ -38,6 +38,7 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
   // Install writes to the gateway, so it is refused while the gateway is
   // offline (offlineProps names why), as on the Discover page around it.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
 
   const handleInstall = async () => {
     if (!installPath.trim() || installing || !connected) return
@@ -97,7 +98,7 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
             <Btn
               onClick={handleInstall}
               disabled={installing || !installPath.trim() || !connected}
-              {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.sourcesPopover.install'))}
+              {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.sourcesPopover.install'), connecting)}
             >
               {installing ? i18nT('components.appstore.sourcesPopover.installing') : i18nT('components.appstore.sourcesPopover.install')}
             </Btn>

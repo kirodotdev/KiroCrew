@@ -83,6 +83,7 @@ def _cron_defs_from_manifest(
                 "timeout_secs": cron.timeout_secs,
                 "strict_schedule": cron.strict_schedule,
                 "auto_pause_after_failures": cron.auto_pause_after_failures,
+                "alert_after_failures": cron.alert_after_failures,
             }
         )
         registered.append(namespaced)
@@ -235,6 +236,7 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
     "timeout_secs",
     "strict_schedule",
     "auto_pause_after_failures",
+    "alert_after_failures",
 )
 
 
@@ -247,6 +249,7 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
 _LATE_KEY_DEFAULTS: dict[str, Any] = {
     "strict_schedule": False,
     "auto_pause_after_failures": None,
+    "alert_after_failures": None,
 }
 
 
@@ -353,6 +356,7 @@ def _manifest_job_fields(
         strict_schedule=bool(cron_def.get("strict_schedule", False)),
         # None (or a def written before the key existed) = the scheduler default.
         auto_pause_after_failures=cron_def.get("auto_pause_after_failures"),
+        alert_after_failures=cron_def.get("alert_after_failures"),
         folder_id=folder_id,
         app_manifest_digest=digest,
     )
@@ -384,6 +388,7 @@ _UPDATE_KWARGS_FOR_KEY: dict[str, tuple[str, ...]] = {
     "timeout_secs": ("timeout_secs",),
     "strict_schedule": ("strict_schedule",),
     "auto_pause_after_failures": ("auto_pause_after_failures",),
+    "alert_after_failures": ("alert_after_failures",),
 }
 
 
@@ -520,10 +525,12 @@ async def _resync_app_cron(
         update_kwargs["timeout_secs"] = int(
             update_kwargs["timeout_secs"] or cron_seams._JOB_TIMEOUT_SECS
         )
+    # The update gate reads None as "leave it", so an entry that dropped one of
+    # the two failure limits sends the default the create path would have stored.
     if update_kwargs.get("auto_pause_after_failures", 0) is None:
-        # The update gate reads None as "leave it", so an entry that dropped the
-        # key sends the default the create path would have stored.
         update_kwargs["auto_pause_after_failures"] = cron_seams._AUTO_PAUSE_THRESHOLD
+    if update_kwargs.get("alert_after_failures", 0) is None:
+        update_kwargs["alert_after_failures"] = cron_seams._ALERT_AFTER_DEFAULT
     if "cron_expr" in update_kwargs:
         if update_kwargs["cron_expr"]:
             update_kwargs["every_secs"] = None
@@ -610,6 +617,7 @@ def _overwritten_fields(job: Any, update_kwargs: dict[str, Any]) -> list[tuple[s
         "timeout_secs": int(job.timeout_secs),
         "strict_schedule": bool(job.strict_schedule),
         "auto_pause_after_failures": job.auto_pause_after_failures,
+        "alert_after_failures": job.alert_after_failures,
         "folder_id": job.folder_id or "",
     }
     changed: list[tuple[str, Any, Any]] = []

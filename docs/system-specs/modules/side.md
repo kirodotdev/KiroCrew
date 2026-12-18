@@ -504,6 +504,10 @@ Six prompt constants, two lifted from the upstream protocol:
   the policy say the same thing on purpose — a prompt that forbids every tool
   makes a compliant model redirect a read-backed question instead of reading;
   one that permits more than the gate makes it claim a tool is unconfigured.
+  Every read-only boundary also tells the model to say why when it sends the
+  user to the main chat: Side Chat has no approval prompt, and no setting turns
+  changes on (`_MAIN_CHAT_REASON`). Without the reason a refusal reads as a
+  setting left off. The context-only boundary keeps its own backend reason.
 - `SIDE_BOUNDARY_PROMPT_NO_TOOLS` — the variant for a harness outside
   `ACP_BACKENDS_SIDE_READONLY`, saying tools are unavailable.
 - `SIDE_BOUNDARY_PROMPT_NO_SHELL` — the same read-only boundary for a session
@@ -612,7 +616,9 @@ user's own agent, or a symlink) — none of them is rewritten. Because it sits i
 the same registry as the user's agents, the derived spec is NOT a sub-agent:
 `agent_discovery.is_internal_agent_spec` recognises it by that owner marker, and
 every spawn roster leaves it out while the spawn gate refuses it with
-`agent_internal` (`subagent.md` § Typed rejections). A kiro-cli that refuses the
+`agent_internal` (`subagent.md` § Typed rejections); the skills listing's
+`loaded_by_agents` leaves it out too, so the Skills page credits none of its
+skills to it. A kiro-cli that refuses the
 mode because it started before the spec was published gets
 `side_readonly_spec.unavailable_mode_explanation`, which names the base agent
 instead of telling the user to run `kirocrew setup --agent-only` — setup never
@@ -816,7 +822,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.115.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -1075,7 +1081,8 @@ can bypass the `READ_ONLY` gate, and the gate refuses everything it cannot prove
 read-only. The helper is picked by `GET /api/chat/side/tools`, the turn's own
 check, so the frontend keeps no copy of `ACP_BACKENDS_SIDE_READONLY`.
 The backend's empty-output fallback in `_run_side_turn` and the model-facing
-`SIDE_BOUNDARY_PROMPT` use the same vocabulary. Unlike an empty-state note, the
+`SIDE_BOUNDARY_PROMPT` use the same vocabulary; the read-only fallback adds the
+same reason the prompt asks for (Side Chat has no approval prompt). Unlike an empty-state note, the
 helper remains visible after messages exist.
 
 The composer's DRAFT behaviour is not owned here. It comes from the chat SDK's

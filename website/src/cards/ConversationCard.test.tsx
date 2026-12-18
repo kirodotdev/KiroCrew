@@ -350,6 +350,28 @@ describe('shared change card layout', () => {
     expect(screen.getByText(L('reason_label', { name: 'Kiro Crew' }))).toBeInTheDocument()
   })
 
+  // A re-read of a roster that never loaded clears `error` while it runs (the
+  // failed read re-reads every 30s): the notice and its text hold through it.
+  it('keeps the crewmate list notice up while the failed list re-reads', async () => {
+    let hang = false
+    let reads = 0
+    server.use(http.get('*/v1/crew/owner/bots', async () => {
+      reads += 1
+      if (hang) await new Promise<never>(() => {})
+      return HttpResponse.json({ error: 'roster down' }, { status: 500 })
+    }))
+    pending = [card({ reason: 'You asked for shorter replies.' })]
+    renderCards()
+    const notice = await screen.findByTestId('change-card-roster-error', {}, ROSTER_CHAIN)
+    const text = notice.textContent
+    hang = true
+    const before = reads
+    void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(reads).toBe(before + 1))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('change-card-roster-error').textContent).toBe(text)
+  })
+
   it('keeps the product name for a card the main assistant proposed, and while the roster is unknown', async () => {
     server.use(http.get('*/v1/crew/owner/bots', () => HttpResponse.json({ members: [
       { name: 'scout', slug: 'scout', slot_key: 'member-scout', running: false, display_name: 'Scout' },

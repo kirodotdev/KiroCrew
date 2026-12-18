@@ -509,12 +509,11 @@ def edition_denied_rules() -> list[DeniedCommandRule]:
             # cap defeats it. Same reasoning as the check above: a rule that scans
             # only a prefix is bypassable, and publishing it as enforcing would
             # make the panel claim a guarantee the matcher does not give. An
-            # edition wanting this pattern rewrites it without a top-level ``.*``
-            # (a bounded gap such as ``[^;&|\n]*`` keeps it one fragment), or uses
+            # edition wanting this pattern writes fixed text before each top-level
+            # ``.*``, or a bounded gap such as ``[^;&|\n]*`` (one fragment), or uses
             # the un-weakenable overlay if it truly needs the loose form.
             logger.warning(
-                "edition denied rule %s would only scan the first %d chars "
-                "(top-level '.*' or an over-consuming gap); skipped",
+                "edition denied rule %s would only scan the first %d chars; skipped",
                 rid,
                 _DENY_FALLBACK_SCAN_MAX_CHARS,
             )
@@ -1162,14 +1161,95 @@ def _frags_can_underconsume(frags: list[str]) -> bool:
     return False
 
 
+def _one_line_fixed_width(frag: str) -> bool:
+    """True when every match of ``frag`` has the same length and holds no line break.
+
+    Syntactic and conservative: no quantifier, ``{``, alternation, group,
+    back-reference, ``$`` or ``\\Z``; an escape is punctuation or one of ``\\b \\A
+    \\d \\w \\S``; a character class must not match a line break. The leftmost
+    match of such a fragment is also its earliest-ending one, so a forward walk that
+    takes it can never strand a later fragment the whole regex would have matched.
+    """
+    i, n = 0, len(frag)
+    while i < n:
+        c = frag[i]
+        if c == "\\":
+            nxt = frag[i + 1 : i + 2]
+            if (nxt.isalnum() and nxt not in "bAdwS") or nxt == "\n":
+                return False
+            i += 2
+        elif c == "[":
+            j = i + (2 if frag[i + 1 : i + 2] == "^" else 1)
+            j += 1 if frag[j : j + 1] == "]" else 0
+            while j < n and frag[j] != "]":
+                j += 2 if frag[j] == "\\" else 1
+            try:
+                if re.fullmatch(frag[i : j + 1], "\n", re.IGNORECASE):
+                    return False
+            except re.error:
+                return False
+            i = j + 1
+        elif c in "*+?{}()|$\n":
+            return False
+        else:
+            i += 1
+    return True
+
+
+def _exact_split(linear: str, frags: list[str]) -> bool:
+    """True when the uncapped walk over ``frags`` gives ``re.search``'s answer.
+
+    Every fragment before the last must pass ``_one_line_fixed_width`` (one fragment
+    has none before it), and the pattern must be free of polynomial backtracking,
+    since the walk has no length cap. With several fragments a possessive ``.*+``
+    also keeps the capped engine: that gap never gives back what it took, and the
+    walk reads it as a plain ``.*``.
+    """
+    fixed = all(_one_line_fixed_width(f) for f in frags[:-1])
+    if len(frags) > 1 and ".*+" in linear:
+        return False
+    return fixed and not _polynomial_backtracking_prone(linear)
+
+
+def _line_walk(frag_res: "list[re.Pattern[str]]", text: str) -> bool:
+    """The fragment walk with every gap kept inside one line, as the whole regex's is.
+
+    Every fragment before the last holds no line break, so they sit on one line,
+    searched in order up to its end; the last one may start no later than that end.
+    Its leftmost match is reused while it starts at or after ``pos``, so the walk
+    stays linear in ``text``.
+    """
+    *heads, last = frag_res
+    hit: "re.Match[str] | None" = None
+    start = 0
+    while start <= len(text):
+        end = text.find("\n", start)
+        end = len(text) if end < 0 else end
+        pos = start
+        for frag_re in heads:
+            m = frag_re.search(text, pos, end)
+            if m is None:
+                break
+            pos = m.end()
+        else:
+            if hit is None or hit.start() < pos:
+                hit = last.search(text, pos)
+                if hit is None:
+                    return False
+            if hit.start() <= end:
+                return True
+        start = end + 1
+    return False
+
+
 def _matches_full_input(pattern: str) -> bool:
     """True when :class:`_DenyMatcher` scans the WHOLE input for ``pattern``.
 
     A pattern reaches the length-bounded window (``_DENY_FALLBACK_SCAN_MAX_CHARS``)
-    unless it is a parity-tested built-in OR splits into exactly one fragment. One
-    fragment means no top-level ``.*``, hence no gap the forward-only matcher could
-    fail to backtrack across, so its single ``re.search`` is full-input and exactly
-    equivalent to the bounded path's semantics without the cap.
+    unless it is a parity-tested built-in, splits into exactly one fragment, or
+    splits into several whose non-final ones have a fixed width and hold no line
+    break (``_exact_split``). In those cases the forward-only walk finds a match
+    exactly when the whole regex does, so it runs over the full input without the cap.
 
     This exists so a caller can ask the question BEFORE publishing a rule, rather
     than discovering after the fact that the row it advertised as enforcing is
@@ -1185,7 +1265,9 @@ def _matches_full_input(pattern: str) -> bool:
         frags = _split_deny_frags(linear)
     except re.error:
         return False
-    return len(frags) == 1 and not _frags_can_underconsume(frags)
+    if _frags_can_underconsume(frags):
+        return False
+    return len(frags) == 1 or _exact_split(linear, frags)
 
 
 class _DenyMatcher:
@@ -1194,23 +1276,22 @@ class _DenyMatcher:
     Built once per pattern (memoized in ``_DENY_MATCHER_CACHE``).  ``match``
     returns whether the ORIGINAL pattern would match anywhere in ``text``:
 
-    * Fragment path (BUILT-INS ONLY) — the pattern is split on its top-level
-      ``.*`` gaps and the fragments are searched in order with an advancing
-      ``re.search(text, pos)`` (equivalent to ``frag0.*frag1.*…`` but linear-time,
-      no length bound). The 137 built-ins were authored for kiro-cli's RE2-style
-      engine and are parity-tested to be fragment-safe (no backtracking-dependent
-      construct — no ``(a|b)`` before a ``.*``, no greedy variable-width tail on a
-      non-final fragment).
-    * Bounded path (USER CUSTOM REGEXES + any built-in with a top-level
-      alternation) — compiled whole and matched against a length-bounded prefix,
-      giving EXACT ``re.search`` semantics (backtracking preserved). A
-      user-supplied pattern is NEVER run through the forward-only fragment
-      matcher: that matcher commits to each fragment's first match and cannot
+    * Fragment path (built-ins, and any pattern ``_exact_split`` accepts) — the
+      pattern is split on its top-level ``.*`` gaps and the fragments are searched
+      in order with an advancing ``re.search(text, pos)`` (equivalent to
+      ``frag0.*frag1.*…`` but linear-time, no length bound). The 137 built-ins
+      were authored for kiro-cli's RE2-style engine and are parity-tested to be
+      fragment-safe. Any other pattern takes this path only when every fragment
+      before the last has a fixed width and holds no line break, and then each
+      gap stays inside one line (``_line_walk``), which makes the walk exact.
+    * Bounded path (every other user or edition pattern, and any built-in with a
+      top-level alternation) — compiled whole and matched against a
+      length-bounded prefix, giving EXACT ``re.search`` semantics (backtracking
+      preserved). The walk commits to each fragment's first match and cannot
       backtrack across a ``.*`` gap, so a pattern like ``(ab|a).*b`` (or a greedy
-      ``rm .+.*x``) would UNDER-match and let a denied command through. Routing
-      all user patterns to the exact bounded engine closes that fidelity class
-      entirely — and it is ReDoS-safe because ``is_safe_user_regex`` already
-      rejected catastrophic-backtracking patterns at add-time and here.
+      ``rm .+.*x``) would UNDER-match there and let a denied command through.
+      ReDoS-safe because ``is_safe_user_regex`` already rejected
+      catastrophic-backtracking patterns at add-time and here.
 
     Defense-in-depth: a pattern that fails ``is_safe_user_regex`` (a
     catastrophic-backtracking construct, only reachable via an already-stored
@@ -1221,7 +1302,7 @@ class _DenyMatcher:
     (``re.error``) is likewise disabled so one bad rule cannot wedge the gate.
     """
 
-    __slots__ = ("_frag_res", "_whole_re", "_bounded", "_disabled", "_grants_argv")
+    __slots__ = ("_frag_res", "_whole_re", "_bounded", "_by_line", "_disabled", "_grants_argv")
 
     def __init__(self, pattern: str) -> None:
         # The grants row is matched in code, and its pattern never matches as a
@@ -1230,6 +1311,7 @@ class _DenyMatcher:
         self._frag_res: "list[re.Pattern[str]]" = []
         self._whole_re: "re.Pattern[str] | None" = None
         self._bounded = False
+        self._by_line = False
         self._disabled = False
         if not is_safe_user_regex(pattern):
             # Either malformed or ReDoS-prone — refuse to run it (built-ins never
@@ -1238,25 +1320,24 @@ class _DenyMatcher:
             self._disabled = True
             return
         linear = _linearize_deny_pattern(pattern)
-        # A USER custom pattern (not one of the built-ins) is matched by the exact
-        # bounded engine, never the forward-only fragment matcher — the latter
-        # cannot faithfully emulate ``re.search`` backtracking (``(ab|a).*b``,
-        # greedy ``.+`` before ``.*``, etc.), which would UNDER-match and let a
-        # denied command through.  Built-ins are RE2-authored + parity-tested, so
-        # they keep the fast fragment path.
+        # A pattern that is not a built-in takes the forward-only fragment walk
+        # only where the walk is exact (``_exact_split``); elsewhere the walk would
+        # UNDER-match (``(ab|a).*b``, greedy ``.+`` before ``.*``) and let a denied
+        # command through, so the exact bounded engine keeps it.
         is_builtin = pattern in _RULE_ID_BY_PATTERN
         try:
             frags = None if _has_top_level_alternation(linear) else _split_deny_frags(linear)
             # A pattern with NO top-level ``.*`` splits into exactly one fragment,
-            # and a one-fragment match IS ``re.search`` over the whole input: there
-            # is no gap to fail to backtrack across, and ``_frags_can_underconsume``
-            # inspects only ``frags[:-1]``, which is empty. So the under-match risk
-            # that restricts the fragment path to parity-tested built-ins cannot
-            # arise, and such a pattern gets FULL-INPUT matching whoever authored
-            # it. This is what keeps an edition-contributed or user-added rule from
-            # being silently capped at ``_DENY_FALLBACK_SCAN_MAX_CHARS`` — a rule
-            # that only scans a 2000-char prefix is bypassed by padding, which is
-            # not a control the Settings panel should show as enforcing.
+            # and a one-fragment match IS ``re.search`` over the whole input. With
+            # several fragments, a fixed-width fragment's leftmost match from
+            # ``pos`` is also its earliest-ending one, so when every fragment
+            # before the last is fixed-width and holds no line break, the walk
+            # with each gap kept inside one line (``_line_walk``, as the whole
+            # regex's ``.`` is) finds a match exactly when the whole regex does.
+            # Such a pattern gets FULL-INPUT matching
+            # whoever authored it: a rule that only scans a 2000-char prefix is
+            # bypassed by padding, which is not a control the Settings panel
+            # should show as enforcing.
             #
             # Gated on ``_polynomial_backtracking_prone``: removing the length cap
             # also removes what made POLYNOMIAL backtracking harmless. ``a+a+$``
@@ -1264,13 +1345,10 @@ class _DenyMatcher:
             # measures ~3.5s against 2,000 characters, which is a stall of the
             # synchronous gate. Such a pattern keeps the bounded engine it already had;
             # only patterns that are free to run unbounded get the full-input path.
-            single_fragment = (
-                frags is not None and len(frags) == 1 and not _polynomial_backtracking_prone(linear)
-            )
             if (
                 frags is None
                 or _frags_can_underconsume(frags)
-                or not (is_builtin or single_fragment)
+                or not (is_builtin or _exact_split(linear, frags))
             ):
                 # Bounded whole-regex: exact ``re.search`` semantics on a
                 # length-capped window.  ReDoS-safe because ``is_safe_user_regex``
@@ -1279,6 +1357,7 @@ class _DenyMatcher:
                 self._bounded = True
             else:
                 self._frag_res = [re.compile(f, re.IGNORECASE) for f in frags]
+                self._by_line = not is_builtin and len(frags) > 1
         except re.error:
             logger.warning("Skipping malformed denied-command regex %r", pattern)
             self._disabled = True
@@ -1300,14 +1379,15 @@ class _DenyMatcher:
             # cap (true full-input would need a linear RE2 engine — a dependency
             # the project deliberately avoids). Scope of the residual: this path
             # is reached only by a pattern that NEEDS the exact engine — one with
-            # a top-level alternation, or whose fragments can over-consume across
-            # a ``.*`` gap. A pattern that splits into ONE fragment takes the
-            # full-input path whoever authored it (built-in, edition-contributed
-            # or user-added), because with no gap the single ``re.search`` already
-            # has exact semantics; and an edition rule that WOULD land here is not
+            # a top-level alternation, or a fragment before a ``.*`` gap that is
+            # not fixed-width. A pattern the walk matches exactly (``_exact_split``)
+            # takes the full-input path whoever authored it (built-in, edition or
+            # user-added); and an edition rule that WOULD land here is not
             # published at all (``edition_denied_rules``), since a rule enforced
             # only over a prefix is bypassable by padding. See security.md.
             return self._whole_re.search(text[:_DENY_FALLBACK_SCAN_MAX_CHARS]) is not None
+        if self._by_line:
+            return _line_walk(self._frag_res, text)
         # An empty fragment list means the pattern reduced to ``.*`` (matches
         # everything).  No built-in does this, but stay fail-open-safe: only a
         # literal ``.*`` custom rule would, and it legitimately matches all.

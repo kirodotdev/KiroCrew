@@ -586,6 +586,20 @@ async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str
         self._mcp_reattempts.discard(entry)
 
 
+async def _banner_gate_refuses(server_name: str, url: str) -> bool:
+    """Whether the chat's OAuth banner gate refuses *url*.
+
+    Discovery approval first, then the credential scan: the two calls the chat
+    makes before it draws a banner. The approval is process-wide, so the chat's own
+    later check agrees.
+    """
+    from kiro_crew.mcp_oauth_discovery import approve_discovered_oauth_endpoint
+    from kiro_crew.security import oauth_url_contains_credential
+
+    await approve_discovered_oauth_endpoint(server_name, url)
+    return await asyncio.to_thread(oauth_url_contains_credential, url, server_name)
+
+
 async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, params: Any) -> None:
     """Deliver an MCP consent URL to the session whose sign-in is in flight.
 
@@ -598,6 +612,9 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
     the owning session is gone, or when the URL is not http(s), which the
     banner would refuse. The engine raises on that error, so its connect
     attempt ends at once instead of waiting for a callback no user was shown.
+    A link the chat's banner gate refuses (``_banner_gate_refuses``) still goes
+    to the session, which draws the rejected banner and its remedy, and is
+    answered with the same error, so a retry after the remedy can sign in.
     A mid-session sign-in's link goes by its server name instead
     (``kas_mcp_lazy_sign_in.deliver_mid_session_consent``).
     """
@@ -619,6 +636,8 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
         refusal = "the consent URL is not an http(s) URL"
     else:
         session_id, server_name = entry
+        if await _banner_gate_refuses(server_name, url):
+            refusal = "the consent URL was refused"
         consent = JsonRpcMessage(
             method=METHOD_MCP_OAUTH_REQUEST,
             params={"sessionId": session_id, "serverName": server_name, "oauthUrl": url},

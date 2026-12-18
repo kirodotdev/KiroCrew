@@ -62,7 +62,7 @@ declares more than the free space where it extracts.
 | skills | `skills/` directory, `skill-usage.json` (when each skill was last used; a replace installs it, and a bundle without one leaves this install's) |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
-| notifications | `notifications.jsonl` |
+| notifications | `notifications.jsonl`, without the notes of Incognito and Temporary chats (notes an earlier version stored still travel) |
 | dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
@@ -111,8 +111,9 @@ such folder. The bundle's agent config inside those folders is held back exactly
 said on the source machine, and this install's `workspace_dir` is kept.
 
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
-Restoring `config` prints a warning that chats from the source machine will not
-appear.
+Creating a bundle that carries `config` prints a notice that chat history is not
+in it, while the source machine is still there, and restoring `config` prints a
+warning that chats from the source machine will not appear.
 
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
@@ -133,6 +134,12 @@ its "Include agent templates" box is on. Keys and passwords in their tool settin
 you import; anything inside a command or web address is copied as is. After an
 export the dashboard names the templates your crews use that it left out (all of
 them with the box off), and on import it names the ones this machine is missing.
+On import, each template you can tick shows, in full, the MCP servers, hooks and
+tool approvals it sets, with invisible and text-direction characters shown as visible
+escapes: once ticked, its servers and hooks run on this machine when its agent
+starts, so read them before you tick one from an archive someone else made.
+If they are too large to show, or not plain JSON, the card says so and names the
+template's file in the archive to read first. For a template that sets none, it says so.
 A memory-only export carries none and names none.
 
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data
@@ -433,7 +440,9 @@ and prompt). Its tags, steering folders, and any app, crew member or channel
 it belonged to stay behind. A folder is not added where its parent already
 holds one of the same name, and one that would land inside a crew member's
 home goes to the top level. At most 500 folders are kept, and the import warns
-with how many folders it did not add.
+with how many folders it did not add. With the sidebar's folder order on
+**Custom** (the default), the folders it adds show after this install's own, in
+the order you dragged them into on the old computer.
 
 Installed apps and their data are not carried. Once the download starts, the
 dashboard export names every app that is on and every app you installed

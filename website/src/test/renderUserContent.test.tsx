@@ -108,6 +108,14 @@ describe('renderUserContent — markdown rendering', () => {
     expect(opened).toBe('/home/user/report.docx')
   })
 
+  it('lines the file card row up at the end edge, where a sent image sits', () => {
+    const content = '![image](/home/user/uploads/shot.png)\n\n[attached_file 1] /home/user/report.docx'
+    const meta = { files: ['/home/user/report.docx'] }
+    const { container } = render(<>{renderUserContent({ content: content, meta: meta, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-card][title="/home/user/report.docx"]') as HTMLElement
+    expect(card.parentElement).toHaveClass('justify-end')
+  })
+
   it('keeps an inline @-mentioned file as an inline chip, not a block card', () => {
     // Fresh message: caption @-mentions the file inline; meta.files carries the path.
     const content = 'check @report.docx please'

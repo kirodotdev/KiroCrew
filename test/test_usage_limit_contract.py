@@ -67,10 +67,28 @@ def test_reset_at_from_wire(wire: object, expected: float | None) -> None:
     assert c.reset_at_from_wire(wire, NOW) == expected
 
 
-def test_reset_bound_is_the_sentence_parsers() -> None:
+def test_a_spent_limit_reset_keeps_the_sentence_parsers_bound() -> None:
     from kiro_crew import limit_reset
 
     assert c.MAX_RESET_AHEAD_SECS == limit_reset.MAX_RESET_AHEAD_SECS
+    assert c.reset_at_from_wire(NOW + 30 * 24 * 3600, NOW) is None
+
+
+def test_a_usage_bound_takes_a_monthly_reset() -> None:
+    thirty_days = NOW + 30 * 24 * 3600
+    assert (
+        c.reset_at_from_wire(thirty_days, NOW, max_ahead=c.USAGE_RESET_MAX_AHEAD_SECS)
+        == thirty_days
+    )
+    too_far = NOW + c.USAGE_RESET_MAX_AHEAD_SECS + 1
+    assert c.reset_at_from_wire(too_far, NOW, max_ahead=c.USAGE_RESET_MAX_AHEAD_SECS) is None
+
+
+def test_a_usage_entry_reads_a_monthly_reset() -> None:
+    thirty_days = NOW + 30 * 24 * 3600
+    entry = {c.USAGE_WINDOW_TYPE_KEY: "MONTHLY", c.USAGE_WINDOW_RESET_KEY: thirty_days}
+    window = c.limit_window_from_usage_entry(entry, NOW)
+    assert window is not None and window.reset_at == thirty_days
 
 
 def test_usage_entry_reads_into_a_limit_window() -> None:

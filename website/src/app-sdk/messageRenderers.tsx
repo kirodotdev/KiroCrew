@@ -25,7 +25,7 @@ import { extractToolFilePath } from '../utils/toolFilePath'
 import { deriveToolCallTitle } from '../utils/toolCallTitle'
 import { isSafePath } from '../utils/safePath'
 import { pathBasename } from '../utils/pathBasename'
-import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
+import { isHiddenInvisibleAssistantRow, showInvisible } from '../utils/invisibleText'
 import AssistantMessage from '../pages/chat/AssistantMessage'
 import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
@@ -57,6 +57,7 @@ import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
 import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
+import { backendGuardNoticeCopy } from '../pages/chat/backendGuardNoticeMatch'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -81,6 +82,9 @@ import { isToolCallRow, stripToolCallLead } from '../lib/toolRowContract'
 // Lazy: only a KAS session with a folder agent's hooks ever draws this row, so it
 // stays out of the App chunk (Bundle Size Gate).
 const ProjectHooksNotice = lazy(() => import('../pages/chat/ProjectHooksNotice'))
+// Lazy for the same reason: only a hand-off to an agent whose guards its harness
+// does not run draws this row.
+const BackendGuardNotice = lazy(() => import('../pages/chat/BackendGuardNotice'))
 
 /** Everything a renderer may read. Passed per row so entries stay pure functions. */
 /** What a host that offers reply threads hands the rows: the footer data per
@@ -403,7 +407,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
   const pillBody = (
     <>
       <Icon size={12} className={iconClass} />
-      <span className="truncate">{label}</span>
+      <span className="truncate">{hasPendingPerm ? showInvisible(label) : label}</span>
     </>
   )
 
@@ -430,11 +434,11 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
       {filePath && onFileOpen && (
         <button
           onClick={() => onFileOpen(filePath)}
-          title={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
+          title={i18nT('appSdk.chatMessageList.open_path', { path: hasPendingPerm ? showInvisible(filePath) : filePath })}
           aria-label={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
           className="inline-flex items-center gap-1 text-[12px] leading-5 font-mono px-1.5 py-0.5 rounded-md border border-border text-muted cursor-pointer hover:text-text hover:border-border-strong transition-all"
         >
-          {pathBasename(filePath)}
+          {hasPendingPerm ? showInvisible(pathBasename(filePath)) : pathBasename(filePath)}
           <PanelRight size={11} />
         </button>
       )}
@@ -464,7 +468,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
             />
           ) : (
             <pre ref={panelRef} className={`w-full text-[11px] leading-4 font-mono text-muted bg-bg-elevated rounded-md p-2 ${showAll ? TOOL_PANEL_EXPANDED_MAX_H : 'max-h-40'} overflow-auto whitespace-pre-wrap break-all border border-border`}>
-              {panelText}
+              {hasPendingPerm ? showInvisible(panelText) : panelText}
             </pre>
           )}
           {/* A row of its OWN, below the panel. `website/AUTOSDE.yaml`'s
@@ -983,6 +987,18 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
         <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
       )
     },
+  },
+  {
+    // The notice that an agent's own guards do not run on its harness, with a
+    // link to Settings > Agent Harness. Matched on its tags, like the rows above.
+    id: 'backend_guards',
+    roles: ['*'],
+    match: m => backendGuardNoticeCopy(m) !== null,
+    render: (m, ctx) => ctx.row(
+      <Suspense fallback={null}>
+        <BackendGuardNotice message={m} />
+      </Suspense>,
+    ),
   },
   {
     id: 'notice',

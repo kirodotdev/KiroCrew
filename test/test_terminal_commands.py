@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 
 from conftest import host_abs
 from kiro_crew.dashboard import terminal_commands as tc
@@ -1005,7 +1006,8 @@ def _sandbox_backend_available() -> bool:
     so it clears them too.
     """
     try:
-        with patch.dict(os.environ):
+        # At collection, before the per-test guard keeps the tmux directory off the host.
+        with patch.dict(os.environ), no_host_tmux_socket_dir():
             for marker in ("KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL"):
                 os.environ.pop(marker, None)
             _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")

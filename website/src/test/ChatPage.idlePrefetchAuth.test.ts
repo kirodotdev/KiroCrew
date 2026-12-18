@@ -42,7 +42,14 @@ describe('real-gesture authorization', () => {
     // window would be self-renewing and the latch would be back under a new name.
     const i = SRC.indexOf('lastRealInputAtRef.current = Date.now()')
     expect(i).toBeGreaterThan(-1)
-    const setter = SRC.slice(SRC.lastIndexOf('const noteInput', i), SRC.indexOf('addEventListener', i) + 1600)
+    // The one setter is the paging hook's `noteReaderInput`. The scroller's own
+    // listeners bind it as `noteInput`; the pinned card calls it for a gesture it
+    // forwards. Neither path is a scroll event.
+    expect(SRC.slice(SRC.lastIndexOf('const noteReaderInput', i), i)).toMatch(/useCallback/)
+    expect(SRC).not.toMatch(/'scroll', noteReaderInput/)
+    const j = SRC.indexOf('const noteInput = noteReaderInput')
+    expect(j).toBeGreaterThan(-1)
+    const setter = SRC.slice(j, SRC.indexOf('addEventListener', j) + 1600)
     expect(setter).toMatch(/'wheel', noteInput/)
     expect(setter).toMatch(/'touchmove', noteInput/)
     // A pointer and a wheel are not the only human ways to reach the top. Gating on

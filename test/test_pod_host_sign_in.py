@@ -737,14 +737,16 @@ class TestTheWiring:
     """The host gives a pod its socket, and Dev Fleet's grant opens the routes."""
 
     def test_dev_fleet_declares_the_route_grant(self):
+        """Read from the permissions Dev Fleet's pin row froze, which the pinned tree's
+        ``app.json`` is compared with."""
         import json
 
+        from kiro_crew.apps import builtin_adoption_pins
         from kiro_crew.apps.core_route_grants import entry_grants_route
 
-        manifest = Path(__file__).resolve().parent.parent / (
-            "src/kiro_crew/apps/builtins/dev_fleet/app.json"
-        )
-        entries = json.loads(manifest.read_text(encoding="utf-8"))["permissions"]["api"]
+        document = json.loads(builtin_adoption_pins._PINS_PATH.read_text(encoding="utf-8"))
+        (row,) = [row for row in document["pins"] if row.get("name") == "dev-fleet"]
+        entries = row["deletedCopy"]["permissions"]["api"]
         for route in (phs.TOKEN_ROUTE, phs.REFUSED_ROUTE):
             assert any(entry_grants_route(e, route, handler.NAMESPACE) for e in entries)
 

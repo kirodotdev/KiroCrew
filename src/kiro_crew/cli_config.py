@@ -17,7 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import beacon
+from kiro_crew import beacon, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
@@ -505,6 +506,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     parsed = _parse_list_value(key, value)
                 else:
                     parsed = _parse_value(value)
+                    escaped = _escaped_control_error(key, value, parsed)
+                    if escaped:
+                        raise ValueError(escaped)
             except ValueError as list_error:
                 print(f"❌ {key}: {list_error}", file=sys.stderr)
                 sys.exit(1)
@@ -746,6 +750,17 @@ def _run_editor(editor: str, path: Path) -> int:
             signal.signal(signal.SIGINT, previous)
 
 
+def _read_config_for_edit() -> str:
+    """``config.json`` as the loader reads it, retrying the Windows sharing window.
+
+    A sync client or a virus scanner can hold the file open for a moment without read
+    sharing, which fails the read with ``PermissionError``; the loader retries that
+    window, so the edit's reads do too.
+    """
+    path = config_path()
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+
+
 def _edit_config_endorsed(editor: str) -> None:
     """Edit a copy of ``config.json`` in *editor* and publish it as Kiro Crew's own write.
 
@@ -757,11 +772,16 @@ def _edit_config_endorsed(editor: str) -> None:
     loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
     try:
         # As the loader reads it, so bytes swapped onto the file are never what is edited.
-        original_text = read_endorsed_config_text(config_path())
+        original_text = _read_config_for_edit()
     except UnicodeDecodeError as e:
         print(
             f"❌ {config_path()} is not UTF-8 text, so it cannot be edited here: {e}",
             file=sys.stderr,
+        )
+        sys.exit(1)
+    except PermissionError as e:
+        print(
+            f"❌ Could not read {config_path()}, so the editor was not opened: {e}", file=sys.stderr
         )
         sys.exit(1)
     original = original_text.encode("utf-8")
@@ -814,9 +834,13 @@ def _edit_config_endorsed(editor: str) -> None:
 
         def _mutate(_cur: dict) -> dict:
             try:
-                current: str | None = read_endorsed_config_text(config_path())
+                current: str | None = _read_config_for_edit()
             except (FileNotFoundError, UnicodeDecodeError):
                 current = None
+            except PermissionError as e:
+                raise ConfigWriteRefused(
+                    f"Could not read {config_path()}, so this edit was not saved: {e}"
+                ) from e
             if current != original_text:
                 raise ConfigWriteRefused(
                     "config.json changed while the editor was open, so this edit was not saved"
@@ -829,6 +853,16 @@ def _edit_config_endorsed(editor: str) -> None:
             update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            # A write still refused past its retry names the kept copy too. On Windows
+            # a PermissionError that gets this far is another program's hold: the
+            # harness mask refuses the staging copy before the editor runs.
+            if platform_compat.IS_WINDOWS and isinstance(e, PermissionError):
+                hint = f"❌ Could not write {config_path()} (another program may have it open): {e}"
+            else:
+                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {config_path()}: {e}"
+            print(f"{hint.removesuffix('.')}{kept}", file=sys.stderr)
             sys.exit(1)
         keep = False
         print(f"✅ Saved {config_path()}")
@@ -1754,12 +1788,35 @@ def _parse_list_value(key: str, raw: str) -> list:
                 raise ValueError(
                     f"item {number} holds a control character (a JSON escape such as \\t)\n"
                     + _list_hint(key, backslash=True)
-                    + "\n   A value that needs a tab or a newline is saved in config.json with"
-                    " kirocrew config edit."
+                    + _CONTROL_CHARACTER_EDIT_LINE
                 )
         return loaded
     raise ValueError(
         f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
+    )
+
+
+_CONTROL_CHARACTER_EDIT_LINE = (
+    "\n   A value that needs a tab or a newline is saved in config.json with kirocrew config edit."
+)
+
+
+def _escaped_control_error(key: str, raw: str, parsed: object) -> str | None:
+    """The refusal of *raw* for *key*, not list-typed, when JSON put a control character in it.
+
+    JSON refuses a raw control character inside a string, so one in a value read as
+    JSON came from an escape: the ``\\t`` and ``\\n`` of a typed ``C:\\temp\\new.pem``,
+    which a shell passes through unchanged (the list rule of ``_parse_list_value``).
+    Text the parser kept as typed (*parsed* equals *raw*) is never refused: None.
+    The retry example is an object for an object value, a JSON string otherwise.
+    """
+    if parsed == raw or not _holds_control_character(parsed):
+        return None
+    example = '{"NAME": "C:\\\\tools"}' if isinstance(parsed, dict) else '"C:\\\\tools"'
+    return (
+        "the value holds a control character (a JSON escape such as \\t)\n"
+        + _list_hint(key, backslash=True, example=example)
+        + _CONTROL_CHARACTER_EDIT_LINE
     )
 
 
@@ -1790,7 +1847,7 @@ def _doubled_backslashes_mend(raw: str) -> bool:
     return isinstance(loaded, list) and not _holds_control_character(loaded)
 
 
-def _list_hint(key: str, *, backslash: bool = False) -> str:
+def _list_hint(key: str, *, backslash: bool = False, example: str | None = None) -> str:
     """The retry lines for a refused list value: the forms that survive PowerShell.
 
     Both the example items (``["a","b"]``) and the key are rendered so that nothing
@@ -1810,8 +1867,10 @@ def _list_hint(key: str, *, backslash: bool = False) -> str:
     which only an escape puts in a parsed string, and for a value that doubling
     each backslash makes an accepted list. Every other refusal gets the quote
     lines, the stripped-quote array of a doubled path (``[C:\\\\tools]``) included.
+    *example* replaces the static array with another static JSON text, for
+    ``_escaped_control_error``'s value that is not a list.
     """
-    as_json = '["C:\\\\tools"]' if backslash else '["a","b"]'
+    as_json = example or ('["C:\\\\tools"]' if backslash else '["a","b"]')
     escaped = as_json.replace('"', '\\"')
     safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
     safe_key = key if key and set(key) <= safe_chars else "<key>"

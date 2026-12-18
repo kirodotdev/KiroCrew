@@ -1106,17 +1106,24 @@ _NOTICE_TEXT_CAP = 300
 def card_notice(held: list[str]) -> str:
     """The line an approval card shows when held limits *held* (their texts) made it ask.
 
-    It names the limits, so a person under Trust can tell why this call asks. It
-    points to no list: no dashboard surface shows held limits yet. The stored text
-    came from the old agent's file and may name a secret: the surface that shows it
-    redacts it first.
+    It names the limits, so a person under Trust can tell why this call asks, and
+    the list that holds them: the "Asks you first" section of the Bot's Profile
+    tab, where a person ends them (:func:`release_held`), left out while the record
+    cannot be read. The stored text came from the old agent's file and may name a
+    secret: the surface that shows it redacts it first.
     """
     quoted = "; ".join(dict.fromkeys(t for t in held if t)) or UNREADABLE
     if len(quoted) > _NOTICE_TEXT_CAP:
         quoted = quoted[: _NOTICE_TEXT_CAP - 1] + "…"
-    return (
+    notice = (
         "Auto-approve not applied: this bot kept a limit from its old settings that "
         f"asks you each time ({quoted})."
+    )
+    if quoted == UNREADABLE:
+        return notice
+    return (
+        f"{notice} Its Profile tab lists it under "
+        '"Asks you first", where you can stop these asks.'
     )
 
 

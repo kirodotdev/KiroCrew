@@ -35,9 +35,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-# The furthest reset a reader accepts: the same bound as the parser for a limit
-# sentence's "resets ..." clause (itself stdlib-only).
+# The furthest reset a spent limit's reset may name: the same bound as the parser
+# for a limit sentence's "resets ..." clause (itself stdlib-only), a week and a day.
 from kiro_crew.limit_reset import MAX_RESET_AHEAD_SECS
+
+#: The furthest reset a GetUsageLimits window or pack may name. The longest window
+#: is a month; 35 days covers a monthly reset read just after it opened.
+USAGE_RESET_MAX_AHEAD_SECS: Final[int] = 35 * 24 * 3600
 
 
 class UsageWindow(str, enum.Enum):
@@ -148,13 +152,17 @@ def window_from_wire(value: object) -> UsageWindow:
     return WIRE_WINDOWS.get(key, UsageWindow.UNKNOWN)
 
 
-def reset_at_from_wire(value: object, now: float) -> float | None:
+def reset_at_from_wire(
+    value: object, now: float, *, max_ahead: float = MAX_RESET_AHEAD_SECS
+) -> float | None:
     """Epoch seconds a wire reset names, or ``None``.
 
     A number is epoch seconds, or epoch milliseconds when it is too large to be
     seconds; a string is an ISO 8601 instant with a zone (a ``Z`` suffix reads as
     UTC). *now* is epoch seconds. ``None`` for any other type, a naive instant, an
-    instant not ahead of *now*, or one past :data:`MAX_RESET_AHEAD_SECS`. Never raises.
+    instant not ahead of *now*, or one more than *max_ahead* seconds out: by default
+    :data:`MAX_RESET_AHEAD_SECS`, the bound for a spent limit; a usage entry passes
+    :data:`USAGE_RESET_MAX_AHEAD_SECS`. Never raises.
     """
     at: float | None = None
     if isinstance(value, bool):
@@ -177,7 +185,7 @@ def reset_at_from_wire(value: object, now: float) -> float | None:
         at = parsed.timestamp()
     if at is None or not math.isfinite(at):
         return None
-    if not 0 < at - now <= MAX_RESET_AHEAD_SECS:
+    if not 0 < at - now <= max_ahead:
         return None
     return at
 
@@ -203,7 +211,9 @@ def limit_window_from_usage_entry(entry: object, now: float) -> LimitWindow | No
     return LimitWindow(
         window=window,
         percent=_percent(entry.get(USAGE_WINDOW_PERCENT_KEY)),
-        reset_at=reset_at_from_wire(entry.get(USAGE_WINDOW_RESET_KEY), now),
+        reset_at=reset_at_from_wire(
+            entry.get(USAGE_WINDOW_RESET_KEY), now, max_ahead=USAGE_RESET_MAX_AHEAD_SECS
+        ),
     )
 
 
@@ -215,6 +225,7 @@ __all__ = [
     "MAX_RESET_AHEAD_SECS",
     "USAGE_LIMIT_WINDOWS_PREVIEW",
     "USAGE_PACK_KEY",
+    "USAGE_RESET_MAX_AHEAD_SECS",
     "USAGE_WINDOWS_KEY",
     "USAGE_WINDOW_PERCENT_KEY",
     "USAGE_WINDOW_RESET_KEY",

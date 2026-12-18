@@ -77,7 +77,8 @@ JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that 
 counts every assertion it would have checked as failed, so its scenario's score falls.
 A scenario that checked nothing because its only assertions are `judge` ones and
 `--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
-takes a file an earlier run wrote; `--max-drop` is the fall in a score, as a fraction
+takes a file an earlier run wrote, also when a Windows tool re-saved it as UTF-8 with
+a byte-order mark; `--max-drop` is the fall in a score, as a fraction
 from 0 to 1, that is still allowed (default `0`: any fall counts).
 
 With a baseline, one line names each scenario whose score fell by more than
@@ -144,7 +145,8 @@ what happened, not what should have. A call counts once even when it left an app
 or refusal row too. A tool call whose row recorded no tool name is left out and counted
 in the command's output. A turn that a scheduled delivery, an auto-nudge or a subagent's
 completion opened is not a user message: its tool calls are never given to the user turn
-before it, and the output counts how many were left out.
+before it, and the output counts how many were left out. A wake steered into a running
+turn opened no turn, so the calls after it stay in the turn it was steered into.
 
 Credentials are redacted from every message before it is written. An incognito or
 temporary chat, or one that cannot be read right now, is never captured: the command
@@ -198,6 +200,9 @@ busy-parent delivery and delayed-startup-memory tests.
 Results print to stdout and save to `eval_results/` under the current working directory:
 - `eval_<timestamp>.md` — full markdown report
 - `eval_<timestamp>.json` — structured JSON for programmatic comparison
+
+A run that finds `eval_<timestamp>.json` already there (another run ended in the same
+second) saves `eval_<timestamp>_2.md` / `.json` instead, then `_3`, and so on.
 
 ### Example Output
 

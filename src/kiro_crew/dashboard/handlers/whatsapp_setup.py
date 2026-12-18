@@ -114,6 +114,12 @@ def _clean_wa_ids(raw: list) -> list[str]:
 
 async def whatsapp_config_save(request: web.Request) -> web.Response:
     """PUT /api/whatsapp/config: persist policy fields (config-lock serialized)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.config.update")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {
@@ -257,6 +263,12 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
 
 async def whatsapp_qr_start(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/qr/start (pairing runs on the live client)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.qr.start")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)
@@ -353,6 +365,12 @@ def _render_qr(code: str) -> "str | None":
 
 async def whatsapp_unlink(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/unlink: logout, then delete the session DB."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.unlink")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)

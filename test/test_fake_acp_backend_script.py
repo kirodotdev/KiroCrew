@@ -141,6 +141,33 @@ def test_scripted_tool_calls_stream_before_the_reply(tmp_path, monkeypatch):
     )
 
 
+def test_a_scripted_tool_can_name_itself_return_output_and_ask_first(tmp_path, monkeypatch):
+    plan = {"items": [{"Json": {"description": "", "tasks": [{"id": "1", "completed": True}]}}]}
+    tools = [
+        {"title": "Plan", "name": "todo_list", "output": plan},
+        {"title": "Deploy", "kind": "execute", "ask": True},
+    ]
+    _script(tmp_path, monkeypatch, {"replies": [{"text": "done", "tools": tools}]})
+    asked: list[str] = []
+    monkeypatch.setattr(fake, "_permission_status", lambda sid: asked.append(sid) or "failed")
+    msgs = _turn(monkeypatch, "go")
+    [request] = [m for m in msgs if m.get("method") == "session/request_permission"]
+    updates = [m["params"]["update"] for m in msgs if m.get("method") == "session/update"]
+    plan_call, plan_done, deploy_call, deploy_done = updates[:4]
+    assert plan_call["_meta"] == {"kiro": {"toolName": "todo_list"}}
+    assert plan_done["rawOutput"] == plan
+    assert "_meta" not in deploy_call and "rawOutput" not in deploy_done
+    assert request["params"]["toolCall"]["toolCallId"] == deploy_call["toolCallId"]
+    assert (asked, deploy_done["status"]) == (["s1"], "failed")
+
+
+def test_scripted_tool_fields_of_the_wrong_type_are_dropped_with_a_warning(tmp_path, capsys):
+    raw = {"title": "x", "name": 3, "output": [1], "ask": "yes"}
+    tool = scripted_replies._parse_tool(raw, "replies[0].tools[0]", warnings := [])
+    assert tool is not None and (tool.name, tool.output, tool.ask) == ("", None, False)
+    assert len(warnings) == 3
+
+
 @pytest.mark.parametrize("stop", ["max_tokens", "refusal"])
 def test_a_scripted_stop_reason_ends_the_turn(tmp_path, monkeypatch, stop):
     _script(tmp_path, monkeypatch, {"replies": [{"text": "cut", "stop": stop}]})

@@ -441,7 +441,7 @@ export function ArtifactDetailPageBody({
     openThread, setOpenThread, lastPosted,
   } = composerRead
   const {
-    sendNav, boundSlot, chatCreating, connected, newCompanionChat, pendingComments, pendingCommentIds,
+    sendNav, boundSlot, chatCreating, connected, gatewayConnecting, newCompanionChat, pendingComments, pendingCommentIds,
     submittingComments, submitCommentsToChat, openChatFull,
   } = companionRead
   const {
@@ -691,6 +691,7 @@ export function ArtifactDetailPageBody({
                 submitting={submittingComments}
                 onSubmit={submitCommentsToChat}
                 connected={connected}
+                connecting={gatewayConnecting}
                 stacked
               />
             ) : undefined}

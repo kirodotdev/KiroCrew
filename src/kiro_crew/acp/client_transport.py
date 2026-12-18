@@ -29,7 +29,7 @@ import time
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
-from kiro_crew import kiro_sandbox_conflict
+from kiro_crew import kiro_sandbox_conflict, platform_compat
 from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
@@ -343,7 +343,7 @@ async def _send_request(
             await self._write_request_bounded(data, req_id, method, before_write=before_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     return req_id
 
 
@@ -499,7 +499,7 @@ async def _send_response(
             await self._write_response_bounded(data, request_id, before_write=before_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 async def _send_error(self: AcpClient, request_id: str | int, code: int, message: str) -> None:
@@ -518,7 +518,7 @@ async def _send_error(self: AcpClient, request_id: str | int, code: int, message
         await self._write_response_bounded(data, request_id)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 # ── Idle reader ──
@@ -959,7 +959,7 @@ async def _read_message(
         # (RecursionError) and an integer past the int-string digit limit.
         parsed = parse_json_object_line(text)
         if parsed is None:
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
             if self.memory_mode == "persistent":
                 logger.debug("Skipping a line from ACP that is not a JSON object: %.100s", text)
             return None
@@ -992,7 +992,7 @@ async def _read_message(
                 await asyncio.sleep(0)
                 last_yield = time.monotonic()
             continue
-        self._last_activity = time.monotonic()
+        self._last_activity = platform_compat.awake_now()
         if (
             self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
             or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS

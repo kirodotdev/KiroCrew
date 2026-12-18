@@ -1371,6 +1371,9 @@ class TestCgroupAvailable:
             return BytesIO(str(value).encode()) if "b" in mode else StringIO(str(value))
 
         monkeypatch.setattr(subagent, "open", read, raising=False)
+        # The agents slice's directory too: on a host that runs one, its real path
+        # sits under /sys/fs/cgroup and would decide which levels the walk counts.
+        monkeypatch.setattr(subagent, "_agents_slice_cgroup_dir", lambda: None)
         return files
 
     def test_v2_headroom(self, monkeypatch) -> None:

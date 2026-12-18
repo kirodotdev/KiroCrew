@@ -10,7 +10,7 @@ import FileDownloadLink from './FileDownloadLink'
 import { useCanOpenFile, useCopyAck } from './FilePathMenu'
 import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl } from '../utils/fileReadUrl'
 import { drawDeckInBrowser, useSlideSrc, type SlideManifest } from './officeSlidesSource'
-import { OfficeDocPreview } from './OfficeDocPreview'
+import { LazyOfficeDocPreview } from './LazyOfficeDocPreview'
 import { sendErrorToChat } from '../utils/errorReport'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useIsDark } from '../hooks/useIsDark'
@@ -1017,7 +1017,7 @@ export function OfficeViewer({ filePath, hideHint }: { filePath: string; hideHin
   // A .docx as Word lays it out; the text preview is what shows when the browser cannot draw it.
   if (ext === '.docx') {
     return (
-      <OfficeDocPreview
+      <LazyOfficeDocPreview
         filePath={filePath}
         kind="docx"
         fallback={<OfficeTextViewer filePath={filePath} hideHint={hideHint} />}
@@ -1438,7 +1438,7 @@ export function columnLetter(index: number): string {
 /** A workbook as Excel draws it (OfficeDocPreview); the grid below is what the
  *  panel shows when the browser cannot draw it. */
 export function SheetViewer({ filePath }: { filePath: string }) {
-  return <OfficeDocPreview filePath={filePath} kind="xlsx" fallback={<SheetGridViewer filePath={filePath} />} />
+  return <LazyOfficeDocPreview filePath={filePath} kind="xlsx" fallback={<SheetGridViewer filePath={filePath} />} />
 }
 
 const SheetGridViewer = memo(function SheetGridViewer({ filePath }: { filePath: string }) {

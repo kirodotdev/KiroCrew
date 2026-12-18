@@ -1,0 +1,854 @@
+//! The MCP side: one `ServerHandler` over rmcp's Streamable HTTP transport.
+//!
+//! Who calls is told apart by the bearer key on each HTTP request (the
+//! `http::request::Parts` rmcp puts in the request extensions): a bot's action
+//! key sees and calls the model tools only, a bot's events key `events_poll`
+//! only, anything else nothing. A call naming an argument the tool does not
+//! declare is refused before it runs, as the Python Guard did.
+//!
+//! The server holds the line itself, so a bot that calls it with its action key
+//! and no facade gets no more than through it: model tools are refused until the
+//! host says the bot may post (`set_posting`), every conversation a call names is
+//! asked of the posture (Kiro Crew's own tools too), and a model call's text
+//! passes Kiro Crew's scrub before it runs.
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, InitializeResult,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::{Map, Value, json};
+
+use crate::files::{self, FileError, Gate};
+use crate::gate::{Posture, Scrub};
+use crate::inbox::{Inbox, MAX_TIMEOUT_MS, PAGE, hears_data};
+use crate::markdown;
+use crate::obj;
+use crate::slack::{self, Slack};
+use crate::socket::SocketFeed;
+use crate::tools::{HARNESS, MODEL, ToolDef};
+use crate::util::{log, py_str, repr};
+
+const SESSION_STATUSES: [&str; 3] = ["active", "processing", "suspended"];
+const TITLE_MAX: usize = 200;
+/// Why a further write in one call is refused: the grant or the conversation is gone.
+const REVOKED: &str = "Kiro Crew's policy does not let this bot use this channel now";
+/// The events shim's side query while a message is held: Stop presses only.
+const STOP_QUERY: &str = "message.stop";
+pub const INSTRUCTIONS: &str = "Slack. A conversation is a Slack channel or DM id, as the message you got names it. \
+Threads exist: reply_in_thread with a top-level message id opens a thread under it. \
+Reply in the thread a message came from. A thread is about one topic: post news \
+about another topic in that topic's own thread or the channel, not where you were asked. \
+Reactions, edits of your own messages, history and threads exist{search}. \
+Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, \
+code blocks and pipe tables show as such; <@U…> mentions and <#C…> channel links work \
+too. A message past 12,000 characters is posted as several messages. \
+{session}\
+A person's attached file shows as a (file) line with its id; download_file saves it \
+in your work dir's received/ folder, and upload_file posts a file from your work dir, \
+the outbox or the workspace; a file holding a credential is refused. \
+Inbound lines start with (reaction), (button), (stop) or (title) when they are \
+not a message; (stop) means the person pressed Stop: end the work you are doing. \
+There are no polls, no scheduled messages and no message deletes here.";
+
+/// Where each bot may speak in reply-only mode (`SLACK_REPLY_ONLY=1`).
+///
+/// A message opens its conversation, thread and message only for the bots that
+/// hear its sender (`hears`: `"*"` is every person, a bot author only when
+/// listed), so another bot's sender or an integration's post opens nothing.
+#[derive(Default)]
+struct BotGrants {
+    threads: HashSet<(String, String)>,
+    posts: HashSet<(String, String)>,
+    targets: HashSet<(String, String)>,
+    conversations: HashSet<String>,
+    files: HashSet<String>,
+}
+
+pub struct ReplyGrants {
+    hears: HashMap<String, HashSet<String>>,
+    by_bot: Mutex<HashMap<String, BotGrants>>,
+}
+
+impl ReplyGrants {
+    pub fn new(allow: &HashMap<String, Vec<String>>) -> Self {
+        ReplyGrants {
+            hears: allow
+                .iter()
+                .map(|(b, us)| (b.clone(), us.iter().cloned().collect()))
+                .collect(),
+            by_bot: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// What one queued event opens, for each bot that hears its sender.
+    pub fn note(&self, data: &Value) {
+        let kind = data
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("message");
+        if kind != "message" {
+            return;
+        }
+        let conv = py_str(data.get("conversation_id"));
+        let mid = py_str(data.get("message_id"));
+        let thread = py_str(data.get("thread_id"));
+        let files: Vec<String> = serde_json::from_str::<Value>(
+            data.get("files").and_then(Value::as_str).unwrap_or("[]"),
+        )
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|fs| {
+            fs.iter()
+                .filter_map(|f| f.get("id"))
+                .map(|i| py_str(Some(i)))
+                .collect()
+        })
+        .unwrap_or_default();
+        let mut by_bot = self.by_bot.lock().unwrap();
+        for (bot, allowed) in &self.hears {
+            if !hears_data(allowed, data) {
+                continue;
+            }
+            let g = by_bot.entry(bot.clone()).or_default();
+            g.threads
+                .insert(pair(&conv, if thread.is_empty() { &mid } else { &thread }));
+            g.targets.insert(pair(&conv, &mid));
+            g.conversations.insert(conv.clone());
+            g.files.extend(files.iter().cloned());
+        }
+    }
+
+    fn own(&self, bot: &str, conv: &str, ts: &str) {
+        let mut by_bot = self.by_bot.lock().unwrap();
+        by_bot
+            .entry(bot.into())
+            .or_default()
+            .posts
+            .insert(pair(conv, ts));
+    }
+
+    fn file_ok(&self, bot: &str, file_id: &str) -> bool {
+        let by_bot = self.by_bot.lock().unwrap();
+        by_bot.get(bot).is_some_and(|g| g.files.contains(file_id))
+    }
+
+    fn allows(&self, bot: &str, kind: &str, conv: &str, ts: &str) -> bool {
+        let by_bot = self.by_bot.lock().unwrap();
+        let Some(g) = by_bot.get(bot) else {
+            return false;
+        };
+        let at = pair(conv, ts);
+        match kind {
+            "send" => g.conversations.contains(conv),
+            "reply" => g.threads.contains(&at) || g.conversations.contains(conv),
+            "edit" => g.posts.contains(&at),
+            _ => g.targets.contains(&at) || g.posts.contains(&at),
+        }
+    }
+}
+
+pub struct App {
+    pub slack: Slack,
+    pub token: String,
+    pub reply_only: bool,
+    pub instructions: String,
+    pub keys: HashMap<String, (String, &'static str)>,
+    pub tools: Vec<ToolDef>,
+    pub inbox: Inbox,
+    pub feed: Option<Arc<SocketFeed>>,
+    pub grants: ReplyGrants,
+    /// The bots Kiro Crew's policy lets post now (`set_posting`).
+    pub posting: Mutex<HashSet<String>>,
+    /// The posture gate (real Slack): every conversation a call names is asked.
+    pub posture: Option<Arc<Posture>>,
+    /// Kiro Crew's text scrub for a model call's arguments.
+    pub scrub: Option<Arc<Scrub>>,
+    pub work_dirs: HashMap<String, PathBuf>,
+    pub gate: Option<Gate>,
+    pub file_max: u64,
+    pub file_hosts: Vec<String>,
+}
+
+type ToolResult = Result<Value, String>;
+
+fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> &'a str {
+    a.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn int(a: &Map<String, Value>, k: &str) -> i64 {
+    a.get(k).and_then(Value::as_i64).unwrap_or(0)
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.to_string(), b.to_string())
+}
+
+impl App {
+    fn check(&self, bot: &str, kind: &str, conv: &str, ts: &str) -> Result<(), String> {
+        if !self.reply_only || self.grants.allows(bot, kind, conv, ts) {
+            return Ok(());
+        }
+        Err(format!(
+            "not allowed here: this bot may {kind} only in a conversation a person \
+             it hears wrote in, on its own posts or on such a person's message"
+        ))
+    }
+
+    async fn api(&self, method: &str, body: Map<String, Value>) -> ToolResult {
+        self.slack
+            .call(method, body)
+            .await
+            .map_err(|e| format!("slack {method}: {}", e.0))
+    }
+
+    fn own_post(&self, bot: &str, conv: &str, r: &Value) -> String {
+        let ts = py_str(r.get("ts"));
+        let ts = if ts.is_empty() { "None".into() } else { ts };
+        self.grants.own(bot, conv, &ts);
+        ts
+    }
+
+    /// Kiro Crew's grant and conversation policy, asked again before a further write.
+    async fn may_write(&self, bot: &str, conv: &str) -> bool {
+        if !self.posting.lock().unwrap().contains(bot) {
+            return false;
+        }
+        if let Some(p) = &self.posture {
+            let (p, c) = (p.clone(), conv.to_string());
+            let ok = tokio::task::spawn_blocking(move || p.conversation(&c))
+                .await
+                .unwrap_or(false);
+            if !ok {
+                return false;
+            }
+        }
+        // Asked again: set_posting(false) may have landed during the wait above.
+        self.posting.lock().unwrap().contains(bot)
+    }
+
+    /// One post or edit; a block Slack refuses is sent again as its text alone.
+    async fn write(&self, bot: &str, method: &str, mut body: Map<String, Value>) -> ToolResult {
+        let conv = body
+            .get("channel")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let may = || -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(self.may_write(bot, &conv))
+        };
+        match self.slack.call_may(method, body.clone(), &may).await {
+            Ok(v) => Ok(v),
+            Err(e) if e.0 == slack::REVOKED_ERROR => Err(REVOKED.into()),
+            Err(e)
+                if body
+                    .get("blocks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|b| !b.is_empty())
+                    && markdown::BLOCK_REFUSALS.contains(&e.0.as_str()) =>
+            {
+                if !self.may_write(bot, &conv).await {
+                    return Err(REVOKED.into());
+                }
+                // An edit clears the refused message's old blocks; a new post has none.
+                if method == "chat.update" {
+                    body.insert("blocks".into(), json!([]));
+                } else {
+                    body.remove("blocks");
+                }
+                match self.slack.call_may(method, body, &may).await {
+                    Ok(v) => Ok(v),
+                    Err(e) if e.0 == slack::REVOKED_ERROR => Err(REVOKED.into()),
+                    Err(e) => Err(format!("slack {method}: {}", e.0)),
+                }
+            }
+            Err(e) => Err(format!("slack {method}: {}", e.0)),
+        }
+    }
+
+    /// Post the text in `a`, cut into several messages when it passes the block cap.
+    async fn post(
+        &self,
+        bot: &str,
+        conv: &str,
+        a: &Map<String, Value>,
+        thread: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let parts = markdown::bodies(arg(a, "text"), arg(a, "format"))?;
+        let total = parts.len();
+        let mut ids: Vec<String> = Vec::new();
+        for mut body in parts {
+            if !ids.is_empty() && !self.may_write(bot, conv).await {
+                // Kiro Crew revoked posting while the earlier parts were in flight.
+                return Err(format!(
+                    "{REVOKED}; parts 1-{} of {total} were posted first (message_ids {})",
+                    ids.len(),
+                    ids.join(", ")
+                ));
+            }
+            body.insert("channel".into(), json!(conv));
+            if let Some(t) = thread {
+                body.insert("thread_ts".into(), json!(t));
+            }
+            let r = match self.write(bot, "chat.postMessage", body).await {
+                Ok(r) => r,
+                Err(e) if ids.is_empty() => return Err(e),
+                // The parts already posted stay; say which, so a retry sends only the rest.
+                Err(e) => {
+                    return Err(format!(
+                        "{e}; parts 1-{} of {total} were posted first (message_ids {})",
+                        ids.len(),
+                        ids.join(", ")
+                    ));
+                }
+            };
+            ids.push(self.own_post(bot, conv, &r));
+        }
+        Ok(ids)
+    }
+
+    fn folder_of(&self, bot: &str) -> Result<PathBuf, String> {
+        let folder = self
+            .work_dirs
+            .get(bot)
+            .ok_or("this bot has no work dir (CHANNEL_WORK_DIRS), so no file tools")?;
+        std::fs::create_dir_all(folder).map_err(|e| format!("{}", e.kind()))?;
+        Ok(folder.clone())
+    }
+
+    async fn run_tool(&self, name: &str, bot: &str, a: &Map<String, Value>) -> ToolResult {
+        let conv = arg(a, "conversation");
+        match name {
+            "send_message" => {
+                self.check(bot, "send", conv, "")?;
+                let ids = self.post(bot, conv, a, None).await?;
+                let mut out = json!({"message_id": ids[0], "conversation": conv});
+                if ids.len() > 1 {
+                    out["message_ids"] = json!(ids);
+                }
+                Ok(out)
+            }
+            "reply_in_thread" => {
+                let thread = arg(a, "thread_id");
+                self.check(bot, "reply", conv, thread)?;
+                let ids = self.post(bot, conv, a, Some(thread)).await?;
+                let mut out =
+                    json!({"message_id": ids[0], "conversation": conv, "thread_id": thread});
+                if ids.len() > 1 {
+                    out["message_ids"] = json!(ids);
+                }
+                Ok(out)
+            }
+            "update_message" => {
+                let mid = arg(a, "message_id");
+                self.check(bot, "edit", conv, mid)?;
+                let mut body = markdown::update_body(arg(a, "text"), arg(a, "format"))?;
+                body.insert("channel".into(), json!(conv));
+                body.insert("ts".into(), json!(mid));
+                self.write(bot, "chat.update", body).await?;
+                Ok(json!({"ok": true}))
+            }
+            "add_reaction" => {
+                let mid = arg(a, "message_id");
+                self.check(bot, "react", conv, mid)?;
+                let emoji = arg(a, "emoji").trim_matches(':');
+                self.api(
+                    "reactions.add",
+                    obj! {"channel" => conv, "timestamp" => mid, "name" => emoji},
+                )
+                .await?;
+                Ok(json!({"ok": true}))
+            }
+            "read_history" => {
+                let limit = int(a, "limit").clamp(1, 200);
+                let r = self
+                    .api(
+                        "conversations.history",
+                        obj! {"channel" => conv, "limit" => limit},
+                    )
+                    .await?;
+                Ok(json!({"messages": r.get("messages").cloned().unwrap_or(json!([]))}))
+            }
+            "read_thread" => {
+                let limit = int(a, "limit").clamp(1, 200);
+                let r = self
+                    .api(
+                        "conversations.replies",
+                        obj! {"channel" => conv, "ts" => arg(a, "thread_id"), "limit" => limit},
+                    )
+                    .await?;
+                Ok(json!({"messages": r.get("messages").cloned().unwrap_or(json!([]))}))
+            }
+            "search" => {
+                let limit = int(a, "limit").clamp(1, 100);
+                let r = self
+                    .api(
+                        "search.messages",
+                        obj! {"query" => arg(a, "query"), "count" => limit},
+                    )
+                    .await?;
+                let matches = r.pointer("/messages/matches").cloned().unwrap_or(json!([]));
+                Ok(json!({"messages": matches}))
+            }
+            "set_session_status" => {
+                let status = arg(a, "status");
+                if !SESSION_STATUSES.contains(&status) {
+                    let mut all = SESSION_STATUSES.to_vec();
+                    all.sort();
+                    return Err(format!("status must be one of {}", all.join(", ")));
+                }
+                let thread = arg(a, "thread_id");
+                let mut wher = obj! {"channel_id" => conv};
+                if !thread.is_empty() {
+                    wher.insert("thread_ts".into(), json!(thread));
+                }
+                let mut body = wher.clone();
+                body.insert("status".into(), json!(status));
+                self.api("agents.sessions.setStatus", body).await?;
+                let title: String = arg(a, "title").trim().chars().take(TITLE_MAX).collect();
+                if !title.is_empty() {
+                    if let Some(feed) = &self.feed {
+                        feed.own_titles
+                            .lock()
+                            .unwrap()
+                            .insert(pair(conv, thread), title.clone());
+                    }
+                    let mut body = wher;
+                    body.insert("title".into(), json!(title));
+                    self.api("agents.sessions.rename", body).await?;
+                }
+                Ok(json!({"ok": true}))
+            }
+            "upload_file" => {
+                let folder = self.folder_of(bot)?;
+                let Some(gate) = &self.gate else {
+                    return Err(
+                        "no file check is configured (CHANNEL_FILE_GATE), so no uploads".into(),
+                    );
+                };
+                let thread = arg(a, "thread_id");
+                if thread.is_empty() {
+                    self.check(bot, "send", conv, thread)?;
+                } else {
+                    self.check(bot, "reply", conv, thread)?;
+                }
+                let r = files::upload(
+                    &self.slack,
+                    gate,
+                    bot,
+                    &folder,
+                    self.file_max,
+                    conv,
+                    arg(a, "path"),
+                    thread,
+                    arg(a, "title"),
+                    arg(a, "comment"),
+                )
+                .await
+                .map_err(|e| match e {
+                    FileError::Refused(m) | FileError::Io(m) => m,
+                    FileError::Slack(m) => format!("slack files upload: {m}"),
+                })?;
+                log(
+                    "file_upload",
+                    json!({"conversation": conv, "size": r["size"]}),
+                );
+                Ok(r)
+            }
+            "download_file" => {
+                let folder = self.folder_of(bot)?;
+                let fid = arg(a, "file_id");
+                if self.reply_only && !self.grants.file_ok(bot, fid) {
+                    return Err("not allowed here: only a file a person posted to this bot".into());
+                }
+                let r = files::download(
+                    &self.slack,
+                    &self.token,
+                    &folder,
+                    self.file_max,
+                    fid,
+                    &self.file_hosts,
+                    self.posture.as_ref(),
+                )
+                .await
+                .map_err(|e| match e {
+                    FileError::Refused(m) => m,
+                    FileError::Slack(m) => format!("slack files.info: {m}"),
+                    FileError::Io(m) => format!("download failed: {m}"),
+                })?;
+                log("file_download", json!({"file_id": fid, "size": r["size"]}));
+                Ok(r)
+            }
+            "events_poll" => {
+                let ev = arg(a, "name");
+                let raw = arg(a, "cursor");
+                let cursor: i64 = if raw.is_empty() {
+                    0
+                } else {
+                    raw.trim().parse().map_err(|_| {
+                        format!("invalid literal for int() with base 10: {}", repr(raw))
+                    })?
+                };
+                if ev == STOP_QUERY {
+                    // The shim's side query while a message is held: Stop presses
+                    // only, no ack, no wait; the cursor is this query's own page
+                    // position, never an ack.
+                    let stops = self.inbox.stops(bot, cursor);
+                    let last = stops
+                        .last()
+                        .map(|(c, _)| c.to_string())
+                        .unwrap_or_else(|| raw.to_string());
+                    let more = stops.len() == PAGE;
+                    let evs: Vec<_> = stops.into_iter().map(|(_, e)| e).collect();
+                    return Ok(
+                        json!({"events": evs, "cursor": last, "hasMore": more, "nextPollMs": 0}),
+                    );
+                }
+                if ev != "message.received" {
+                    return Err(format!("no event {}", repr(ev)));
+                }
+                let wait = int(a, "timeoutMs").clamp(0, MAX_TIMEOUT_MS) as u64;
+                Ok(self
+                    .inbox
+                    .poll(bot, cursor, Duration::from_millis(wait))
+                    .await)
+            }
+            "set_posting" => {
+                let mut posting = self.posting.lock().unwrap();
+                if a.get("allowed") == Some(&Value::Bool(true)) {
+                    posting.insert(bot.to_string());
+                } else {
+                    posting.remove(bot);
+                }
+                Ok(json!({"ok": true}))
+            }
+            other => Err(format!("Unknown tool: {other}")),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Handler(pub Arc<App>);
+
+fn caller(app: &App, ctx: &RequestContext<RoleServer>) -> Option<(String, &'static str)> {
+    let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
+    let raw = parts.headers.get("authorization")?.to_str().ok()?;
+    let key = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
+    if key.is_empty() {
+        return None;
+    }
+    app.keys.get(key).cloned()
+}
+
+fn text_result(text: String, is_error: bool) -> CallToolResult {
+    let r: CallToolResult = serde_json::from_value(json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+    }))
+    .expect("tool result shape");
+    r
+}
+
+impl ServerHandler for Handler {
+    fn get_info(&self) -> InitializeResult {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("kirocrew-channel-slack", "0.1.0"))
+            .with_instructions(self.0.instructions.clone())
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let audience = caller(&self.0, &ctx).map(|w| w.1);
+        let tools: Vec<Value> = self
+            .0
+            .tools
+            .iter()
+            .filter(|t| Some(t.audience) == audience)
+            .map(ToolDef::wire)
+            .collect();
+        serde_json::from_value(json!({"tools": tools}))
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let app = &self.0;
+        let name = request.name.to_string();
+        let Some((bot, audience)) = caller(app, &ctx) else {
+            return Ok(text_result(
+                "this caller is not allowed to use this channel".into(),
+                true,
+            )
+            .into());
+        };
+        let Some(tool) = app
+            .tools
+            .iter()
+            .find(|t| t.name == name && t.audience == audience)
+        else {
+            return Ok(
+                text_result(format!("no tool {} on this channel", repr(&name)), true).into(),
+            );
+        };
+        let mut args = request.arguments.unwrap_or_default();
+        if let Some(msg) = tool.unknown_args(&args) {
+            return Ok(text_result(msg, true).into());
+        }
+        if audience == MODEL && !app.posting.lock().unwrap().contains(&bot) {
+            return Ok(text_result(
+                "Kiro Crew's policy does not let this bot use this channel now".into(),
+                true,
+            )
+            .into());
+        }
+        // Every caller, Kiro Crew's own tools included: a conversation the policy
+        // refuses gets nothing from this server.
+        if let (Some(posture), Some(Value::String(conv))) = (&app.posture, args.get("conversation"))
+        {
+            let (p, c) = (posture.clone(), conv.clone());
+            let ok = tokio::task::spawn_blocking(move || p.conversation(&c))
+                .await
+                .unwrap_or(false);
+            if !ok {
+                return Ok(text_result(
+                    format!(
+                        "Kiro Crew's policy does not allow conversation {}",
+                        repr(conv)
+                    ),
+                    true,
+                )
+                .into());
+            }
+        }
+        if audience == MODEL
+            && let Some(scrub) = &app.scrub
+        {
+            let (s, raw) = (scrub.clone(), args.clone());
+            match tokio::task::spawn_blocking(move || s.args(&raw)).await {
+                Ok(Some(clean)) => args = clean,
+                _ => {
+                    return Ok(text_result(
+                        "Kiro Crew's text scrub could not run, so nothing was sent".into(),
+                        true,
+                    )
+                    .into());
+                }
+            }
+        }
+        let bound = match tool.bind(&args) {
+            Ok(b) => b,
+            Err(msg) => {
+                return Ok(text_result(format!("Error executing tool {name}: {msg}"), true).into());
+            }
+        };
+        // Each tool checks its caller kind again, as the Python tools did.
+        if (audience == MODEL) != (tool.audience == MODEL)
+            || (name == "events_poll" && audience != HARNESS)
+        {
+            return Ok(text_result(
+                format!(
+                    "Error executing tool {name}: this caller is not allowed to use this channel"
+                ),
+                true,
+            )
+            .into());
+        }
+        let result = match app.run_tool(&name, &bot, &bound).await {
+            Ok(v) => {
+                let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+                let r: CallToolResult = serde_json::from_value(json!({
+                    "content": [{"type": "text", "text": text}],
+                    "isError": false,
+                    "structuredContent": v,
+                }))
+                .expect("tool result shape");
+                r
+            }
+            Err(msg) => text_result(format!("Error executing tool {name}: {msg}"), true),
+        };
+        Ok(result.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn app_at(base: &str) -> App {
+        let (inbox, _) = Inbox::new("slack", "a", HashMap::new(), None, HashSet::new()).unwrap();
+        App {
+            slack: Slack::new(base, "xoxb-fake", false),
+            token: "xoxb-fake".into(),
+            reply_only: false,
+            instructions: String::new(),
+            keys: HashMap::new(),
+            tools: Vec::new(),
+            inbox,
+            feed: None,
+            grants: ReplyGrants::new(&HashMap::new()),
+            posting: Mutex::new(HashSet::from(["momo".to_string()])),
+            posture: None,
+            scrub: None,
+            work_dirs: HashMap::new(),
+            gate: None,
+            file_max: 0,
+            file_hosts: Vec::new(),
+        }
+    }
+
+    /// Kiro Crew turns posting off while part 1 of a split post is in flight: part 2
+    /// is never sent, and the error names part 1's id.
+    #[tokio::test]
+    async fn a_split_post_stops_when_posting_is_revoked_between_parts() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        let shared: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let (count, cell) = (posts.clone(), shared.clone());
+        let router = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move || {
+                let (count, cell) = (count.clone(), cell.clone());
+                async move {
+                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(app) = cell.get() {
+                        app.posting.lock().unwrap().remove("momo");
+                    }
+                    (
+                        [("content-type", "application/json")],
+                        format!(r#"{{"ok":true,"ts":"{n}.0"}}"#),
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let _ = shared.set(app.clone());
+        let mut a = Map::new();
+        a.insert(
+            "text".into(),
+            json!(format!("{}\n", "x".repeat(99)).repeat(250)),
+        );
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "part 2 was never sent");
+        assert!(
+            err.contains("does not let this bot use this channel now"),
+            "{err}"
+        );
+        assert!(
+            err.contains("parts 1-1 of 3 were posted first (message_ids 1.0)"),
+            "{err}"
+        );
+    }
+
+    /// Slack refuses the block while Kiro Crew turns posting off: the text retry is
+    /// never sent.
+    #[tokio::test]
+    async fn a_refused_block_is_not_retried_once_posting_is_revoked() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        let shared: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let (count, cell) = (posts.clone(), shared.clone());
+        let router = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move || {
+                let (count, cell) = (count.clone(), cell.clone());
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(app) = cell.get() {
+                        app.posting.lock().unwrap().remove("momo");
+                    }
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"ok":false,"error":"invalid_blocks"}"#,
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let _ = shared.set(app.clone());
+        let mut a = Map::new();
+        a.insert("text".into(), json!("| a | b |\n| - | - |\n| 1 | 2 |"));
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(
+            posts.load(Ordering::SeqCst),
+            1,
+            "the text retry was never sent"
+        );
+        assert_eq!(err, REVOKED);
+    }
+
+    /// Slack rate-limits a post while Kiro Crew turns posting off: the post is not
+    /// resent after its Retry-After.
+    #[tokio::test]
+    async fn a_rate_limited_post_is_not_resent_once_posting_is_revoked() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        let shared: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let (count, cell) = (posts.clone(), shared.clone());
+        let router = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move || {
+                let (count, cell) = (count.clone(), cell.clone());
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(app) = cell.get() {
+                        app.posting.lock().unwrap().remove("momo");
+                    }
+                    (
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "0")],
+                        "",
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let _ = shared.set(app.clone());
+        let mut a = Map::new();
+        a.insert("text".into(), json!("hello"));
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "never resent");
+        assert_eq!(err, REVOKED);
+    }
+
+    /// The connection to Slack drops while Kiro Crew turns posting off: the post is
+    /// not resent.
+    #[tokio::test]
+    async fn a_post_whose_connection_drops_is_not_resent_once_posting_is_revoked() {
+        // A port nothing listens on: every attempt is a refused connection.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", free.local_addr().unwrap());
+        drop(free);
+        let app = Arc::new(app_at(&base));
+        app.posting.lock().unwrap().remove("momo");
+        let mut a = Map::new();
+        a.insert("text".into(), json!("hello"));
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(err, REVOKED);
+    }
+}

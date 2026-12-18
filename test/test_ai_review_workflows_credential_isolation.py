@@ -354,7 +354,7 @@ class TestForkGptLaneKeepsCredentialsOutOfTheModelShell:
         # codex talks to a loopback signing proxy running as a DIFFERENT UID that
         # holds the credentials, so the config names a custom 127.0.0.1 provider.
         config = self._config(tmp_path)
-        assert config["model"] == "openai.gpt-6.1-sol"
+        assert config["model"] == "openai.gpt-6.2-sol"
         assert config["model_provider"] == "bedrock-signer", (
             "the fork GPT lane must route the model through the loopback signing "
             "proxy, not the amazon-bedrock provider that reads credentials from "

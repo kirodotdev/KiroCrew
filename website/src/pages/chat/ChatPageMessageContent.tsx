@@ -363,7 +363,7 @@ function renderInlineSegment(content: string, meta: Record<string, unknown> | un
   const parsedFiles = parseFiles(content, meta)
   const dirKeys = dirMap ? [...dirMap.keys()].filter(k => tokenPresent(content, k)).slice(0, 20) : []
   if (!parsedFiles.length && !dirKeys.length) {
-    return <span key={keyBase} data-message-body="" style={{ whiteSpace: 'pre-wrap' }}>{content}</span>
+    return <span key={keyBase} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>{content}</span>
   }
   // Inline-flow variant (adjacent to a paste chip): keep everything inline.
   // Non-image attachments referenced in the text render as inline chips; any
@@ -373,7 +373,7 @@ function renderInlineSegment(content: string, meta: Record<string, unknown> | un
   // level. Pass the ORIGINAL ordered list so token indices line up.
   const { display, mentionMap, cardPaths, labels } = resolveFileSegment(content, parsedFiles)
   if (!mentionMap.size && !cardPaths.length && !dirKeys.length) {
-    return <span key={keyBase} data-message-body="" style={{ whiteSpace: 'pre-wrap' }}>{display}</span>
+    return <span key={keyBase} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>{display}</span>
   }
 
   // Folder tokens join the same split as file mentions. A dir key always ends
@@ -387,7 +387,7 @@ function renderInlineSegment(content: string, meta: Record<string, unknown> | un
     ? display.split(mentionSplitRe(tokPattern))
     : [display]
   return (
-    <span key={keyBase} data-message-body="" style={{ whiteSpace: 'pre-wrap' }}>
+    <span key={keyBase} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>
       {parts.map((part, i) => {
         const hit = mentionPart(part, key => mentionMap.has(key) || !!dirMap?.has(key))
         const tok = hit?.key
@@ -450,8 +450,11 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
   )
 }
 
-/** The row of file cards, drawn above the message text like the composer tray. */
-const CARD_ROW = 'flex flex-wrap gap-2 my-1 first:mt-0 last:mb-0'
+/** The row of file cards, drawn above the message text like the composer tray.
+ *  `justify-end` lines the cards up at the end edge, where a sent image sits
+ *  (`ms-auto` in ImgWithFallback), so one message's attachments share an edge.
+ *  A flex row's main axis follows the writing direction, so this is RTL-correct. */
+const CARD_ROW = 'flex flex-wrap justify-end gap-2 my-1 first:mt-0 last:mb-0'
 
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
@@ -595,7 +598,7 @@ function renderFileSegment(opts: FileSegmentOpts) {
 
   // Inline-mention path: render the split computed above.
   const body = (
-    <span key={`${keyBase}-body`} data-message-body="" style={{ whiteSpace: 'pre-wrap' }}>
+    <span key={`${keyBase}-body`} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>
       {parts.map((part, i) => {
         const { hit, tok, dirPath, filePath } = resolvePart(part)
         if (tok && dirPath) {

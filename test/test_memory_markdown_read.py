@@ -1515,9 +1515,16 @@ async def test_member_index_database_failure_rolls_back_and_is_explicit(env, mon
             return original.__exit__(*args)
 
         def execute(self, sql, *args):
+            self._fail_insert(sql)
+            return original.execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            self._fail_insert(sql)
+            return original.executemany(sql, *args)
+
+        def _fail_insert(self, sql):
             if sql.startswith("INSERT INTO memory_fts"):
                 raise sqlite3.OperationalError("injected disk write failure")
-            return original.execute(sql, *args)
 
     with monkeypatch.context() as database_guard:
         database_guard.setattr(store, "_db", FailingInsert())
@@ -1552,7 +1559,12 @@ async def test_member_index_readers_keep_previous_index_until_commit(env, monkey
             return original.__exit__(*args)
 
         def execute(self, sql, *args):
-            result = original.execute(sql, *args)
+            return self._observe(sql, original.execute(sql, *args))
+
+        def executemany(self, sql, *args):
+            return self._observe(sql, original.executemany(sql, *args))
+
+        def _observe(self, sql, result):
             if sql.startswith("INSERT INTO memory_fts"):
                 checked.append(sql)
                 assert reader.search_memory("sentinel") == previous

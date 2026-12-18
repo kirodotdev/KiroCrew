@@ -8,6 +8,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { QueryClient, QueryObserver, focusManager } from '@tanstack/react-query'
 import { invalidateRefreshQueries, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
+import { crewWebhooksQueryKey } from '../../components/crew/wakesCrew'
 
 const KEYS = [
   ['cron-jobs'], ['crons', 'crew-wake', 'ada'], ['cron-history-all'],
@@ -143,6 +144,21 @@ describe('a turn-end history frame', () => {
     vi.useRealTimers()
     await settle()
     expect(fetches['cron-jobs']).toBe(3)
+  })
+
+  it('re-reads the Bot editor\'s webhook contexts, which a turn can register a hook into', async () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    let reads = 0
+    const observer = new QueryObserver(qc, {
+      queryKey: crewWebhooksQueryKey,
+      queryFn: async () => { reads += 1; return { contexts: [] } },
+    })
+    unsubscribe.push(observer.subscribe(() => {}))
+    await settle()
+    reads = 0
+    invalidateRefreshQueries(qc, ['turn_end'])
+    await settle()
+    expect(reads).toBe(1)
   })
 
   it('still refetches a cron cache whose last read failed at once', async () => {

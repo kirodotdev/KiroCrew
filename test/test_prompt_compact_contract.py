@@ -168,7 +168,13 @@ def test_cron_modes_and_session_ownership_remain_explicit() -> None:
     )
     for value in ("persistent_session=false", "minimal_context=true", "hide_in_chat=true"):
         assert value in CRON
-    assert "kirocrew cron preview <script:function> -m <message>" in CRON
+    # An agent tests a script with a real run: preview's servers cannot start inside
+    # a macOS sandbox the agent's host built.
+    _require(
+        CRON,
+        r"one-shot `cron_add` job or `cron_trigger` an existing one; both are real runs",
+        r"`kirocrew cron preview` is for the user's own terminal",
+    )
     capabilities = _section(_read(), "## KiroCrew Capabilities")  # brand-ok: exact prompt heading
     _require(
         capabilities, r"`ask_question`.*DEFAULT TO SILENCE", r"one of the ask cases \(a\)-\(e\)"
@@ -279,6 +285,16 @@ def test_agent_started_processes_end_with_the_runtime() -> None:
     assert next(f for f in CRON_ADD_SCHEMA.fields if f.name == "timeout").max_val == 3600
 
 
+def test_the_scratch_rule_gives_the_powershell_spelling() -> None:
+    """PowerShell reads `$KIROCREW_SCRATCH` as an unset shell variable, so the
+    rule's `$KIROCREW_SCRATCH/<name>` commands land at the drive root there."""
+    _require(
+        _section(_read(), "## Rules"),
+        r"Put scratch work in `\$KIROCREW_SCRATCH`, not `/tmp`\. "
+        r"In PowerShell, write `\$env:KIROCREW_SCRATCH`",
+    )
+
+
 def test_the_scratch_worktree_recipe_forbids_a_prune_in_a_shared_clone() -> None:
     """A session's sandbox masks every other session's scratch, so its git reads
     their live worktrees of a shared clone as prunable, and one
@@ -291,6 +307,19 @@ def test_the_scratch_worktree_recipe_forbids_a_prune_in_a_shared_clone() -> None
         r"\(drop a stale entry of your own with `git worktree remove <path>`\)",
         r"cannot see other sessions' scratch, so their live worktrees look prunable to your git",
         r"never `git stash` there",
+    )
+
+
+def test_a_path_for_an_mcp_tool_is_staged_outside_scratch() -> None:
+    """A shared MCP server runs in a sandbox of its own, with no window onto any
+    session's scratch, so a scratch path passed to its tool reads as missing."""
+    _require(
+        _section(_read(), "## Rules"),
+        r"A tool of an MCP server the user added is the other exception: the gateway usually "
+        r"runs such a server once for all chats, and on Linux and macOS it cannot see any "
+        r"session's scratch",
+        r"into a new folder under `~/\.kiro/crew/workspace/`, pass that path, "
+        r"and delete the copy when you are done with it; Kiro Crew's own tools are not affected",
     )
 
 

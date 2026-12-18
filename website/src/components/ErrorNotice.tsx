@@ -108,6 +108,7 @@ export type ErrorNoticeNoHandoff =
     askAgent?: never
     askAgentLabel?: never
     askAgentPrompt?: never
+    askAgentTone?: never
     onHandoff?: never
     onStage?: never
     gate?: never
@@ -207,6 +208,7 @@ export default function ErrorNotice({
   askAgent = false,
   askAgentLabel,
   askAgentPrompt,
+  askAgentTone = 'level',
   actionPlacement = 'beside',
   messagePlacement = 'beside',
   scrollMessage = false,
@@ -315,6 +317,14 @@ export default function ErrorNotice({
    * label says. Ignored when `askAgent` is off.
    */
   askAgentPrompt?: string
+  /**
+   * Inline variant only: the hand-off link's colour. `level` takes the notice's
+   * own ink, `neutral` the link colour a minor notice uses, for a short line in
+   * a row where a link in the error's colour reads as part of the error. The
+   * block variant keeps its level's colour, since it sits on the level's tint.
+   * Ignored when `askAgent` is off.
+   */
+  askAgentTone?: 'level' | 'neutral'
   /**
    * Inline variant only: `below-on-phone` wraps the row under the `sm`
    * breakpoint so the hand-off takes the line under the message. The block
@@ -429,11 +439,11 @@ export default function ErrorNotice({
   // subscription the notice would keep the previous language's text.
   useLanguageGeneration()
   const outage = useSyncExternalStore(subscribeTransportOutage, getTransportOutage)
-  const announced = useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage)
+  const waits = useWaitsForCrew(message)
   if (!message) return null
   // The gateway cannot be reached and this notice is that failure: the banner
   // (ConnectionBanner) says it once for every panel, so this one only waits.
-  if (isOutageMessage(announced, message)) {
+  if (waits) {
     const Wait = variant === 'inline' ? 'span' : 'div'
     return (
       <Wait id={id} data-testid="transport-wait" className={`text-[12px] text-muted ${className}`}>
@@ -483,7 +493,7 @@ export default function ErrorNotice({
         <span ref={messageRef} className={`min-w-0 ${messageBelow ? `basis-full text-[11px] font-normal ${body}` : ''}${phoneBelow ? ' grow basis-[calc(100%-2rem)] sm:grow-0 sm:basis-auto' : ''} ${messageClassName}`} style={{ overflowWrap: 'anywhere' }} title={messageTooltip}>{withOriginLink(message)}</span>
         {/* shrink-0: the button inside never shrinks, so a wrapper that did
             would let the hand-off overflow the row; the message wraps instead. */}
-        {handoff && <span className={`inline-flex shrink-0 ${link}`}>{handoff}</span>}
+        {handoff && <span className={`inline-flex shrink-0 ${askAgentTone === 'neutral' ? 'text-minor-link' : link}`}>{handoff}</span>}
         {!askAgent && handoffHint && (
           <span className="min-w-0 text-[11px] font-normal text-muted" data-testid="error-notice-handoff-hint">{handoffHint}</span>
         )}
@@ -559,4 +569,18 @@ export default function ErrorNotice({
       </div>
     </div>
   )
+}
+
+/** True while a ConnectionBanner says the gateway cannot be reached and `message` is that failure. */
+function useWaitsForCrew(message: string | null | undefined): boolean {
+  return isOutageMessage(useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage), message)
+}
+
+/**
+ * A control a page draws beside its notice, outside it (a Retry): hidden while
+ * that notice shows only the wait line, so the banner's Retry is the one on
+ * screen. Pass the notice's own `message`.
+ */
+export function HiddenWhileWaiting({ message, children }: { message: string | null | undefined; children: ReactNode }) {
+  return useWaitsForCrew(message) ? null : <>{children}</>
 }

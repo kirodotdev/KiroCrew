@@ -13,6 +13,7 @@ import ast
 import asyncio
 import contextlib
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
 from slack_gateway_helpers import (
+    _HungUpTerminal,
     _make_orchestrator,
 )
 
@@ -168,6 +170,25 @@ class TestConnectSlackResilience:
         # Must NOT raise — gateway continues in dashboard-only mode.
         assert await orch._connect_slack() is False
         assert "dashboard-only" in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("connects", [True, False], ids=["connects", "fails"])
+    async def test_a_hung_up_terminal_leaves_the_connect_answer_alone(self, monkeypatch, connects):
+        """A gateway whose terminal has closed fails every write to stdout. Neither
+        line may change the answer: a connect that worked is still connected, with
+        no error recorded, and one that failed still falls back to dashboard-only."""
+        orch = _make_orchestrator()
+        orch._socket_client = MagicMock()
+        orch._socket_client.connect = AsyncMock(
+            side_effect=None if connects else asyncio.TimeoutError
+        )
+        monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
+        try:
+            connected = await orch._connect_slack()
+        except OSError as exc:
+            pytest.fail(f"a connect line print escaped the Slack connect: {exc}")
+        assert connected is connects
+        assert getattr(orch, "_slack_connect_error", "") == ("" if connects else "TimeoutError")
 
     @pytest.mark.asyncio
     async def test_cancelled_error_propagates(self):

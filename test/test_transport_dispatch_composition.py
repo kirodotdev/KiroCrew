@@ -431,8 +431,8 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         "function",
         True,
         (
-            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any') "
-            "-> 'None'"
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any', "
+            "*, gen: 'int') -> 'None'"
         ),
     ),
     "_model_choices": (

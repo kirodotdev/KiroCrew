@@ -66,7 +66,8 @@ item, for its own worker, when **all three** hold:
    acceptance, and `references/acceptance-kinds.md` before a kind new to this goal.
 3. **Long-running** — judged per line, after the count: long enough that the
    user would plausibly want to open it and steer it while it runs. A shorter
-   line rides in its closest line's seed; two long lines never merge.
+   line rides in its closest line's seed, except a check (your prompt's
+   check-item rule); two long lines never merge.
 
 One line is one item (the short path below); more lines are one item each.
 This session cannot write the work itself.
@@ -78,12 +79,12 @@ line with `budget: <N>m`) unless your first step already did, then
 acceptance and "report with `work_report`". **A seed is a short summary.**
 Details that exist as a file (a report, a plan, the person's saved ask) go in
 by path, never typed again. Write only what you alone know, kept short, and
-nothing the worker's prompt, memory and lessons carry (how to code, test, open
-a pull request or report). About 500 characters does most tasks; each 100
-more cost the worker a second. Arm the patrol (Patrol). On the `done` wake,
-`accept_eval`: a `git_commit` pass lists the commit's and the untracked
-files, so run no git of your own. Then send the close write and `session_close` in one block, and the
-final report. Read the rest first for a second item, a `blocked` or
+nothing the worker's prompt, memory and lessons carry
+(Seed details says how short). Arm the patrol (Patrol). On the
+`done` wake, `accept_eval`. A result nothing else exercises first gets the
+check item of your prompt's check-item rule; keep the author's item open
+until its `verdict: pass`. Then send each close write and `session_close` in
+one block, and the final report. Read the rest first for a second item, a `blocked` or
 `question`, any other wake, or an answer or seed that Seed details names.
 
 ### The boundary rule
@@ -214,7 +215,7 @@ reasoning, for one independent attempt to break it.
 | the item | `agent` |
 |---|---|
 | a leaf: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts are read-only or land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
+| a line whose independent parts all land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
 | 3+ parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
 | `select_crew` names a specialist crew that fits | that crew |
 

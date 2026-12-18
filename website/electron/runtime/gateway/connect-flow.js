@@ -3,7 +3,7 @@
 async function showLoadingThenConnect(deps,
     window,
     targetBackendUrl = deps.BACKEND_URL,
-    { reconnect = false, initialPath = "" } = {},
+    { reconnect = false, initialPath = "", beforeNavigate } = {},
   ) {
     const healthUrl = `${targetBackendUrl}/api/live`;
     const webContents = window.webContents;
@@ -19,6 +19,13 @@ async function showLoadingThenConnect(deps,
         watchSpawn: targetBackendUrl === deps.BACKEND_URL,
       });
       if (window.isDestroyed()) return;
+      // The gateway answers and nothing has navigated yet. A failing hook never
+      // blocks the connect.
+      if (beforeNavigate) {
+        try { await beforeNavigate(); }
+        catch (error) { (0, deps.glog)(`before navigate: ${error && error.message}`); }
+        if (window.isDestroyed()) return;
+      }
 
       // A newly started gateway regenerates .local_secret. /api/live can answer
       // just before local mint accepts that secret, so retry only an own-gateway
@@ -455,7 +462,7 @@ async function showLoadingThenConnect(deps,
             continue;
           }
           if (window.isDestroyed()) return;
-          return (0, deps.showLoadingThenConnect)(window, targetBackendUrl, { initialPath });
+          return (0, deps.showLoadingThenConnect)(window, targetBackendUrl, { initialPath, beforeNavigate });
         }
 
         if (window === (0, deps.mainWindow)()) (0, deps.quitApp)();

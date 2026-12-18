@@ -7,7 +7,7 @@ recovers from a damaged file at open (the task store and the knowledge store).
 from __future__ import annotations
 
 import os
-import sqlite3 as _stdlib_sqlite3
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +35,11 @@ def is_damaged_database_error(exc: BaseException) -> bool:
     VALID file aside would lose data. Accepts errors from either driver this
     tree binds.
     """
-    if not isinstance(exc, (_stdlib_sqlite3.DatabaseError, sqlite3.DatabaseError)):
+    # The stdlib driver only when imported: its errors exist only then, and
+    # importing it here would map a second SQLite into a pysqlite3 process.
+    std = sys.modules.get("sqlite3")
+    kinds = (sqlite3.DatabaseError,) if std is None else (std.DatabaseError, sqlite3.DatabaseError)
+    if not isinstance(exc, kinds):
         return False
     text = str(exc).lower()
     if any(marker in text for marker in _NOT_DAMAGE_MARKERS):

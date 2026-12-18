@@ -391,7 +391,9 @@ class PermissionReadError(RuntimeError):
 
 # Waits between attempts of one API read. A read that still fails after the
 # last one raises, so the caller fails closed exactly as it would have.
-READ_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0)
+# GitHub's 503s can last a minute, so the waits grow to a 30 s cap and add up
+# to 97 s per read, well inside the job's 25-minute timeout.
+READ_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0, 30.0, 30.0)
 _sleep: Callable[[float], None] = time.sleep
 
 

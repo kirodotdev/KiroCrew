@@ -1,0 +1,241 @@
+"use strict";
+
+// The desktop agent's IPC channels (preload.js `desktopAgentAPI`).
+//
+// Every channel is behind the registrar's local-dashboard gate and answers only
+// the top document of the window it came from: a frame inside the window shares
+// the dashboard's origin. A refused or malformed call changes nothing. An invoke
+// never rejects: a refusal resolves the channel's own "no" value, so a page
+// never meets an unhandled rejection. The panel's own calls (its state, its
+// hide, its mic claim, its size) are honored only from the panel, and in the
+// order they arrived. Its state and its size are invokes: the state is
+// answered true once the shell has applied it, and the size once the window
+// took it. Sizes coalesce: while one waits for its turn, a newer one takes its
+// place and the older answers false, so a burst costs one resize.
+//
+// The gate awaits a port probe, so the panel pays it once per document: the
+// first of its calls from a document (`panelDocument`, read as the call
+// arrives) goes through the gate, and once the gate admitted it, later calls
+// from the panel's top frame take that answer while the panel still shows the
+// document they arrived from. A new window (a renderer that died is replaced
+// by one) and a navigation to another document start a new document, which
+// goes through the gate again; a yes is kept for the document its call arrived
+// from, so a document that changed while the gate ran is not taken for the one
+// after it; a refusal is never kept; and the top frame and the panel's own
+// contents are checked on every call.
+//
+// Main to renderer, no payload: `desktop-agent:shortcut` and
+// `desktop-agent:shell-stop` (a stop the shell sent, so the panel ends its own
+// listening and sends) to the panel, `desktop-agent:stop-other-voice` to every
+// other dashboard document.
+
+const { SUGGESTED_HOTKEY } = require("./hotkey");
+
+/** What `get-config` answers a sender it refuses, or when the read fails. */
+function refusedConfig() {
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false };
+}
+
+/**
+ * @param {object} deps
+ * @param {{ handle: Function, on: Function }} deps.ipcMain
+ * @param {(event: object, channel: string) => Promise<void>} deps.assertLocalDashboard
+ * @param {{ arrival: (webContents: object) => object }} deps.inputWatch the shared
+ *   real-input watch (computer-use-grant.js `watchRealInput`)
+ * @param {object} deps.agent what each channel does once admitted:
+ *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
+ *   `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
+ *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
+ *   `panelDocument(webContents)` (the panel's document now, null for any other
+ *   contents; without it every panel call goes through the gate)
+ * @param {(line: string) => void} [deps.log]
+ */
+function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, agent, log = () => {} }) {
+  async function admitted(event, channel) {
+    try {
+      await assertLocalDashboard(event, channel);
+    } catch {
+      return false;
+    }
+    return fromTopFrame(event);
+  }
+
+  /** Whether *event* comes from its window's top frame. */
+  const fromTopFrame = (event) => Boolean(
+    event && event.sender && event.senderFrame && event.senderFrame === event.sender.mainFrame,
+  );
+
+  /** The panel's document *event* came from, or null when it is not the panel's or cannot be read. */
+  function documentOf(event) {
+    if (typeof agent.panelDocument !== "function") return null;
+    try {
+      const document = agent.panelDocument(event && event.sender);
+      return document === null || document === undefined ? null : document;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The panel document the gate admitted last, or null. */
+  let verified = null;
+
+  /**
+   * Whether a call of the panel's that arrived from *document* is admitted:
+   * at once from the top frame when the gate admitted that document and the
+   * panel still shows it, otherwise through the gate. A yes is kept for the
+   * document the call arrived from, which no later document's calls name; a
+   * refusal is never kept.
+   */
+  async function admittedPanel(event, channel, document) {
+    if (document !== null && document === verified && documentOf(event) === document && fromTopFrame(event)) {
+      return true;
+    }
+    if (!(await admitted(event, channel))) return false;
+    if (document !== null) verified = document;
+    return true;
+  }
+
+  /** An invoke's answer: `run` once admitted, `refusal` otherwise or on any fault. */
+  async function answer(event, channel, refusal, run) {
+    try {
+      if (!(await admitted(event, channel))) return refusal();
+      return await run();
+    } catch (err) {
+      log(`${channel}: failed: ${err && err.message}`);
+      return refusal();
+    }
+  }
+
+  // The panel's calls apply one at a time, in arrival order: the gate awaits a
+  // port probe, and a later state must never land before an earlier one. Each
+  // answers the promise of its own turn, which never rejects and resolves
+  // whether the call was applied (an invoke answers with it; a send's answer
+  // Electron ignores, and a test awaits it). Each carries the panel document it
+  // arrived from.
+  let panelQueue = Promise.resolve(true);
+  async function applyFromPanel(event, channel, run, document) {
+    try {
+      if (!(await admittedPanel(event, channel, document))) return false;
+      if (agent.isPanelContents(event.sender) !== true) return false;
+      await run();
+      return true;
+    } catch (err) {
+      log(`${channel}: failed: ${err && err.message}`);
+      return false;
+    }
+  }
+  function fromPanel(event, channel, run) {
+    const document = documentOf(event);
+    panelQueue = panelQueue.then(() => applyFromPanel(event, channel, run, document));
+    return panelQueue;
+  }
+
+  /** The panel's size still waiting for its turn: `{ event, size, answer, document }`, or null. */
+  let waitingSize = null;
+  /** How many sizes came from the panel's top document, so a turn can tell a newer one came in. */
+  let sizeArrivals = 0;
+  /** Whether *event* comes from the panel's own top document, as read on arrival. */
+  function fromPanelTop(event) {
+    try {
+      return Boolean(event && event.sender && event.senderFrame === event.sender.mainFrame)
+        && agent.isPanelContents(event.sender) === true;
+    } catch {
+      return false;
+    }
+  }
+  // Only a size from the panel's own top document replaces an older one:
+  // anything else queues as itself, and its turn refuses it. A newer size
+  // replaces the one waiting for its turn in place, and one still at the gate
+  // on its turn (the newer queues behind it, and takes the gate's answer for
+  // the same document without a probe of its own), so the window goes to the
+  // newest size only: a shrink the panel told just before it asked for more
+  // room is never drawn.
+  function sizeFromPanel(event, size) {
+    const channel = "desktop-agent:panel-size";
+    if (!fromPanelTop(event)) return fromPanel(event, channel, () => agent.fitPanel(size));
+    sizeArrivals += 1;
+    const document = documentOf(event);
+    return new Promise((answer) => {
+      if (waitingSize) {
+        waitingSize.answer(false);
+        Object.assign(waitingSize, { event, size, answer, document });
+        return;
+      }
+      const entry = { event, size, answer, document };
+      waitingSize = entry;
+      panelQueue = panelQueue.then(async () => {
+        if (waitingSize === entry) waitingSize = null;
+        const arrivals = sizeArrivals;
+        let replaced = false;
+        const admittedAndRun = await applyFromPanel(entry.event, channel, () => {
+          if (sizeArrivals !== arrivals) {
+            replaced = true;
+            return;
+          }
+          agent.fitPanel(entry.size);
+        }, entry.document);
+        const taken = admittedAndRun && !replaced;
+        entry.answer(taken);
+        return taken;
+      });
+    });
+  }
+
+  ipcMain.handle("desktop-agent:get-config", async (event) => answer(
+    event, "desktop-agent:get-config", refusedConfig, () => agent.getConfig(),
+  ));
+
+  ipcMain.handle("desktop-agent:set-config", async (event, cfg) => answer(
+    event, "desktop-agent:set-config", () => ({ ok: false, error: "unavailable" }), () => agent.setConfig(cfg),
+  ));
+
+  ipcMain.handle("desktop-agent:mic-status", async (event) => answer(
+    event, "desktop-agent:mic-status", () => "unknown", () => agent.micStatus(),
+  ));
+
+  ipcMain.handle("desktop-agent:ask-mic", async (event) => {
+    // Read on arrival: an input during the gate's awaits says nothing about
+    // what made this call.
+    let arrival = { arrived: 0, input: undefined };
+    try {
+      arrival = inputWatch.arrival(event && event.sender);
+    } catch {
+      /* no reading: the ask below refuses without one */
+    }
+    return answer(
+      event, "desktop-agent:ask-mic", () => ({ granted: false, error: "unavailable" }), () => agent.askMic(arrival),
+    );
+  });
+
+  // What the panel is doing, answered true once the shell has applied it and
+  // false when it was refused: the panel asks for a run only after the shell
+  // took its live report, so every run it starts is one the shell stops when
+  // the panel goes away. A report that waited on the gate while the panel went
+  // away answers false: its turn finds no panel.
+  ipcMain.handle("desktop-agent:state", async (event, state) => {
+    if (!state || typeof state !== "object") return false;
+    const live = state.live === true;
+    const listening = state.listening === true;
+    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening }));
+  });
+
+  ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
+
+  ipcMain.on("desktop-agent:claim-mic", (event) => fromPanel(
+    event, "desktop-agent:claim-mic", () => agent.claimMic(event.sender),
+  ));
+
+  // The panel page's measured size, in CSS pixels, answered true once the
+  // window has taken it: the page grows its surface only into room the window
+  // has. Anything but an object with a finite `width` and `height` is refused
+  // here, and only those two numbers go on; the panel window clamps them. A
+  // size replaced by a newer one before the window took it answers false.
+  ipcMain.handle("desktop-agent:panel-size", async (event, size) => {
+    const width = size && typeof size === "object" ? size.width : undefined;
+    const height = size && typeof size === "object" ? size.height : undefined;
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
+    return sizeFromPanel(event, { width, height });
+  });
+}
+
+module.exports = { registerDesktopAgentIpc, refusedConfig };

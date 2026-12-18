@@ -591,6 +591,10 @@ def is_frontmost(pid: int) -> "bool | None":
     side differs per reader: ``sky_click`` must not flip the focus of an app that may
     be in front, the keyboard verbs must not deny a focus take that may have happened,
     and the Cmd caveat must not claim a shortcut was routed.
+
+    ``None`` too while this process does not hold the Accessibility grant: the
+    application element is then ``macos_ffi.AX_NOT_GRANTED``, which sends nothing and
+    answers the read ``kAXErrorAPIDisabled``, as macOS would.
     """
     try:
         with macos_ffi.ax_application(int(pid)) as app_elem:

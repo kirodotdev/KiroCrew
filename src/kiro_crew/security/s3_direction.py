@@ -14,7 +14,8 @@ but ``tail``/``head``/``grep``/``wc``, an input redirect, a command
 substitution -- answers False and the rows' deny stands, so this can only narrow a
 row on a command it fully read. A download may carry ``N>&M`` stream copies
 (``2>&1``) and redirects to ``/dev/null`` (``2>/dev/null``), a leading ``time``,
-and an ``AWS_PROFILE``, ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` prefix. A redirect
+an ``AWS_PROFILE``, ``AWS_REGION`` or ``AWS_DEFAULT_REGION`` prefix, and then a
+``timeout`` with one plain duration (``timeout 120``) and no option. A redirect
 to any other target keeps the deny: that file could be the config a transfer reads.
 
 It reads a SEQUENCE of top-level statements split on ``;``, ``&&``, ``||`` and
@@ -43,7 +44,8 @@ to move a file are out of its reach and stay with the rows and the OS sandbox.
 It reads POSIX shell only, so on Windows it reads nothing. A script hook there runs
 under cmd.exe, where a single quote is a plain character and an ``&`` inside one
 starts a second command: ``'./d & aws s3 cp ./f s3://x/k'`` is one POSIX word but
-two cmd.exe commands.
+two cmd.exe commands. A command for a remote workspace runs in the guest's POSIX
+shell instead, so its caller passes ``posix_shell_only`` and it is read on every gateway.
 """
 
 from __future__ import annotations
@@ -286,6 +288,13 @@ def _is_pipe_reader(command: str) -> bool:
     return words[0] in _PIPE_READERS
 
 
+def _is_plain_duration(word: str) -> bool:
+    """Whether *word* is a ``timeout`` duration in plain digits: ``120``, ``1.5``, ``10m``."""
+    number = word[:-1] if word[-1:] in ("s", "m", "h", "d") else word
+    whole, dot, fraction = number.partition(".")
+    return whole.isdigit() and (not dot or fraction.isdigit())
+
+
 def _one_plain_download(command: str) -> bool:
     """Whether *command* is exactly one plain ``aws s3 cp|mv|sync s3://… <local>``.
 
@@ -300,6 +309,9 @@ def _one_plain_download(command: str) -> bool:
         words = words[1:]
     while words and _is_assignment_prefix(words[0]) and words[0].partition("=")[0] in _ENV_PREFIXES:
         words = words[1:]
+    # ``timeout N`` runs the words after N as they are; a ``timeout`` option stays unread.
+    if words and len(words) > 1 and words[0] == "timeout" and _is_plain_duration(words[1]):
+        words = words[2:]
     # A ``file://`` / ``fileb://`` value makes the aws CLI READ a local file and
     # send it (``--sse-c-key fileb://...`` goes out in a request header).
     if words and (
@@ -475,14 +487,14 @@ def _reads_all_downloads(text: str) -> bool:
     return saw_transfer and not piped_in  # a line ending in ``|`` is not read
 
 
-def _s3_download_only(command: str, raw: str = "") -> bool:
+def _s3_download_only(command: str, raw: str = "", *, posix_shell_only: bool = False) -> bool:
     """Whether every ``aws s3`` transfer in *command* is a plain readable download.
 
     *raw* is the same command before case folding: KELVIN SIGN folds to ASCII ``k``.
     The statements are read on *raw*, so a *raw* that is not *command* in another
     case (a caller that judges a rewritten view) reads nothing.
     """
-    if platform_compat.IS_WINDOWS:  # no POSIX shell reads it there (module docstring)
+    if platform_compat.IS_WINDOWS and not posix_shell_only:  # cmd.exe reads it (module docstring)
         return False
     if not (command.isascii() and raw.isascii()):
         return False

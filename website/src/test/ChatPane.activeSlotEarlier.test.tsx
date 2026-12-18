@@ -131,7 +131,7 @@ describe('a pane on a background slot', () => {
     const bar = await view.findByTestId('load-earlier-messages')
     detail.mockResolvedValueOnce({ messages: OLDER, running: false, has_more: false, total: 120, next_before: 0 })
     fireEvent.click(bar)
-    await waitFor(() => expect(detail).toHaveBeenCalledWith(SLOT, expect.any(Number), 50))
+    await waitFor(() => expect(detail).toHaveBeenCalledWith(SLOT, expect.any(Number), 50, expect.any(AbortSignal)))
     await view.findByText('older reply')
     expect(view.getByText('newest reply')).toBeTruthy()
     // That page reached the start, so the bar goes away.
