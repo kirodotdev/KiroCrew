@@ -67,7 +67,6 @@
  3 dashboard/handlers/updates_check.py
  2 dashboard/handlers/updates_verdict.py
  1 dashboard/handlers/usage_spend.py
- 3 dashboard/handlers/webapp_preview.py
  1 dashboard/handlers/worktree.py
  1 dashboard/handlers_instances_peer.py
  1 dashboard/messaging_api/discord_settings.py
