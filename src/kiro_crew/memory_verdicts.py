@@ -212,6 +212,9 @@ def ensure_key(store: Any) -> None:
         return
     with store._db_lock:
         db = store.db
+        # The first check gives up on a busy lock; now that it is held, read again.
+        if key(store, db) is not None:
+            return
         try:
             db.execute(_KEY_SQL)
             db.execute(
@@ -229,7 +232,8 @@ def key(store: Any, db: Any = None) -> bytes | None:
     """*store*'s version key, or None while it has none. Read once per store object.
 
     *db* is a connection the caller already reads on (a recall's snapshot, or the
-    store's own under ``_db_lock``); without one the store's is used under its lock.
+    store's own under ``_db_lock``); without one the store's is used if its lock is
+    free at once, else None.
     """
     found = getattr(store, _KEY_ATTR, None)
     if isinstance(found, bytes):
@@ -239,14 +243,24 @@ def key(store: Any, db: Any = None) -> bytes | None:
     def read(conn: Any) -> Any:
         try:
             return conn.execute("SELECT key FROM memory_verdict_key WHERE id = 1").fetchone()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            # Only a store that has no key yet; a read cut off at its deadline still raises.
+            if "no such table" not in str(exc):
+                raise
             return None
 
     if db is not None:
         row = read(db)
     else:
-        with store._db_lock:
+        # Never waits for a writer: a recall must answer within its deadline. While
+        # another thread holds the lock this reply shows bare ids, which still rate.
+        lock = store._db_lock
+        if not lock.acquire(blocking=False):
+            return None
+        try:
             row = read(store.db)
+        finally:
+            lock.release()
     if row is None:
         return None
     secret = bytes(row[0])

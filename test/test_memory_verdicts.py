@@ -689,3 +689,66 @@ def test_a_redacted_snapshot_leaves_the_version_key_behind(v2, tmp_path):
     assert mv.key(v2) not in copy.read_bytes()
     # The store itself keeps its key.
     assert v2.db.execute("SELECT count(*) FROM memory_verdict_key").fetchone()[0] == 1
+
+
+def _holding_the_lock(store):
+    """A thread that holds *store*'s writer lock until the returned event is set."""
+    import threading
+
+    held, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with store._db_lock:
+            held.set()
+            done.wait(FALLBACK_TIMEOUT_SECS)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert held.wait(FALLBACK_TIMEOUT_SECS)
+    return done, thread
+
+
+def test_the_key_read_never_waits_for_a_writer(v2):
+    delattr(v2, mv._KEY_ATTR)
+    done, thread = _holding_the_lock(v2)
+    try:
+        # Another thread writes: this read answers at once, with no version.
+        assert mv.key(v2) is None
+    finally:
+        done.set()
+        thread.join(FALLBACK_TIMEOUT_SECS)
+    assert mv.key(v2) is not None
+
+
+def test_a_mode_recall_reads_the_key_on_its_snapshot_while_a_writer_holds_the_lock(v2):
+    from kiro_crew import memory_recall_tools
+
+    assert v2._readers.enabled
+    delattr(v2, mv._KEY_ATTR)
+    done, thread = _holding_the_lock(v2)
+    try:
+        result = memory_recall_tools.run(v2, "latest", "postgres", None, lambda text: text)
+    finally:
+        done.set()
+        thread.join(FALLBACK_TIMEOUT_SECS)
+    assert f"[memory:key:project.db@{_shown(v2, 'key:project.db')}]" in result["context"]
+
+
+def test_a_busy_first_check_still_finds_the_key_and_writes_nothing(v2, monkeypatch):
+    delattr(v2, mv._KEY_ATTR)
+    calls: list[object] = []
+    real = mv.key
+
+    def busy_first(store, db=None):
+        calls.append(db)
+        return None if db is None else real(store, db)
+
+    monkeypatch.setattr(mv, "key", busy_first)
+    statements: list[str] = []
+    v2.db.set_trace_callback(statements.append)
+    try:
+        mv.ensure_key(v2)
+    finally:
+        v2.db.set_trace_callback(None)
+    assert calls[0] is None and calls[1] is not None
+    assert not any(s.lstrip().upper().startswith(("INSERT", "CREATE")) for s in statements)

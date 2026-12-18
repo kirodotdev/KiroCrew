@@ -1312,11 +1312,12 @@ def run(
                 notes.append(echo.line(NOTE_NO_KEY, query, NOTE_NO_KEY_HIDDEN))
             if book:
                 notes.append(NOTE_NOTEBOOK_NO_KEYS)
-    from kiro_crew import memory_verdicts
+        from kiro_crew import memory_verdicts
 
+        # The version key, read on this snapshot: no wait on the writer lock.
+        secret = memory_verdicts.key(store, snapshot.db)
     # Each listed row's head shows the version of the value it shows, which
     # memory_rate checks; read from the row itself, so the two cannot differ.
-    secret = memory_verdicts.key(store)
     for row in rows:
         shown = memory_verdicts.version(row, secret)
         if shown:
