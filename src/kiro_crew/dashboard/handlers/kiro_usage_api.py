@@ -874,60 +874,71 @@ def _bounded(value: object) -> float | None:
     """Coerce to a finite float within the safe range, else None."""
     try:
         f = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(f) or f < 0 or f > _MAX_CREDITS:
         return None
     return f
 
 
-def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
-    """The active bonus grants GetUsageLimits nests under the CREDIT entry (``bonuses``).
+def _limit(node: dict) -> float | None:
+    """A grant's limit, read as :func:`_pool_limit` reads the plan's; the no-limit placeholder reads as missing."""
+    limit = _pool_limit(node)
+    return None if limit == _NO_LIMIT_PLACEHOLDER else limit
 
-    Each grant names itself in ``displayName``; ``bonusCode`` is a redemption code
-    and is never shown. A grant whose ``status`` is present and not ``ACTIVE`` is
-    over. ``days_left`` is the whole days until ``expiresAt`` (epoch seconds), as
-    kiro-cli's ``/usage`` shows it, and is omitted when the time is missing or out
-    of range.
+
+def _grant(g: dict, name: str, status: object, expires: object) -> dict[str, object] | None:
+    """A nested grant as the bonus list carries it, or None when a present ``status`` is not ACTIVE.
+
+    ``days_left`` is the whole days to ``expires`` (epoch seconds), as kiro-cli's ``/usage``
+    shows it, and is omitted when the time is missing or out of range.
+    """
+    if status is not None and str(status).upper() != "ACTIVE":
+        return None
+    used, limit = _pool_used(g), _limit(g)
+    if used is None or limit is None or limit <= 0:
+        return None
+    entry: dict[str, object] = {"name": name, "used": used, "total": limit}
+    try:
+        seconds_left = float(expires) - time.time()  # type: ignore[arg-type]
+        days: int | None = math.floor(seconds_left / 86400)
+    except (TypeError, ValueError, OverflowError):
+        days = None
+    if days is not None and 0 <= days <= _MAX_BONUS_DAYS_LEFT:
+        entry["days_left"] = days
+    return entry
+
+
+def _has_expired(expires: object) -> bool:
+    """Whether ``expires`` (epoch seconds) is a valid time at or before now; missing is not."""
+    try:
+        when = float(expires)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(when) and 0 < when <= time.time()
+
+
+def _nested_bonuses(credit: dict) -> tuple[list[dict[str, object]], int]:
+    """The active ``bonuses`` grants of the CREDIT entry up to the bound, and how many it left out.
+
+    ``bonusCode`` is never shown.
     """
     grants = credit.get("bonuses")
     if not isinstance(grants, list):
-        return []
+        return [], 0
     out: list[dict[str, object]] = []
+    omitted = 0
     for g in grants:
-        if len(out) >= _MAX_BONUS_GRANTS:
-            break
-        if not isinstance(g, dict):
-            continue
-        status = g.get("status")
-        if status is not None and str(status).upper() != "ACTIVE":
-            continue
-        used = _bounded(g.get("currentUsageWithPrecision"))
-        if used is None:
-            used = _bounded(g.get("currentUsage"))
-        limit = _bounded(g.get("usageLimitWithPrecision"))
-        if limit is None:
-            limit = _bounded(g.get("usageLimit"))
-        name = g.get("displayName")
-        if used is None or limit is None or limit <= 0:
-            continue
+        name = g.get("displayName") if isinstance(g, dict) else None
         if not isinstance(name, str) or not name or not name.isprintable():
             continue
-        entry: dict[str, object] = {
-            "name": name[:_MAX_BONUS_NAME_CHARS],
-            "used": used,
-            "total": limit,
-        }
-        try:
-            seconds_left = float(g.get("expiresAt")) - time.time()  # type: ignore[arg-type]
-            days: int | None = math.floor(seconds_left / 86400)
-        except (TypeError, ValueError, OverflowError):
-            days = None
-        if days is not None and 0 <= days <= _MAX_BONUS_DAYS_LEFT:
-            entry["days_left"] = days
-        entry.update(_amounts(g, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
-        out.append(entry)
-    return out
+        entry = _grant(g, name[:_MAX_BONUS_NAME_CHARS], g.get("status"), g.get("expiresAt"))
+        if entry is not None and len(out) >= _MAX_BONUS_GRANTS:
+            omitted += 1
+        elif entry is not None:
+            entry.update(_amounts(g, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
+            out.append(entry)
+    return out, omitted
 
 
 def _add_on_totals(b: dict) -> dict[str, float] | None:
@@ -1262,25 +1273,38 @@ def _balance_fields(breakdowns: list[dict], credit: dict) -> dict[str, object]:
     # dashboard never branches on source. Retain every bounded grant; the legacy
     # scalar fields mirror the first one for older clients.
     _bonus_markers = ("FREE_TRIAL", "FREETRIAL", "TRIAL", "BONUS", "PROMO", "GIFT", "WELCOME")
-    bonus_credits: list[dict[str, object]] = _nested_bonuses(credit)
+    # A nested trial is one more grant, listed once beside a free-trial pool, its place kept.
+    block = credit.get("freeTrialInfo")
+    block = block if isinstance(block, dict) else {}
+    expiry = block.get("freeTrialExpiry")
+    status = block.get("freeTrialStatus")
+    trial = _grant(block, "Free Trial", status, expiry)
+    # A trial past a valid expiry, or with a present status other than ACTIVE, holds
+    # no usable credits, and neither does a top-level free-trial pool carrying it.
+    trial_ended = _has_expired(expiry) or (status is not None and str(status).upper() != "ACTIVE")
+    if trial_ended:
+        trial = None
+    nested, omitted = _nested_bonuses(credit)
+    # The trial has a slot of its own past the nested bonuses' bound, so it never
+    # displaces a bonus grant the list would otherwise keep.
+    cap = _MAX_BONUS_GRANTS + (1 if trial else 0)
+    bonus_credits = nested + [trial] if trial else nested
     for b in breakdowns:
-        if len(bonus_credits) >= _MAX_BONUS_GRANTS:
-            break
         if b is credit:
             continue
         rtype = str(b.get("resourceType") or "").upper()
         if not any(mk in rtype for mk in _bonus_markers):
             continue
-        b_used = _bounded(b.get("currentUsageWithPrecision"))
-        if b_used is None:
-            b_used = _bounded(b.get("currentUsage"))
-        b_limit = _bounded(b.get("usageLimitWithPrecision"))
-        if b_limit is None:
-            b_limit = _bounded(b.get("usageLimit"))
+        if (trial or trial_ended) and ("FREE_TRIAL" in rtype or "FREETRIAL" in rtype):
+            continue
+        b_used, b_limit = _pool_used(b), _limit(b)
         if b_used is None or b_limit is None or b_limit <= 0:
             continue
         label = b.get("title") or b.get("displayName") or rtype.replace("_", " ").title()
         if not isinstance(label, str) or not label or not label.isprintable():
+            continue
+        if len(bonus_credits) >= cap:
+            omitted += 1
             continue
         bonus_credits.append(
             {
@@ -1289,8 +1313,9 @@ def _balance_fields(breakdowns: list[dict], credit: dict) -> dict[str, object]:
                 "total": b_limit,
             }
         )
-        if len(bonus_credits) >= _MAX_BONUS_GRANTS:
-            break
+    if omitted:
+        # A grant past the bound is counted, so a cut list never reads as the whole.
+        result["bonus_omitted"] = omitted
     if bonus_credits:
         result["bonus_credits"] = bonus_credits
         first = bonus_credits[0]

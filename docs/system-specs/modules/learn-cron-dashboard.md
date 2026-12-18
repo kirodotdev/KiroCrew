@@ -18,7 +18,15 @@ the UI never derives identity from the readiness latch and introduces no paralle
 account endpoint. Email is blurred
 by default and the local visibility choice persists. Every bounded promotional
 breakdown returned by the free billing API is retained, displayed individually,
-and pooled into the compact readout. The `kiro-cli /usage` scrape (a local slash
+and pooled into the compact readout. A running free trial that the credit
+breakdown carries in its `freeTrialInfo` block is one of these grants, and a reply
+that also sends it as a free-trial breakdown lists it once; it has a slot of its own
+past the list's bound of 32 nested grants, so it never displaces one, and a trial past a
+valid `freeTrialExpiry` or with a `freeTrialStatus` other than ACTIVE lists nothing, nor
+does that free-trial breakdown. A grant past the bound is counted in `bonus_omitted`.
+A grant's limit is read as
+the plan's is, so a limit of exactly 999999, the no-limit placeholder, is no total and
+lists no grant. The `kiro-cli /usage` scrape (a local slash
 command over the same free API) remains fallback-only, and its two known bonus
 formats produce the same list shape. Both paths and the website parser bound a grant's used and total at 1,000,000,000 credits, so a grant above a million stays in the pill and the Account panel. Profile listing checks the usage lookup's
 shared 30-second monotonic deadline before each page request, for both discovered
