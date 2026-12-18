@@ -590,8 +590,10 @@ class KasHarness(MembershipHarness):
             kas_client_origin_issue, spawned_version, kas_bin, ctx.environ
         )
         self.jobs_floor_met = kas_jobs_floor_met(spawned_version)
+        # The same version the agent-prompt notice reads, so the notice is shown
+        # only when the prompt travels in the first message instead.
         self.agent_prompt_applied = (
-            kiro_cli_version is not None and kiro_cli_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
+            spawned_version is not None and spawned_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
         )
         self.session_head_sent = self.agent_prompt_applied
 
