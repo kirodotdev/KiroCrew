@@ -305,8 +305,6 @@ def _load_fingerprint(path: Path) -> dict[str, Any] | None:
 #: so the stale-overlay prune does not take it for an overlay.
 _CREW_PROVENANCE_NAME = ".crew-added-stubs"
 
-_LOGGED_UNVOUCHED: set[tuple[str, str]] = set()
-
 
 def _crew_digest(stubs: Mapping[str, Any]) -> str:
     """A digest of *stubs* that does not depend on how the overlay file is laid out."""
@@ -341,14 +339,12 @@ def vouched_crew_stubs(overlay_dir: Path, spec: Any) -> dict[str, Any]:
     digest = _crew_digest(crew)
     if _load_crew_provenance(overlay_dir).get(name) == digest:
         return crew
-    if (name, digest) not in _LOGGED_UNVOUCHED:
-        _LOGGED_UNVOUCHED.add((name, digest))
-        logger.warning(
-            "mcp-gateway: ignoring %s in the overlay of %r: Crew's rewrite did not "
-            "write it; the session launches those servers itself",
-            CREW_ADDED_KEY,
-            name,
-        )
+    logger.warning(
+        "mcp-gateway: ignoring %s in the overlay of %r: Crew's rewrite did not "
+        "write it; the session launches those servers itself",
+        CREW_ADDED_KEY,
+        name,
+    )
     return {}
 
 
@@ -1461,8 +1457,23 @@ def rewrite_agents(
     # again — an extra rewrite, never a stale overlay. Not cached when any
     # transient fault left the output set incomplete (a later boot must retry
     # even though no fingerprinted input changed).
+    # The record goes down before the fingerprint: a cache hit never rewrites it,
+    # so a pass whose record did not land must not be served from the cache.
+    record_written = True
+    try:
+        atomic_write(
+            overlay_dir / _CREW_PROVENANCE_NAME,
+            json.dumps(crew_provenance, sort_keys=True) + "\n",
+            restrict_to_owner=True,
+        )
+    except OSError as exc:
+        # Unvouched is the safe side: those sessions launch the servers themselves.
+        logger.warning("failed to write %s: %s", _CREW_PROVENANCE_NAME, exc)
+        record_written = False
     uncacheable = ""
-    if notes.source_read_failed:
+    if not record_written:
+        uncacheable = "crew stub record write failure"
+    elif notes.source_read_failed:
         uncacheable = "transient source read failure(s)"
     elif notes.source_deleted_mid_pass:
         uncacheable = "source(s) deleted between listing and read"
@@ -1548,15 +1559,6 @@ def rewrite_agents(
                 which=notes.which_results,
             )
 
-    try:
-        atomic_write(
-            overlay_dir / _CREW_PROVENANCE_NAME,
-            json.dumps(crew_provenance, sort_keys=True) + "\n",
-            restrict_to_owner=True,
-        )
-    except OSError as exc:
-        # Unvouched is the safe side: those sessions launch the servers themselves.
-        logger.warning("failed to write %s: %s", _CREW_PROVENANCE_NAME, exc)
     return results, target_env
 
 

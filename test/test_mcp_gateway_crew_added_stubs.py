@@ -230,6 +230,48 @@ class TestOverlay:
         stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)
         assert _names(stubs) == set(_CREW)
 
+    def test_a_failed_record_write_is_not_served_from_the_cache(
+        self, agents_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.mcp_gateway import rewriter as rewriter_mod
+
+        real = rewriter_mod.atomic_write
+
+        def _failing(path: Any, *a: Any, **kw: Any) -> Any:
+            if Path(path).name == rewriter_mod._CREW_PROVENANCE_NAME:
+                raise OSError("disk full")
+            return real(path, *a, **kw)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(rewriter_mod, "atomic_write", _failing)
+            _rewrite(agents_dir, tmp_path, _custom())
+        assert _names(pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)) == (
+            set()
+        )
+        # The next boot, inputs unchanged (the source is not touched), rewrites
+        # rather than serving the cache.
+        rewrite_agents(
+            source_dir=agents_dir,
+            overlay_dir=tmp_path / "overlay",
+            socket_path=tmp_path / "gw.sock",
+            work_dir=tmp_path / "wd",
+            stub_servers=frozenset(_CREW),
+        )
+        stubs = pooled_session_servers(tmp_path / "overlay", "mine", crew_added=_CREW)
+        assert _names(stubs) == set(_CREW)
+
+    def test_every_ignored_map_is_logged(
+        self, agents_dir: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from kiro_crew.mcp_gateway import rewriter as rewriter_mod
+
+        overlay = _rewrite(agents_dir, tmp_path, _custom())
+        (tmp_path / "overlay" / rewriter_mod._CREW_PROVENANCE_NAME).unlink()
+        with caplog.at_level("WARNING"):
+            for _ in range(2):
+                assert rewriter_mod.vouched_crew_stubs(tmp_path / "overlay", overlay) == {}
+        assert sum("ignoring crewAddedMcpServers" in r.getMessage() for r in caplog.records) == 2
+
     def test_line_endings_on_disk_do_not_matter(self, agents_dir: Path, tmp_path: Path) -> None:
         # As written on Windows: CRLF bytes, and the pass's own record of them.
         from kiro_crew.mcp_gateway import rewriter as rewriter_mod
@@ -435,6 +477,18 @@ class TestKasSession:
         )
         assert _names(pooled) == set(_CREW)
         assert setup_mod._kas_crew_stub_names("kas", pooled) == frozenset(_CREW)
+
+    @pytest.mark.parametrize("backend", ["", "kas"])
+    def test_a_session_with_no_added_names_reads_no_entry(self, backend: str) -> None:
+        """kiro-cli, and a KAS session Crew added nothing to, do not walk the array."""
+
+        class _Untouchable(list):  # type: ignore[type-arg]
+            def __iter__(self) -> Any:
+                raise AssertionError("the array was walked")
+
+        assert setup_mod._kas_crew_stub_names(backend, _Untouchable([{"name": "x"}])) == (
+            frozenset()
+        )
 
     def test_another_host_mounts_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         _rewrite(agents_dir, tmp_path, _custom())

@@ -267,6 +267,9 @@ def _kas_crew_stub_names(backend: str, pooled: list[dict[str, Any]]) -> frozense
     starts it, as before. Empty for every other host.
     """
     added = getattr(pooled, "crew_added", ()) if backend == ACP_BACKEND_KAS else ()
+    if not added:
+        # Every other host, and a KAS session with no Crew-added names: no loop.
+        return frozenset()
     return frozenset(
         str(e["name"]) for e in pooled if isinstance(e, dict) and e.get("name") in added
     )
