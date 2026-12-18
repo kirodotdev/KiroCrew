@@ -726,8 +726,9 @@ job's secret grants (`CRON_SECRET_GRANTS`), which hand a vault value to a job; a
 portability export and import (`PORTABILITY_ROUTES`, `/api/portability…`): the
 export hands out the raw `config.json` and settings documents, whose channel tokens
 and agent env secrets a teammate would keep after their access is revoked, and the
-import overwrites them. The preview reads only the uploaded archive and asks no owner
-gate. Reading a channel and sending through it stay open. And managing who may reach the
+import overwrites them. The preview keeps the owner dashboard gate and still admits a
+teammate: it applies nothing, and only checks which of the archive's templates are already
+installed. Reading a channel and sending through it stay open. And managing who may reach the
 Crew: `routes_invites._owner_refusal` admits only the local operator or this
 machine's own tailnet user, so a teammate cannot list, create or revoke invites, read
 the access card or switch the preview; the mobile setup (`tailnet_mobile`, whose QR

@@ -138,8 +138,8 @@ REMOTE_ACCESS_WRITES = re.compile(r"\A/api/remote-control/?\Z")
 
 #: The whole-install export and import. The export hands out the raw config and
 #: settings documents, so a channel token or an agent env secret in them would
-#: outlive the teammate's access; the import overwrites them. The preview only
-#: reads the uploaded archive, so it stays open to a teammate.
+#: outlive the teammate's access; the import overwrites them. The preview applies
+#: nothing, so it keeps only the owner dashboard gate, which admits a teammate.
 PORTABILITY_ROUTES = re.compile(r"\A/api/portability/(?:export|import)/?\Z")
 
 #: Set on an owner socket a teammate opened, so the WebSocket redaction treats it as
