@@ -79,6 +79,7 @@ from kiro_crew.cron_script_redaction import (
     _output_tail,
     _safe_tail_redaction_window,
 )
+from kiro_crew.cron_script_verified import discard as discard_verified_body
 from kiro_crew.cron_script_verified import stage_verified_body
 from kiro_crew.github_runner import prevalidated_gh_env
 from kiro_crew.mcp_gateway.backend_tmp import tmp_env
@@ -292,6 +293,8 @@ def run_script_sandboxed(
         if pinned_dir:
             shutil.rmtree(pinned_dir, ignore_errors=True)
         return {"status": "error", "error": verify_err}
+    if verified_copy:  # its private folder, never the live crons/ one, is imported from
+        import_dir_str = os.path.dirname(verified_copy)
     stdin_payload: str | None = None
     if resolved_secret_env:
 
@@ -831,8 +834,7 @@ def run_script_sandboxed(
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
-        if verified_copy:
-            Path(verified_copy).unlink(missing_ok=True)
+        discard_verified_body(verified_copy)
         for private_dir in filter(None, (secret_dir, pinned_dir)):
             shutil.rmtree(private_dir, ignore_errors=True)
         if not cron_scratch_used:

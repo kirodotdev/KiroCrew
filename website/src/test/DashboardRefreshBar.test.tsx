@@ -69,6 +69,19 @@ describe('DashboardRefreshBar', () => {
     expect(await screen.findByTestId('dashboard-refresh-button')).toBeDisabled()
   })
 
+  it('a press that started nothing because a script changed says it once, by the notice', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci'), source('deploys', { changed: true })], wait_s: 0 })
+    const press = vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(409, 'refresh_not_started', JSON.stringify({ error: 'x', code: 'refresh_not_started' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    await waitFor(() => expect(press).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled())
+    expect(screen.getByTestId('dashboard-refresh-script-changed')).toBeInTheDocument()
+    expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
+  })
+
   it('a script changed after it was written shows an error notice', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { changed: true })], wait_s: 0 })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)

@@ -15,7 +15,7 @@ runs that file every ``every_min`` minutes. A new or changed script is
 added OFF and runs only once the owner turns it on (the Schedule page): a Bot-written
 script runs on the gateway host, so a person approves it, as ``cron_add`` asks. The
 ``crons/`` folder stays writable by agents, so that yes holds only for the bytes the
-name hashes: :func:`tamper_reason` refuses a run whose file no longer matches its
+name hashes: :func:`tamper_reason` refuses a run whose file does not match its
 name, at fire time and again at claim time (``mcp_cron_vet.vet_job_at_fire_time``),
 for a scheduled run, a Heartbeat and a Refresh press alike, and the launcher runs only
 the bytes it checked against :func:`expected_digest` (``cron_script_verified``). Apply, rollback and a template adopt
@@ -137,7 +137,6 @@ def script_intact(spec: str) -> bool:
     runs nothing it did not verify.
     """
     from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
-
     from kiro_crew.hooks import safe_read_file_bytes_nolink
 
     path = Path(spec.rsplit(":", 1)[0])
@@ -189,7 +188,7 @@ def expected_digest(job: Any) -> str:
 
 
 def tamper_reason(job: Any) -> str | None:
-    """The deny reason for a refresh job whose file no longer matches its name, else
+    """The deny reason for a refresh job whose file does not match its name, else
     ``None`` (and ``None`` for every other job). Blocking IO."""
     managed = getattr(job, "managed_by", "")
     if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
@@ -319,8 +318,8 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
 
 
 def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
-    """Write each entry's source to its file, and again over a file that no longer
-    holds it, so applying the page restores an edited script. Blocking IO."""
+    """Write each entry's source to its file, and again over a file that does not
+    hold it, so applying the page restores an edited script. Blocking IO."""
     if not entries:
         return
     with _pinned_scripts_dir(slug, create=True) as pin:

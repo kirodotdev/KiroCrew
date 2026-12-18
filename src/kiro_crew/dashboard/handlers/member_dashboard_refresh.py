@@ -127,8 +127,9 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
             {
                 "type": entry["type"],
                 "off": f"off:{entry['type']}" in (job_types or {}),
-                # Its file was edited after it was written: refused at every run.
-                "changed": path.exists() and not page_refresh.script_intact(f"{path}:refresh"),
+                # Its file is gone or was edited after it was written: refused at
+                # every run until the page is applied again.
+                "changed": not page_refresh.script_intact(f"{path}:refresh"),
                 # The label is the Bot's own text: scrubbed like any value it wrote.
                 "label": _scrub(labels.get(entry["type"]) or entry["type"]),
                 "every_min": entry["every_min"],

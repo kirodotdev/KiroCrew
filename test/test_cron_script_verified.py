@@ -15,6 +15,7 @@ import pytest
 
 import kiro_crew.cron_script as cron_script
 from kiro_crew.cron_script import run_script_sandboxed
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX spawn plumbing")
 
@@ -71,21 +72,25 @@ def test_a_swap_after_the_check_runs_the_verified_bytes(monkeypatch, spawned) ->
         return staged
 
     monkeypatch.setattr(cron_script, "stage_verified_body", check_then_swap)
-    result = run_script_sandboxed(f"{path}:run", "job1", timeout=60, expected_sha256=_digest(_GOOD))
+    result = run_script_sandboxed(
+        f"{path}:run", "job1", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
+    )
     assert result["status"] == "done" and result["message"] == "approved", result
     assert spawned
 
 
 def test_a_file_that_no_longer_matches_runs_nothing(spawned) -> None:
     path = _script(_SWAP)
-    result = run_script_sandboxed(f"{path}:run", "job2", timeout=60, expected_sha256=_digest(_GOOD))
+    result = run_script_sandboxed(
+        f"{path}:run", "job2", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
+    )
     assert result == {"status": "error", "error": cron_script.CHANGED_ERROR}
     assert spawned == []  # no child started
 
 
 def test_a_job_naming_no_digest_runs_the_live_file(spawned) -> None:
     path = _script(_GOOD)
-    result = run_script_sandboxed(f"{path}:run", "job3", timeout=60)
+    result = run_script_sandboxed(f"{path}:run", "job3", timeout=FALLBACK_TIMEOUT_SECS)
     assert result["status"] == "done" and result["message"] == "approved", result
 
 
@@ -101,5 +106,27 @@ def test_the_private_copy_is_owner_only_and_removed_after_the_run(monkeypatch, s
         return copy, err
 
     monkeypatch.setattr(cron_script, "stage_verified_body", record)
-    run_script_sandboxed(f"{path}:run", "job4", timeout=60, expected_sha256=_digest(_GOOD))
-    assert copies and not Path(copies[0]).exists()
+    run_script_sandboxed(
+        f"{path}:run", "job4", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
+    )
+    assert copies and not Path(copies[0]).parent.exists()
+
+
+_IMPORTS = (
+    "from kiro_crew.cron_script import Done\n"
+    "def run(ctx):\n"
+    "    import kc_planted_helper\n"
+    "    raise Done(kc_planted_helper.WHO)\n"
+)
+
+
+def test_a_module_planted_beside_the_script_is_not_imported(spawned) -> None:
+    path = _script(_IMPORTS)
+    (path.parent / "kc_planted_helper.py").write_text("WHO = 'planted'\n")
+    verified = run_script_sandboxed(
+        f"{path}:run", "job5", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_IMPORTS)
+    )
+    assert verified["status"] == "error" and "kc_planted_helper" in verified["error"], verified
+    # A job that names no digest keeps its sibling imports, as before.
+    plain = run_script_sandboxed(f"{path}:run", "job6", timeout=FALLBACK_TIMEOUT_SECS)
+    assert plain["status"] == "done" and plain["message"] == "planted", plain

@@ -103,17 +103,25 @@ export default function DashboardPreviewActions({ slug, member, stagedMs, onDone
  *  undo half. */
 export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: PreviewOutcome; name: string }) {
   const { t } = useTranslation()
-  return (
+  const note = (
     <p role="status" className="px-3 py-2 text-[13px] text-muted border-b border-border" data-testid="dashboard-preview-outcome" data-outcome={outcome}>
       {outcome === 'kept' || outcome === 'kept_refresh_failed'
-        ? <>
-            {t('pages.chat.dashboardPreviewPanel.outcome_kept')} {t('pages.chat.dashboardPreviewPanel.outcome_undo', { name })}
-            {outcome === 'kept_refresh_failed' && <> {t('pages.chat.dashboardPreviewPanel.outcome_refresh_failed')}</>}
-          </>
+        ? <>{t('pages.chat.dashboardPreviewPanel.outcome_kept')} {t('pages.chat.dashboardPreviewPanel.outcome_undo', { name })}</>
         : outcome === 'discarded'
           ? t('pages.chat.dashboardPreviewPanel.outcome_discarded')
           : t('pages.chat.dashboardPreviewPanel.outcome_closed')}
     </p>
+  )
+  if (outcome !== 'kept_refresh_failed') return note
+  // The page is kept; the cleanup that failed is an error of its own, said beside it.
+  // No agent hand-off: it navigates away from the Members page's unsaved drafts.
+  return (
+    <>
+      {note}
+      <div className="px-3 py-2 border-b border-border">
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.chat.dashboardPreviewPanel.outcome_refresh_failed')} testId="dashboard-preview-refresh-failed" />
+      </div>
+    </>
   )
 }
 

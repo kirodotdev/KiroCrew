@@ -115,8 +115,11 @@ guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). App
 The state read marks such a source `changed` and the bar shows an error notice. The
 launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
 `run_script_sandboxed` reads the file once, checks the digest on those bytes and runs a
-private `0600` copy of them (`cron_script_verified`), so a swap after the check runs
-nothing it did not verify. A run of a retired job is stopped
+private `0600` copy of them from a private folder that is also the run's import folder
+(`cron_script_verified`), so a swap after the check runs nothing it did not verify, and
+a module planted beside the live file is never imported. A missing file reads as
+`changed` too, and a press that starts nothing beside such a notice adds no second
+error. A run of a retired job is stopped
 (`end_removed_runs`). Files no entry names are deleted last, compared without case so a
 case-insensitive disk keeps a file a job runs under another spelling, and a sync that
 fails part-way leaves each remaining job its file. Only names this module writes

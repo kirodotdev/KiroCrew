@@ -80,8 +80,11 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   if (sources.length === 0) return null
   const failed = sources.filter((source) => source.failed_at)
   const waitS = Math.max(0, Math.ceil((waitUntil - now) / 1000))
-  // Every script waits to be turned on: a press could start none, and each row says why.
-  const allOff = sources.every((source) => source.off)
+  // Every script waits to be turned on or to be restored: a press could start none, and
+  // each row or notice says why.
+  const allOff = sources.every((source) => source.off || source.changed)
+  // A press that started nothing because a script changed: its notice already says so.
+  const pressExplained = pressCode === 'refresh_not_started' && sources.some((source) => source.changed)
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
       {sources.filter((source) => !source.failed_at).map((source) => (
@@ -116,7 +119,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           testId="dashboard-refresh-script-failed"
         />
       ))}
-      {press.isError && pressCode !== 'refresh_too_soon' && (
+      {press.isError && pressCode !== 'refresh_too_soon' && !pressExplained && (
         <ErrorNotice
           variant="inline"
           message={pressCode === 'refresh_not_started'
