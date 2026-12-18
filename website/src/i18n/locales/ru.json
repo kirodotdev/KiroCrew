@@ -17379,6 +17379,7 @@
         "update_check_error_version_unparseable": "Не удалось сравнить номера версий.",
         "update_check_managed_by_app": "Эта сборка обновляется через приложение, а не через шлюз.",
         "update_check_managed_by_image": "Этот контейнер обновляется загрузкой более нового образа.",
+        "update_check_commands_unsupported": "Команды обновления этой установки не запускаются в Windows. Обнови её тем инструментом, которым она установлена.",
         "update_check_image_available": "Версия {{version}} доступна в виде образа контейнера.",
         "update_check_image_release_notes": "Примечания к выпуску",
         "update_error_install_unknown": "Во время установки обновления произошла ошибка.",

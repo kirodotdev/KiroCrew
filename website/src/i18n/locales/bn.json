@@ -16517,6 +16517,7 @@
         "update_check_error_version_unparseable": "সংস্করণ নম্বর তুলনা করা যায়নি।",
         "update_check_managed_by_app": "এই বিল্ডটি অ্যাপের মাধ্যমে আপডেট হয়, গেটওয়ের মাধ্যমে নয়।",
         "update_check_managed_by_image": "এই কনটেইনারটি নতুন ইমেজ টেনে আপডেট হয়।",
+        "update_check_commands_unsupported": "এই ইনস্টলের আপডেট কমান্ড Windows-এ চলে না। যে টুল দিয়ে এটি ইনস্টল করা হয়েছে, সেটি দিয়েই আপডেট করো।",
         "update_check_image_available": "সংস্করণ {{version}} কনটেইনার ইমেজ হিসেবে উপলব্ধ।",
         "update_check_image_release_notes": "রিলিজ নোট",
         "update_error_install_unknown": "আপডেট ইনস্টল করার সময় কিছু ভুল হয়েছে।",
