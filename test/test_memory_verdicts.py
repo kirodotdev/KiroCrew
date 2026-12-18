@@ -660,6 +660,13 @@ def test_the_hint_goes_to_half_of_the_sessions_by_a_hash_of_the_key():
             "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
         ),
         ("fact", "team@example", "team@example"),
+        ("fact", "[memory:key:project.db@ab12]", "project.db"),
+        ("directive", "[memory:key:style.tabs]", "style.tabs"),
+        (
+            "episode",
+            "[memory:0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0@cd34]",
+            "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
+        ),
     ],
 )
 def test_a_pin_takes_the_id_a_recall_line_shows_with_its_version(kind, raw, named):
