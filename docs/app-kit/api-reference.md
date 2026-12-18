@@ -4375,8 +4375,10 @@ the installed `Path`:
   try it again once the first ends, or give each file its own folder.
 - No other file of yours is replaced or removed. The bytes go to a hidden staging file the
   call creates itself (`.<random>.kc-dl`, so a `<name>.part` of yours is left alone), which
-  is gone when the call returns or raises. The folder keeps an empty `.kc-dl.lock` file,
-  the lock every download there takes; leave it in place.
+  is gone when the call returns or raises. One left by a download whose process ended
+  mid-transfer is removed by the next download into that folder; until then the folder's
+  `.kc-dl.lock` file, the lock every download there takes, names it. Leave that file in
+  place.
 
 It raises `ValueError` or `TypeError` for a refused argument before anything is opened,
 and `VerifiedDownloadError` (an `OSError`, from `kiro_crew.apps.backend_sdk`) when nothing
