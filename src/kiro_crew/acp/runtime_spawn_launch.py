@@ -554,8 +554,9 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
     """
     started, process = getattr(runtime, "_mask_started", None), runtime._process
     if started is not None and process is not None:
+        harness = process  # not reassigned below, so the lambda keeps the narrowed type
         outcome, waited = await mask_start.wait_for_harness(
-            started, exited=lambda: process.returncode is not None or runtime._dead
+            started, exited=lambda: harness.returncode is not None or runtime._dead
         )
         mask_start.log_stage(outcome, waited, pid=process.pid)
         if outcome == mask_start.TIMEOUT:

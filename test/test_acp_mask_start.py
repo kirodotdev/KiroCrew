@@ -376,7 +376,9 @@ def _budgets(monkeypatch: pytest.MonkeyPatch, session_new: float, collect: int) 
 
 
 @pytest.mark.parametrize("windows", [True, False], ids=["windows", "elsewhere"])
-def test_the_watchdog_covers_two_masked_rounds_on_windows_only(monkeypatch, windows) -> None:
+def test_the_watchdog_covers_two_masked_rounds_on_windows_only(
+    monkeypatch, windows, close_subagent_managers
+) -> None:
     from kiro_crew.constants import WINDOWS_MASK_PREPARE_TIMEOUT_SECS
     from kiro_crew.subagent import (
         _STARTUP_COLLECT_GRACE_SECS,
