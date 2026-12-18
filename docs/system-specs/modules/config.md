@@ -208,12 +208,15 @@ write lands through (`_refuse_unpublishable`, `_refuse_aws_project_profiles`), w
 (`_prior_document`: the endorsed copy where the seal applies), so a refused value the pending
 edit added answers `409 write_refused` with the floor's own message instead of publishing.
 Those routes are owner-gated and CSRF-guarded and never reachable by an agent or MCP tool;
-`kirocrew config pending` (`cli_config_pending.py`) lists the same diff, binds Apply and Discard to
+`kirocrew config pending` (`cli_config_pending.py`) lists the same diff (and, like the card, says
+when no setting changed and only the file's layout did), binds Apply and Discard to
 the signature it printed, refuses both inside a Kiro Crew sandbox (`sandbox_launch_mark`; the
 read-only bind on the endorsed copies refuses the write there anyway) and audits each to SEL; as
 it runs no live follow-up, an Apply of `denied_commands.json` or a computer-use on/off flip prints
 that a running gateway picks it up at restart, while a `config.json` Apply reaches the config
-watcher like a `kirocrew config set`, so only a restart-marked key waits for the restart. A
+watcher like a `kirocrew config set`, so only a restart-marked key waits for the restart, and
+the command names each such key whose loaded value the Apply moved, quoted as the listing
+quotes a key, in the restart line `config set` prints. A
 heartbeat sync raises one bell note per pending version, on the unmutable `system.approval`
 channel, and acknowledges it once resolved. Every note body ends by naming `kirocrew config pending` in
 a terminal on the machine that raised it, or that machine's own Settings > Security, since a hub's
