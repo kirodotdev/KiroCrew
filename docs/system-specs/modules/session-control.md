@@ -1281,16 +1281,16 @@ in order, each refusal writing nothing: a caller that is not a code channel's
 conductor (`code_channel`, 403, before anything is read, since such a caller is answered
 with published fields only), the caller's own ledger (`no_ledger`), the
 item on it (`item_not_found`, also for another conductor's item), open
-(`item_not_open`) and bound to an open local session (`item_not_bound`); each name
-one the worker's own spec gives, narrowed by the conductor's own selection without
-its grants (`starter_scope`, the list dispatch and `[WORKER MCP]` read), so a grant
-never passes on (`unknown_mcp_server`, the dispatch check); the
-backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`). An open ask
-(`item_asked`), and the refusals the `decide` meets ahead of its `before_write`
-(`crew_log_off`, `crew_log_unit_unknown`, the size refusals, `cache_dirty`), answer
-next, before the record is touched: the route first runs the `decide` through the
-same path with a `before_write` that stops it unwritten. Only then do names already
-held answer `already_granted`, writing nothing. It then appends the names to the
+(`item_not_open`) and bound to an open local session (`item_not_bound`); no open ask
+(`item_asked`); the refusals the `decide` meets ahead of its `before_write`
+(`crew_log_off`, `crew_log_unit_unknown`, the size refusals, `cache_dirty`), which the
+route meets by running the `decide` through the same path with a `before_write` that
+stops it unwritten; then, in the record write, the backend in `SELECTION_BACKENDS`
+(`mcp_selection_unsupported`) and each name one the worker's own spec gives, narrowed
+by the conductor's own selection without its grants (`starter_scope`, the list
+dispatch and `[WORKER MCP]` read), so a grant never passes on (`unknown_mcp_server`,
+the dispatch check). Only then do names already held answer `already_granted`,
+writing nothing. It then appends the names to the
 record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
 `decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
 decision, decision time or ask changed, it closed, its worker or instance changed,
@@ -1349,9 +1349,10 @@ conductor's selection do not give). That session keeps them until its servers ar
 next composed from the record: its next start, a later grant's delivery, or a later
 close's or bind's clear when it takes grants off the record and delivers.
 Limit: the dry run sizes its `decide` from every requested name, the real one from the
-names added. When a request repeats a name the worker already holds, an item within a
-few hundred bytes of one log line can be refused `work_entry_too_large` where the real
-write would fit. Nothing is written; asking for only the new names passes.
+names added, so the dry text is longer by the repeated names' part: up to about 2 KB
+(16 names of up to 128 characters, both texts cut at 2,000). When a request repeats a
+name the worker already holds, an item within that much of one log line can be refused
+`work_entry_too_large` where the real write would fit. Nothing is written; asking for only the new names passes.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
