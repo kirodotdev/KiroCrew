@@ -263,6 +263,9 @@ def test_a_mention_right_after_cjk_text_names_the_bot() -> None:
     assert not mentions("mail a@momo", "momo")
     assert not mentions("@momox", "momo")
     assert not mentions("@@momo", "momo")
+    # A non-ASCII letter that case-folds to an ASCII one is no part of the id.
+    assert mentions("İ@momo", "momo")
+    assert mentions("@momoİ", "momo")
 
 
 def test_a_stop_poll_gets_no_events_and_no_error(store: Store) -> None:

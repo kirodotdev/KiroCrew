@@ -79,7 +79,8 @@ def mentions(text: str, bot: str) -> bool:
     names momo (the CJK text before it is no part of the id), ``a@momo`` does not.
     """
     pattern = rf"(?<![A-Za-z0-9_@])@{re.escape(bot)}(?![A-Za-z0-9_-])"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    # ASCII: under Unicode case folding `İ` matches [A-Za-z], and the page's edge is ASCII.
+    return re.search(pattern, text, re.IGNORECASE | re.ASCII) is not None
 
 
 def _iso(ts: float) -> str:
