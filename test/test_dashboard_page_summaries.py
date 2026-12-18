@@ -458,3 +458,21 @@ def test_nothing_is_sent_when_things_change_while_a_session_is_had(monkeypatch, 
         page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "s1", "ada-bot")
     )
     assert text == "" and sent == []
+
+
+def test_a_cold_fold_is_folded_so_the_tick_still_runs(monkeypatch) -> None:
+    """The worker runs off the request path: a slot with no warm fold is folded there,
+    not left to a prime that never wakes the summary worker again."""
+    from types import SimpleNamespace
+
+    from kiro_crew.crew_log import projection
+
+    seen: list[bool] = []
+
+    def read(_slot, _name, *, cold=True, **_kw):
+        seen.append(cold)
+        return SimpleNamespace(value={"latest": {"ci": {"data": {"state": "red"}}}})
+
+    monkeypatch.setattr(projection, "read_slot_projection", read)
+    assert page_summaries.latest_records("s1") == {"ci": {"data": {"state": "red"}}}
+    assert seen == [True]

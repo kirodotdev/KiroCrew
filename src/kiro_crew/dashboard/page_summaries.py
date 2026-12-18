@@ -105,16 +105,12 @@ def applied_summaries(slug: str) -> list[dict[str, Any]]:
         return []
 
 
-def latest_records(slot: str) -> dict[str, Any] | None:
-    """``custom.latest`` of *slot*, or ``None`` when the fold is not warm yet. Blocking."""
-    from kiro_crew.crew_log import projection, slot_prime
-    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+def latest_records(slot: str) -> dict[str, Any]:
+    """``custom.latest`` of *slot*. Blocking, and off the request path: a cold fold is
+    folded here, so the tick that found it cold still runs its summaries."""
+    from kiro_crew.crew_log import projection
 
-    try:
-        value = projection.read_slot_projection(slot, "custom", cold=False).value
-    except SlotFoldNotReady:
-        slot_prime.schedule(slot, "custom")
-        return None
+    value = projection.read_slot_projection(slot, "custom", cold=True).value
     return dict((value or {}).get("latest") or {})
 
 
@@ -249,8 +245,6 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
             return 0
         names = frozenset(str(summary["name"]) for summary in summaries)
         latest = await asyncio.to_thread(latest_records, slot)
-        if latest is None:
-            return 0
         book = await asyncio.to_thread(_read_book)
         seen = book.get(slug) or {}
         ran = 0
@@ -259,7 +253,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 # An earlier model call took time: this one reads the fold as it stands
                 # now, so it neither says old data nor spends its floor on it.
                 latest = await asyncio.to_thread(latest_records, slot)
-                fresh = due([summary], latest or {}, seen, time.time())
+                fresh = due([summary], latest, seen, time.time())
                 if not fresh:
                     continue
                 _, inputs, digest = fresh[0]
@@ -443,7 +437,7 @@ def _record_if_current(
         with instance_store.write_lock(slug):
             if summary not in applied_summaries(slug):
                 return False
-            found = _inputs_of(summary, latest_records(slot) or {})
+            found = _inputs_of(summary, latest_records(slot))
             if found is None or found[1] != digest:
                 return False
             return _record(slot, slug, member, str(summary["name"]), text)
