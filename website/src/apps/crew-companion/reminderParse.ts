@@ -280,6 +280,15 @@ function findClock(lower: string): ClockHit | null {
   return null
 }
 
+/** "13pm" or "0am": a time was typed but it is not one, so it must not pass as no time. */
+function hasOutOfRangeMeridiem(lower: string): boolean {
+  for (const m of lower.matchAll(/\b(\d{1,2})(?::\d{2})?\s*(?:am|pm)\b/g)) {
+    const hour = parseInt(m[1], 10)
+    if (hour < 1 || hour > 12) return true
+  }
+  return false
+}
+
 function findTomorrow(lower: string): Span | null {
   const m = lower.match(/\b(tomorrow|tmr|tomorow)\b/)
   return m ? { start: m.index!, end: m.index! + m[0].length } : null
@@ -383,7 +392,7 @@ export function parseReminder(input: string, now: Date, fallbackText = 'Reminder
 
   // "buy milk tomorrow" names a day but no time — a bare `tomorrow` is a one-time
   // reminder at a conventional morning hour rather than an unschedulable input.
-  if (!interval && !delay && !clock && tomorrowSpan) {
+  if (!interval && !delay && !clock && tomorrowSpan && !hasOutOfRangeMeridiem(masked.join(''))) {
     const d = atClock(now, DEFAULT_HOUR, 0)
     d.setDate(d.getDate() + 1)
     return { text, fireAt: d.toISOString(), recurrence: null, needsSchedule: false }

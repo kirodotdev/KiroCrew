@@ -54,4 +54,9 @@ describe('parseReminder 12-hour clock', () => {
     expect(parseReminder('call mom at 0am', NOW, 'Reminder').needsSchedule).toBe(true)
     expect(parseReminder('call mom at 12am', NOW, 'Reminder').needsSchedule).toBe(false)
   })
+
+  it('asks for a time instead of defaulting a bare tomorrow when the time is out of range', () => {
+    expect(parseReminder('call mom tomorrow at 13pm', NOW, 'Reminder').needsSchedule).toBe(true)
+    expect(parseReminder('call mom tomorrow', NOW, 'Reminder').needsSchedule).toBe(false)
+  })
 })
