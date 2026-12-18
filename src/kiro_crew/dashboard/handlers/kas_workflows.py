@@ -19,6 +19,7 @@ answer the permission prompts those tools raise. App tokens are refused.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 import re
@@ -101,9 +102,11 @@ def switched_off_text(config: Any) -> str:
 
     agent = getattr(config, "agent", None)
     if backend_brings_kas_workflows(getattr(agent, "acp_backend", "")):
-        from kiro_crew.kas_workflows.router import get_router
+        from kiro_crew.agent_sdk.kas_workflows_driver import existing_router
 
-        if get_router().rows():
+        # A router nothing built holds no run, so this builds none.
+        router = existing_router()
+        if router is not None and router.rows():
             return _OFF_WITH_HELD_RUNS
     return "Kiro Agent is not the selected agent, so its workflows are unavailable"
 
@@ -151,9 +154,23 @@ def _marker_queue_meta() -> dict[str, Any]:
 
     Turn admission knows each marker only when it is the whole prompt, so a
     queued marker never merges with another queued message, whatever
-    ``dashboard.merge_queued_messages`` says.
+    ``dashboard.merge_queued_messages`` says. On a chat now on another harness the
+    mark is also how turn admission knows the router sent it
+    (``kas_workflow_turn._router_sent``).
     """
     return {DRAINS_ALONE_META: True}
+
+
+def _marker_runner() -> Callable[..., Any]:
+    """The chat runner of a reconnect or observe marker that starts at once on an idle chat.
+
+    Its turn is marked as the router's (``_router_marker``), as :func:`_marker_queue_meta`
+    marks the queue entry of one that waits, so a chat now on another harness has the
+    router answer it instead of sending it to the model.
+    """
+    from kiro_crew.dashboard.chat import _run_chat
+
+    return functools.partial(_run_chat, _router_marker=True)
 
 
 async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
@@ -166,7 +183,6 @@ async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
     the window before that check, so this load returns without suspending and
     nothing runs between the check and the queued turn.
     """
-    from kiro_crew.dashboard.chat import _run_chat
     from kiro_crew.dashboard.state import load_window_off_loop
 
     slot = state.get_slot(slot_key) if state is not None else None
@@ -177,7 +193,10 @@ async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
     if slot is None:
         return False
     slot.enqueue_or_run_prompt(
-        router.prepare_reconnect(slot_key), _run_chat, state, extra_meta=_marker_queue_meta()
+        router.prepare_reconnect(slot_key),
+        _marker_runner(),
+        state,
+        extra_meta=_marker_queue_meta(),
     )
     state.push_slots_update()
     return True
@@ -356,10 +375,10 @@ def observe_turn_starter(state: Any) -> Any:
     """
 
     def enqueue(slot: Any, message: str) -> bool:
-        from kiro_crew.dashboard.chat import _run_chat
-
         started = bool(
-            slot.enqueue_or_run_prompt(message, _run_chat, state, extra_meta=_marker_queue_meta())
+            slot.enqueue_or_run_prompt(
+                message, _marker_runner(), state, extra_meta=_marker_queue_meta()
+            )
         )
         state.push_slots_update()
         return started
@@ -942,8 +961,9 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
             crew_alias=resolved.crew_alias,
             agent_model=resolved.agent_model,
             is_slash=False,
-            # The dashboard owner's own act, as the route's claim marks it.
-            is_person=True,
+            # The dashboard owner's own act, as the route's claim marks it; the route
+            # has no claim that re-projects a scheduled run's batch, so it resets it here.
+            person_projection=True,
             require_binding=require_binding,
         )
     except _ChatRebound:
