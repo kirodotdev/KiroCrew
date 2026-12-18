@@ -3,8 +3,9 @@
 Three subcommands:
 
 * ``doctor [--json]`` — platform support, the keystone primary enable, and the
-  ADVISORY macOS permission probe. ``--json`` is the machine form the dashboard
-  shells out for its Settings permission rows, which is how the native
+  ADVISORY macOS permission probe, plus on a Linux computer with no desktop session
+  the private desktop's setting and missing programs. ``--json`` is the machine form
+  the dashboard shells out for its Settings permission rows, which is how the native
   accessibility probe stays OUT of the gateway process: a ctypes fault in a
   short-lived subprocess costs one diagnostic, while the same fault in-gateway
   would take down every session, the cron scheduler, the Slack socket and every
@@ -64,6 +65,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from typing import Any, Mapping
 
@@ -73,9 +75,22 @@ from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.computer_use import enable_state, service, tools
 from kiro_crew.computer_use.backend import platform_id_for_current_os
 from kiro_crew.computer_use.policy import blocked_app_categories
+from kiro_crew.computer_use.responsible import (
+    KEY_KIND,
+    KEY_NAME,
+    KEY_RESPONSIBLE,
+    KIND_OTHER_APP,
+    KIND_PROGRAM,
+    KIND_SELF,
+    KIND_TERMINAL,
+    KIND_THIS_APP,
+    ResponsibleApp,
+)
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     PERMISSION_UNKNOWN,
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
     STATE_KEY_ENABLED,
     TOOL_LIST_APPS,
 )
@@ -117,6 +132,67 @@ _ROUTABLE_BACKEND = ACP_BACKEND_CODEX
 # computer-use tools. Absent when it will, so a healthy report is unchanged.
 REPORT_KEY_WITHHELD_ON_BACKEND = "withheld_on_backend"
 
+#: ``responsible.subject`` in ``doctor --json``: whose responsible app was read. The
+#: running gateway's when one holds the lock, else this command's own.
+KEY_SUBJECT = "subject"
+SUBJECT_GATEWAY = "gateway"
+SUBJECT_COMMAND = "command"
+
+# The "Grant to:" line, rendered from the responsible app's kind. English lives here
+# only: the HTTP payload carries the kind and the Settings page has its own catalog.
+_GRANT_TO_BY_KIND: dict[str, str] = {
+    KIND_THIS_APP: "{name}, the app that started Kiro Crew",
+    KIND_TERMINAL: "{name}, the terminal Kiro Crew was started from",
+    KIND_OTHER_APP: "{name}, the app that started Kiro Crew",
+    KIND_PROGRAM: "{name}, the program that started Kiro Crew",
+}
+_SELF_CAUSE = (
+    "macOS holds Kiro Crew's own program responsible: it runs as a background "
+    "service, or the app that started it quit."
+)
+_SELF_START = "Start it from the desktop app or a terminal you keep open."
+_UNKNOWN_HOLDER = "the app that started Kiro Crew (macOS did not say which)"
+
+
+def grant_to_line(app: ResponsibleApp) -> str:
+    """The doctor's "Grant to:" text for *app*: who holds the grants, in English."""
+    template = _GRANT_TO_BY_KIND.get(app.kind)
+    if template is not None and app.name:
+        return template.format(name=app.name)
+    if app.kind == KIND_SELF:
+        # Whatever a self answer names is no app to reopen: no app holds the grants.
+        return f"{_SELF_CAUSE} {_SELF_START}"
+    return _UNKNOWN_HOLDER
+
+
+def _responsible_reading() -> dict[str, str]:
+    """``responsible`` for ``doctor --json``: the gateway's reading, else this command's.
+
+    The grant rows are this command's own, but the grants that matter are the
+    gateway's, so the running gateway's pid (from ``gateway.lock``, which names only a
+    live holder) is the subject when there is one. Never raises.
+    """
+    from kiro_crew.computer_use import permissions
+
+    gateway_pid: int | None = None
+    try:
+        from kiro_crew import gateway_lock
+        from kiro_crew.config.loader import config_dir
+
+        gateway_pid = gateway_lock.lock_holder(config_dir()).pid
+    except Exception:
+        logger.debug("doctor: gateway lock probe failed", exc_info=True)
+    subject = SUBJECT_GATEWAY if gateway_pid else SUBJECT_COMMAND
+    app = permissions.responsible_app(gateway_pid or os.getpid())
+    return {**app.as_dict(), KEY_SUBJECT: subject}
+
+
+# The report key ``doctor`` adds on a Linux computer where the private desktop applies:
+# its keystone setting, the programs it needs that are missing, and how to install them.
+# This process never owns the desktop, so its running state is shown only in Settings.
+REPORT_KEY_PRIVATE_DESKTOP = "private_desktop"
+TEXT_GATEWAY_OWNS = "The gateway owns the private desktop; its state is in Settings > Computer Use."
+
 
 def _session_key() -> str:
     """The identity to gate this invocation with — always the attended CLI surface.
@@ -140,8 +216,9 @@ _CALL_KEYS: frozenset[str] = frozenset({_CALL_KEY_TOOL, _CALL_KEY_ARGS})
 _USAGE = """kirocrew computer — desktop automation (computer use) diagnostics
 
 Commands:
-  doctor           Show platform support, whether computer use is enabled, and
-                   the macOS Accessibility / Screen Recording permission hints
+  doctor           Show platform support, whether computer use is enabled, the
+                   macOS Accessibility / Screen Recording permission hints, and on
+                   Linux with no desktop session the private desktop's setting
   doctor --json    The same report as JSON
   apps             List applications with an on-screen window
   call <tool> [key=value ...]
@@ -233,13 +310,25 @@ def _cmd_doctor(*, as_json: bool) -> None:
             else "Use the Kiro CLI backend."
         )
         print(f"Chat backend:  {withheld_on} chats do not load these tools. {remedy}")
+    private = report.get(REPORT_KEY_PRIVATE_DESKTOP)
+    if private:
+        print()
+        print(f"Private desktop: {'on' if private['on'] else 'off'}")
+        if private["missing"]:
+            print(f"  Missing programs: {', '.join(private['missing'])}")
+        if private["install_hint"]:
+            print(f"  {private['install_hint']}")
+        print(f"  {TEXT_GATEWAY_OWNS}")
 
     perms = report["permissions"]
     if report["platform"] == "macos":
         print(f"Accessibility: {perms['accessibility']}")
         print(f"Screen record: {perms['screen_recording']}")
-        if perms.get("responsible_hint"):
-            print(f"Grant to:      {perms['responsible_hint']}")
+        responsible = perms.get(KEY_RESPONSIBLE) or {}
+        app = ResponsibleApp(
+            kind=str(responsible.get(KEY_KIND, "")), name=str(responsible.get(KEY_NAME, ""))
+        )
+        print(f"Grant to:      {grant_to_line(app)}")
         # Stated every time, not only on a miss. macOS attributes a TCC grant to
         # the RESPONSIBLE PARENT of the process tree, so a probe reporting
         # "missing" while a full-fidelity capture succeeds is normal — and a user
@@ -277,6 +366,7 @@ def build_doctor_report() -> dict:
     platform_id = platform_id_for_current_os()
 
     enabled = False
+    state: dict = {}
     try:
         # One read: ``is_enabled`` fails soft to off, so a present file it could not use
         # is named here from the same read the enable comes from.
@@ -289,9 +379,10 @@ def build_doctor_report() -> dict:
 
     supported = False
     reason = ""
-    permissions = {
+    permissions: dict[str, Any] = {
         "accessibility": PERMISSION_UNKNOWN,
         "screen_recording": PERMISSION_UNKNOWN,
+        KEY_RESPONSIBLE: {**ResponsibleApp().as_dict(), KEY_SUBJECT: SUBJECT_COMMAND},
         "responsible_hint": "",
     }
     try:
@@ -301,17 +392,16 @@ def build_doctor_report() -> dict:
         reason = status.reason
         platform_id = status.platform_id or platform_id
         probe = svc.probe_permissions()
-        permissions = {
-            "accessibility": probe.accessibility,
-            "screen_recording": probe.screen_recording,
-            "responsible_hint": probe.responsible_hint,
-        }
+        permissions["accessibility"] = probe.accessibility
+        permissions["screen_recording"] = probe.screen_recording
     except Exception as exc:
         # A driver that will not even construct is exactly what this command
         # exists to report, so name it rather than crashing.
         errors.append(f"the computer-use driver could not be probed: {exc}")
         reason = reason or str(exc)
 
+    if platform_id == PLATFORM_MACOS:
+        permissions[KEY_RESPONSIBLE] = _responsible_reading()
     report = {
         "platform": platform_id,
         "supported": supported,
@@ -326,7 +416,38 @@ def build_doctor_report() -> dict:
     withheld_on = _backend_withholding_tools() if enabled else None
     if withheld_on:
         report[REPORT_KEY_WITHHELD_ON_BACKEND] = withheld_on
+    private = _private_desktop_report(state)
+    if private is not None:
+        report[REPORT_KEY_PRIVATE_DESKTOP] = private
     return report
+
+
+def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
+    """The private desktop's part of the report, or ``None`` where it does not apply.
+
+    Only on Linux, only where Settings would show it (never while the key is off under
+    the open-source driver), and only while the key is on or no desktop session the
+    native driver can use is found here: a real desktop always wins. Read from
+    the host through this process's owner, which is never armed here, so nothing
+    starts. ``None`` on any failure: this part is advice, and the probe it rides in must
+    still answer.
+    """
+    if platform_id_for_current_os() != PLATFORM_LINUX:
+        return None
+    try:
+        from kiro_crew.computer_use import private_desktop, private_desktop_setup
+
+        if private_desktop_setup.offer_withheld(state):
+            return None
+        on = enable_state.virtual_desktop(state)
+        checked = private_desktop_setup.host_check(private_desktop.get_shared(), on, fresh=False)
+    except Exception:
+        logger.debug("computer doctor: private desktop check unreadable", exc_info=True)
+        return None
+    if checked is None:
+        return None
+    found, _offered = checked
+    return {"on": on, "missing": list(found.missing), "install_hint": found.install_hint}
 
 
 def _backend_withholding_tools() -> str | None:

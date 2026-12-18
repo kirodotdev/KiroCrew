@@ -352,7 +352,12 @@ class TestMcpCronUserActions:
     # -- cron_add with agent: "use customer360 agent for this job" --
 
     def test_add_with_agent(self):
-        with patch("kiro_crew.mcp_cron.CronService") as mock_svc:
+        # The agent name here has no spec in the test home; the missing-agent refusal
+        # has its own tests (test_cron_agent_presence.py).
+        with (
+            patch("kiro_crew.mcp_cron.CronService") as mock_svc,
+            patch("kiro_crew.cron_service.agent_presence.cron_agent_missing", return_value=False),
+        ):
             svc = mock_svc.return_value
             job = MagicMock()
             job.id = "ghi789"

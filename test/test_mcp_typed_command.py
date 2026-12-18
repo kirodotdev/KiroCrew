@@ -71,6 +71,97 @@ def test_a_command_the_card_cannot_carry_is_unreadable(message: str) -> None:
         mtc.parse_typed_mcp(message)
 
 
+@pytest.mark.parametrize(
+    ("message", "entry"),
+    [
+        (
+            r"/mcp add --name fs --command C:\tools\mcp\server.exe",
+            {"command": r"C:\tools\mcp\server.exe"},
+        ),
+        (
+            r"/mcp add --name fs --command=C:\tools\mcp\server.exe",
+            {"command": r"C:\tools\mcp\server.exe"},
+        ),
+        (
+            r"/mcp add --name fs --command \\host\share\server.exe",
+            {"command": r"\\host\share\server.exe"},
+        ),
+        (
+            r"/mcp add --name fs --command node --args C:\work\mcp\index.js",
+            {"command": "node", "args": [r"C:\work\mcp\index.js"]},
+        ),
+        (
+            r"/mcp add --name fs --command node --env HOME=C:\work",
+            {"command": "node", "env": {"HOME": r"C:\work"}},
+        ),
+        (r"/mcp add --name fs --command x --args p\,q,r", {"command": "x", "args": ["p,q", "r"]}),
+    ],
+)
+def test_on_windows_a_backslash_outside_quotes_is_kept_as_typed(
+    monkeypatch: pytest.MonkeyPatch, message: str, entry: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(mtc, "_WINDOWS", True, raising=False)
+    assert mtc.parse_typed_mcp(message).entry == entry
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+@pytest.mark.parametrize(
+    ("message", "entry"),
+    [
+        (
+            r'/mcp add --name fs --command "C:\Program Files\nodejs\node.exe"',
+            {"command": r"C:\Program Files\nodejs\node.exe"},
+        ),
+        (
+            r"/mcp add --name fs --command 'C:\tools\mcp\server.exe'",
+            {"command": r"C:\tools\mcp\server.exe"},
+        ),
+        (
+            r"/mcp add --name fs --command '\\host\share\server.exe'",
+            {"command": r"\\host\share\server.exe"},
+        ),
+        (
+            r'/mcp add --name fs --command "\\host\share\server.exe"',
+            {"command": r"\host\share\server.exe"},
+        ),
+        (r"/mcp add --name fs --command x --args 'p\,q,r'", {"command": "x", "args": ["p,q", "r"]}),
+        (
+            r'/mcp add --name fs --command x --env "GREETING=say \"hi\""',
+            {"command": "x", "env": {"GREETING": 'say "hi"'}},
+        ),
+    ],
+)
+def test_a_quoted_word_splits_the_same_on_every_platform(
+    monkeypatch: pytest.MonkeyPatch, windows: bool, message: str, entry: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(mtc, "_WINDOWS", windows, raising=False)
+    assert mtc.parse_typed_mcp(message).entry == entry
+
+
+def test_off_windows_a_backslash_outside_quotes_still_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mtc, "_WINDOWS", False, raising=False)
+    req = mtc.parse_typed_mcp(r"/mcp add --name fs --command C:\tools\mcp\server.exe")
+    assert req.entry == {"command": "C:toolsmcpserver.exe"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        r"/mcp add --name 'fs --command C:\tools\server.exe",
+        r'/mcp add --name fs --command "C:\tools\server.exe',
+        r'/mcp add --name fs --command "C:\tools\"',
+    ],
+)
+def test_on_windows_an_unclosed_quote_is_still_unreadable(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    monkeypatch.setattr(mtc, "_WINDOWS", True, raising=False)
+    with pytest.raises(mtc.TypedMcpUnreadable):
+        mtc.parse_typed_mcp(message)
+
+
 def _turn(**fields: Any) -> SimpleNamespace:
     base = {
         "_directive_user_origin": True,

@@ -62,6 +62,22 @@ def dashboard_wired() -> bool:
     return router_mod.turn_starter_installed()
 
 
+#: The gateway start's task that installs the router's turn starter, while it may
+#: still run (:func:`note_dashboard_wiring`); None in a process that has none.
+_DASHBOARD_WIRING: asyncio.Future[Any] | None = None
+
+
+def note_dashboard_wiring(install: asyncio.Future[Any] | None) -> None:
+    """Record *install*, the gateway start's task that installs the router's turn starter.
+
+    :func:`wants_workflows` waits for it, so a chat whose session starts while the
+    task runs reads :func:`dashboard_wired` after the install, as one that starts
+    later does.
+    """
+    global _DASHBOARD_WIRING
+    _DASHBOARD_WIRING = install
+
+
 def is_plan_handoff(harness_tool_id: str) -> bool:
     """Whether a chat permission request is KAS's workflow plan handoff.
 
@@ -77,6 +93,18 @@ def is_plan_handoff(harness_tool_id: str) -> bool:
     return harness_tool_id == wire.TOOL_UPDATE_WORKFLOW
 
 
+def needs_a_person(event: Any) -> bool:
+    """Whether this chat permission request is a Kiro Agent plan approval.
+
+    :func:`is_plan_handoff` decides.
+
+    The chat path asks it like any other request, and a live YOLO or Trust all
+    tools answers it. The chat model's own questions arrive as ``_kiro/userInput``
+    and are answered by the elicitation path (``acp.elicitation``), not here.
+    """
+    return is_plan_handoff(str(getattr(event, "harness_tool_id", "") or ""))
+
+
 def is_chat_session_key(session_key: str) -> bool:
     """Whether *session_key* names a dashboard chat (not a worker or a channel)."""
     from kiro_crew.validation import infer_use_case
@@ -90,25 +118,41 @@ def _chat_id(session_key: str) -> str:
 
 
 async def wants_workflows(session_key: str) -> bool:
-    """Whether a KAS session owned by *session_key* starts with workflows on.
+    """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    Also records the answer for :func:`has_kas_workflows`, so Crew's own
-    workflow tool knows which chats' models hold KAS's instead. Async because
-    the config fallback reads disk: the caller is on the event loop, inside a
-    session start.
+    Records nothing: the session start decides whether its runtime can route the
+    runs and records what the session got (:func:`record_session_workflows`).
+    Async because the config fallback reads disk: the caller is on the event loop,
+    inside a session start. A session that starts while the gateway installs the
+    router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
     """
     if not is_chat_session_key(session_key):
         return False
-    enabled = await asyncio.to_thread(chat_workflows_enabled)
+    wiring = _DASHBOARD_WIRING
+    if wiring is not None and not wiring.done():
+        await asyncio.wait({wiring})
+    return await asyncio.to_thread(chat_workflows_enabled)
+
+
+def record_session_workflows(session_key: str, enabled: bool) -> None:
+    """Record whether the KAS session starting for *session_key* was sent the workflow tools.
+
+    Called by a session start or load with what it sent (``kas_workflows_on``, after
+    the sink check), so a session the router could not be built for is recorded
+    without them, and :func:`has_kas_workflows` answers as each session start or load
+    sent it. A warm pool claim keeps the chat's earlier record, and an MCP re-inject
+    that keeps the running session still rewrites it, so on those two paths the record
+    can differ from what the chat's model holds. A key that names no dashboard chat
+    records nothing.
+    """
+    if not is_chat_session_key(session_key):
+        return
     chat_id = _chat_id(session_key)
+    _ENABLED_CHATS.pop(chat_id, None)
     if enabled:
-        _ENABLED_CHATS.pop(chat_id, None)
         _ENABLED_CHATS[chat_id] = None
         while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
             _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
-    else:
-        _ENABLED_CHATS.pop(chat_id, None)
-    return enabled
 
 
 def has_kas_workflows(session_key: str) -> bool:
@@ -123,39 +167,6 @@ def has_kas_workflows(session_key: str) -> bool:
 #: Insertion-ordered set (dict keys) of chats whose session has the surface on.
 _ENABLED_CHATS: dict[str, None] = {}
 _MAX_ENABLED_CHATS = 1024
-
-#: KAS session ids Crew last started or loaded with ``workflows.enabled:true``
-#: (insertion-ordered, bounded). Only such a session is ever sent ``false``.
-_WORKFLOW_SESSIONS: dict[str, None] = {}
-_MAX_WORKFLOW_SESSIONS = 1024
-
-
-def note_workflow_session(session_id: str, *, on: bool) -> None:
-    """Record whether KAS session *session_id* was just started or loaded with workflows on.
-
-    In memory: after a gateway restart Crew knows of no such session, and a
-    switched-off load then carries no workflow key at all, exactly as main's does.
-    """
-    if not session_id:
-        return
-    key = _session_key_of(session_id)
-    _WORKFLOW_SESSIONS.pop(key, None)
-    if on:
-        _WORKFLOW_SESSIONS[key] = None
-        while len(_WORKFLOW_SESSIONS) > _MAX_WORKFLOW_SESSIONS:
-            _WORKFLOW_SESSIONS.pop(next(iter(_WORKFLOW_SESSIONS)))
-
-
-def was_workflow_session(session_id: str) -> bool:
-    """Whether Crew last started or loaded KAS session *session_id* with workflows on."""
-    return bool(session_id) and _session_key_of(session_id) in _WORKFLOW_SESSIONS
-
-
-def _session_key_of(session_id: str) -> str:
-    """A fixed-size key for *session_id*: the engine's id is kept by its digest, never whole."""
-    import hashlib
-
-    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()
 
 
 #: KAS's chat-pool workflow tools. A custom agent's ``tools`` allowlist filters
@@ -202,10 +213,10 @@ def with_workflow_tools(
 def workflow_settings(enabled: bool) -> dict[str, Any]:
     """The ``_meta.kiro.settings`` entry for ``with_client_meta_settings`` (agent_sdk/tool_search).
 
-    ``False`` is sent only on the ``session/load`` of a session Crew last drove
-    with the surface on (:func:`was_workflow_session`): KAS resolves
-    ``workflows?.enabled ?? persisted ?? false`` there, so only that load can
-    carry a persisted surface. Every other switched-off frame carries no key.
+    Every ``session/new`` and ``session/load`` of a dashboard chat on Kiro Agent
+    carries it, ``True`` or ``False``: KAS resolves
+    ``workflows?.enabled ?? persisted ?? false``, so a load that stated nothing
+    would keep a value saved while the switch was on.
     """
     return {"workflows": {"enabled": enabled}}
 
@@ -264,11 +275,15 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
     never touched Kiro Workflows has none and holds no run). A run whose start
     time or the message's cannot be read counts as launched after it, so an
     unknown is never a reason to let the edit through. Each entry is
-    ``{"workflowId", "name"}``. Raises :class:`RunsUnreadable` when the router
-    exists but its rows cannot be read.
+    ``{"workflowId", "name"}``, the name redacted and capped here: the router's
+    rows are not redacted, and every door answers these entries to the browser.
+    Raises :class:`RunsUnreadable` when the router exists but its rows cannot be
+    read.
     """
     from kiro_crew.kas_workflows import router as router_mod
     from kiro_crew.kas_workflows import wire
+    from kiro_crew.kas_workflows.router_base import _MAX_DISPLAY_CHARS
+    from kiro_crew.platform import redact_via_context
 
     router = getattr(router_mod, "_ROUTER", None)
     if router is None or not slot_key:
@@ -287,7 +302,8 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
         created = _epoch(row.get("createdAt"))
         if since is not None and created is not None and created < since:
             continue
-        entry = {"workflowId": row.get("workflowId"), "name": row.get("name") or ""}
+        name = redact_via_context(str(row.get("name") or ""))[:_MAX_DISPLAY_CHARS]
+        entry = {"workflowId": row.get("workflowId"), "name": name}
         if row.get("status") in wire.TERMINAL_RUN_STATUSES:
             ended.append(entry)
         else:
@@ -336,9 +352,9 @@ __all__ = [
     "chat_workflows_enabled",
     "dashboard_wired",
     "has_kas_workflows",
-    "note_workflow_session",
-    "was_workflow_session",
+    "note_dashboard_wiring",
     "is_chat_session_key",
+    "record_session_workflows",
     "runs_since",
     "wants_workflows",
     "with_workflow_tools",

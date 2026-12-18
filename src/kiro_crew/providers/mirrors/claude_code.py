@@ -93,7 +93,11 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 "`mcpServers.<name>.disabledTools` becomes permissions.deny rules "
                 "(`mcp__<server>__<tool>`) in settings.local.json. It cannot ride "
                 "along in the mcpServers array, and dropping a restriction while "
-                "still forwarding the server it narrows would widen the surface",
+                "still forwarding the server it narrows would widen the surface. "
+                "An `excludedTools` entry `@builtin/<Name>` naming a Claude Code "
+                "built-in as Claude Code spells it (a plain name starting with a "
+                "capital letter) becomes a bare "
+                "`<Name>` rule there",
             ),
             Concern.AUTO_APPROVE: Ruling(
                 _D.WITHHELD,
@@ -125,7 +129,9 @@ class ClaudeCodeMirror(AgentConfigMirror):
             Concern.PERMISSION_MODE: Ruling(
                 _D.DELIVERED,
                 "settings.local.json permissions.defaultMode when the session asked "
-                "for one; omitted otherwise, and with KIROCREW_CC_PIN_INHERITED_MODE "
+                "for one; otherwise default, unless another settings file picks the "
+                "mode (then omitted and the session starts in that file's mode), "
+                "and with KIROCREW_CC_PIN_INHERITED_MODE "
                 "on, a session carrying Crew's tools then has its starting mode read "
                 "back and pinned off auto or bypassPermissions "
                 "(_pin_claude_starting_mode)",

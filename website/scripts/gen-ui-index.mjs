@@ -46,7 +46,7 @@
  * their render-site markers and curated search terms (`SEARCH_TERMS` for
  * generated locations), the shared prerequisite vocabulary in
  * `src/uiLocations/conditions.ts`, the guide registry when a descriptor carries
- * a guide binding, the 12 shipped catalogs, and the `ui.pages` of every app
+ * a guide binding, every shipped catalog, and the `ui.pages` of every app
  * manifest packaged under `src/kiro_crew/apps/builtins/` (one `apppage.*`
  * location each, see scripts/lib/ui-index-apps.mjs). The pure logic is
  * `scripts/lib/ui-index.mjs` and the owners it re-exports.

@@ -27,6 +27,7 @@ from dataclasses import fields
 from unittest.mock import MagicMock
 
 import pytest
+from harness_parity_declared import _DECLARED_IDENTITY_TESTS
 
 # guard-tier: not a member -- its source-tree glob moved to test_harness_parity_h6.py
 # Shared fixtures + H6 completeness live in sibling modules (the 2,000-line
@@ -1350,6 +1351,3 @@ def test_vocabulary_home_exempts_the_vocabulary_module_and_its_listed_owners_onl
     assert owners, "the vocabulary module re-exports from no owner; this pin measures nothing"
     assert set(gate.VOCABULARY_PATHS) == {gate.VOCABULARY_PATH} | owners
     assert all(os.path.isfile(os.path.join(_REPO_ROOT, path)) for path in gate.VOCABULARY_PATHS)
-
-
-# ---------------------------------------------------------------------------

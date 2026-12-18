@@ -323,9 +323,9 @@ def test_vendor_approval_pending_hides_even_a_preregistered_provider(tmp_path, m
     """Vendor approval is a hard hide: a card no per-install app can satisfy is a
     dead end, not an instruction."""
     payload = get_all_registry_providers()
-    figma = next(p for p in payload if p["slug"] == "figma")
-    assert figma["vendor_approval_pending"] is True
-    figma["auth"] = {**VALID_AUTH, "registration_guide": "oauth-app-registration/figma.md"}
+    canva = next(p for p in payload if p["slug"] == "canva")
+    assert canva["vendor_approval_pending"] is True
+    canva["auth"] = {**VALID_AUTH, "registration_guide": "oauth-app-registration/canva.md"}
     registry_path = tmp_path / "registry.json"
     registry_path.write_text(json.dumps(payload), encoding="utf-8")
     loaded = _load_registry(registry_path)
@@ -334,8 +334,8 @@ def test_vendor_approval_pending_hides_even_a_preregistered_provider(tmp_path, m
     visible = {p["slug"] for p in get_visible_providers()}
     preregistered = {p["slug"] for p in get_preregistered_providers()}
 
-    assert "figma" in preregistered  # the accessor for the runtime is ungated
-    assert "figma" not in visible  # the gallery is not
+    assert "canva" in preregistered  # the accessor for the runtime is ungated
+    assert "canva" not in visible  # the gallery is not
     assert {"github", "asana"} <= visible
 
 

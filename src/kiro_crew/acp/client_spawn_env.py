@@ -46,6 +46,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
     ACP_BACKEND_PROCESS_NAMES,
+    CODEX_ACP_TESTED_INSTALL,
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
@@ -55,6 +56,7 @@ from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.env import augmented_path, describe_search_path, resolve_krb5_ccname
 from kiro_crew.identity_stores import IDENTITY_STORE_ROOTS
 from kiro_crew.kiro_cli import known_kiro_cli_dirs, resolve_kiro_cli
+from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.resource_status import inject_xdist_auto_cap
@@ -255,6 +257,7 @@ def _resolve_codex_acp_bin() -> tuple[list[str] | None, str]:
         vendored_entry=lambda: launch_mod._vendored_adapter_entry(
             _CODEX_ACP_PKG_ENTRY, _CODEX_ACP_DEP_MARKER
         ),
+        package_entry=_CODEX_ACP_PKG_ENTRY,
     )
 
 
@@ -270,7 +273,7 @@ def codex_acp_not_found_message(search_path: str) -> str:
     return (
         f"{CODEX_ACP_BIN} not found "
         f"({describe_search_path(search_path)}). Install it with "
-        f"'npm i -g {CODEX_ACP_NPM_PKG}' (or add it as a project "
+        f"'{CODEX_ACP_TESTED_INSTALL}' (or add it as a project "
         f"dependency), or set {_ENV_CODEX_ACP_BIN} to its entry script. "
         f"The 'codex' CLI alone does not serve ACP."
     )
@@ -1045,7 +1048,9 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
     Re-discovers the current agent socket without spawning a login shell.
 
     - macOS: launchd listener path changes on reboot
-    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*
+    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*; a socket is taken
+      only when :func:`agent_socket_refusal` accepts it (it and its directory
+      belong to this user, and nobody else can write the directory)
     - Windows: no-op — there is no ``SSH_AUTH_SOCK`` (Win32 OpenSSH agent uses a
       named pipe, which needs no repair). Bare ``os.getuid()`` below would also
       ``AttributeError`` on win32, so return early; this function runs in the
@@ -1059,11 +1064,13 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
         return  # already valid
 
     if sys.platform == "darwin":
+        vetted = False
         patterns = [
             "/tmp/com.apple.launchd.*/Listeners",
             "/var/run/com.apple.launchd.*/Listeners",
         ]
     else:
+        vetted = True
         uid = os.getuid()
         patterns = [
             "/tmp/ssh-*/agent.*",
@@ -1071,10 +1078,22 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
             f"/run/user/{uid}/keyring/ssh",
         ]
 
+    def _usable_mtime(path: str) -> float | None:
+        # A socket gone since the glob is skipped, not raised.
+        try:
+            st = os.stat(path)
+            if not stat.S_ISSOCK(st.st_mode):
+                return None
+            if vetted and agent_socket_refusal(path) is not None:
+                return None
+        except OSError:
+            return None
+        return st.st_mtime
+
     for pattern in patterns:
-        candidates = [p for p in glob.glob(pattern) if stat.S_ISSOCK(os.stat(p).st_mode)]
+        candidates = {p: m for p in glob.glob(pattern) if (m := _usable_mtime(p)) is not None}
         if candidates:
-            best = max(candidates, key=lambda p: os.path.getmtime(p))
+            best = max(candidates, key=candidates.__getitem__)
             env["SSH_AUTH_SOCK"] = best
             logger.debug("Resolved SSH_AUTH_SOCK → %s", best)
             return

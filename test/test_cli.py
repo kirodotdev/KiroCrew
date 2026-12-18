@@ -22,6 +22,10 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     _pin_default_config,
 )
 
+# data_home_owner binds platform_compat.IS_WINDOWS by name when first imported. The
+# Windows doctor tests here patch that flag and then run _doctor, which imports it,
+# so it is imported here, before any patch, to keep the worker's real flag.
+from kiro_crew import data_home_owner  # noqa: F401
 from kiro_crew.cli_doctor import _doctor
 from kiro_crew.cli_server import (
     _update,
@@ -93,6 +97,19 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert "kiro-cli 1.0.0" in out
         assert out.endswith("✅ Kiro Crew is ready!\n")
+
+    def test_doctor_under_ollama_passes_with_a_runtime_this_cpu_refuses(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The Ollama server backend never uses the in-process runtime, so its refusal is no issue."""
+        import kiro_crew.cli_doctor as _doc
+        import kiro_crew.embeddings as _emb
+
+        monkeypatch.setattr(_doc, "_load_llama_class", lambda: None)
+        monkeypatch.setattr(_doc, "_platform_libs_dirname", lambda: "linux_x86_64")
+        ollama = {"embedding_provider": "ollama_http"}
+        monkeypatch.setattr(_emb, "_read_memory_config", lambda: ollama)
+        self.test_doctor_with_kiro(tmp_path, capsys, monkeypatch)
 
     @staticmethod
     def _stt_config(monkeypatch, **fields):

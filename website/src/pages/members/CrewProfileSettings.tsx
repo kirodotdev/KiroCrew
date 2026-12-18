@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent, type React
 import { createPortal } from 'react-dom'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { fmtList, fmtPercent, joinSentences } from '../../i18n/format'
+import { fmtList, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { Check, Cpu, Gauge, Layers, Loader2, Network, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
 import { api, type MemberRosterRow } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -35,6 +35,9 @@ const WORKER_AUTO = 'auto'
  *  picker offers it first, then a few steps up to the server's ceiling of 32. */
 const NO_WORKER_LIMIT = '0'
 const MAX_WORKERS_OPTIONS = [NO_WORKER_LIMIT, '1', '2', '3', '4', '6', '8', '12', '16', '24', '32']
+/** What that 0 holds the Bot to while Workers can conduct is on: the server's
+ *  `BOT_MAX_WORKERS_CONDUCTING` (`config/sections_session.py`). */
+const CONDUCTING_WORKER_LIMIT = 4
 
 /** The record's "inherit the install's harness" spelling for `acp_backend`. */
 const INHERIT_HARNESS = ''
@@ -360,6 +363,9 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       void queryClient.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: ['agent-resolved-model', member.name] })
       void queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] })
+      // The Channels group warns while this mode holds the Bot's Slack messages
+      // (`BotChannelsSection`'s `bot-channels` read), so it is asked again.
+      if (key === 'approval_mode') void queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
       // The member's level is what its other sessions inherit, so every
       // session's effort answer is asked again, not only this thread's.
       if (key === 'model' || key === 'reasoning_effort') void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
@@ -427,7 +433,15 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     if (workerHarnesses && !workerHarnesses.includes(h)) return t('pages.membersPage.profile_harness_no_workers', { name })
     return undefined
   }
-  const workerCapLabel = (n: string) => (n === NO_WORKER_LIMIT ? t('pages.membersPage.profile_worker_cap_none') : n)
+  // The limit the server applies: while Workers can conduct is on, 0 is its bound.
+  // Each number is a count in the reader's numerals, in the label only: the value
+  // saved stays the plain string. A stored value that is not a whole number reads
+  // as the record holds it.
+  const workerCapLabel = (n: string) => (n !== NO_WORKER_LIMIT
+    ? (/^\d+$/.test(n) ? fmtNumber(Number(n)) : n)
+    : conductsOn
+      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: fmtNumber(CONDUCTING_WORKER_LIMIT) })
+      : t('pages.membersPage.profile_worker_cap_none'))
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)
   // the global is not used, so the hint names the harness, as the chat

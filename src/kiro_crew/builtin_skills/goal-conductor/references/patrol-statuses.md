@@ -17,6 +17,11 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    and returns the worker's report beside the verdict, so a read first only
    costs you a turn.
 
+   A wake line with `deliverable new=<n> seq=<a>-<b>` means the worker saved a
+   file or link the person asked for. Read the item, take the `deliverables`
+   rows whose `seq` is in that range, and hand each to the person now, in the
+   place they asked. The worker is still running; do not answer it.
+
    Read the `stale`, `orphaned`, `acceptance_concrete` and
    `report_undelivered` flags every cycle; the full read (no `compact`) is for
    a `done` item's bar. What each flag means and what you do about it, and
@@ -59,6 +64,15 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    extend, and the goal popover shows it waiting on the user. Without a current
    ask record it does not hold. A worker's new report releases it, and so do your
    `decide` and `close` (they clear the ask); `goal` does not.
+
+   **A hold is not a decision.** When the person puts the item on hold or says to
+   wait for their next instruction, leave the ask standing: record no `decide` and
+   send the worker nothing until they give that instruction. A `decide` clears the
+   ask, so the quiet item reads as its worker's and counts as stalled. When a
+   worker's new report releases a held ask, record it again with
+   `work_ask_record`. A hold is ask case (e), one they said they will decide: when
+   the Needs-human checklist runs again, it neither picks a default for it nor
+   closes the item.
 
    **Whenever you relay an item's question to the person, load and call
    `work_ask_record` in that turn** (`item_id`, `what`, `why`,

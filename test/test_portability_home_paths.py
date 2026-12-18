@@ -85,11 +85,114 @@ def test_chat_projects_move_to_the_new_home(homes, tmp_path, monkeypatch, mode):
     assert "elsewhere" in (target / "sessions" / "dashboard_elsewhere.jsonl").read_text()
     assert _project(target, "dashboard_plain") is None
     assert summary["home_paths_moved"] >= 1
+    assert "home_paths_unmoved" not in summary
     assert summary["sessions_project_cleared"] == 1
     # The chat keeps its own time, which the import copies onto the installed file.
     assert (target / "sessions" / "dashboard_mapped.jsonl").stat().st_mtime == 1_700_000_000
     for stem in ("dashboard_mapped", "dashboard_elsewhere", "dashboard_plain"):
         assert str(old_home) not in (target / "sessions" / f"{stem}.jsonl").read_text()
+
+
+@pytest.mark.parametrize(("mode", "folders"), [("merge", 2), ("replace", 3)])
+def test_an_unknown_home_here_counts_the_saved_folders_it_lacks(
+    homes, tmp_path, monkeypatch, mode, folders
+):
+    """Nothing moves on an install whose home is unknown (Windows): the import counts,
+    once each, the saved project folders it installs that are not found here, and
+    leaves every path as it was."""
+    old_home, _new_home, elsewhere = homes
+    elsewhere.mkdir(parents=True)  # a folder this computer has is not counted
+    mc = old_home / ".kiro" / "crew"
+    (mc / "sessions" / "dashboard_other.jsonl").write_text(
+        _header(project=str(old_home / "other")) + "\n" + _row("other") + "\n"
+    )
+    # A Merge never installs the overlay, so only a Replace counts its folder.
+    (mc / "config.local.json").write_text(
+        json.dumps({"dashboard": {"default_project": str(old_home / "overlay-app")}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+
+    target, summary = _export_then_import(homes, tmp_path, monkeypatch, mode)
+
+    # ``app`` (the default project and one chat) and ``other``, plus ``overlay-app``.
+    assert summary.get("home_paths_unmoved") == folders
+    assert "home_paths_moved" not in summary
+    config = json.loads((target / "config.json").read_text())
+    assert config["dashboard"]["default_project"] == str(old_home / "app")
+    assert _project(target, "dashboard_mapped") == str(old_home / "app")
+    assert _project(target, "dashboard_elsewhere") == str(elsewhere)
+
+
+@pytest.mark.parametrize("mode", ["merge", "replace"])
+def test_an_unknown_home_here_counts_no_folder_the_import_restores(
+    homes, tmp_path, monkeypatch, mode
+):
+    """A saved folder is looked up only once the import has restored its trees, so a
+    chat's project inside this install's ``workspace`` that the archive carries is
+    found here and not counted."""
+    old_home, new_home, _ = homes
+    mc = old_home / ".kiro" / "crew"
+    demo = new_home / ".kiro" / "crew" / "workspace" / "demo"
+    (mc / "workspace" / "demo").mkdir(parents=True)
+    (mc / "workspace" / "demo" / "readme.txt").write_text("demo\n", encoding="utf-8")
+    (mc / "sessions" / "dashboard_demo.jsonl").write_text(
+        _header(project=str(demo)) + "\n" + _row("demo") + "\n"
+    )
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+
+    target, summary = _export_then_import(homes, tmp_path, monkeypatch, mode)
+
+    assert (demo / "readme.txt").is_file()
+    assert _project(target, "dashboard_demo") == str(demo)
+    # ``app`` (the default project and one chat) and ``elsewhere``; never ``demo``.
+    assert summary.get("home_paths_unmoved") == 2
+
+
+def test_a_reimport_counts_no_unmoved_folder(homes, tmp_path, monkeypatch):
+    """Only what this import installs is counted: a second Merge of one export keeps
+    this install's config and skips the chats already here, so it counts no folder."""
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+    _target, first = _export_then_import(homes, tmp_path, monkeypatch, "merge")
+
+    second = apply_import_zip(tmp_path / "export-merge.zip", mode="merge")
+
+    # ``app`` (the default project and one chat) and the chat folder ``elsewhere``.
+    assert first.get("home_paths_unmoved") == 2
+    assert second["sessions_added"] == 0
+    assert "config (restored)" not in second["items"]
+    assert "home_paths_unmoved" not in second
+
+
+def test_an_unknown_home_here_looks_up_no_share_path(tmp_path, monkeypatch):
+    """A share path names another host, so the count neither looks it up nor counts it."""
+    staged = tmp_path / "staged"
+    (staged / "sessions").mkdir(parents=True)
+    (staged / "config.json").write_text(
+        json.dumps({"dashboard": {"default_project": "//share-host/share/x/app"}}), encoding="utf-8"
+    )
+    (staged / "sessions" / "dashboard_x.jsonl").write_text(
+        _header(project="\\\\share-host\\share\\x\\app") + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+    looked_up = []
+
+    def isdir(path):
+        looked_up.append(os.fspath(path))
+        return False
+
+    fake_path = SimpleNamespace(**{**vars(os.path), "isdir": isdir})
+    fake_os = SimpleNamespace(**{**vars(os), "path": fake_path})
+    monkeypatch.setattr(home_path_rewrite, "os", fake_os)
+    summary: dict = {}
+
+    cleared, saved = portability._move_home_paths(staged, summary)
+
+    assert cleared == frozenset()
+    assert set(saved) == {"config.json", "dashboard_x.jsonl"}
+    assert home_path_rewrite.unmoved_folders(saved.values()) == set()
+    assert looked_up == []
+    assert summary == {}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Home relocation is POSIX-only")
@@ -512,7 +615,7 @@ def test_an_unknown_home_here_looks_at_no_path_the_archive_names(tmp_path, monke
     fake_os = SimpleNamespace(**{**vars(os), "path": fake_path})
     monkeypatch.setattr(home_path_rewrite, "os", fake_os)
 
-    assert portability._move_home_paths(staged, {}) == frozenset()
+    assert portability._move_home_paths(staged, {}) == (frozenset(), {})
     assert looked_up == []
 
 

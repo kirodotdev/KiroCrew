@@ -573,6 +573,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if IS_WINDOWS:
+        # This process may run inside the worktree under check: start git from PATH.
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     args = _build_parser().parse_args(argv)
     worktree = Path(args.worktree)
     if not worktree.is_dir():

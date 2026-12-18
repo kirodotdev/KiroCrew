@@ -416,6 +416,7 @@ async def test_turn_all_off_writes_one_flag_and_turn_all_on_undoes_it(keystone: 
                 "soft_confirm_off_ids": [],
                 "soft_confirm_off_all": False,
                 "soft_confirm_on_ids": [],
+                "soft_confirm_allows": [],
             }
     outcomes = [
         (c.kwargs["operation"], c.kwargs["outcome"], c.kwargs["resources"])
@@ -546,6 +547,36 @@ async def test_one_call_is_audited_once_by_ladder_and_approver() -> None:
                 event, session_key="cron:1", agent="a", surface=surface
             )
     log.log_tool_invocation.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_held_workflow_step_rejudged_after_mode_changes_writes_one_row() -> None:
+    from test_kas_workflows_step_gate import PERM, _router
+    from test_kas_workflows_step_gate import _shell as _step_request
+
+    from kiro_crew.testing.wait import async_wait_until
+
+    # Given: a step's irreversible cloud command held under Normal
+    log = MagicMock()
+    with (
+        patch.object(soft_confirm, "off_state", return_value=_off()),
+        patch("kiro_crew.sel.sel", return_value=log),
+    ):
+        router, _rt, sink, mode, _ = await _router("normal")
+        sink.on_step_request(1, "s0", PERM, _step_request("aws s3 rb s3://bucket"))
+        await async_wait_until(lambda: router.approvals())
+        # When: the chat's mode changes twice and each sweep judges the step again
+        for now in ("trust_reads", "normal"):
+            mode[0] = now
+            assert await router.recheck_pending({"chat-1"}) == 0
+    # Then: the step is still held and its request has one unattended row
+    assert len(router.approvals()) == 1
+    rows = [
+        call.kwargs
+        for call in log.log_tool_invocation.call_args_list
+        if call.kwargs.get("outcome") == soft_confirm.UNATTENDED_OUTCOME
+    ]
+    assert [row["metadata"] for row in rows] == [{"rule": "aws-s3-rm-rb", "surface": "workflow"}]
 
 
 @pytest.mark.parametrize(

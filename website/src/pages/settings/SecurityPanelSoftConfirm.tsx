@@ -2,8 +2,10 @@
  * Settings -> Security -> Irreversible cloud commands (soft confirm).
  *
  * Kiro Crew asks before it runs a cloud CLI command that cannot be undone
- * (`security.soft_confirm`). The card's Always allow turns that row off for good;
- * this section lists the rows the owner turned off first (their own list, each
+ * (`security.soft_confirm`). The card's Always allow allows one exact command, one
+ * root command with any arguments, or turns that row off for good; this section
+ * lists the narrower allows first (each with Remove), then the rows the owner
+ * turned off (their own list, each
  * with a switch to ask again), then every row by CLI, searchable. Turn all off
  * sets one flag after a confirm step (every row runs with no card; each switch
  * stays editable to turn one back on), and Turn all on clears it. Separate from
@@ -18,7 +20,7 @@ import { retryPolicy } from '../../api/queryClient'
 import { Btn, Input, PanelSectionHeader, Toggle } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { SettingsCard, SettingsSection } from '../../components/settings'
-import { api, type SoftConfirmData, type SoftConfirmRow } from '../../api/client'
+import { api, type SoftConfirmAllow, type SoftConfirmData, type SoftConfirmRow } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
@@ -47,6 +49,31 @@ function SoftRow({ row, busy, onToggle }: { row: SoftConfirmRow; busy: boolean; 
   )
 }
 
+/** One narrower allow the owner made from a card: the command it lets run (stored
+ *  text, no translator), how far it reaches, and its Remove button. */
+function AllowRow({ allow, busy, onRemove }: { allow: SoftConfirmAllow; busy: boolean; onRemove: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-2" data-testid="soft-confirm-allow">
+      <div className="min-w-0">
+        <div className="font-mono text-[13px] text-text break-all">{allow.label}</div>
+        <div className="text-[11px] text-muted">
+          {i18nT(allow.scope === 'exact'
+            ? 'pages.settings.securityPanel.softConfirm.allow_exact'
+            : 'pages.settings.securityPanel.softConfirm.allow_root')}
+        </div>
+      </div>
+      <Btn
+        className="shrink-0"
+        disabled={busy}
+        onClick={onRemove}
+        aria-label={i18nT('pages.settings.securityPanel.softConfirm.remove_allow_label', { command: allow.label })}
+      >
+        {i18nT('pages.settings.securityPanel.softConfirm.remove_allow')}
+      </Btn>
+    </div>
+  )
+}
+
 function SoftConfirmCard() {
   const qc = useQueryClient()
   const [filter, setFilter] = useState('')
@@ -66,9 +93,14 @@ function SoftConfirmCard() {
     mutationFn: (enabled: boolean) => api.setSoftConfirmAll(enabled),
     onSuccess: next => qc.setQueryData(QUERY_KEY, next),
   })
-  const busy = toggle.isPending || all.isPending
+  const removeAllow = useMutation({
+    mutationFn: ({ scope, rule, words }: SoftConfirmAllow) => api.removeSoftConfirmAllow({ scope, rule, words }),
+    onSuccess: next => qc.setQueryData(QUERY_KEY, next),
+  })
+  const busy = toggle.isPending || all.isPending || removeAllow.isPending
   const allOff = !isError && !!data?.all_off
   const rows = useMemo(() => (isError ? [] : data?.rows ?? []), [data, isError])
+  const allows = isError ? [] : data?.allows ?? []
   const off = rows.filter(row => !row.enabled)
   const needle = filter.trim().toLowerCase()
   const shown = needle
@@ -93,8 +125,8 @@ function SoftConfirmCard() {
       <ErrorNotice
         variant="inline"
         askAgent
-        message={toggle.isError || all.isError ? i18nT('pages.settings.securityPanel.softConfirm.write_failed') : null}
-        onDismiss={() => { toggle.reset(); all.reset() }}
+        message={toggle.isError || all.isError || removeAllow.isError ? i18nT('pages.settings.securityPanel.softConfirm.write_failed') : null}
+        onDismiss={() => { toggle.reset(); all.reset(); removeAllow.reset() }}
       />
       {data && !isError && (
         <div className="flex flex-col gap-4">
@@ -103,6 +135,16 @@ function SoftConfirmCard() {
               ? <Btn disabled={busy} onClick={() => all.mutate(true)}>{i18nT('pages.settings.securityPanel.softConfirm.turn_all_on')}</Btn>
               : <Btn danger disabled={busy} onClick={() => setConfirmAllOff(true)}>{i18nT('pages.settings.securityPanel.softConfirm.turn_all_off')}</Btn>}
           </div>
+          {allows.length > 0 && (
+            <div>
+              <PanelSectionHeader className="mb-1" label={i18nT('pages.settings.securityPanel.softConfirm.allows_title')} count={allows.length} />
+              <div className="divide-y divide-border" data-testid="soft-confirm-allows">
+                {allows.map(allow => (
+                  <AllowRow key={`${allow.scope}:${allow.rule}:${allow.words.join('\u0000')}`} allow={allow} busy={busy} onRemove={() => removeAllow.mutate(allow)} />
+                ))}
+              </div>
+            </div>
+          )}
           <div>
             <PanelSectionHeader className="mb-1" label={i18nT('pages.settings.securityPanel.softConfirm.off_title')} count={off.length} />
             {/* Under Turn all off every row is in this list; a line says so instead of listing them all. */}

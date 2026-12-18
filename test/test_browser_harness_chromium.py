@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew import atomic_write, platform_compat
 from kiro_crew.browser_harness import chromium, install, libcups
 
 _PLATFORM = "linux64"
@@ -273,14 +274,14 @@ def test_a_failed_final_rename_puts_the_old_copy_back(tmp_path: Path, monkeypatc
         tmp_path, platform=_PLATFORM, opener=_opener_for(_archive(with_symlink=False))
     )
     target = chromium.version_dir(tmp_path)
-    real_rename = Path.rename
+    real_rename = os.rename
 
-    def _staging_fails(self: Path, dest: Any) -> Any:
-        if self.name == "extract":
+    def _staging_fails(src: Any, dest: Any) -> Any:
+        if Path(src).name == "extract":
             raise OSError("disk full")
-        return real_rename(self, dest)
+        return real_rename(src, dest)
 
-    monkeypatch.setattr(Path, "rename", _staging_fails)
+    monkeypatch.setattr(os, "rename", _staging_fails)
     with pytest.raises(chromium.ChromiumDownloadError, match="could not install"):
         chromium.download_chromium(
             tmp_path,
@@ -288,6 +289,62 @@ def test_a_failed_final_rename_puts_the_old_copy_back(tmp_path: Path, monkeypatc
             opener=_opener_for(_archive(with_symlink=False)),
             refresh=True,
         )
+    assert target.is_dir()
+    assert chromium.chromium_state(tmp_path, _PLATFORM).present is True
+
+
+def test_a_briefly_held_extracted_file_does_not_fail_the_install(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Windows refuses the final rename while a scanner holds a file just extracted.
+    The rename is retried, so a hold that ends within the retry window installs."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BUDGET_MIN_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BUDGET_MAX_BACKOFF_SECONDS", 0)
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def _held_twice(src: Any, dest: Any) -> Any:
+        if Path(src).name == "extract" and len(refused) < 2:
+            refused.append(str(src))
+            raise PermissionError(5, "Access is denied", str(src))
+        return real_rename(src, dest)
+
+    monkeypatch.setattr(os, "rename", _held_twice)
+    state = chromium.download_chromium(
+        tmp_path, platform=_PLATFORM, opener=_opener_for(_archive(with_symlink=False))
+    )
+    assert len(refused) == 2
+    assert state.present is True
+
+
+def test_a_hold_past_the_budget_puts_the_old_copy_back(tmp_path: Path, monkeypatch) -> None:
+    """A sharing violation that outlasts the budget fails the install, and the old
+    copy goes back in place, as any other failed final rename does."""
+    chromium.download_chromium(
+        tmp_path, platform=_PLATFORM, opener=_opener_for(_archive(with_symlink=False))
+    )
+    target = chromium.version_dir(tmp_path)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(chromium, "_SWAP_IN_RENAME_BUDGET_S", 0)
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def _always_held(src: Any, dest: Any) -> Any:
+        if Path(src).name == "extract":
+            refused.append(str(src))
+            raise PermissionError(5, "Access is denied", str(src))
+        return real_rename(src, dest)
+
+    monkeypatch.setattr(os, "rename", _always_held)
+    with pytest.raises(chromium.ChromiumDownloadError, match="could not install"):
+        chromium.download_chromium(
+            tmp_path,
+            platform=_PLATFORM,
+            opener=_opener_for(_archive(with_symlink=False)),
+            refresh=True,
+        )
+    assert len(refused) == 2
     assert target.is_dir()
     assert chromium.chromium_state(tmp_path, _PLATFORM).present is True
 
@@ -304,14 +361,14 @@ def test_a_failed_restore_leaves_the_old_copy_and_the_next_install_puts_it_back(
     exe = chromium.executable_path(tmp_path, _PLATFORM)
     assert exe is not None
     before = exe.read_bytes()
-    real_rename = Path.rename
+    real_rename = os.rename
 
-    def _new_and_restore_fail(self: Path, dest: Any) -> Any:
-        if self.name == "extract" or Path(dest) == target:
+    def _new_and_restore_fail(src: Any, dest: Any) -> Any:
+        if Path(src).name == "extract" or Path(dest) == target:
             raise OSError("disk full")
-        return real_rename(self, dest)
+        return real_rename(src, dest)
 
-    monkeypatch.setattr(Path, "rename", _new_and_restore_fail)
+    monkeypatch.setattr(os, "rename", _new_and_restore_fail)
     with pytest.raises(chromium.ChromiumDownloadError, match="previous copy is at"):
         chromium.download_chromium(
             tmp_path,
@@ -319,7 +376,7 @@ def test_a_failed_restore_leaves_the_old_copy_and_the_next_install_puts_it_back(
             opener=_opener_for(_archive(with_symlink=False)),
             refresh=True,
         )
-    monkeypatch.setattr(Path, "rename", real_rename)
+    monkeypatch.setattr(os, "rename", real_rename)
     assert not target.exists()
     kept = list(chromium.chromium_root(tmp_path).glob(".previous-*/" + target.name))
     assert len(kept) == 1

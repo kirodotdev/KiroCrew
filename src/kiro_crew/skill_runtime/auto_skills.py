@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import time
 from dataclasses import replace
@@ -23,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Literal
 
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 
 if TYPE_CHECKING:
@@ -69,7 +69,7 @@ def find_similar(
     """
     if not description:
         return None
-    query_words = set(re.findall(r"\w+", description.lower()))
+    query_words = _audit._words(description)
     if not query_words:
         return None
     best_name: str | None = None
@@ -85,7 +85,7 @@ def find_similar(
         existing = meta.get("description", "")
         if not existing:
             continue
-        existing_words = set(re.findall(r"\w+", existing.lower()))
+        existing_words = _audit._words(existing)
         if not existing_words:
             continue
         intersection = query_words & existing_words
@@ -324,19 +324,24 @@ def _auto_created_ts(loader: SkillsLoader, meta: dict) -> float:
 def _auto_activity(loader: SkillsLoader, key: str, path_str: str, meta: dict) -> tuple[int, float]:
     """Return ``(hits, anchor_ts)`` for an auto-skill.
 
-    ``anchor_ts`` is the most recent evidence of relevance: last recorded
-    use, else the created_at frontmatter, else the file mtime — so a
-    never-used-but-freshly-created skill is not treated as ancient.
+    ``anchor_ts`` is the most recent evidence of relevance: the newer of the
+    last recorded use and the created_at frontmatter, else the file mtime — so a
+    never-used-but-freshly-created skill is not treated as ancient. The last
+    use comes from ``last_use``, which outlives the ledger's 30-day ranking
+    TTL, so a restart cannot shorten ``archive_after_days``.
     """
     hits = 0
     last_seen = 0.0
     if loader._usage is not None:
         try:
-            hits_f, last_seen = loader._usage.score(key)
+            hits_f, _ = loader._usage.score(key)
             hits = int(hits_f)
+            last_seen = loader._usage.last_use(key)
         except Exception:
             hits, last_seen = 0, 0.0
-    anchor = last_seen or loader._auto_created_ts(meta)
+    # The newer of the two: a use recorded before a same-slug skill was recreated
+    # must not age the new one.
+    anchor = max(last_seen, loader._auto_created_ts(meta))
     if not anchor:
         try:
             anchor = Path(path_str).stat().st_mtime
@@ -490,6 +495,9 @@ def run_skill_lifecycle(
     stale_cutoff = now - stale_after_days * 86400
     archive_cutoff = now - archive_after_days * 86400
     counts = {"checked": 0, "marked_stale": 0, "archived": 0, "capped": 0}
+    if loader._usage is not None:
+        # A use another process (`kirocrew run`) wrote to the shared ledger counts too.
+        loader._usage.refresh()
 
     # Snapshot live auto-skills with their activity + exemption status.
     rows: list[dict] = []

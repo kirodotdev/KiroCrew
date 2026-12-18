@@ -1,4 +1,4 @@
-import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
+import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction, type ReactNode } from 'react'
 import { CrewWorkerBreadcrumb } from '../../../components/crew/CrewWorkerBreadcrumb'
 import { Undo2, ExternalLink, Columns2, Search } from 'lucide-react'
 import type { SidePanelDock } from '../../../hooks/useSidePanelDock'
@@ -42,8 +42,15 @@ interface ChatTitleOverlayProps {
   pinExpanded: boolean
   pinFoldRef: MutableRefObject<HTMLDivElement | null>
   pinned: PinnedPromptState | null
+  /** The page's older-messages spinner, drawn in the pinned card while one is shown. */
+  pinnedSpinner?: ReactNode
+  /** The page's older-messages spinner for a waiting jump while no pinned card is shown:
+   *  in its own spot after the title, apart from the row's trailing controls. */
+  headerSpinner?: ReactNode
   scrollToPinnedPrompt: (target: number) => void
-  scrollTranscriptBy: (dy: number) => void
+  scrollTranscriptBy: (dy: number) => boolean | void
+  /** Counts a gesture the pinned card forwards as the reader's own input. */
+  noteReaderInput?: () => void
   setPinExpanded: Dispatch<SetStateAction<boolean>>
   activePoppedOut: boolean
   focusActivePopout: (id: string) => void
@@ -105,8 +112,8 @@ const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof 
  * The session title row over the transcript (header menu, title, pop-out, side panel and split controls, the header fade), the pinned-prompt fold sentinel, and the pinned prompt.
  */
 export default function ChatTitleOverlay({
-  embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned,
-  scrollToPinnedPrompt, scrollTranscriptBy, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
+  embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned, pinnedSpinner, headerSpinner,
+  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
   sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
@@ -177,6 +184,9 @@ export default function ChatTitleOverlay({
                 <SidePanelGlyph size={15} />
               </Clickable>
             )}
+            {/* At the row's far end, set apart from Search and the panel opener
+                by the free space, so nothing before it moves when it appears. */}
+            {headerSpinner && <span className="ml-auto flex shrink-0" data-testid="header-jump-spinner">{headerSpinner}</span>}
           </div>
         )}
         {!titleInTopbar && !breadcrumbRoot && (
@@ -245,6 +255,10 @@ export default function ChatTitleOverlay({
             chip, never the controls. Empty, it is hidden and the controls'
             ml-auto takes the space. */}
         <div className="flex min-w-0 grow items-center justify-end empty:hidden">
+          {/* A waiting jump's spinner with no pinned card to sit in: its own
+              spot after the title, set apart from the trailing controls by the
+              row's free space, so neither the title nor those controls move. */}
+          {headerSpinner && <span className="mr-auto flex shrink-0" data-testid="header-jump-spinner">{headerSpinner}</span>}
           {currentSlot?.code_channel && <CodeChannelBadge info={currentSlot.code_channel} variant="header" />}
           <SlackThreadLink slot={currentSlot} />
         </div>
@@ -341,6 +355,8 @@ export default function ChatTitleOverlay({
             onCollapsedHeight={onPinCollapsedHeight}
             promptKey={pinCandidateKey(pinned.idx, pinned.ts)}
             scrollTranscriptBy={scrollTranscriptBy}
+            onReaderInput={noteReaderInput}
+            spinner={pinnedSpinner}
           />
         )}
       </div>

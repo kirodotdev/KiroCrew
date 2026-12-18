@@ -15,6 +15,8 @@ from kiro_crew.dashboard.chat_delivery import (
 )
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
 from kiro_crew.dashboard.chat_utils_injected_rows import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    DRAINS_ALONE_META,
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
@@ -25,7 +27,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     stamp_source_channels,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
         note_coding_cadence,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
@@ -99,6 +102,21 @@ def _prompt_hooks_ran(turn) -> bool:
     row = turn._current_message
     meta = row.get("meta") if isinstance(row, dict) else None
     return isinstance(meta, dict) and meta.get(PROMPT_HOOKS_RAN_META) is True
+
+
+def _user_segment_to_carry(turn) -> str | None:
+    """The one user segment this turn's retry carries, else ``None``.
+
+    The value the turn carried in, on a retry that is itself retried; on the first
+    attempt, the single user segment of a message its producer marked as partly
+    context (an API request's last user message). A package prompt's typed words
+    ride their own key.
+    """
+    if isinstance(turn._carried_user_segment, str):
+        return turn._carried_user_segment
+    if turn._mention_typed_words is not None:
+        return None
+    return sole_user_segment(getattr(turn, "_incoming_message", ""))
 
 
 def _queue_recovery(
@@ -235,6 +253,17 @@ def _queue_recovery(
         # And for a prompt body that is context: only the words typed beside its
         # mention stay the person's on the retry.
         _recovery_meta[MENTION_TYPED_WORDS_META_KEY] = turn._mention_typed_words
+    _carried = _user_segment_to_carry(turn)
+    if _carried is not None and _replays_this_turn:
+        # The requeued text is a plain string, which does not say which part of it
+        # is the person's: the retry of an API request reads only its last user
+        # message for `$skill` and skill triggers, as the first attempt did.
+        _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
+    if _replays_this_turn and _router_sent(turn):
+        # A retry of a reconnect or observe marker the workflow router sent is still
+        # the router's, so on a chat now on another harness the router answers it
+        # instead of the model getting its text.
+        _recovery_meta[DRAINS_ALONE_META] = True
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.

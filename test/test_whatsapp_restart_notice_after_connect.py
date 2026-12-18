@@ -72,9 +72,11 @@ class _StubClient:
 
     def __init__(self, db_path: str) -> None:
         self.state = "connecting"
+        self.connect_failed = False
         self.on_state_change: Any = None
         self.me = _Me()
         self.sent: list[tuple[str, str]] = []
+        self.refused = 0  # sends tried while not connected
 
     @property
     def is_connected(self) -> bool:
@@ -90,6 +92,7 @@ class _StubClient:
 
     async def send_text(self, jid: str, text: str, **_kw: Any) -> list[str]:
         if not self.is_connected:
+            self.refused += 1
             raise RuntimeError("websocket not connected")
         self.sent.append((jid, text))
         return [f"id-{len(self.sent)}"]
@@ -348,6 +351,89 @@ async def test_failed_tries_then_a_connection_notice_once_and_reconnects_add_non
     await _drain_threadsafe_callbacks()
     assert orch._inbound_replay_task is connect_pass
     assert len(client.sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry_after_pass", [False, True], ids=["down-through-the-pass", "failed-retry-after-the-pass"]
+)
+async def test_a_resume_pass_that_ran_while_down_is_owed_on_the_next_connection(
+    spool_home: Path, retry_after_pass: bool
+) -> None:
+    """After a paid pass, the update resume's own pass can still run while the client
+    is down: its send fails and the entry is kept, so the next connection owes the
+    pass again, once."""
+    orch = _Orch(_State())
+    client, _boot_pass = await _boot(orch)
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    paid = orch._inbound_replay_task
+    assert paid is not None
+    await asyncio.wait_for(paid, _CEILING_S)  # up the whole time: the debt is paid
+    await _spool_one()  # an update pause refuses a message
+    client.report(STATE_ERROR)  # and the client drops before admission reopens
+    await _drain_threadsafe_callbacks()
+    orch._schedule_inbound_replay()  # the update resume's pass
+    resume_pass = orch._inbound_replay_task
+    assert resume_pass is not None and resume_pass is not paid
+    await asyncio.wait_for(resume_pass, _CEILING_S)
+    # It tried the send and the down client refused it, so the entry is kept.
+    assert client.refused == 1 and client.sent == [] and len(_entries(spool_home)) == 1
+    if retry_after_pass:
+        client.report(STATE_ERROR)  # one more failed try after that pass ended
+        await _drain_threadsafe_callbacks()
+
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    latest = orch._inbound_replay_task
+    assert (
+        latest is not None and latest is not resume_pass
+    ), f"the reconnect after the resume pass ran no pass; entries left: {len(_entries(spool_home))}"
+    await asyncio.wait_for(latest, _CEILING_S)
+    assert len(client.sent) == 1 and "deploy the hotfix" in client.sent[0][1]
+    assert _entries(spool_home) == []
+
+    client.report(STATE_CONNECTED)  # a repeated report, then a drop with no pass since
+    client.report(STATE_ERROR)
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    assert orch._inbound_replay_task is latest
+    assert len(client.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_drop_while_another_pass_runs_owes_one_more_after_the_debt_was_paid(
+    spool_home: Path,
+) -> None:
+    """A pass the debt did not schedule may also have failed its sends if the client
+    dropped while it ran; one that ran with the client up the whole time owes nothing."""
+    orch = _Orch(_State())
+    passes = _PassRecorder(orch)
+    orch._schedule_inbound_replay = passes  # type: ignore[method-assign]
+    orch._channel_transports_started = True
+    client = await maybe_start_whatsapp(orch)  # type: ignore[arg-type]
+    assert isinstance(client, _StubClient)
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    await passes.finish()  # the debt is paid
+    orch._schedule_inbound_replay()  # another pass, with the client up the whole time
+    await passes.finish()
+    client.report(STATE_ERROR)
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    assert len(passes.releases) == 2
+    orch._schedule_inbound_replay()  # another pass, and the client drops while it runs
+    client.report(STATE_ERROR)
+    await _drain_threadsafe_callbacks()
+    await passes.finish()
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    assert len(passes.releases) == 4
+    await passes.finish()  # up the whole time: paid again
+    client.report(STATE_ERROR)
+    client.report(STATE_CONNECTED)
+    await _drain_threadsafe_callbacks()
+    assert len(passes.releases) == 4
 
 
 @pytest.mark.asyncio

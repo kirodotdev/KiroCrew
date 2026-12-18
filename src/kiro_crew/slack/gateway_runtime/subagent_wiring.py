@@ -315,7 +315,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         await self._route_completion(
             info,
             announce=wave.announce,
-            body=report.body,
+            body=wave.body,
             title=report.title,
             sub_meta=wave.sub_meta,
             carried=wave.carried,
@@ -573,11 +573,13 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     "Injected timeout error for subagent %s into slot %s", info.id, slot_name
                 )
             self.dashboard_state.broadcast_ws(etype, {**base, **extra})
-        elif etype in ("subagent_chunk", "subagent_thinking"):
-            # Heavy data (the agent's text, or its reasoning) — only to
-            # subscribed clients. At scale (>threshold active agents) the
-            # coalescer absorbs it into the ~1s subagent_batch_chunks frame
-            # instead of a per-event frame.
+        elif etype in ("subagent_chunk", "subagent_thinking", "subagent_tool_result"):
+            # Heavy data (the agent's text, its reasoning, or one finished
+            # call's input and result) — only to subscribed clients. At scale
+            # (>threshold active agents) the coalescer absorbs text and
+            # reasoning into the ~1s subagent_batch_chunks frame instead of a
+            # per-event frame, and holds a call's result, never merged, until
+            # the batch update carrying its buffered call frame has gone out.
             if self._subagent_coalescer().handle(etype, {**base, **extra}):
                 return
             self.dashboard_state.broadcast_ws_subagent_subscribers(etype, {**base, **extra})

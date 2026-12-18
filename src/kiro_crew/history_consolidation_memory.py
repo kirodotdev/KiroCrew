@@ -1,8 +1,8 @@
 """The memory a consolidation pass reads into its prompt and writes back.
 
-A pass shows the model a bounded ``## Current Semantic Memory`` table
-(:func:`_bounded_semantic_table`) and withholds deletes of keys the table did not show
-(:func:`_withhold_unseen_deletes`). A ``lesson.*`` key the model put in the ``semantic``
+A pass snapshots the semantic table in bounded pages (:func:`_semantic_snapshot_in_pages`),
+shows the model the rows ``history_consolidation_selection`` picks from it, and withholds
+deletes of keys the block did not show (:func:`_withhold_unseen_deletes`). A ``lesson.*`` key the model put in the ``semantic``
 array is moved to the ``lessons`` array first (:func:`_reroute_lesson_semantic_keys`), so
 it gets the lessons path's dedup and checks instead of a plain semantic write. It then
 writes what the model extracted:
@@ -35,14 +35,16 @@ the patch surface; this owner imports only ``history_consolidation_span``.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
 import math
 import time as _time
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.history_consolidation_selection import _consolidation_selection
 from kiro_crew.history_consolidation_span import _RunCommitState
 from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ON_TOPIC,
@@ -58,6 +60,8 @@ from kiro_crew.vector_memory_constants import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from kiro_crew.history_consolidation import HistoryConsolidator
     from kiro_crew.learn import LessonStore
     from kiro_crew.memory_schema import MemoryFacets
@@ -76,34 +80,12 @@ if TYPE_CHECKING:
 _EMBED_BUDGET_SECS_PER_PASS = 60.0
 
 
-#: The one line under a bounded ``## Current Semantic Memory`` table. The prompt
-#: tells the model to update or delete the keys it can see, so a table that lost
-#: rows silently would read as "those facts do not exist" and invite a deletion
-#: of nothing or a near-duplicate of a dropped key. Same vocabulary as the chat
-#: path's startup omission notice, so a reader learns one shape.
-_SEMANTIC_OMISSION_NOTICE = (
-    "[Context budget: omitted {count} of {total} semantic rows above the "
-    "{limit}-character consolidation budget; the least recently updated rows were "
-    "left out. The table above is PARTIAL: a key you do not see may still exist, "
-    "so update or delete only keys listed above and treat a missing key as "
-    "unknown, not absent.]"
-)
-
-
-class _BoundedTable(NamedTuple):
-    """A rendered semantic table, how many rows it left out, and the keys it shows."""
-
-    text: str
-    omitted: int
-    visible_keys: frozenset[str]
-
-
 #: Rows per ``get_all_semantic`` call when a consolidation pass snapshots the table.
 _SEMANTIC_SNAPSHOT_PAGE = 500
 
 
 def _semantic_snapshot_in_pages(
-    vector_store: "VectorMemoryStore", page: int = _SEMANTIC_SNAPSHOT_PAGE
+    vector_store: "VectorMemoryStore", page: int = _SEMANTIC_SNAPSHOT_PAGE, *, vectors: bool = False
 ) -> list[dict]:
     """The active semantic table in key order, fetched one bounded page at a time.
 
@@ -118,8 +100,16 @@ def _semantic_snapshot_in_pages(
     ignores ``after_key`` returns its rows once rather than looping.
 
     Each row carries only the columns the pass reads (``consolidation_columns``),
-    so the walk does not copy every stored embedding just to drop it.
+    so the walk does not copy every stored embedding just to drop it. With
+    *vectors* each row is whole, stored embedding included: a pass that picks its
+    block by relevance scores rows against their stored vectors.
+
+    A row edited by hand to hold a BLOB where text belongs is left out, as the
+    journal leaves it out (``memory_record_metadata.binary_columns``): the prompt is
+    JSON, which has no form for bytes, so one such row would fail the whole pass.
     """
+    from kiro_crew.memory_record_metadata import binary_columns
+
     rows: list[dict] = []
     # ``""`` rather than no cursor, so the FIRST page takes the key-index plan too
     # (``key > ?`` is what asks for it). A semantic key is never empty: every writer
@@ -127,82 +117,77 @@ def _semantic_snapshot_in_pages(
     cursor = ""
     while True:
         batch = vector_store.get_all_semantic(
-            limit=page, after_key=cursor, consolidation_columns=True
+            limit=page, after_key=cursor, consolidation_columns=not vectors
         )
-        fresh = [r for r in batch if str(r.get("key", "")) > cursor]
-        rows.extend(fresh)
-        if len(batch) < page or not fresh:
+        keyed = [r for r in batch if not isinstance(r.get("key"), (bytes, bytearray, memoryview))]
+        fresh = [r for r in keyed if str(r.get("key", "")) > cursor]
+        rows.extend(r for r in fresh if not binary_columns(r))
+        # SQLite orders every BLOB after every text value, so a page that reaches a
+        # BLOB key has read every text key after the cursor; a BLOB is no cursor.
+        if len(batch) < page or not fresh or len(keyed) < len(batch):
             return rows
         cursor = str(fresh[-1].get("key", ""))
 
 
-def _recency(updated_at: object) -> tuple[int, float]:
-    """Rank an ``updated_at`` for the newest-first cut.
+async def _semantic_snapshot(
+    logger: logging.Logger,
+    vector_store: "VectorMemoryStore",
+    *,
+    private_policy: bool,
+    run_pool: Callable[..., Awaitable[Any]],
+) -> tuple[str, object, list[dict], list[dict]]:
+    """``memory.consolidation_selection``, the store's vector space, its active rows
+    and the prompt entry of each row, one to one.
 
-    Stamps are parsed, not compared as text: the store writes ISO 8601 with an
-    offset, while imported or older rows can carry a naive stamp, a space
-    separator or an epoch, and as text those shapes rank by their separator
-    before their instant. A stamp that parses ranks by instant; one that does
-    not ranks after every one that does.
+    Read in that order, so the rows and the block agree on the setting, and the space
+    is read before the first page: ``_select_semantic_block`` keeps relevance only if
+    every page was read in the space the span's query is embedded in. Under
+    ``relevance`` each page is whole rows, because the score reads each row's stored
+    vector; under ``newest`` a page carries only the columns the pass reads. The
+    setting is a config load and each page of the fetch serializes on the store's
+    lock, so both run off the loop. On the private path the rows gain
+    their record metadata on *run_pool* (the background memory pool), and each entry
+    carries its revision and metadata.
     """
-    if isinstance(updated_at, (int, float)) and math.isfinite(updated_at):
-        return 1, float(updated_at)
-    if not isinstance(updated_at, str):
-        return 0, 0.0
-    text = updated_at.strip()
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        try:
-            return 1, float(text)
-        except ValueError:
-            return 0, 0.0
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return 1, parsed.timestamp()
+    selection = await asyncio.to_thread(_consolidation_selection, logger)
+    fetched_in = vector_store.space_generation
+    rows = await asyncio.to_thread(
+        _semantic_snapshot_in_pages, vector_store, vectors=selection == "relevance"
+    )
 
+    def _prompt_value(e: dict) -> object:
+        # A lesson row stores a mapping; the consolidation model
+        # should read the rule prose, not a JSON envelope whose
+        # field names dilute the instruction it is weighing.
+        if str(e.get("key", "")).startswith("lesson."):
+            from kiro_crew.vector_memory import _lesson_display_text
 
-def _bounded_semantic_table(rows: list[dict], entries: list[dict], cap: int) -> _BoundedTable:
-    """Render ``entries`` as the prompt's semantic table within ``cap`` characters.
+            try:
+                decoded = json.loads(e["value_json"])
+            except Exception:
+                return e["value_json"]
+            return _lesson_display_text(decoded) or e["value_json"]
+        return e["value_json"]
 
-    ``rows`` are the store rows (in the store's key order) that ``entries`` were
-    rendered from, one to one. A table that fits renders whole and byte-identical
-    to the uncapped form. Over the cap, the most recently updated rows are kept
-    -- the order the chat path's ``semantic_cap`` reads without a query -- and
-    rendered in the same key order, so the block keeps its shape and only loses
-    its oldest rows. Returns the block, the number of rows left out, and the keys
-    the block shows, which is what the writers may update or delete.
-
-    The fit is found by bisection on the row count with the real renderer rather
-    than by an estimate per row, so the bound is exact for whatever ``indent``
-    and escaping produce, at the cost of O(log n) serialisations. A row is kept
-    whole or not at all: when even the newest row alone is over the cap the
-    table is ``[]`` and every row counts as omitted, because a value cut short
-    would read as the fact itself.
-    """
-    whole = json.dumps(entries, indent=1) if entries else "[]"
-    if len(whole) <= cap:
-        return _BoundedTable(whole, 0, frozenset(str(r.get("key", "")) for r in rows))
-    # Newest first; key as the tiebreak so rows written in the same second keep
-    # one order across runs (a stable sort on top of the key order given).
-    by_recency = sorted(range(len(rows)), key=lambda i: str(rows[i].get("key", "")))
-    by_recency.sort(key=lambda i: _recency(rows[i].get("updated_at")), reverse=True)
-
-    def _render(count: int) -> str:
-        kept = sorted(by_recency[:count])
-        return json.dumps([entries[i] for i in kept], indent=1) if kept else "[]"
-
-    fits, overflows = 0, len(rows)
-    rendered = "[]"
-    while overflows - fits > 1:
-        middle = (fits + overflows) // 2
-        candidate = _render(middle)
-        if len(candidate) <= cap:
-            fits, rendered = middle, candidate
-        else:
-            overflows = middle
-    visible = frozenset(str(rows[i].get("key", "")) for i in by_recency[:fits])
-    return _BoundedTable(rendered, len(rows) - fits, visible)
+    if private_policy:
+        rows = await run_pool(vector_store.with_record_metadata, rows)
+    entries = [
+        {
+            "key": e["key"],
+            "value_json": _prompt_value(e),
+            "confidence": e["confidence"],
+            **(
+                {
+                    "record_revision": e.get("record_revision", 0),
+                    "metadata": e.get("record_metadata", {}),
+                }
+                if private_policy
+                else {}
+            ),
+        }
+        for e in rows
+    ]
+    return selection, fetched_in, rows, entries
 
 
 def _withhold_unseen_deletes(
@@ -1082,7 +1067,8 @@ def _save_lessons(
         lesson_write_action,
     )
 
-    # Rows this pass changed, by kind, announced once it ends and only when the
+    # Rows this pass changed, by kind, announced once it ends (also when a write
+    # stops it partway, since the rows before it are written) and only when the
     # stores are this consolidator's own global handles: a silo's lessons are not
     # what an app token's read returns (``kiro_crew.lesson_events``). The write
     # child passes ``changes_out`` to collect them: it has no global handles and no
@@ -1092,48 +1078,50 @@ def _save_lessons(
     # Prefer vector store (dedup-aware) over JSONL
     if vector_store:
         count = 0
-        for item in raw:
-            if _is_lesson_item(item):
-                scope, drop = self._gated_lesson_scope(item)
-                if drop:
-                    continue
-                rule_generation = vector_store.space_generation
-                rule_emb = vector_store.embed_lesson(item["rule"])
-                with self._publication_hold_checked(key, commit_state) as publication:
-                    ok = vector_store.write_lesson(
-                        rule=item["rule"],
-                        category=item.get("category", "knowledge"),
-                        negative=item.get("negative"),
-                        source="consolidation",
-                        rule_emb=rule_emb,
-                        rule_emb_generation=rule_generation,
-                        rule_emb_resolved=True,
-                        # Gated by _gated_lesson_scope above; write_lesson
-                        # canonicalises and re-checks admissibility itself.
-                        repo_scope=scope,
-                        # Already normalized by _lesson_tier, so write_lesson's
-                        # own raising check cannot fire on it.
-                        applies=self._lesson_tier(item),
-                        facets=facets,
-                        # The session this lesson came from, in the same
-                        # ``consolidation:<key>`` form this store's facts carry
-                        # as their source. ``source`` stays bare so the readers
-                        # that compare it are unchanged.
-                        source_ref=f"consolidation:{key}" if key else None,
-                    )
+        try:
+            for item in raw:
+                if _is_lesson_item(item):
+                    scope, drop = self._gated_lesson_scope(item)
+                    if drop:
+                        continue
+                    rule_generation = vector_store.space_generation
+                    rule_emb = vector_store.embed_lesson(item["rule"])
+                    with self._publication_hold_checked(key, commit_state) as publication:
+                        ok = vector_store.write_lesson(
+                            rule=item["rule"],
+                            category=item.get("category", "knowledge"),
+                            negative=item.get("negative"),
+                            source="consolidation",
+                            rule_emb=rule_emb,
+                            rule_emb_generation=rule_generation,
+                            rule_emb_resolved=True,
+                            # Gated by _gated_lesson_scope above; write_lesson
+                            # canonicalises and re-checks admissibility itself.
+                            repo_scope=scope,
+                            # Already normalized by _lesson_tier, so write_lesson's
+                            # own raising check cannot fire on it.
+                            applies=self._lesson_tier(item),
+                            facets=facets,
+                            # The session this lesson came from, in the same
+                            # ``consolidation:<key>`` form this store's facts carry
+                            # as their source. ``source`` stays bare so the readers
+                            # that compare it are unchanged.
+                            source_ref=f"consolidation:{key}" if key else None,
+                        )
+                        if ok:
+                            publication.mark_committed()
                     if ok:
-                        publication.mark_committed()
-                if ok:
-                    count += 1
-                    outcome_word = getattr(getattr(ok, "outcome", None), "value", "inserted")
-                    change = lesson_write_action(str(outcome_word), False)
-                    if change is not None:
-                        changes[change] = changes.get(change, 0) + 1
+                        count += 1
+                        outcome_word = getattr(getattr(ok, "outcome", None), "value", "inserted")
+                        change = lesson_write_action(str(outcome_word), False)
+                        if change is not None:
+                            changes[change] = changes.get(change, 0) + 1
+        finally:
+            if vector_store is getattr(self, "_vector_store", None):
+                for action, n in changes.items():
+                    emit_lessons_changed(action, LESSON_SOURCE_CONSOLIDATION, n)
         if count:
             self._logger.info("Extracted %d lesson(s) from chat (vector store)", count)
-        if vector_store is getattr(self, "_vector_store", None):
-            for action, n in changes.items():
-                emit_lessons_changed(action, LESSON_SOURCE_CONSOLIDATION, n)
         return
 
     if not lesson_store:
@@ -1143,38 +1131,40 @@ def _save_lessons(
     from kiro_crew.learn import Lesson
 
     count = 0
-    for item in raw:
-        if _is_lesson_item(item):
-            scope, drop = self._gated_lesson_scope(item)
-            if drop:
-                continue
-            with self._publication_hold_checked(key, commit_state) as publication:
-                outcome = lesson_store.save(
-                    Lesson(
-                        ts=datetime.now(tz=_tz.utc).isoformat(),
-                        rule=item["rule"],
-                        category=item.get("category", "knowledge"),
-                        negative=item.get("negative"),
-                        # Gated by _gated_lesson_scope above (LessonStore.save
-                        # canonicalises but never checks admissibility itself).
-                        repo_scope=scope,
-                        # None is dropped by _serializable, so an unstated row
-                        # is byte-identical to one written before the field.
-                        applies=self._lesson_tier(item),
+    try:
+        for item in raw:
+            if _is_lesson_item(item):
+                scope, drop = self._gated_lesson_scope(item)
+                if drop:
+                    continue
+                with self._publication_hold_checked(key, commit_state) as publication:
+                    outcome = lesson_store.save(
+                        Lesson(
+                            ts=datetime.now(tz=_tz.utc).isoformat(),
+                            rule=item["rule"],
+                            category=item.get("category", "knowledge"),
+                            negative=item.get("negative"),
+                            # Gated by _gated_lesson_scope above (LessonStore.save
+                            # canonicalises but never checks admissibility itself).
+                            repo_scope=scope,
+                            # None is dropped by _serializable, so an unstated row
+                            # is byte-identical to one written before the field.
+                            applies=self._lesson_tier(item),
+                        )
                     )
-                )
+                    if outcome != "refused":
+                        publication.mark_committed()
                 if outcome != "refused":
-                    publication.mark_committed()
-            if outcome != "refused":
-                count += 1
-                change = lesson_write_action(str(outcome), False)
-                if change is not None:
-                    changes[change] = changes.get(change, 0) + 1
+                    count += 1
+                    change = lesson_write_action(str(outcome), False)
+                    if change is not None:
+                        changes[change] = changes.get(change, 0) + 1
+    finally:
+        if lesson_store is getattr(self, "_lesson_store", None):
+            for action, n in changes.items():
+                emit_lessons_changed(action, LESSON_SOURCE_CONSOLIDATION, n)
     if count:
         self._logger.info("Extracted %d lesson(s) from chat", count)
-    if lesson_store is getattr(self, "_lesson_store", None):
-        for action, n in changes.items():
-            emit_lessons_changed(action, LESSON_SOURCE_CONSOLIDATION, n)
 
 
 def _write_structured_memory(
@@ -1212,7 +1202,12 @@ def _write_structured_memory(
     # pass and either can arm the latch for the other.
     budget = _EmbedBudget(_EMBED_BUDGET_SECS_PER_PASS, self._logger)
 
-    from kiro_crew.lesson_events import LESSON_SOURCE_USER
+    from kiro_crew.lesson_events import (
+        LESSON_REMOVED,
+        LESSON_SOURCE_CONSOLIDATION,
+        LESSON_SOURCE_USER,
+        emit_lessons_changed,
+    )
     from kiro_crew.memory_kind_routing import (
         capture_prior,
         record_kind_routing,
@@ -1244,223 +1239,244 @@ def _write_structured_memory(
         absent = 0
         unreadable = 0
         stale_skipped = 0
-        for index, item in enumerate(semantic_items[:_MAX_SEMANTIC_PER_CONSOLIDATION]):
-            if index in refused_at:
-                # The value the size bound refused takes its write's turn: the hold that
-                # write takes, and the commit it makes when the store accepts it, so the
-                # rest of the pass meets the run as it would without the bound.
-                with self._publication_hold_checked(key, commit_state) as publication:
-                    _audit_oversized_semantic(vector_store, (refused_at[index],), key)
-                    publication.mark_committed()
-                continue
-            if not isinstance(item, dict) or not isinstance(item.get("key"), str):
-                continue
-            # Handle deletion of stale keys
-            if item.get("delete"):
-                # A model's guess may retire an on_topic finding, never a
-                # standing rule the user taught. The /api/lessons
-                # contradiction sweep enforces this; consolidation is the
-                # sibling model-judged deletion path, so it enforces the same
-                # invariant here rather than in delete_semantic -- an explicit
-                # forget must still be able to remove a standing rule, and
-                # only this call site knows the delete is an inference.
-                decision = self._lesson_delete_decision(vector_store, item["key"])
-                if decision.protected:
-                    # The protected causes mean different things to an
-                    # operator, so they log and count apart rather than as one
-                    # "protected" total that hid a store outage among real
-                    # tier refusals.
-                    if decision.reason == "absent":
-                        absent += 1
-                        self._logger.info(
-                            "Semantic consolidation skipped delete of %r: no "
-                            "active lesson row (refused to avoid an "
-                            "unconditional delete racing a re-add)",
-                            item["key"],
-                        )
-                    elif decision.reason == "unreadable":
-                        unreadable += 1
-                        self._logger.warning(
-                            "Semantic consolidation could not read lesson %r to "
-                            "check its tier; refused the delete (store read "
-                            "failed)",
-                            item["key"],
-                        )
-                    elif decision.reason == "person":
-                        protected += 1
-                        self._logger.info(
-                            "Semantic consolidation refused to retire lesson %r: a "
-                            "person saved it (or its writer is unknown), and a guess "
-                            "never retires that",
-                            item["key"],
-                        )
-                    else:
-                        protected += 1
-                        self._logger.info(
-                            "Semantic consolidation refused to retire standing "
-                            "lesson %r: a guess may retire an on_topic finding, "
-                            "never a standing rule",
-                            item["key"],
-                        )
-                    continue
-                with self._publication_hold_checked(key, commit_state) as publication:
-                    if private_policy:
-                        published = vector_store.propose_semantic_delete(item["key"], source)
-                        if published:
-                            refused += 1
-                    else:
-                        # Compare-and-delete against the body the tier was
-                        # read from: _lesson_key keys on rule text plus scope,
-                        # so a concurrent delete-plus-re-add (the documented
-                        # way to change a tier) can put a standing rule under
-                        # this key between the read and here. expect_value_json
-                        # makes the delete a no-op when the row moved, so a
-                        # guess cannot tombstone a replacement it never checked.
-                        # A non-lesson key compares against the body the prompt
-                        # showed (the snapshot), so a different body stored while
-                        # the model thought is kept; a same-body re-save still
-                        # deletes, and with no snapshot it deletes unconditionally.
-                        # A lesson key also re-checks its writer in that UPDATE,
-                        # as the sweep does: a person's same-body re-save after
-                        # the read makes the row theirs.
-                        expect_value_json = decision.checked_value_json
-                        if expect_value_json is None and not item["key"].startswith("lesson."):
-                            shown = snapshot.get(item["key"]) if snapshot else None
-                            if isinstance(shown, dict) and isinstance(shown.get("value_json"), str):
-                                expect_value_json = shown["value_json"]
-                        published = vector_store.delete_semantic(
-                            item["key"],
-                            source,
-                            expect_value_json=expect_value_json,
-                            refuse_source=(
-                                LESSON_SOURCE_USER if item["key"].startswith("lesson.") else None
-                            ),
-                        )
-                        if published:
-                            deleted += 1
-                            if item["key"].startswith("lesson."):
-                                lessons_removed += 1
-                        elif decision.checked_value_json is not None:
-                            # The compare-and-delete lost: the row body or its
-                            # writer moved between the guard's read and the
-                            # UPDATE, so nothing was tombstoned. Announce it like
-                            # the sibling paths do rather than letting it vanish
-                            # into "0 deleted", which reads as no delete items.
-                            stale_skipped += 1
-                            self._logger.info(
-                                "Semantic consolidation skipped delete of %r: "
-                                "the row's body changed or a person re-saved it "
-                                "after the check (compare-and-delete no-op)",
-                                item["key"],
-                            )
-                        elif (
-                            expect_value_json is not None
-                            and vector_store.get_semantic(item["key"]) is not None
-                        ):
-                            # A shown key whose body changed; one already gone is
-                            # what the delete wanted, so it is not a skip.
-                            stale_skipped += 1
-                            self._logger.info(
-                                "Semantic consolidation skipped delete of %r: "
-                                "its value changed or was re-added after the pass read it "
-                                "(compare-and-delete no-op)",
-                                item["key"],
-                            )
-                    if published:
+        try:
+            for index, item in enumerate(semantic_items[:_MAX_SEMANTIC_PER_CONSOLIDATION]):
+                if index in refused_at:
+                    # The value the size bound refused takes its write's turn: the hold that
+                    # write takes, and the commit it makes when the store accepts it, so the
+                    # rest of the pass meets the run as it would without the bound.
+                    with self._publication_hold_checked(key, commit_state) as publication:
+                        _audit_oversized_semantic(vector_store, (refused_at[index],), key)
                         publication.mark_committed()
-                continue
-            if "value" not in item or item["value"] is None:
-                # Counted and logged here because this path returns before set_semantic, so
-                # the VALUE_EMPTY reject event never fires for the omission that motivated it.
-                skipped += 1
-                self._logger.warning(
-                    "Semantic consolidation skipped %r: item carries no value", item["key"]
-                )
-                continue
-            conf = _v1_consolidation_confidence(item)
-            if conf is None:
-                skipped += 1
-                continue
-            # Always our own source, never "user_explicit": a confidence of 1.0 is the
-            # LLM's claim that the user stated the fact, not proof of it. Under
-            # `consolidation:<key>` the conflict resolution in _write_semantic protects
-            # a genuine user-stated row from a re-summarization (conflict_skip) while
-            # still letting consolidation create new keys and update its own.
-            extra = {}
-            metadata = _v1_consolidation_metadata(item, vector_store)
-            if metadata is not None:
-                extra["metadata"] = metadata
-            if private_policy and snapshot and messages and item["key"] in snapshot:
-                from kiro_crew.memory_record_metadata import verified_correction
+                    continue
+                if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+                    continue
+                # Handle deletion of stale keys
+                if item.get("delete"):
+                    # A model's guess may retire an on_topic finding, never a
+                    # standing rule the user taught. The /api/lessons
+                    # contradiction sweep enforces this; consolidation is the
+                    # sibling model-judged deletion path, so it enforces the same
+                    # invariant here rather than in delete_semantic -- an explicit
+                    # forget must still be able to remove a standing rule, and
+                    # only this call site knows the delete is an inference.
+                    decision = self._lesson_delete_decision(vector_store, item["key"])
+                    if decision.protected:
+                        # The protected causes mean different things to an
+                        # operator, so they log and count apart rather than as one
+                        # "protected" total that hid a store outage among real
+                        # tier refusals.
+                        if decision.reason == "absent":
+                            absent += 1
+                            self._logger.info(
+                                "Semantic consolidation skipped delete of %r: no "
+                                "active lesson row (refused to avoid an "
+                                "unconditional delete racing a re-add)",
+                                item["key"],
+                            )
+                        elif decision.reason == "unreadable":
+                            unreadable += 1
+                            self._logger.warning(
+                                "Semantic consolidation could not read lesson %r to "
+                                "check its tier; refused the delete (store read "
+                                "failed)",
+                                item["key"],
+                            )
+                        elif decision.reason == "person":
+                            protected += 1
+                            self._logger.info(
+                                "Semantic consolidation refused to retire lesson %r: a "
+                                "person saved it (or its writer is unknown), and a guess "
+                                "never retires that",
+                                item["key"],
+                            )
+                        else:
+                            protected += 1
+                            self._logger.info(
+                                "Semantic consolidation refused to retire standing "
+                                "lesson %r: a guess may retire an on_topic finding, "
+                                "never a standing rule",
+                                item["key"],
+                            )
+                        continue
+                    with self._publication_hold_checked(key, commit_state) as publication:
+                        if private_policy:
+                            published = vector_store.propose_semantic_delete(item["key"], source)
+                            if published:
+                                refused += 1
+                        else:
+                            # Compare-and-delete against the body the tier was
+                            # read from: _lesson_key keys on rule text plus scope,
+                            # so a concurrent delete-plus-re-add (the documented
+                            # way to change a tier) can put a standing rule under
+                            # this key between the read and here. expect_value_json
+                            # makes the delete a no-op when the row moved, so a
+                            # guess cannot tombstone a replacement it never checked.
+                            # A non-lesson key compares against the body the prompt
+                            # showed (the snapshot), so a different body stored while
+                            # the model thought is kept; a same-body re-save still
+                            # deletes, and with no snapshot it deletes unconditionally.
+                            # A lesson key also re-checks its writer in that UPDATE,
+                            # as the sweep does: a person's same-body re-save after
+                            # the read makes the row theirs.
+                            expect_value_json = decision.checked_value_json
+                            if expect_value_json is None and not item["key"].startswith("lesson."):
+                                shown = snapshot.get(item["key"]) if snapshot else None
+                                if isinstance(shown, dict) and isinstance(
+                                    shown.get("value_json"), str
+                                ):
+                                    expect_value_json = shown["value_json"]
+                            published = vector_store.delete_semantic(
+                                item["key"],
+                                source,
+                                expect_value_json=expect_value_json,
+                                refuse_source=(
+                                    LESSON_SOURCE_USER
+                                    if item["key"].startswith("lesson.")
+                                    else None
+                                ),
+                            )
+                            if published:
+                                deleted += 1
+                                if item["key"].startswith("lesson."):
+                                    lessons_removed += 1
+                            elif decision.checked_value_json is not None:
+                                # The compare-and-delete lost: the row body or its
+                                # writer moved between the guard's read and the
+                                # UPDATE, so nothing was tombstoned. Announce it like
+                                # the sibling paths do rather than letting it vanish
+                                # into "0 deleted", which reads as no delete items.
+                                stale_skipped += 1
+                                self._logger.info(
+                                    "Semantic consolidation skipped delete of %r: "
+                                    "the row's body changed or a person re-saved it "
+                                    "after the check (compare-and-delete no-op)",
+                                    item["key"],
+                                )
+                            elif (
+                                expect_value_json is not None
+                                and vector_store.get_semantic(item["key"]) is not None
+                            ):
+                                # A shown key whose body changed; one already gone is
+                                # what the delete wanted, so it is not a skip.
+                                stale_skipped += 1
+                                self._logger.info(
+                                    "Semantic consolidation skipped delete of %r: "
+                                    "its value changed or was re-added after the pass read it "
+                                    "(compare-and-delete no-op)",
+                                    item["key"],
+                                )
+                        if published:
+                            publication.mark_committed()
+                    continue
+                if "value" not in item or item["value"] is None:
+                    # Counted and logged here because this path returns before set_semantic, so
+                    # the VALUE_EMPTY reject event never fires for the omission that motivated it.
+                    skipped += 1
+                    self._logger.warning(
+                        "Semantic consolidation skipped %r: item carries no value", item["key"]
+                    )
+                    continue
+                conf = _v1_consolidation_confidence(item)
+                if conf is None:
+                    skipped += 1
+                    continue
+                # Always our own source, never "user_explicit": a confidence of 1.0 is the
+                # LLM's claim that the user stated the fact, not proof of it. Under
+                # `consolidation:<key>` the conflict resolution in _write_semantic protects
+                # a genuine user-stated row from a re-summarization (conflict_skip) while
+                # still letting consolidation create new keys and update its own.
+                extra = {}
+                metadata = _v1_consolidation_metadata(item, vector_store)
+                if metadata is not None:
+                    extra["metadata"] = metadata
+                if private_policy and snapshot and messages and item["key"] in snapshot:
+                    from kiro_crew.memory_record_metadata import verified_correction
 
-                evidence = verified_correction(
-                    key=item["key"],
-                    before=snapshot[item["key"]],
-                    value=item["value"],
-                    quote=item.get("correction_quote"),
-                    messages=messages,
-                    session_key=key,
+                    evidence = verified_correction(
+                        key=item["key"],
+                        before=snapshot[item["key"]],
+                        value=item["value"],
+                        quote=item.get("correction_quote"),
+                        messages=messages,
+                        session_key=key,
+                    )
+                    if evidence:
+                        extra["correction"] = evidence
+                        extra["expected_revision"] = evidence.revision
+                previous = snapshot.get(item["key"]) if snapshot else None
+                previous_value_json = (
+                    previous.get("value_json") if isinstance(previous, dict) else None
                 )
-                if evidence:
-                    extra["correction"] = evidence
-                    extra["expected_revision"] = evidence.revision
-            previous = snapshot.get(item["key"]) if snapshot else None
-            previous_value_json = previous.get("value_json") if isinstance(previous, dict) else None
-            if not isinstance(previous_value_json, str):
-                previous_value_json = None
-            defer = budget.tripped
-            embedding_generation = vector_store.space_generation
-            with budget.measured():
-                embedding = (
-                    None if defer else vector_store.embed_semantic(item["key"], item["value"])
-                )
-                retirement_embedding = (
-                    None
-                    if defer or previous_value_json is None
-                    else vector_store.embed_semantic_retirement(item["key"], previous_value_json)
-                )
-            with self._publication_hold_checked(key, commit_state) as publication:
-                err = vector_store.set_semantic(
-                    key=item["key"],
-                    value=item["value"],
-                    confidence=conf,
-                    source=source,
-                    facets=facets,
-                    defer_embedding=defer,
-                    embedding=embedding,
-                    embedding_resolved=True,
-                    embedding_generation=embedding_generation,
-                    retirement_embedding=retirement_embedding,
-                    retirement_embedding_resolved=True,
-                    retirement_value_json=previous_value_json,
-                    **extra,
-                )
+                if not isinstance(previous_value_json, str):
+                    previous_value_json = None
+                defer = budget.tripped
+                embedding_generation = vector_store.space_generation
+                with budget.measured():
+                    embedding = (
+                        None if defer else vector_store.embed_semantic(item["key"], item["value"])
+                    )
+                    retirement_embedding = (
+                        None
+                        if defer or previous_value_json is None
+                        else vector_store.embed_semantic_retirement(
+                            item["key"], previous_value_json
+                        )
+                    )
+                with self._publication_hold_checked(key, commit_state) as publication:
+                    err = vector_store.set_semantic(
+                        key=item["key"],
+                        value=item["value"],
+                        confidence=conf,
+                        source=source,
+                        facets=facets,
+                        defer_embedding=defer,
+                        embedding=embedding,
+                        embedding_resolved=True,
+                        embedding_generation=embedding_generation,
+                        retirement_embedding=retirement_embedding,
+                        retirement_embedding_resolved=True,
+                        retirement_value_json=previous_value_json,
+                        **extra,
+                    )
+                    if err is None:
+                        publication.mark_committed()
                 if err is None:
-                    publication.mark_committed()
-            if err is None:
-                written += 1
-            else:
-                # Counted apart from `skipped`: several reject causes reach here and only
-                # VALUE_EMPTY is a missing value, so a shared label names the wrong cause.
-                reject_code, reason = err
-                refused += 1
-                # The reason names the specific cause a bare code cannot (which
-                # confidence lost, which proposal holds the value). Causes the store
-                # audits leave a memory_events row under the cause as the event type:
-                # log_reject_event stores only the rejected value (old_value None,
-                # new_value cut to 200 chars). A conflict_skip row stores both values,
-                # but not every conflict_skip refusal writes one: a revision mismatch
-                # or bad metadata returns the code with no row. VALUE_SIZE and
-                # VALUE_ENCODING audit nothing, which is why the pointer is scoped
-                # rather than a promise for every code.
-                self._logger.warning(
-                    "Semantic consolidation refused %r: %s: %s"
-                    " (memory_events records the rejected value for audited causes;"
-                    " a conflict_skip row, when written, records both)",
-                    item["key"],
-                    reject_code.value,
-                    reason,
-                )
+                    written += 1
+                else:
+                    # Counted apart from `skipped`: several reject causes reach here and only
+                    # VALUE_EMPTY is a missing value, so a shared label names the wrong cause.
+                    reject_code, reason = err
+                    refused += 1
+                    # The reason names the specific cause a bare code cannot (which
+                    # confidence lost, which proposal holds the value). Causes the store
+                    # audits leave a memory_events row under the cause as the event type:
+                    # log_reject_event stores only the rejected value (old_value None,
+                    # new_value cut to 200 chars). A conflict_skip row stores both values,
+                    # but not every conflict_skip refusal writes one: a revision mismatch
+                    # or bad metadata returns the code with no row. VALUE_SIZE and
+                    # VALUE_ENCODING audit nothing, which is why the pointer is scoped
+                    # rather than a promise for every code.
+                    self._logger.warning(
+                        "Semantic consolidation refused %r: %s: %s"
+                        " (memory_events records the rejected value for audited causes;"
+                        " a conflict_skip row, when written, records both)",
+                        item["key"],
+                        reject_code.value,
+                        reason,
+                    )
+        finally:
+            # Also when a later item stops the pass (a lost lease, a busy transcript, a
+            # store error): the rows it retired are already gone.
+            if lessons_removed:
+                if changes_out is not None:
+                    changes_out[LESSON_REMOVED] = (
+                        changes_out.get(LESSON_REMOVED, 0) + lessons_removed
+                    )
+                if vector_store is getattr(self, "_vector_store", None):
+                    emit_lessons_changed(
+                        LESSON_REMOVED, LESSON_SOURCE_CONSOLIDATION, lessons_removed
+                    )
         if (
             written
             or deleted
@@ -1487,18 +1503,6 @@ def _write_structured_memory(
                 stale_skipped,
                 withheld,
             )
-        if lessons_removed:
-            # Local, like this module's other late imports (see ``_save_lessons``).
-            from kiro_crew.lesson_events import (
-                LESSON_REMOVED,
-                LESSON_SOURCE_CONSOLIDATION,
-                emit_lessons_changed,
-            )
-
-            if changes_out is not None:
-                changes_out[LESSON_REMOVED] = changes_out.get(LESSON_REMOVED, 0) + lessons_removed
-            if vector_store is getattr(self, "_vector_store", None):
-                emit_lessons_changed(LESSON_REMOVED, LESSON_SOURCE_CONSOLIDATION, lessons_removed)
 
     if routing.decisions:
         # Under the same hold as every other write of this pass: a switch turned

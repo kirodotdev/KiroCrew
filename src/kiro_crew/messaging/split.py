@@ -1022,7 +1022,10 @@ def split_markdown_bytes(text: str, max_bytes: int, *, reserve: int = 0) -> list
     beats reasoning about worst-case bytes per character, which would divide the
     budget by four and fragment every ASCII answer into quarters.
 
-    A chunk that still does not fit after the ladder is byte-sliced through
+    A chunk that still does not fit after the ladder goes through it again on
+    its own, from one character under its length (never under the ladder's
+    16-character floor), and the chunks that fit are kept as they are. A chunk
+    this second pass leaves over is byte-sliced through
     :func:`chunk_utf8_bytes`, and only that chunk: a fence spanning a cut is a
     rendering defect, but a lost tail is data loss, so the byte cap wins when
     the two conflict. This is reachable for input the character splitter itself
@@ -1042,28 +1045,47 @@ def split_markdown_bytes(text: str, max_bytes: int, *, reserve: int = 0) -> list
     if len(text.encode("utf-8")) <= budget:
         return [text]
 
-    limit = budget
+    out: list[str] = []
+    for chunk in _shrink_to_bytes(text, budget, budget):
+        if len(chunk.encode("utf-8")) <= budget:
+            out.append(chunk)
+            continue
+        # The ladder hands back whole a chunk with no more characters than the
+        # limit. Cut one still over on its own, from the larger of one character
+        # under its length and the floor, so the splitter cuts it by its own
+        # rules and seals a fence it cuts; a smaller limit for the whole text
+        # could cut lines in the chunks that fit.
+        start = max(_MIN_BYTE_SHRINK_LIMIT, len(chunk) - 1)
+        for piece in _shrink_to_bytes(chunk, budget, start, cut_worst=True):
+            if len(piece.encode("utf-8")) <= budget:
+                out.append(piece)
+            else:
+                out.extend(chunk_utf8_bytes(piece, budget))
+    return out
+
+
+def _shrink_to_bytes(text: str, budget: int, limit: int, *, cut_worst: bool = False) -> list[str]:
+    """Split *text* at a character *limit* shrunk until every chunk fits *budget* bytes.
+
+    It stops after ``_BYTE_SHRINK_ROUNDS`` re-splits, so a chunk can still measure
+    over. With *cut_worst* every new limit above the floor is also under the
+    worst chunk's own length, so that chunk is cut rather than handed back whole.
+    """
     chunks = split_markdown_safe(text, limit)
     for _ in range(_BYTE_SHRINK_ROUNDS):
-        widest = max(len(c.encode("utf-8")) for c in chunks)
-        if widest <= budget:
-            return chunks
-        if limit <= _MIN_BYTE_SHRINK_LIMIT:
+        worst = max(chunks, key=lambda c: len(c.encode("utf-8")))
+        widest = len(worst.encode("utf-8"))
+        if widest <= budget or limit <= _MIN_BYTE_SHRINK_LIMIT:
             break
         # Scale the character budget by how far the worst chunk overshot, and
         # always make progress: integer rounding on a near-miss could otherwise
         # reproduce the same limit and spin out the rounds for nothing.
         scaled = limit * budget // widest
+        if cut_worst:
+            scaled = min(scaled, len(worst) - 1)
         limit = max(_MIN_BYTE_SHRINK_LIMIT, min(scaled, limit - 1))
         chunks = split_markdown_safe(text, limit)
-
-    out: list[str] = []
-    for chunk in chunks:
-        if len(chunk.encode("utf-8")) <= budget:
-            out.append(chunk)
-        else:
-            out.extend(chunk_utf8_bytes(chunk, budget))
-    return out
+    return chunks
 
 
 def _lines(text: str) -> list[_Frag]:

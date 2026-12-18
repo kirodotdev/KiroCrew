@@ -434,23 +434,26 @@ def _git_push_args(segment: str) -> list[str] | None:
     return next((args for _, args in _git_push_views(segment) if args is not None), None)
 
 
-def _git_push_views(segment: str) -> list[tuple[bool, list[str] | None]]:
+def _git_push_views(segment: str, posix_shell: bool = False) -> list[tuple[bool, list[str] | None]]:
     """``_git_push_view`` of every word reading a shell may give *segment*.
 
     Windows runs PowerShell and cmd, which keep ``\\`` literal, and also bash
     (Claude Code's Bash tool), which reads ``\\`` as an escape. One split cannot
     serve both: ``origin feature\\' main`` is one word to the first and two to
     bash. So both readings are judged there; on POSIX the two splits are one.
+    *posix_shell* says a POSIX ``sh`` runs the command, whatever this gateway runs.
     """
     from kiro_crew import platform_compat
 
-    views = [_git_push_view(_split_git_words(segment))]
+    views = [_git_push_view(_split_git_words(segment), posix_shell)]
     if platform_compat.IS_WINDOWS:
-        views.append(_git_push_view(_split_shell_words(segment)))
+        views.append(_git_push_view(_split_shell_words(segment), posix_shell))
     return views
 
 
-def _git_push_view(raw_tokens: list[str]) -> tuple[bool, list[str] | None]:
+def _git_push_view(
+    raw_tokens: list[str], posix_shell: bool = False
+) -> tuple[bool, list[str] | None]:
     """``(push anchored, args)`` for one word split; args None when unreadable."""
     # Strip glued shell operators for the same reason as ``_dequote_token``:
     # ``(git`` IS the git program to bash, and ``main)&`` IS the ref ``main``.
@@ -540,13 +543,14 @@ def _git_push_view(raw_tokens: list[str]) -> tuple[bool, list[str] | None]:
         # ``d='x push origin main'``, ``git -C $d push origin feature`` can push
         # main). It is returned first, where the caller's ``$`` check ungates it.
         # A ``$`` that opens a quote (``$'...'``, ``$"..."``) is quoting: one word.
-        # On Windows the shell is PowerShell, which does not word-split a variable.
+        # On Windows the shell is PowerShell, which does not word-split a variable,
+        # unless the command runs in a POSIX ``sh`` elsewhere (a remote workspace).
         from kiro_crew import platform_compat
 
         args: list[str] = [
             word
             for word in raw_tokens[start + 1 : i]
-            if not platform_compat.IS_WINDOWS
+            if (posix_shell or not platform_compat.IS_WINDOWS)
             and any(
                 step.active
                 and step.char == "$"
@@ -1131,7 +1135,7 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
     return frozenset(tags)
 
 
-def _git_publish_floor_tags(text_lower: str) -> frozenset[str]:
+def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> frozenset[str]:
     """Return the git-publish rule tags a command trips, EMPTY if it is allowed.
 
     Same analysis as :func:`_is_push_to_protected_branch` (which is now a thin
@@ -1150,7 +1154,8 @@ def _git_publish_floor_tags(text_lower: str) -> frozenset[str]:
     Iterates the command's TRUE shell segments (split only on ``;`` / ``&&`` /
     ``||`` / ``|`` / newline — NOT on ``$(`` / backtick, which are glued into a
     single word by the shell), and collects across ALL of them: a benign feature
-    push cannot vouch for a sibling protected one.
+    push cannot vouch for a sibling protected one. *posix_shell* as in
+    :func:`_git_push_views`.
     """
     tags: set[str] = set()
     saw_push = False
@@ -1169,7 +1174,7 @@ def _git_publish_floor_tags(text_lower: str) -> frozenset[str]:
         if _AMBIGUOUS_EXPANSION_RE.search(command):
             tags.add(_GIT_PUBLISH_UNGATED)
             continue
-        views = _git_push_views(command)
+        views = _git_push_views(command, posix_shell)
         parsed = [args for _, args in views if args is not None]
         if not parsed:
             # Detected as a push but not cleanly parseable. That normally means

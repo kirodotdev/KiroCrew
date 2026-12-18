@@ -99,7 +99,7 @@ def _doctor_task_store(issues: list[str]) -> None:
     artifacts, not a diagnostic's.
     """
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, journal_network_fs
 
     path = TaskStore.default_path(data_home())
     # A quarantined copy beside the live file is the boot-time verdict that the
@@ -117,7 +117,9 @@ def _doctor_task_store(issues: list[str]) -> None:
         )
     if not path.exists():
         return
-    store = TaskStore(path, diagnostic=True)
+    # A forced key skips the detection, and the diagnostic open then keeps the file's mode.
+    key = cli_doctor.KiroCrewConfig.load().agent.task_store_journal_mode
+    store = TaskStore(path, network_fs=journal_network_fs(key), diagnostic=True)
     stranded: list[Any] = []
     stranded_unread = ""
     try:
@@ -251,23 +253,33 @@ def _doctor_overload_resilience(cfg: KiroCrewConfig) -> None:
     """
     from kiro_crew.cold_start_sizing import describe_cold_start_limits
     from kiro_crew.recovery.ladder import configure_default_ladder
-    from kiro_crew.session_start_sizing import resolve_session_start_sizing
+    from kiro_crew.session_start_sizing import is_auto, resolve_session_start_sizing
 
     agent = cfg.agent
     gw = cfg.mcp_gateway
     # Doctor is its own process: "auto" here is what this host sizes to NOW. The
-    # width a running gateway's gate uses is its boot log line.
+    # widths a running gateway uses are in its log: the boot line, then the
+    # latest "widened" line.
+    probe_mark = " [probed now; running gateway: gateway log]"
     try:
         sizing = resolve_session_start_sizing(agent.session_start_concurrency)
         start_width = sizing.describe()
         if sizing.host is not None:
-            start_width += " [probed now; running gateway: boot log]"
+            start_width += probe_mark
     except Exception:
         start_width = f"{agent.session_start_concurrency} (unresolved)"
+    cold_start = describe_cold_start_limits(agent)
+    # An "auto" cold-start width follows the session-start width, so with that
+    # width "auto" too it comes from this process's probe (the floors when the
+    # probe failed), not from the running gateway's reading. The mark follows the
+    # last such width, so it never trails an explicit one.
+    if is_auto(agent.session_start_concurrency) and "(auto)" in cold_start:
+        end = cold_start.rindex("(auto)") + len("(auto)")
+        cold_start = cold_start[:end] + probe_mark + cold_start[end:]
     print(
         "  admission: session_start_concurrency="
         f"{start_width} "
-        f"{describe_cold_start_limits(agent)} "
+        f"{cold_start} "
         f"spawn_gate={gw.spawn_concurrency_initial} "
         f"[{gw.spawn_concurrency_min}..{gw.spawn_concurrency_max}] "
         f"queue_wait={gw.spawn_queue_wait_secs}s "

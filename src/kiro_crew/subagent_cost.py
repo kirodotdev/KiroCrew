@@ -1,7 +1,8 @@
 """Append-only learned per-agent cost store for dynamic sub-agent sizing.
 
 One JSONL line per completed run, written via atomic ``O_APPEND`` (race-free,
-no lock). ``read_cap_costs`` feeds the memory-sized parallel count (the
+no lock; on Windows an append-only handle, since the C runtime only emulates
+``O_APPEND``). ``read_cap_costs`` feeds the memory-sized parallel count (the
 median across agents of each agent's p50 over its last N samples, less one
 reserve of ``max(per-agent p90)``): the TaskRunner's auto value always, and
 the subagent auto cap only when the spawn floor is disabled
@@ -17,13 +18,13 @@ import json
 import logging
 import math
 import os
-import statistics
 import tempfile
 import time
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.jsonl_util import RECORD_CAP, UnreadableRecord, strict_records
@@ -96,8 +97,15 @@ def append_cost_sample(
     path = _cost_log_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # O_APPEND makes each small write atomic across concurrent agents.
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # O_APPEND makes each small write atomic across concurrent agents. The
+        # Windows C runtime emulates it with a seek then a write, so there an
+        # append-only handle has the filesystem place the line at end-of-file.
+        if platform_compat.IS_POSIX:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        else:
+            fd = platform_compat.win_open_no_reparse(
+                path, directory=False, links_only=True, append=True
+            )
         try:
             os.write(fd, line)
         finally:
@@ -183,6 +191,16 @@ def _percentile(values: list[float], pct: float) -> float:
     lo = int(rank)
     hi = min(lo + 1, len(s) - 1)
     return s[lo] + (s[hi] - s[lo]) * (rank - lo)
+
+
+def _median(values: Iterable[float]) -> float:
+    """``statistics.median`` of a non-empty *values*, with the same arithmetic.
+
+    Here so the spawn path never imports :mod:`statistics`, which loads
+    ``fractions`` and ``decimal`` (about 0.5 MB in every core server)."""
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
 
 
 def _group_by_agent(
@@ -349,7 +367,7 @@ def read_cap_costs(
     qualifying = [vals for vals in by_agent.values() if len(vals) >= min_samples]
     if not qualifying:
         return None, None
-    typical = statistics.median(_percentile(vals, 0.5) for vals in qualifying)
+    typical = _median(_percentile(vals, 0.5) for vals in qualifying)
     heavy_peak = max(_percentile(vals, _DEFAULT_PERCENTILE) for vals in qualifying)
     return typical, heavy_peak
 

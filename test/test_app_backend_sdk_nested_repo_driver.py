@@ -22,17 +22,24 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
 
 import pytest
-from git_maintenance_helpers import git_maintenance_off_entries
+from nested_repo_cases import (
+    CASES,
+    clean,
+    expected_answer,
+    global_driver_bound,
+    global_file,
+    make_repo,
+    nested_local_filter,
+    with_nested,
+)
 
 from kiro_crew import git_config_hooks, platform_compat, sandbox
 from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps.backend_sdk import git_nested as sdk_git_nested
 from kiro_crew.platform import update_governance as ug
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="no git on PATH")
 #: The private probe's nested walk is pinned on POSIX, as
@@ -41,8 +48,6 @@ posix_walk = pytest.mark.skipif(
     platform_compat.IS_WINDOWS, reason="the nested walk is pinned on POSIX"
 )
 
-#: The program the planted drivers name. The probe only reads config, so it never runs.
-_PLANTED = "planted-driver-program"
 #: One line the sandbox launcher writes when it did not start the command.
 _LAUNCHER_REFUSAL = "sandbox: unshare(CLONE_NEWUSER) failed: errno 1"
 
@@ -85,55 +90,6 @@ def chokepoint(monkeypatch) -> _Chokepoint:
     return recorder
 
 
-def _g(cwd: Path, *args: str) -> None:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(
-        GIT_AUTHOR_NAME="t",
-        GIT_AUTHOR_EMAIL="t@t",
-        GIT_COMMITTER_NAME="t",
-        GIT_COMMITTER_EMAIL="t@t",
-        GIT_CONFIG_GLOBAL=os.devnull,
-        GIT_CONFIG_NOSYSTEM="1",
-    )
-    env.update(git_maintenance_off_entries(env))
-    subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        check=True,
-        timeout=FALLBACK_TIMEOUT_SECS,
-    )
-
-
-def _repo(path: Path) -> Path:
-    path.mkdir(parents=True)
-    _g(path, "init", "-q")
-    (path / "a.txt").write_text("one\n")
-    _g(path, "add", "-A")
-    _g(path, "commit", "-qm", "one")
-    return path
-
-
-def _with_nested(repo: Path, attributes: str = "* filter=pwn\n") -> Path:
-    """Commit an initialized nested repo as a gitlink, its attributes binding ``pwn``."""
-    nested = repo / "vendor" / "n"
-    nested.mkdir(parents=True)
-    _g(nested, "init", "-q")
-    (nested / "x.txt").write_text("x\n")
-    (nested / ".gitattributes").write_text(attributes)
-    _g(nested, "add", "-A")
-    _g(nested, "commit", "-qm", "n")
-    _g(repo, "add", "vendor/n")
-    _g(repo, "commit", "-qm", "gitlink")
-    return nested
-
-
-def _global_file(path: Path, section: str, key: str) -> Path:
-    path.write_text(f"[{section}]\n\t{key} = {_PLANTED}\n")
-    return path
-
-
 # ── the name and its level ──────────────────────────────────────────────────
 
 
@@ -158,92 +114,16 @@ def test_its_parameters_are_repo_then_keyword_mode_and_git() -> None:
 # ── the verdict is the private probe's ──────────────────────────────────────
 
 
-def _clean(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    _with_nested(repo, attributes="*.bin binary\n")
-    return repo
-
-
-def _nested_local_filter(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    _g(_with_nested(repo), "config", "filter.pwn.clean", _PLANTED)
-    return repo
-
-
-def _nested_worktree_driver(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    nested = _with_nested(repo)
-    _g(nested, "config", "--local", "extensions.worktreeConfig", "true")
-    _g(nested, "config", "--worktree", "diff.pwn.textconv", _PLANTED)
-    return repo
-
-
-def _nested_included_driver(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    included = _global_file(tmp_path / "included.gitconfig", 'filter "pwn"', "smudge")
-    _g(_with_nested(repo), "config", "include.path", str(included))
-    return repo
-
-
-def _global_driver_bound(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    _with_nested(repo)
-    user = _global_file(tmp_path / "global.gitconfig", 'filter "pwn"', "clean")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
-    return repo
-
-
-def _global_driver_not_bound(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    _with_nested(repo)
-    user = _global_file(tmp_path / "global.gitconfig", 'filter "other"', "clean")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
-    return repo
-
-
-def _past_the_depth_bound(tmp_path: Path, monkeypatch) -> Path:
-    monkeypatch.setattr(ug, "_MAX_NESTED_REPO_DEPTH", 0)
-    return _clean(tmp_path, monkeypatch)
-
-
-def _past_the_count_bound(tmp_path: Path, monkeypatch) -> Path:
-    monkeypatch.setattr(ug, "_MAX_NESTED_REPOS", 0)
-    return _clean(tmp_path, monkeypatch)
-
-
-def _nested_config_deleted(tmp_path: Path, monkeypatch) -> Path:
-    repo = _repo(tmp_path / "r")
-    (_with_nested(repo) / ".git" / "config").unlink()
-    return repo
-
-
-_CASES = [
-    pytest.param(_clean, "", id="clean"),
-    pytest.param(_nested_local_filter, "filter.pwn.clean", id="nested-local-filter"),
-    pytest.param(_nested_worktree_driver, "diff.pwn.textconv", id="nested-worktree-driver"),
-    pytest.param(_nested_included_driver, "filter.pwn.smudge", id="nested-included-driver"),
-    pytest.param(_global_driver_bound, "filter.pwn.clean", id="global-driver-bound"),
-    pytest.param(_global_driver_not_bound, "", id="global-driver-not-bound"),
-    pytest.param(_past_the_depth_bound, ug._NESTED_REPO_LIMIT, id="past-the-depth-bound"),
-    pytest.param(_past_the_count_bound, ug._NESTED_REPO_LIMIT, id="past-the-count-bound"),
-    pytest.param(_nested_config_deleted, ug._NESTED_REPO_INCOMPLETE, id="nested-config-deleted"),
-]
-
-
 @needs_git
 @posix_walk
-@pytest.mark.parametrize(("build", "expected"), _CASES)
+@pytest.mark.parametrize(("build", "expected"), CASES)
 def test_the_verdict_is_the_private_probes_on_every_case_it_distinguishes(
     tmp_path, monkeypatch, chokepoint, build, expected
 ) -> None:
     repo = build(tmp_path, monkeypatch)
     private = ug.nested_repo_exec_driver_reason(str(repo), git=_git())
     public = sdk.nested_repo_driver_reason(repo, git=_git())
-    assert public == private
-    if expected in ("", ug._NESTED_REPO_LIMIT, ug._NESTED_REPO_INCOMPLETE):
-        assert public == expected
-    else:
-        assert public == f"repository declares {expected}"
+    assert public == private == expected_answer(expected)
     assert chokepoint.calls, "the probe ran no git through the chokepoint"
 
 
@@ -252,7 +132,7 @@ def test_the_verdict_is_the_private_probes_on_every_case_it_distinguishes(
 def test_a_probe_that_times_out_refuses_as_the_private_probe_does(
     tmp_path, monkeypatch, chokepoint
 ) -> None:
-    repo = _clean(tmp_path, monkeypatch)
+    repo = clean(tmp_path, monkeypatch)
     real_run, real_scan_run = subprocess.run, git_config_hooks._run
 
     def _times_out(real):
@@ -307,7 +187,7 @@ def _pins(env: dict[str, str]) -> list[tuple[str, str]]:
 def test_every_probe_git_goes_through_the_chokepoint_at_the_callers_mode(
     tmp_path, monkeypatch, chokepoint, mode
 ) -> None:
-    repo = _global_driver_bound(tmp_path, monkeypatch)
+    repo = global_driver_bound(tmp_path, monkeypatch)
     git = _git()
     ran: list[tuple[list[str], dict[str, Any]]] = []
     real_scan_run = git_config_hooks._run
@@ -372,16 +252,16 @@ def test_the_neutralizer_entries_and_both_config_views_survive_the_real_scrub(
     monkeypatch.setattr(git_config_hooks, "_run", scan_run)
 
     # The nested repository's own config.
-    local = _nested_local_filter(tmp_path / "local", monkeypatch)
+    local = nested_local_filter(tmp_path / "local", monkeypatch)
     assert sdk.nested_repo_driver_reason(local) == "repository declares filter.pwn.clean"
     # The global config, read from the home the probe git starts with.
     home = tmp_path / "home"
     home.mkdir()
-    _global_file(home / ".gitconfig", 'filter "pwn"', "clean")
+    global_file(home / ".gitconfig", 'filter "pwn"', "clean")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
-    bound = _repo(tmp_path / "bound" / "r")
-    _with_nested(bound)
+    bound = make_repo(tmp_path / "bound" / "r")
+    with_nested(bound)
     assert sdk.nested_repo_driver_reason(bound) == "repository declares filter.pwn.clean"
 
     assert given and len(started) == len(given)
@@ -399,7 +279,7 @@ def test_the_neutralizer_entries_and_both_config_views_survive_the_real_scrub(
 def test_a_top_index_it_cannot_list_refuses_where_the_private_probe_answers_empty(
     tmp_path, chokepoint
 ) -> None:
-    repo = _repo(tmp_path / "r")
+    repo = make_repo(tmp_path / "r")
     (repo / ".git" / "index").write_bytes(b"garbage")
     assert ug.nested_repo_exec_driver_reason(str(repo), git=_git()) == ""
     assert sdk.nested_repo_driver_reason(repo, git=_git()) == ug._NESTED_REPO_INCOMPLETE
@@ -410,7 +290,7 @@ def test_a_top_index_it_cannot_list_refuses_where_the_private_probe_answers_empt
 def test_a_work_tree_that_is_not_a_directory_here_refuses(
     tmp_path, monkeypatch, chokepoint
 ) -> None:
-    repo = _clean(tmp_path, monkeypatch)
+    repo = clean(tmp_path, monkeypatch)
     assert sdk.nested_repo_driver_reason(repo) == ""
     elsewhere = str(tmp_path / "not-here")
     real_scan_run = git_config_hooks._run
@@ -460,7 +340,7 @@ def test_under_the_unsandboxed_opt_in_it_answers_as_the_private_probe(
     tmp_path, monkeypatch, chokepoint
 ) -> None:
     # The chokepoint hands the argv back unwrapped under the opt-in, as the stub does.
-    repo = _nested_local_filter(tmp_path, monkeypatch)
+    repo = nested_local_filter(tmp_path, monkeypatch)
     public = sdk.nested_repo_driver_reason(repo, git=_git())
     assert public == ug.nested_repo_exec_driver_reason(str(repo), git=_git())
     assert public == "repository declares filter.pwn.clean"

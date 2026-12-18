@@ -1,15 +1,16 @@
 """``browser.isolation: per_session``: each chat browses in its own browser context.
 
 Driven through ``browser_ops`` with a real ``CdpRelay`` whose upstream send is
-recorded and answered here (a new context id per ``Target.createBrowserContext``,
-a session per ``Target.attachToTarget``, as Chrome answers them),
-and a daemon stand-in whose ``new_tab`` reads the relay's create context the way
-the relay's ``Target.createTarget`` rewrite does. Pinned: two chats get two
-contexts, a chat keeps its own on later ops and is seeded once, the person's tab
-is never adopted, a flip of the setting either way neither lists nor keeps a tab
-from the other side, an unreadable setting refuses the op, the route leaves no
-create context behind, an ended chat's context is disposed, and the default
-(``shared``) binds exactly as before.
+recorded and answered here (a new context id per ``Target.createBrowserContext``, a
+new tab per ``Target.createTarget``, a session per ``Target.attachToTarget``, as
+Chrome answers them), and a daemon stand-in for the helpers. The gateway opens
+every agent tab through the relay (``windows.open_tab``), so the context a tab
+opens in is the one named on its create. Pinned: two chats get two contexts, a
+chat keeps its own on later ops and is seeded once, the person's tab is never
+adopted, a flip of the setting either way neither lists nor keeps a tab from the
+other side, an unreadable setting refuses the op, the route opens the chat's tab
+in its context, an ended chat's context is disposed, and under the default
+(``shared``) each chat opens its own tab in the default context.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.browser_harness import live_hub
 from kiro_crew.browser_harness import ops as harness_ops
-from kiro_crew.browser_harness import session_contexts
+from kiro_crew.browser_harness import session_contexts, windows
 from kiro_crew.browser_harness.relay import CdpRelay
 from kiro_crew.browser_harness.supervisor import BrowserRestarted
 from kiro_crew.config import loader as config_loader
@@ -79,12 +80,6 @@ class _Daemon:
         self.calls.append((helper, kwargs))
         if helper == "current_tab":
             return {"targetId": self.current, "url": "about:blank", "title": ""}
-        if helper == "new_tab":
-            target = f"T{len(self.opened) + 1}"
-            self.opened.append((target, self.relay.create_context))
-            await self.relay._record_agent_target(target, self.relay.create_context)
-            self.current = target
-            return target
         if helper == "list_tabs":
             return [
                 {"targetId": t, "url": "about:blank", "title": ""}
@@ -100,23 +95,42 @@ class _Daemon:
 @pytest.fixture
 def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Daemon, list[Any]]]:
     live_hub.reset_live_hub()
+    windows._reset_for_tests()
     relay = CdpRelay()
     sent: list[Any] = []
     created = 0
+    sup = _Daemon(relay)
 
     async def send(method: str, params: Any = None, session_id: Any = None, **_kw: Any) -> Any:
         nonlocal created
-        sent.append((method, params))
         if method == "Target.createBrowserContext":
+            sent.append((method, params))
             assert params == {"disposeOnDetach": True}
             created += 1
             return {"browserContextId": f"CTX-{created}"}
+        if method == "Target.createTarget":
+            return _opened(sup.opened, params)
+        if method not in _ADOPTION:
+            sent.append((method, params))
         return _chrome_reply(method, params)
 
     monkeypatch.setattr(relay, "send", send)
     monkeypatch.setattr(browser_live, "_current_relay", lambda: relay)
-    yield _Daemon(relay), sent
+    yield sup, sent
     live_hub.reset_live_hub()
+    windows._reset_for_tests()
+
+
+#: The relay's own adoption of each tab it opens: not what these tests look at.
+_ADOPTION = ("Target.attachToTarget", "Emulation.setFocusEmulationEnabled", "Network.enable")
+
+
+def _opened(opened: list[tuple[str, str]], params: Any) -> dict[str, Any]:
+    """Chrome's answer to the relay's ``Target.createTarget``; *opened* records it."""
+    assert params["newWindow"] is True  # every chat tab opens in a window of its own
+    target = f"T{len(opened) + 1}"
+    opened.append((target, str(params.get("browserContextId") or "")))
+    return {"targetId": target}
 
 
 @pytest.fixture
@@ -124,8 +138,12 @@ def per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(session_contexts, "per_session", lambda: True)
 
 
-def _sent_recorder(sent: list[Any]) -> Any:
+def _sent_recorder(sent: list[Any], opened: list[tuple[str, str]] | None = None) -> Any:
     async def send(method: str, params: Any = None, session_id: Any = None, **_kw: Any) -> Any:
+        if method == "Target.createTarget":
+            return _opened(opened if opened is not None else [], params)
+        if method in _ADOPTION:
+            return _chrome_reply(method, params)
         sent.append((method, params))
         if method == "Target.createBrowserContext":
             return {"browserContextId": f"CTX-fresh-{len(sent)}"}
@@ -152,7 +170,6 @@ async def test_each_chat_browses_in_a_context_of_its_own(
     # Chat A's next op goes back to its own tab, in the context it already has.
     assert await browser_ops._bind_target(hub, "chat-a", sup) == "T1"
     assert sup.calls[-1] == ("switch_tab", {"target": "T1", "activate": False})
-    assert sup.relay.create_context == "CTX-1"
     assert _contexts_created(sent) == 2 and sup.seeded == ["CTX-1", "CTX-2"]
 
 
@@ -167,7 +184,7 @@ async def test_a_dead_daemon_is_restarted_before_the_context_is_made(
     fresh = CdpRelay()
     fresh._agent_targets = []
 
-    monkeypatch.setattr(fresh, "send", _sent_recorder([]))
+    monkeypatch.setattr(fresh, "send", _sent_recorder([], sup.opened))
 
     async def ensure() -> Any:
         sup.relay = fresh
@@ -289,13 +306,14 @@ async def test_shared_is_the_default_and_binds_as_before(
     sup, sent = daemon
     hub = live_hub.get_live_hub()
     assert session_contexts.per_session() is False
+    # The window's own current agent tab is adopted; a chat with none opens its own.
     assert await browser_ops._bind_target(hub, "chat-a", sup) == "T-person"
     assert await browser_ops._bind_target(hub, "chat-b", sup) == "T1"
     assert sup.opened == [("T1", "")]
     assert sent == [] and sup.seeded == []
 
 
-async def test_the_op_route_leaves_no_create_context_behind(
+async def test_the_op_route_opens_the_chat_s_tab_in_its_context(
     daemon: tuple[_Daemon, list[Any]], per_session: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sup, _sent = daemon
@@ -316,7 +334,6 @@ async def test_the_op_route_leaves_no_create_context_behind(
     assert body["ok"] is True
     assert sup.opened == [("T1", "CTX-1")]
     assert live_hub.get_live_hub().target_of("chat-a") == "T1"
-    assert sup.relay.create_context == ""
 
 
 async def test_an_ended_chat_s_context_is_disposed_and_the_other_kept(
@@ -380,10 +397,9 @@ async def test_a_chat_that_turned_isolation_off_leaves_its_context_tabs_behind(
     hub = live_hub.get_live_hub()
     _isolation(monkeypatch, True)
     assert await browser_ops._bind_target(hub, "chat-a", sup) == "T1"
-    sup.relay.create_context = ""
     _isolation(monkeypatch, False)
-    # T1 sits in CTX-1: not kept, not listed; the shared chat adopts the daemon's
-    # current tab (its own T1 is current but in the wrong context, so a new one).
+    # T1 sits in CTX-1: not kept, not listed; the shared chat would adopt its window's
+    # current tab, but its own T1 is current and in the wrong context, so a new one.
     assert await browser_ops._bind_target(hub, "chat-a", sup) == "T2"
     assert sup.opened == [("T1", "CTX-1"), ("T2", "")]
     assert await _tabs_listed(sup, "chat-a") == ["T2"]
@@ -522,20 +538,21 @@ async def test_a_context_whose_first_tab_failed_is_rolled_back(
     hub.bind_target("chat-a", "T-person")  # held while the browser was shared
     real_call = sup.call
 
-    async def failing_new_tab(helper: str, **kwargs: Any) -> Any:
-        if helper == "new_tab":
+    async def failing_take(helper: str, **kwargs: Any) -> Any:
+        if helper == "switch_tab":
             raise RuntimeError("daemon gone")
         return await real_call(helper, **kwargs)
 
-    monkeypatch.setattr(sup, "call", failing_new_tab)
+    monkeypatch.setattr(sup, "call", failing_take)
     with pytest.raises(RuntimeError):
         await browser_ops._bind_target(hub, "chat-a", sup)
-    assert sup.relay.session_context_ids() == [] and sup.relay.create_context == ""
+    # The context whose first tab the window never took is disposed, with that tab.
+    assert sup.relay.session_context_ids() == []
     assert ("Target.disposeBrowserContext", {"browserContextId": "CTX-1"}) in sent
     monkeypatch.setattr(sup, "call", real_call)
     # The next op starts over: a new, seeded context, never the shared-era tab.
-    assert await browser_ops._bind_target(hub, "chat-a", sup) == "T1"
-    assert sup.seeded == ["CTX-1", "CTX-2"] and sup.opened[-1] == ("T1", "CTX-2")
+    assert await browser_ops._bind_target(hub, "chat-a", sup) == "T2"
+    assert sup.seeded == ["CTX-1", "CTX-2"] and sup.opened[-1] == ("T2", "CTX-2")
 
 
 async def test_a_reconnected_relay_gives_the_chat_a_fresh_context(

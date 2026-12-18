@@ -154,7 +154,7 @@ export const SESSION_LANES: readonly SessionLaneDef[] = [
 
 /** Which lane a session belongs to.
  *
- *  Precedence mirrors the row status chain in `chat-sidebar/SessionRow.tsx`: an owed decision
+ *  Precedence mirrors the row status chain in `chat-sidebar/SessionRow.tsx`: an owed approval or question
  *  outranks every "working" signal, because a blocking approval or question
  *  card leaves `running` true while nothing can actually advance. Ranking
  *  `working` first would file those sessions under a spinner and bury the very
@@ -165,12 +165,17 @@ export function inferLane(slot: LaneSlotFields, extras: LaneExtras = {}): Sessio
   if (slot.pending_approval || (extras.subagentAwaiting ?? 0) > 0 || extras.crewApproval) return 'needs_approval'
   // Parked on a human answer. Deliberately NOT `waiting_for_input`, which is
   // true of every finished turn and would swallow the whole idle lane: only an
-  // explicit unanswered question or an options card outranks live work.
+  // explicit unanswered question, or an options card once its turn has ended,
+  // outranks live work.
+  // An options line is read only while the session's own turn is not running,
+  // as the sidebar row and the Command Center read it: nothing is parked on it
+  // while a turn runs, whatever started that turn, and once the turn ends the
+  // newest reply decides again.
   // A conductor ends most replies with a courtesy `[OPTIONS:]` line; while its
   // crew still moves, that line is not a pause on the person (the row's rule).
   if (slot.needs_input || extras.crewPerson
     || (extras.crewStalled && !extras.crewBusy && !hasLiveSessionWork(slot, extras))
-    || (slot.has_options && !extras.crewBusy && !extras.crewOpenWork)) return 'waiting'
+    || (slot.has_options && !slot.running && !extras.crewBusy && !extras.crewOpenWork)) return 'waiting'
   if (hasLiveSessionWork(slot, extras) || extras.crewBusy) return 'working'
   // An interrupted turn waits on the user only when no newer work supersedes
   // it. An armed goal loop does not supersede its own stalled turn.

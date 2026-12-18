@@ -436,11 +436,14 @@ def exchange(
 
 
 def _free_memory_mb() -> float:
-    """Host memory available to a new child, in MB; 0 when it cannot be read."""
-    try:
-        from kiro_crew.subagent import _available_memory_gb
+    """Memory available to a new child, in MB; 0 when it cannot be read.
 
-        return float(_available_memory_gb()) * 1024.0
+    The child starts in this process's own cgroup, so its whole ancestry counts.
+    """
+    try:
+        from kiro_crew.subagent import _gateway_available_memory_gb
+
+        return float(_gateway_available_memory_gb()) * 1024.0
     except Exception:  # noqa: BLE001 - an unreadable probe never blocks a child
         return 0.0
 

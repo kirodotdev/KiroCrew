@@ -10,6 +10,7 @@ registers. These tests keep three things in step:
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,7 +101,13 @@ def test_every_owner_route_is_described_and_every_described_route_is_served():
 
 
 def test_each_owner_route_wraps_the_handler_of_the_twin_it_names():
+    # Through server.py, which binds the handler names the MCP route table reads.
+    from kiro_crew.dashboard.server import _register_mcp_routes
+
+    # The gateway's order (server.py): the MCP tool routes, which hold the artifact
+    # twins, then the page routes.
     app = web.Application()
+    _register_mcp_routes(app)
     routes_pkg.register_all(app)
     table = {
         (route.method, route.resource.canonical): route.handler
@@ -113,8 +120,31 @@ def test_each_owner_route_wraps_the_handler_of_the_twin_it_names():
                 # No ``/api/*`` twin; test_crew_api_grant_requests.py pins its owner gate.
                 continue
             twin_method, twin_path = operation["x-crew-wraps"].split(" ", 1)
-            wrapped = table[(method.upper(), path)]
-            assert wrapped.__wrapped__ is table[(twin_method, twin_path)]
+            twin = table[(twin_method, twin_path)]
+            # The twin's own handler, under owner_route and any host-owner check
+            # (crew_api_owner_artifacts) that each name what they wrap.
+            chain = [table[(method.upper(), path)]]
+            while chain[-1] is not twin and hasattr(chain[-1], "__wrapped__"):
+                chain.append(chain[-1].__wrapped__)
+            assert _same_handler(chain[-1], twin) and 2 <= len(chain) <= 3, (method, path)
+
+
+def _same_handler(a: Any, b: Any) -> bool:
+    """*a* is *b*, or both bind the same handler on first use (``mcp_routes._deferred``).
+
+    The Goals tab's routes and their Owner twins (``crew_api_owner_goals``) are bound
+    that way: two closures of one module and one handler name serve the same function.
+    """
+    if a is b:
+        return True
+
+    def target(fn: Any) -> tuple[str, str] | None:
+        if getattr(fn, "__qualname__", "") != "_deferred.<locals>._route":
+            return None
+        names = inspect.getclosurevars(fn).nonlocals
+        return names.get("module_name"), names.get("handler_name")
+
+    return target(a) is not None and target(a) == target(b)
 
 
 @pytest.mark.asyncio

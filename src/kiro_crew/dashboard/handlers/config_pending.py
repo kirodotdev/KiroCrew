@@ -10,7 +10,8 @@ owner see the changed keys and decide:
 * ``POST /api/security/config-pending/{leaf}/apply`` -- endorse the on-disk version;
 * ``POST /api/security/config-pending/{leaf}/discard`` -- restore the endorsed copy.
 
-Apply and discard name the reviewed version (``{"signature": ...}``) and refuse with
+Apply and discard name the reviewed version (``{"signature": ...}``, a body read by
+``read_bounded_json``, so one not declared JSON is ``415``) and refuse with
 409 when the file changed since, so a different edit can never ride the owner's click.
 Discard checks only that version, so an edit that is not valid JSON, or a file that was
 deleted (signature ``removed``), can always be discarded; Apply of a deleted file is
@@ -249,10 +250,12 @@ async def _resolve(request: web.Request, op: str, apply: bool) -> web.Response:
     if leaf not in lp.PROTECTED_LEAVES:
         _audit(request, op, "denied", "unknown_leaf")
         return web.json_response({"error": "unknown file", "code": "unknown_leaf"}, status=404)
-    try:
-        body = await request.json()
-    except Exception:
-        body = None
+    from kiro_crew.dashboard.handlers._shared import read_bounded_json
+
+    body, bad_body = await read_bounded_json(request)
+    if bad_body is not None:
+        _audit(request, op, "denied", f"{leaf}=bad_body")
+        return bad_body
     signature = body.get("signature") if isinstance(body, dict) else None
     if not isinstance(signature, str) or not signature:
         _audit(request, op, "denied", f"{leaf}=bad_signature")
@@ -335,23 +338,32 @@ def _fenced(lines: list[str]) -> str:
     return "\n".join([fence, *lines, fence])
 
 
+#: Where every note sends the owner. A hub's relayed crew window refuses the
+#: config-pending routes, so the note names the raising machine's own terminal and
+#: dashboard rather than "here"; the CLI refuses to run inside a sandbox.
+_REVIEW_HINT = (
+    "Review it and apply or discard it with `kirocrew config pending` in a terminal "
+    "on the machine that raised this note, or in Settings > Security on that "
+    "machine's own dashboard."
+)
+
+
 def _note_text(entry: dict) -> tuple[str, str]:
     """The note's title and body. An edit that changes ``slack.*`` lists the changed
-    keys, redacted as ``kirocrew config pending`` prints them, and sends the owner there
-    to review and apply: a member id listed by hand is expected to work at once."""
+    keys, redacted as ``kirocrew config pending`` prints them: a member id listed by
+    hand is expected to work at once. Every body ends with :data:`_REVIEW_HINT`."""
     leaf, rows = entry["leaf"], entry.get("changes") or []
     if not lp.touches_slack(leaf, rows):
         return (
             "Your config was changed outside Kiro Crew",
-            f"{leaf} was edited outside Kiro Crew. Review to apply or discard it.",
+            f"{leaf} was edited outside Kiro Crew. {_REVIEW_HINT}",
         )
     lines = lp.change_lines(rows, bool(entry.get("truncated")))
     return (
         "A Slack settings edit is held for review",
         f"{leaf} was edited outside Kiro Crew and changes Slack settings (slack.*). "
         "It is held for review and not in effect; a restart does not apply it. "
-        f"Changed keys:\n\n{_fenced(lines)}\n\n"
-        "Review it and apply or discard it with `kirocrew config pending`, or here.",
+        f"Changed keys:\n\n{_fenced(lines)}\n\n{_REVIEW_HINT}",
     )
 
 

@@ -40,7 +40,17 @@ export function withDeadline<T>(
   attempt: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(timeoutReason()), ms)
+  // Set when the deadline fires. The rejection is decided by this, not by the
+  // error the attempt throws: a browser aborting a body read that has started
+  // rejects with a plain AbortError and drops the reason, which a caller would
+  // read as a cancellation.
+  let expired: Error | null = null
+  const timer = setTimeout(() => {
+    // A request the caller already cancelled stays a cancellation.
+    if (ac.signal.aborted) return
+    expired = timeoutReason()
+    ac.abort(expired)
+  }, ms)
   const relay = () => ac.abort(outer?.reason)
   // A listener added to an already-aborted signal never fires, so we would
   // otherwise sit out the full deadline on an abandoned request.
@@ -52,9 +62,12 @@ export function withDeadline<T>(
     outer?.removeEventListener('abort', relay)
   }
   try {
-    return attempt(ac.signal).finally(release)
+    return attempt(ac.signal).then(
+      (value) => { release(); return value },
+      (e: unknown) => { release(); throw expired ?? e },
+    )
   } catch (e) {
-    release()   // a synchronous throw never reaches the `finally` above
+    release()   // a synchronous throw never reaches the handlers above
     throw e
   }
 }

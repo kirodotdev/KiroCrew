@@ -38,6 +38,7 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     memory_store_namespace_lock,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
     _recorded_skips,
@@ -622,7 +623,7 @@ def _refuse_corrupt_source_databases(
         assert mc_for_merge is not None
         if rel in _MERGE_NEVER_INSTALLS_FILES:
             return False  # merge never installs it, so its bundle copy cannot refuse
-        if rel == CRONS_HOME_FILE:
+        if rel in (CRONS_HOME_FILE, SKILL_USAGE_FILENAME):  # the ledger: parsed, never copied
             return True
         if rel == "memory_index.db":
             return not (mc_for_merge / "memory.db").exists()
@@ -664,6 +665,8 @@ def _refuse_corrupt_source_databases(
                 # the bundle's file verbatim when the destination is ABSENT (the fresh
                 # machine case), and a JSON array there makes the cron loader read zero jobs.
                 will_install = mc_for_merge is None or not (mc_for_merge / name).is_file()
+                if mc_for_merge is not None and name == SKILL_USAGE_FILENAME:
+                    will_install = False  # merged per skill, never copied
                 _refuse_unless_json_object(src, name, installed=will_install)
                 if will_install and name in _FLAT_DOCUMENT_VALIDATORS:
                     _refuse_unless_valid_tree_document(src, name, _FLAT_DOCUMENT_VALIDATORS[name])

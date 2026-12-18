@@ -32,14 +32,28 @@ from kiro_crew.tips_text import (  # noqa: E402
 )
 
 
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
 def _get_git_mtime(filepath: Path) -> float:
     """Get last-modified commit timestamp for a file via git log.
 
     Falls back to filesystem mtime if git is unavailable or the file is untracked.
     """
     try:
+        # Literal: a name holding `[`, `*` or `?` would also match other files.
         result = subprocess.run(
-            ["git", "log", "-1", "--format=%ct", "--", str(filepath)],
+            _git_names().git_argv(
+                "--literal-pathspecs", "log", "-1", "--format=%ct", "--", str(filepath)
+            ),
+            env=_git_names().git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",

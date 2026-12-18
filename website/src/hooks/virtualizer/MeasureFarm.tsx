@@ -65,6 +65,9 @@ export interface MeasureFarmProps {
   /** Rows currently mounted in the live window -- the ResizeObserver owns
    *  their heights; the farm must not offer a second opinion. */
   isMounted?: (index: number) => boolean
+  /** Rows close enough to the reader to measure now (default: every row).
+   *  Reach is contiguous around the reader, so the sweep stops at its edge. */
+  inReach?: (index: number) => boolean
   keyAt: (index: number) => string | null
   /** Write-back; returns false when identity moved and the write was dropped. */
   record: (index: number, key: string, px: number) => boolean
@@ -73,6 +76,11 @@ export interface MeasureFarmProps {
   scrollerEl: () => HTMLElement | null
   /** Injectable for tests (jsdom has no layout). Defaults to offsetHeight. */
   measureEl?: (el: HTMLElement) => number
+  /** The height cache `isMeasured` answers from (the session plus its settled
+   *  width bucket). A sweep finished against one cache says nothing about
+   *  another, and the raw width can settle into a new bucket after the sweep
+   *  armed on it, so a change starts the sweep over. */
+  scope?: string
 }
 
 interface FarmTarget { index: number; key: string }
@@ -84,11 +92,13 @@ export function MeasureFarm({
   originIndex,
   isMeasured,
   isMounted,
+  inReach,
   keyAt,
   record,
   renderItem,
   scrollerEl,
   measureEl,
+  scope = '',
 }: MeasureFarmProps) {
   const [batch, setBatch] = useState<FarmTarget[]>([])
   const batchRef = useRef(batch)
@@ -108,9 +118,28 @@ export function MeasureFarm({
   const prevCountRef = useRef(count)
   if (count > prevCountRef.current) appendedRef.current = { from: prevCountRef.current, at: Date.now() }
   prevCountRef.current = count
+  // How far each leg of the sweep has walked: `up` is the next index to offer
+  // going up from the origin, `down` the next one going down. A tick resumes
+  // from them instead of restarting at the origin, so a transcript whose rows
+  // are all measured stops being walked -- `up` below 0 with `down` at `count`
+  // means every row has been offered and there is nothing left to find. The
+  // order within a sweep is unchanged: up from the origin first, then down.
+  const upRef = useRef(0)
+  const downRef = useRef(0)
+  // What the live sweep was armed against. A different row count, a different
+  // column width (heights are cached per width, so every row of a width the
+  // reader has just dragged to is unmeasured again) or an origin outside the
+  // span the legs have walked all re-arm it from the current origin.
+  const armedCountRef = useRef(-1)
+  const armedWidthRef = useRef(-1)
+  const armedScopeRef = useRef<string | null>(null)
+  // Set when a pass could not finish its job and the cursors would leave rows
+  // behind: a held tail append, a mounted row the observer has not priced yet,
+  // or a batch that recorded nothing (identity moved, or the box measured 0).
+  const rearmRef = useRef(true)
   // Live mirrors so the tick reads fresh values without re-arming the interval.
-  const liveRef = useRef({ enabled, paused, count, originIndex, isMeasured, isMounted, keyAt })
-  liveRef.current = { enabled, paused, count, originIndex, isMeasured, isMounted, keyAt }
+  const liveRef = useRef({ enabled, paused, count, originIndex, isMeasured, isMounted, inReach, keyAt, scrollerEl, scope })
+  liveRef.current = { enabled, paused, count, originIndex, isMeasured, isMounted, inReach, keyAt, scrollerEl, scope }
 
   // Idle detection: any scroll on the transcript marks it busy.
   useEffect(() => {
@@ -135,6 +164,9 @@ export function MeasureFarm({
   // The pick tick.
   useEffect(() => {
     if (!enabled) return
+    // A farm switched back on faces rows it never swept (another transcript,
+    // another width), so the first tick of a new interval sweeps from scratch.
+    rearmRef.current = true
     const tick = setInterval(() => {
       const live = liveRef.current
       if (!live.enabled || live.paused) {
@@ -159,21 +191,50 @@ export function MeasureFarm({
       if (sinceScroll < FARM_SCROLL_TAIL_MS) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       const batchSize = sinceInput >= FARM_DEEP_IDLE_MS ? FARM_BATCH_DEEP : FARM_BATCH
+      const origin = Math.max(0, Math.min(live.count - 1, live.originIndex))
+      // The column width the cached heights belong to. Read here rather than
+      // taken from a prop because the farm's contract is index-shaped: nothing
+      // it is handed says the height cache was re-keyed, and a sweep that had
+      // fallen quiet would then never offer the new width's rows.
+      const width = live.scrollerEl()?.clientWidth ?? -1
+      if (
+        rearmRef.current ||
+        live.count !== armedCountRef.current ||
+        width !== armedWidthRef.current ||
+        live.scope !== armedScopeRef.current ||
+        // Outside the walked span: the reader jumped into rows this sweep has
+        // not reached, which is where the next batch belongs.
+        origin < upRef.current || origin > downRef.current
+      ) {
+        rearmRef.current = false
+        armedCountRef.current = live.count
+        armedWidthRef.current = width
+        armedScopeRef.current = live.scope
+        upRef.current = origin
+        downRef.current = origin + 1
+      } else if (upRef.current < 0 && downRef.current >= live.count) {
+        return // swept: every row has been offered, and nothing has changed since
+      }
       const next: FarmTarget[] = []
       const appended = appendedRef.current
       const holdFrom = appended && Date.now() - appended.at < FARM_IDLE_MS ? appended.from : Infinity
       const consider = (i: number) => {
-        if (next.length >= batchSize) return
-        if (i >= holdFrom) return
+        // A skip that passes on its own: the cursors move past the row either
+        // way, so the sweep re-arms rather than falling quiet while an
+        // unmeasured row it declined is still unmeasured.
+        if (i >= holdFrom) { rearmRef.current = true; return }
         if (live.isMeasured(i)) return
-        if (live.isMounted?.(i)) return
+        if (live.isMounted?.(i)) { rearmRef.current = true; return }
         const key = live.keyAt(i)
         if (key !== null) next.push({ index: i, key })
       }
-      const origin = Math.max(0, Math.min(live.count - 1, live.originIndex))
       // Above the reader first (that is where corrections hurt), then below.
-      for (let i = origin; i >= 0 && next.length < batchSize; i--) consider(i)
-      for (let i = origin + 1; i < live.count && next.length < batchSize; i++) consider(i)
+      // Both legs stop at the edge of reach without stepping past it, so the
+      // cursor re-tests that row on the next tick and resumes once the reader
+      // comes near. Reach is contiguous around the reader, so nothing is skipped.
+      const near = live.inReach ?? (() => true)
+      while (upRef.current >= 0 && next.length < batchSize && near(upRef.current)) consider(upRef.current--)
+      while (downRef.current < live.count && next.length < batchSize && near(downRef.current)) consider(downRef.current++)
       if (next.length > 0) setBatch(next)
     }, FARM_TICK_MS)
     return () => clearInterval(tick)
@@ -188,6 +249,7 @@ export function MeasureFarm({
     const measure = () => {
       if (cancelled) return
       const box = containerRef.current
+      let landed = 0
       if (box) {
         const kids = box.querySelectorAll<HTMLElement>('[data-farm-index]')
         kids.forEach((el) => {
@@ -197,9 +259,12 @@ export function MeasureFarm({
           const px = measureEl ? measureEl(el) : el.offsetHeight
           // px<=0 (jsdom, display:none edge) is not a measurement — leave the
           // row unmeasured rather than cache a lie.
-          if (px > 0) record(target.index, target.key, px)
+          if (px > 0 && record(target.index, target.key, px)) landed++
         })
       }
+      // A target the cache did not take is still unmeasured, and the pick
+      // cursors have already walked past it: sweep again from the origin.
+      if (landed < batch.length) rearmRef.current = true
       setBatch([])
     }
     const r1 = requestAnimationFrame(() => { requestAnimationFrame(measure) })

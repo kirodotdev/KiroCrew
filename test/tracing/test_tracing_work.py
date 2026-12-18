@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import uuid
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -283,6 +285,104 @@ async def test_an_item_open_across_a_round_change_moves_to_the_new_round(spans, 
     assert len(moved) == 1
     span = _turn_span(finished, worker_turn)
     assert _parent(span) == _hex(moved[0].context.span_id)
+
+
+def _dangling(finished) -> list[str]:
+    """The finished spans whose parent span id is on no exported span."""
+    exported = {s.context.span_id for s in finished}
+    return [s.name for s in finished if s.parent is not None and s.parent.span_id not in exported]
+
+
+async def _close(item_id: str, state: str) -> None:
+    if state == "accepted":
+        await _accept(item_id)
+    else:
+        _ok(await _record(CONDUCTOR, {"action": "close", "item_id": item_id, "state": state}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", sorted(wl.TERMINAL_ITEM_STATES))
+@pytest.mark.parametrize(
+    "move", [{"round_number": 2}, {"round_number": 1, "new_goal": True}], ids=["round", "goal"]
+)
+async def test_a_worker_turn_after_its_item_closed_and_the_board_moved_on_roots_itself(
+    spans, recorded, state, move
+):
+    """A close keeps the worker's binding, and no later round re-emits a closed item's
+    anchor. So a later turn of that worker (a follow-up from the person or the
+    conductor) roots itself, keeping its item id, instead of hanging under an anchor
+    nobody wrote."""
+    await _goal(1)
+    item_id = await _item(WORKER_A, spans)
+    await _work(WORKER_A, credits=1.0)
+    await _close(item_id, state)
+    await _goal(**move)
+    assert _dangling(spans.get_finished_spans()) == []
+    later = await _turn(WORKER_A)
+    finished = spans.get_finished_spans()
+    turn = _turn_span(finished, later)
+    assert _dangling(finished) == [], f"turn parent {_parent(turn)} was never exported"
+    assert _parent(turn) == ""
+    assert turn.attributes.get("kirocrew.work.item_id") == item_id
+
+
+@pytest.mark.asyncio
+async def test_a_worker_turn_after_its_item_closed_in_the_current_round_keeps_its_anchor(
+    spans, recorded
+):
+    """Closed after the round began, the item's anchor is in this round's trace, so a
+    later turn of its worker still joins it."""
+    await _goal(1)
+    item_id = await _item(WORKER_A, spans)
+    header = wl.read_conductor(CONDUCTOR)
+    # A real round runs for hours before one of its items closes.
+    began = datetime.fromisoformat(header.round_started_at) - timedelta(hours=1)
+    header = dataclasses.replace(header, round_started_at=began.isoformat(timespec="seconds"))
+    wl._write_record(wl.conductor_dir(CONDUCTOR) / wl._CONDUCTOR_FILE, header.to_dict())
+    await _accept(item_id)
+    later = await _turn(WORKER_A)
+    finished = spans.get_finished_spans()
+    (anchor,) = _named(finished, f"work_item {item_id}")
+    assert _parent(_turn_span(finished, later)) == _hex(anchor.context.span_id)
+    assert _dangling(finished) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stamp", [None, "not a time"], ids=["missing", "unreadable"])
+async def test_a_worker_turn_after_a_close_with_no_readable_time_keeps_its_anchor(
+    spans, recorded, stamp
+):
+    """A close the board holds no readable time for is not placed before the round, so
+    its worker's turn joins the item's anchor, which this round emitted."""
+    await _goal(1)
+    item_id = await _item(WORKER_A, spans)
+    await _accept(item_id)
+    unstamped = dataclasses.replace(wl.read_work_item(CONDUCTOR, item_id), closed_at=stamp)
+    wl._write_record(wl.item_path(CONDUCTOR, item_id), unstamped.to_dict())
+    later = await _turn(WORKER_A)
+    finished = spans.get_finished_spans()
+    (anchor,) = _named(finished, f"work_item {item_id}")
+    assert _parent(_turn_span(finished, later)) == _hex(anchor.context.span_id)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_turn_after_its_item_closed_roots_itself_in_a_later_rounds_continuation(
+    spans, recorded, monkeypatch
+):
+    """A continuation trace emits a missing item anchor on demand, but not for an item
+    that closed before its round began: that worker's turn roots itself there too."""
+    await _goal(1)
+    item_id = await _item(WORKER_A, spans)
+    await _accept(item_id)
+    await _goal(round_number=2)
+    monkeypatch.setattr(runs, "SPAN_BUDGET", 2)  # the anchor and the goal write
+    await _turn(CONDUCTOR)
+    later = await _turn(WORKER_A)
+    finished = spans.get_finished_spans()
+    (cont,) = _named(finished, "conductor_mode round 2 (cont 2)")
+    assert _parent(_turn_span(finished, later)) == ""
+    in_cont = _in(finished, cont.context.trace_id)
+    assert [s.name for s in in_cont if s.name.startswith("work_item")] == []
 
 
 @pytest.mark.asyncio

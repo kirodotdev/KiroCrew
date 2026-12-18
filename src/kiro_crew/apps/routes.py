@@ -415,6 +415,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _transfer_env,
         _trusted_git,
     )
+    from kiro_crew.apps.registry_pipeline.gh_credential import (  # noqa: F401
+        _gh_access,
+        _github_https_repo,
+        _private_github_shaped,
+    )
     from kiro_crew.apps.registry_pipeline.subprocess_env import transfer_home  # noqa: F401
     from kiro_crew.apps.routes_art import (  # noqa: F401
         _BLOB_FETCH_SEMAPHORE,
@@ -553,9 +558,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.routes_proxy import (  # noqa: F401
         _PROXY_HOP_HEADERS,
         _PROXY_IDLE_TIMEOUT,
+        _PROXY_RESPONSE_DROPPED,
         _PROXY_STRIP_HEADERS,
         _PROXY_STRIP_QUERY_PARAMS,
         _PROXY_TIMEOUT,
+        APP_RESPONSE_HEADERS_DROPPED,
         _app_secret_cache,
         _app_secret_generation,
         _app_secret_lock,

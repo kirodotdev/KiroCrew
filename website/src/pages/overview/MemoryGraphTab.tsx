@@ -6,7 +6,7 @@ import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
 import { Btn, Card, CardTitle } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -1807,10 +1807,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** Where the detail sits when no graph is drawn: room for its panel while one is open. */
   const detailRoom = <div ref={anchorDetail} className="relative" style={opened ? { minHeight: height } : undefined} />
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
+  const loadFailure = noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)
   if (failed) return withDetail(<Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {pic.refreshing ? <GraphLoading progress={pic.bar} steps={pic.steps} />
-      : <ErrorNotice askAgent testId="memory-graph-load-error" {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)} messagePlacement="below" className="w-full" />}
-    <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
+      : <ErrorNotice askAgent testId="memory-graph-load-error" {...loadFailure} messagePlacement="below" className="w-full" />}
+    <HiddenWhileWaiting message={loadFailure.message}><Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn></HiddenWhileWaiting>
   </div>{detailRoom}</Card>)
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.

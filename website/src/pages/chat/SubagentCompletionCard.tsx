@@ -189,12 +189,15 @@ export function CompletionCardFrame({
   // A run a gateway restart cut off mid-turn: a fragment of its output is on
   // disk, so it warns rather than alarming (failure) or reassuring (success).
   const interrupted = parsed.kind === 'single' && parsed.outcome === 'interrupted'
+  // A run (or, in a wave, at least one) that completed without a final reply:
+  // its result may be incomplete, so it warns too.
+  const noFinalReply = parsed.kind === 'single' ? parsed.partial === true : (parsed.partial ?? 0) > 0
   // Anything that did not simply succeed opens expanded. The header can only say
   // THAT it failed or was cut short; the reason — an error, or where the orphaned
   // result was saved — is the reader's next question, and a digest already orders
   // failures first for the same reason. Successes stay folded: their payload is a
   // result path, not something to read.
-  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, failed || interrupted)
+  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, failed || interrupted || noFinalReply)
   // Names the expanded body's scroll region after the headline. useId keeps it
   // unique when a transcript renders many cards.
   const headlineId = useId()
@@ -241,6 +244,8 @@ export function CompletionCardFrame({
             <AlertCircle size={15} className="text-danger" />
           ) : interrupted ? (
             <AlertCircle size={15} className="text-warn" data-testid="glyph-interrupted" />
+          ) : noFinalReply ? (
+            <AlertCircle size={15} className="text-warn" data-testid="glyph-no-final-reply" />
           ) : partial ? (
             <CircleDashed size={15} className="text-muted" data-testid="glyph-partial" />
           ) : stopped ? (
@@ -259,7 +264,9 @@ export function CompletionCardFrame({
                 ? i18nT('pages.chat.subagentCompletionCard.state_some_failed')
                 : partial
                   ? i18nT('pages.chat.subagentCompletionCard.state_partial')
-                  : i18nT('pages.chat.subagentCompletionCard.completed')}
+                  : noFinalReply
+                    ? i18nT('pages.chat.subagentCompletionCard.state_some_no_final_reply')
+                    : i18nT('pages.chat.subagentCompletionCard.completed')}
             </span>
           )}
         </span>
@@ -272,14 +279,16 @@ export function CompletionCardFrame({
             className={`${CHIP} ${
               failed
                 ? 'bg-danger-subtle border-danger/20 text-danger-text'
-                : interrupted
+                : interrupted || noFinalReply
                   ? 'bg-warn-subtle border-warn/20 text-warn-text'
                   : stopped
                     ? 'bg-bg-hover border-border text-muted'
                     : 'bg-ok-subtle border-ok/20 text-ok-text'
             }`}
           >
-            {outcomeLabel(parsed.outcome)}
+            {noFinalReply
+              ? i18nT('pages.chat.subagentCompletionCard.no_final_reply')
+              : outcomeLabel(parsed.outcome)}
           </span>
         ) : (
           <>
@@ -287,6 +296,14 @@ export function CompletionCardFrame({
               <span className={`${CHIP} bg-ok-subtle border-ok/20 text-ok-text`} data-testid="chip-ok">
                 <CheckCircle2 size={10} aria-hidden /> <span aria-hidden="true">{parsed.ok}</span>
                 <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_ok', { count: parsed.ok })}</span>
+              </span>
+            )}
+            {!!parsed.partial && (
+              <span className={`${CHIP} bg-warn-subtle border-warn/20 text-warn-text`} data-testid="chip-no-final-reply">
+                <AlertCircle size={10} aria-hidden /> <span aria-hidden="true">{parsed.partial}</span>
+                <span className="sr-only">
+                  {i18nT('pages.chat.subagentCompletionCard.chip_no_final_reply', { count: parsed.partial })}
+                </span>
               </span>
             )}
             {parsed.failed > 0 && (

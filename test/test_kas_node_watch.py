@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -24,6 +25,7 @@ from skill_script_helpers import load_skill_script
 
 from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.agent_sdk.backends import BASELINE_SELECTABLE_BACKENDS
+from kiro_crew.cloud import ec2
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -187,6 +189,36 @@ def test_the_real_pin_file_parses_to_its_bundled_node(tmp_path: Path) -> None:
     assert body.exists()
 
 
+@pytest.mark.parametrize(
+    ("listed", "title"),
+    [
+        (
+            ["v24.12.0", "v22.25.0", "v22.24.0"],
+            "Run on AWS bootstrap pins Node 22.24.0; Node 22.25.0 is out",
+        ),
+        (["v24.12.0", "v22.24.0", "v22.23.5"], ""),
+    ],
+    ids=["behind", "current"],
+)
+def test_the_ec2_bootstrap_node_row_files_one_issue_while_its_pin_is_behind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], listed: list[str], title: str
+) -> None:
+    template = tmp_path / _WATCH._EC2
+    template.parent.mkdir(parents=True)
+    template.write_text("      if ! node_floor_ok; then\n        NODE_V=v22.24.0\n", "utf-8")
+
+    code, out, err, body, _ = _run(tmp_path, capsys, [_release(v) for v in listed], row="ec2-node")
+
+    assert code == 0, err
+    assert out == (title and title + "\n")
+    assert body.exists() == bool(title)
+    if title:
+        text = body.read_text(encoding="utf-8")
+        assert "Node 22.25.0 as the newest 22.x release" in text and "24.12.0" not in text
+        assert f"`NODE_V` in `{_WATCH._EC2}`" in text and "`SHASUMS256.txt.asc`" in text
+        assert "`test/test_cloud_ec2.py`" in text and "`docs/system-specs/modules/cloud.md`" in text
+
+
 def test_a_harness_behind_files_one_issue_named_for_its_pin(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -221,6 +253,26 @@ def test_the_close_list_leaves_an_issue_a_person_filed_under_the_label_open(
 
     assert code == 0, err
     assert out == _CLAUDE_TITLE + "\n" and body.exists()
+    assert close.read_text(encoding="utf-8") == "1\n"
+
+
+def test_the_close_list_leaves_the_weekly_smoke_issue_under_the_label_open(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # harness-smoke-weekly.yml files under the same label, as the same bot login.
+    smoke = load_skill_script(
+        "harness_smoke_report_under_test",
+        _REPO_ROOT / ".github" / "scripts" / "harness_smoke_report.py",
+    )
+    assert smoke.SMOKE_MARK == _WATCH.SMOKE_MARK
+    issues = (
+        _issue(1, "claude: pinned 0.94.0, a newer release is out"),
+        _issue(2, smoke.title("claude", "0.117.1")),
+    )
+
+    code, out, err, body, close = _run(tmp_path, capsys, _CLAUDE, issues, "claude")
+
+    assert code == 0, err
     assert close.read_text(encoding="utf-8") == "1\n"
 
 
@@ -277,6 +329,42 @@ def test_each_kind_of_release_list_is_read() -> None:
     assert "modified" not in _WATCH.listed_releases(pin["claude"], _CLAUDE)
 
 
+def test_a_pypi_release_dates_from_its_first_file_that_is_not_yanked() -> None:
+    harness = next(pin for pin in _WATCH.ROWS["strands"] if pin.package == "strands-harness")
+    first, later = "2026-12-04T10:00:00.000001Z", "2026-12-05T08:00:00.000001Z"
+    doc = {
+        "info": {"version": "0.8.0"},
+        "releases": {
+            "0.7.0": [{"upload_time_iso_8601": later}, {"upload_time_iso_8601": first}],
+            # Every file yanked, or none uploaded: not a release anyone installs.
+            "0.7.1": [{"upload_time_iso_8601": later, "yanked": True}],
+            "0.8.0": [],
+        },
+    }
+
+    assert harness.url == "https://pypi.org/pypi/strands-harness/json"
+    assert _WATCH.listed_releases(harness, doc) == {"0.7.0": first}
+
+
+def test_the_strands_row_watches_its_python_packages_from_their_pip_pins() -> None:
+    pins = _WATCH.ROWS["strands"]
+    pypi = [pin for pin in pins if pin.url.startswith("https://pypi.org/")]
+    assert {pin.package for pin in pypi} >= {"strands-harness", "strands-agents"}
+    newer = {"releases": {"99.0.0": [{"upload_time_iso_8601": "2026-01-01"}]}}
+    lists = [
+        newer if pin is pypi[-1] else {"time": {}} if not pin.url else {"releases": {}}
+        for pin in pins
+    ]
+    title, body = _WATCH.harness_due(
+        "strands", _REPO_ROOT, lists, datetime.fromisoformat(_NOW), "o/r"
+    )
+
+    expected = " and ".join(_product_pin(pin.file, pin.key) for pin in pins)
+    assert title == f"strands: pinned {expected}, a newer release is out" and "==" not in title
+    assert f"- `{pypi[-1].package}` is pinned to " in body and "99.0.0" in body
+    assert "`test/real_adapters/strands-requirements.txt`" in body
+
+
 def test_a_row_of_two_pins_is_behind_when_either_is_and_names_both() -> None:
     lists = [{"time": {"99.0.0": "2026-01-01"}}, {"time": {}}]
     title, body = _WATCH.harness_due("pi", _REPO_ROOT, lists, datetime.fromisoformat(_NOW), "o/r")
@@ -290,10 +378,15 @@ def _product_pin(pin_file: str, pin_key: str) -> str:
     """The pin as the product, the lane or the build reads it."""
     if pin_file.endswith(".json"):
         return pinned_version(pin_key)
+    if pin_file.endswith(".yaml"):  # the bootstrap's shell assigns it on one line
+        (value,) = re.findall(rf"^ *{pin_key}=v(\S+)$", ec2.load_template(), re.MULTILINE)
+        return value
     if not pin_key:
         return "".join((_REPO_ROOT / pin_file).read_text(encoding="utf-8").split())
     module = pin_file.removeprefix("src/").removesuffix(".py").replace("/", ".")
     value = getattr(importlib.import_module(module), pin_key)
+    if isinstance(value, str) and "==" in value:  # a pip requirement pins after `==`
+        return value.rpartition("==")[2]
     return ".".join(str(number) for number in value) if isinstance(value, tuple) else value
 
 
@@ -405,7 +498,7 @@ def test_an_unread_list_of_issues_or_open_pull_requests_is_an_error_not_no_bump(
 
 def test_every_row_is_either_bumped_by_itself_or_left_out_by_name() -> None:
     # A new row has to choose: its recordings re-take with no sign-in, or it is listed here.
-    left_out = {"node", "copilot", "mimocode", "antigravity", "kiro-cli"}
+    left_out = {"node", "ec2-node", "copilot", "mimocode", "antigravity", "kiro-cli"}
 
     assert set(_WATCH.AUTO) | left_out == set(_WATCH.ROWS)
     assert not set(_WATCH.AUTO) & left_out

@@ -88,7 +88,7 @@ describe('standaloneLastRoute', () => {
   it('ignores a tampered stored route instead of navigating off-origin', () => {
     setStandalone(true)
     optIn()
-    for (const bad of ['https://evil.example/x', '//evil.example/x', '/\\evil.example', 'javascript:alert(1)', '/popout/chat/a', '/api/x', '/', 'chat']) {
+    for (const bad of ['https://evil.example/x', '//evil.example/x', '/\\evil.example', 'javascript:alert(1)', '/popout/chat/a', '/desktop-agent', '/api/x', '/', 'chat']) {
       localStorage.setItem(STANDALONE_LAST_ROUTE_KEY, bad)
       window.history.replaceState(null, '', '/')
       expect(restoreStandaloneLastRoute()).toBeNull()
@@ -105,10 +105,10 @@ describe('standaloneLastRoute', () => {
     expect(sanitizeStandaloneRoute('/chat\n/x')).toBeNull()
   })
 
-  it('does not record while the document is a pop-out window', () => {
+  it.each(['/popout/chat/a', '/desktop-agent'])('does not record while the document is the %s window', path => {
     setStandalone(true)
     optIn()
-    window.history.replaceState(null, '', '/popout/chat/a')
+    window.history.replaceState(null, '', path)
     recordStandaloneRoute('/chat/a')
     expect(localStorage.getItem(STANDALONE_LAST_ROUTE_KEY)).toBeNull()
   })

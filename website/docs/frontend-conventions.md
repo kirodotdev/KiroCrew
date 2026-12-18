@@ -68,7 +68,8 @@ comment anchors cannot resolve it.
 hand-rolling:
 
 `Card`, `CardTitle`, `Btn`, `SendBtn`, `IconButton`, `IconButtonGroup`, `Input`,
-`SearchInput`, `Badge`, `SourceBadge`, `StatCard`, `Skeleton`,
+`Textarea` (text that may hold line breaks), `SearchInput`, `Badge`,
+`SourceBadge`, `StatCard`, `Skeleton`,
 `ContentSkeleton`, `SkeletonToggleRow`, `SkeletonField`, `SkeletonInfoRow`,
 `FormSkeleton`, `EmptyState`, `PanelSectionHeader`, `PageHeader`, `Toggle`,
 `Slider`, `Checkbox`, `FilteredEmpty`.
@@ -351,18 +352,51 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
 | `markdown/sanitize.ts` | the tag and attribute allowlist (`rehypeSanitize`) and `remarkVerbatimUnknownTags` |
+| `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
 | `markdown/streamingEffects.ts` | the streaming tail's glow, reveal and caret |
 | `markdown/linkBoundaryRepair.ts` | the source-level link repairs gated on remark's own parse: CJK autolink boundaries and refused link destinations |
 | `markdown/elements.tsx` | the restyle-only element overrides and the sanitizer-derived attribute forwarding they share (`sp` / `spa`) |
 | `markdown/typography.ts` | the heading, list, table-cell and inline-run class strings `markdown/elements.tsx` and the Office preview's `OfficeBlockList` (`FileRenderers.tsx`) both render; `markdownTypographyParity.test.tsx` pins the two surfaces to it |
 | `markdown/InlineCode.tsx`, `markdown/copyFeedback.tsx` | the inline-code chips (path, session, work item, sidebar folder (`FolderChip`), copy) and the copy outcome every chip shares |
-| `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle |
+| `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle; off screen it is skipped by style and layout once its size is known (`components/offscreenSkip.ts`, shared with `CodeBlock`) |
 | `markdown/useMarkdownTableColumns.tsx` | resizable table columns (the second `ColumnResizer` consumer) |
 | `markdown/markdownSniff.ts` | whether an untagged or generic-tagged fence holds a markdown document, so the transcript may offer it the Formatted \| Raw card |
 | `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images and local video and audio players (local-path routing, the layout reserve for an image or a video, the broken-image chip) and the click-to-load gate for remote images, video and audio |
 | `markdown/MermaidBlock.tsx` | lazily loaded mermaid, its `initialize` config (`securityLevel: 'strict'`), and the diagram's box and font gates, source view and downloads |
 | `markdown/Lightbox.tsx` | the image viewer and `dispatchLightbox` |
+
+Prose blocks resolve their own direction with the browser's native first-strong
+algorithm; an explicitly authored direction on a block or container takes
+precedence. A detached `bdi` and `:dir()` resolve sanitized eligible text before
+generated descendant direction attributes can hide it from the parent. Opposite
+trailing direction marks distinguish neutral text, which inherits its container's
+direction. The marks exist only in the probe. This needs no document insertion or
+layout read. Environments without `:dir()` retain native `dir="auto"` as a fallback.
+Links isolate their labels, while code, math, commands
+and diffs keep LTR geometry. List indentation belongs to each
+item's inline start, so mixed Hebrew/English items retain their own marker gutter.
+Crew Notes uses a smaller item gutter for its narrow panel, including nested lists.
+Nested paragraphs and quotes resolve independently. Authored direction boundaries,
+`bdi` and technical islands do not supply surrounding prose direction.
+Tables use LTR layout by default, even inside RTL prose. An explicit direction on
+the table takes precedence. Cells can resolve their own text direction, and
+column gaps remain physical so adjacent RTL/LTR cells retain their spacing.
+Authored table alignment is preserved. These rules also apply to native Markdown
+previews.
+
+Textarea composers and their paste mirrors share `dir="auto"`,
+`unicode-bidi: plaintext` and start alignment. The shared `.edit-grow` sizing mirror uses the same paragraph layout in
+the plain editor and the prose fields beside fenced code. Fenced code fields
+keep LTR geometry. Lexical paragraphs retain native `dir="auto"` and use
+`unicode-bidi: plaintext` with start alignment, so each newline resolves its own
+first-strong direction even when the editor stores multiple lines in one paragraph.
+Run `RTL_LEXICAL=1 node scripts/verify-hebrew-content.mjs <vite-url> <output-dir>`
+for restored and typed blank-line drafts, visual line ordering, selection and exact
+submission; set `RTL_BROWSER=webkit` to qualify WebKit too. Without `RTL_LEXICAL`,
+the harness retains its five textarea cases.
+Direction is presentation only: sending, copying and restoring a draft preserve
+the logical text. Session titles and tool labels isolate text from surrounding controls.
 
 Imports run one way. The facade imports the owners, and nothing under
 `components/markdown/` imports the facade: a module that did would receive the
@@ -622,6 +656,13 @@ input has focus — the Ctrl+digit session jumps and the Settings chord among
 them. A dialog holding unsaved input must stop those chords, or one mistyped
 Ctrl+digit navigates away and unmounts the dialog with the draft still in it.
 
+A window that answers no shell chord at all, the desktop agent's panel or its
+permission guide (`/desktop-agent`, `/desktop-agent/guide`,
+`lib/framedWindow.ts`), passes `chordsOff` to
+`useShellKeyboard`. That registers none of the `useKeyboardShortcuts` listeners
+(its `off`, which also covers the chords that ignore `disabled`), no palette
+trigger and no instance digits; Escape still stops a reply being read aloud.
+
 `Modal` owns that boundary for its consumers: `ModalDialog` puts a bubble-phase
 `onKeyDown` on the dialog **panel**, so every `Modal` consumer inherits it
 without wiring anything.
@@ -774,6 +815,12 @@ machine (`canPickFolderNatively`); a plain click is unchanged. A line number tak
 it only where every hunk header carries numbers, and never on a tool call's edit
 card, which counts the replaced text from 1.
 
+In any embedded pane, a plain click on a link with no target to another origin
+opens with `window.open` too (`lib/paneLinkOpen.ts`, installed by
+`EmbeddedHostBridge`), so it goes where a `target="_blank"` link goes: the system
+browser in the desktop app, a new tab in a browser. Followed in place, it would
+take the pane off the crew, and the hub's `frame-src` refuses most sites.
+
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
@@ -799,13 +846,20 @@ an anchor with no content are targets, not links, and keep the plain span
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image
-`src` only**, because `defaultUrlTransform` parses `C:` as an unknown scheme and
-would blank the sender's own uploaded image. The invariant that
-makes it safe: `ImgWithFallback` (`components/markdown/ImgWithFallback.tsx`)
-routes every local path to the same-origin `/api/file-raw` endpoint, so the raw
-filesystem path never reaches the DOM, and
-the shape (single letter + separator) cannot express `javascript:`/`data:`
-payloads. Widening that regex or its key scope is a security change — the same
+`src` and link `href` only**, because `defaultUrlTransform` parses `C:` as an
+unknown scheme and would blank the sender's own uploaded image, or turn a link
+to a file on a Windows gateway into inert text. On `href` the shape is tested on
+the decoded form, because a backslash destination arrives as `C:%5C…`. Each key
+rests on its own invariant. For `src`: `ImgWithFallback`
+(`components/markdown/ImgWithFallback.tsx`) routes every local path to the
+same-origin `/api/file-raw` endpoint, so the raw filesystem path never reaches
+the DOM. For `href`: `MdAnchorBody` (`components/MarkdownRenderer.tsx`) probes
+the decoded path and opens it in the file panel, and it roots the DOM href on
+the dashboard origin (`/C:/…`), so a raw `c:` destination never reaches the DOM
+and a click the probe does not take stays a same-origin navigation, never an
+external protocol. A change that drops that rooting puts a `c:` destination in
+the DOM and breaks this contract. For both keys, the shape (single letter +
+separator) cannot express `javascript:`/`data:` payloads. Widening that regex or its key scope is a security change — the same
 constant also decides which paths are treated as local file reads, so the two
 decisions must stay on the one exported copy in `urlTransform.ts`.
 
@@ -1120,7 +1174,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.

@@ -44,13 +44,12 @@ def schemas() -> list[dict[str, Any]]:
                 "Retrieve relevant facts, experiences and corrections from the memory "
                 "store this session is bound to: Global memory for a session with no bot or "
                 "a bot on the default store, otherwise its bot's store, never both. "
-                "Search is on demand, not run automatically for "
-                "every message. Ask a specific question when earlier decisions or "
-                "events are needed; skip it if the current conversation suffices. "
-                "Returns bounded context and sources. The caller cannot choose another "
-                "store. "
-                "It returns distilled facts, not transcript text: for a past "
-                "conversation's exact words, follow up with search_chat_history. "
+                "Search runs only when called. Ask a specific question when earlier "
+                "decisions or events are needed; skip it if the current conversation "
+                "suffices. Returns bounded context and sources. The caller cannot "
+                "choose another store. "
+                "It returns distilled facts, not transcript text; for exact words, "
+                "use search_chat_history. "
                 "Optional filters narrow the answer: kind (fact, episode or lesson); "
                 "since and until (ISO date or time; keeps what was written in that "
                 "half-open range, a fact by when its current value was set, so October "
@@ -58,7 +57,8 @@ def schemas() -> list[dict[str, Any]]:
                 "that moment, including facts whose validity window has since closed). "
                 "Time filters apply to facts and episodes, not lessons. "
                 "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
-                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns."
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns. "
+                "To send some to another bot: propose_change kind memory.send."
             ),
             "inputSchema": {
                 "type": "object",
@@ -138,13 +138,13 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": _scope_max,
                         "description": (
                             "Optional. Restrict this correction to ONE repository, "
-                            "given as a path fragment that repository contains "
-                            "(e.g. 'src/kiro_crew'). The correction then applies "
-                            "only in sessions whose project is inside that tree, "
-                            "and is withheld everywhere else. Use it for a rule "
-                            "that is only true of one codebase; omit it for a "
-                            "durable preference that should always apply. Omitted "
-                            "means it applies everywhere."
+                            "given as a path inside it (e.g. 'src/kiro_crew'), not "
+                            "the repository's own folder name. It applies only in "
+                            "sessions whose project folder, or a folder above it up "
+                            "to the repository root, holds that path, and is "
+                            "withheld everywhere else. Use it for a rule that is "
+                            "only true of one codebase; omit it for a durable "
+                            "preference that should always apply."
                         ),
                     },
                     "applies": {

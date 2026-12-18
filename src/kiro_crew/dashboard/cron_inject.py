@@ -1324,21 +1324,22 @@ def _copy_hidden_rows_to_history(
     Returns the chat's key, or ``""`` when no row is a message. The chat is a
     ``cron:<id>:<8 hex>`` transcript linked to itself and tagged ``cron_run="tab"``,
     like a per-run tab's, so History lists it, ``run_residue`` keeps it and a resume
-    opens it as a tab of its own. It takes the user and assistant rows as a fork
-    does, and the job's execution identity through the fork binder, so it runs as
+    opens it as a tab of its own. It takes the rows a fork takes (a run's cron notice
+    too), and the job's execution identity through the fork binder, so it runs as
     the job's agent and is no less private than the job's tab. A failure removes
     what was written and raises, so the caller hides nothing.
     """
-    copied = [_history_copy_row(row) for row in rows if row.get("role") in ("user", "assistant")]
-    if not copied:
+    if not any(row.get("role") in ("user", "assistant") for row in rows):
         return ""
     from kiro_crew.dashboard.chat_fork import (
         _bind_fork_execution,
+        _fork_copies,
         _fork_execution_context,
         _own_stored_pictures,
     )
     from kiro_crew.dashboard.slot_persistence.metadata_line import close_identity
 
+    copied = [_history_copy_row(row) for row in rows if _fork_copies(row)]
     source = (
         key,
         str(meta.get("agent") or ""),

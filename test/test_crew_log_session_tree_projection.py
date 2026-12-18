@@ -36,6 +36,7 @@ from kiro_crew.crew_log.session_tree_projection import (
     SessionTreeProjection,
 )
 from kiro_crew.session_ledger import _store_name
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 GATEWAY = "gateway"
 
@@ -506,6 +507,33 @@ def test_a_debounced_write_resolves_no_path_when_it_wakes(tmp_path, monkeypatch)
     proj._debounced_write(target, epoch, root)
 
     assert [(payload["root"], path) for payload, path in wrote] == [(root, target)]
+
+
+def test_a_cancel_wakes_a_write_waiting_out_its_debounce(monkeypatch):
+    """A cancelled write gives its maintenance-pool thread back at once.
+
+    A worker that sleeps out the whole debounce after a cancel holds a pool thread for
+    nothing and runs on into whatever the process does next: under the suite, the next test.
+    """
+    wrote: list[tuple[dict, object]] = []
+    monkeypatch.setattr(
+        stp, "_save_checkpoint", lambda payload, path=None: wrote.append((payload, path)) or True
+    )
+    monkeypatch.setattr(stp, "CHECKPOINT_DEBOUNCE_SECS", FALLBACK_TIMEOUT_SECS)
+    proj = SessionTreeProjection()
+    proj._dirty = True
+    worker = threading.Thread(
+        target=proj._debounced_write,
+        args=(_checkpoint_path(), proj._cancel_epoch, stp._current_root()),
+        daemon=True,
+    )
+    worker.start()
+
+    proj.cancel_pending_checkpoint()
+    worker.join(timeout=10)
+
+    assert not worker.is_alive(), "the cancelled write still waits out its debounce"
+    assert wrote == []
 
 
 def test_a_checkpoint_naming_another_store_is_discarded_not_trusted():

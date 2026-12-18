@@ -128,11 +128,13 @@ describe('MessageByline', () => {
   })
 
   it.each([
-    ['capabilities', () => vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {}))],
-    ['the mode', () => vi.mocked(api.sharedCrewMode).mockReturnValue(new Promise(() => {}))],
-    ['people', () => vi.mocked(api.sharedCrewPeople).mockReturnValue(new Promise(() => {}))],
-    ['a failed mode read', () => vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('offline'))],
-  ])('while attribution rests on %s not loaded, only the known viewer\'s message is drawn as own', async (_case, arrange) => {
+    // Without the mode's answer the viewer's other ids are not known, so a
+    // stamp that is not the viewer's own id stays held: it may be the owner's.
+    ['capabilities', () => vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {})), 'held'],
+    ['the mode', () => vi.mocked(api.sharedCrewMode).mockReturnValue(new Promise(() => {})), 'held'],
+    ['people', () => vi.mocked(api.sharedCrewPeople).mockReturnValue(new Promise(() => {})), 'other'],
+    ['a failed mode read', () => vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('offline')), 'held'],
+  ])('while attribution rests on %s not loaded, only the known viewer\'s message is drawn as own', async (_case, arrange, ann) => {
     arrange()
     const tone = (id: string) => screen.getByTestId('tone-' + id).textContent
     mount(<>
@@ -142,8 +144,8 @@ describe('MessageByline', () => {
     // Before any read answers a stamped message is held: nobody's yet.
     expect(tone('ann')).toBe('held')
     expect(tone('bob')).toBe('held')
-    await waitFor(() => expect(tone('ann')).toBe('other'), { timeout: CHAIN_TIMEOUT_MS })
-    expect(tone('bob')).toBe('own')
+    await waitFor(() => expect(tone('bob')).toBe('own'), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(tone('ann')).toBe(ann), { timeout: CHAIN_TIMEOUT_MS })
   })
 
   it('labels an author with no recorded person as Unattributed', async () => {
@@ -364,7 +366,9 @@ describe('a stamped message while neither the Crew mode nor the viewer is known'
     expect(rows()).toEqual([HELD_ANN, HELD_BOB])
   })
 
-  it('the viewer read answering alone draws a teammate apart, unnamed, and the viewer\'s own as own', async () => {
+  it('the viewer read answering alone draws the viewer\'s own as own and keeps another stamp held', async () => {
+    // The other stamp may be the owner's under another id (a startup-link send
+    // read in a desktop window): only the mode read's `viewer_ids` can say.
     let land: (p: ReturnType<typeof person>) => void = () => {}
     vi.mocked(api.sharedCrewCapabilities).mockReturnValue(pending())
     viewer.mockReturnValue(new Promise(resolve => { land = resolve }))
@@ -372,9 +376,22 @@ describe('a stamped message while neither the Crew mode nor the viewer is known'
     expect(rows()).toEqual([HELD_ANN, HELD_BOB])
     land(person('p_bob', 'Bob'))
     await waitFor(() => expect(rows()).toEqual([
-      ['other', '', 'Ann', 'Ann', 'false'],
+      HELD_ANN,
       ['own', '', 'You', 'You', 'true'],
     ]), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('a stamp under the owner\'s other id is never drawn as someone else\'s while the mode is pending, then is the owner\'s own', async () => {
+    let answer: (m: typeof MODE) => void = () => {}
+    const owner = person('p_desktop', 'Owner')
+    viewer.mockResolvedValue(owner)
+    vi.mocked(api.sharedCrewMode).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    mount(<Row id="p_link" name="Owner" />, null)
+    await waitFor(() => expect(viewer).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(api.sharedCrewMode).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
+    expect(row('p_link')).toEqual(['held', '', 'Owner', 'Owner', 'false'])
+    answer({ ...MODE, viewer: owner, viewer_ids: ['p_desktop', 'p_link'] })
+    await waitFor(() => expect(row('p_link')).toEqual(['own', '', 'You', 'You', 'true']), { timeout: CHAIN_TIMEOUT_MS })
   })
 
   it('the mode answering alone on a Crew that attributes names the teammate and, by the viewer it names, leaves the viewer\'s own as own', async () => {

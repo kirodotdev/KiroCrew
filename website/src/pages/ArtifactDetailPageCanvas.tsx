@@ -127,7 +127,7 @@ export default function ArtifactDetailPageCanvas({
   } = stateRead
   const {
     boundSlot, chatCreating, newCompanionChat, openChatFull, sendNav, pendingComments, pendingCommentIds,
-    submittingComments, submitCommentsToChat, connected,
+    submittingComments, submitCommentsToChat, connected, gatewayConnecting,
   } = companionRead
   const chatOpen = panel === 'chat'
   const [own, setOwn] = useState<OwnColumn | null>(null)
@@ -492,6 +492,7 @@ export default function ArtifactDetailPageCanvas({
                     submitting={submittingComments}
                     onSubmit={submitCommentsToChat}
                     connected={connected}
+                    connecting={gatewayConnecting}
                     stacked
                   />
                 ) : undefined}

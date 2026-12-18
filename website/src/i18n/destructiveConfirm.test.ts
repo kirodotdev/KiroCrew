@@ -57,16 +57,13 @@ describe('bulk-delete confirmation token', () => {
     }
   })
 
-  it('keeps the instruction sentence separate from the "Type" column header', () => {
-    // English "Type" is a noun in the table header and an imperative verb in
-    // the confirmation. One shared key forced translators to pick one meaning,
-    // and es/pt both picked the noun ("Tipo delete para confirmar"), which is
-    // not an instruction. The instruction is its own whole-sentence key.
+  it('keeps the instruction as its own whole-sentence key', () => {
+    // English "Type" is both a noun and an imperative verb. A key shared with
+    // a "Type" noun forced translators to pick one meaning, and es/pt picked
+    // the noun ("Tipo delete para confirmar"), which is not an instruction.
     for (const { code } of AUTHORED) {
       expect(FLAT[code]['pages.schedulePage.type_token_to_confirm'],
         `${code} is missing the instruction`).toBeTruthy()
-      expect(FLAT[code]['pages.schedulePage.type'],
-        `${code} is missing the column header`).toBeTruthy()
     }
   })
 
@@ -134,11 +131,6 @@ export const QUOTED_OPERAND_CONFIRM_KEYS = [
   'components.appstore.trustAppModal.title', // bare {{app}} on the code-execution grant #5725
   'pages.appsPage.uninstall_app_title', // app-name operand of the Library and App detail uninstall confirmations, quoted per locale
   'components.artifactFolderDeleteDialog.delete_folder', // already quoted; pin #5725
-  'pages.devFleetPage.keeps_name_the_live_target_and_discards_the_stag', // cancel-branch body, bare {{name}}/{{staged}} #5725
-  'pages.devFleetPage.keeps_this_checkout_the_live_target_and_discards', // cancel-branch body, bare {{staged}} #5725
-  'pages.devFleetPage.make_name_live', // ASCII quotes → locale pair #5725
-  'pages.devFleetPage.rebase_name', // ASCII quotes → locale pair #5725
-  'pages.devFleetPage.remove_name', // ASCII quotes → locale pair #5725
   'pages.schedulePage.delete_named_job', // ASCII quotes → locale pair #5725
 ]
 

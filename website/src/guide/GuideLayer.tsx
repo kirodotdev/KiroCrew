@@ -33,11 +33,12 @@ import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { memberSlugOfSlot } from '../hooks/unreadOnAttention'
 import { membersRosterQuery } from '../api/membersQuery'
+import { queryReadFailed } from '../utils/queryReadFailed'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
 import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
-import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
+import { isGuideTour, useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
 import { isGuideLinkSlot } from './guideLinkHref'
@@ -825,6 +826,19 @@ export function isFinalGuideStep(view: GuideView): boolean {
 }
 
 /**
+ * The offering agent's note for a tour's `ui.show` stop, shown in place of
+ * the one-off "is highlighted, press it or Done" line, which reads wrong
+ * beside Next. An empty string for a tour stop with no note (the card then
+ * says only which place is highlighted); null anywhere else.
+ */
+export function tourStopNote(view: GuideView): string | null {
+  if (!isGuideTour(view) || view.action?.id !== 'ui.show' || view.step?.complete.kind !== 'ack') return null
+  if (view.guide.step_index !== view.action.steps.length - 1) return null
+  const note = view.guide.actions[view.guide.action_index]?.note
+  return typeof note === 'string' ? note.trim() : ''
+}
+
+/**
  * Why the current step's control cannot be drawn right now, in the person's
  * words: one line per unmet runtime predicate. Nothing when none is unmet.
  */
@@ -946,14 +960,21 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   const looking = !rect && !pointless && !waiting && !preselected
   // "X is highlighted" is said only once it is: while the control is still
   // being looked for, the status line below is the whole message.
-  const claimsHighlight = step.textKey === 'components.guideLayer.step_ui_show_here' || step.textKey === 'components.guideLayer.step_ui_show_here_in'
+  // A tour stop says only the agent's own line about the place.
+  const tourNote = tourStopNote(view)
+  // Said as the step's line only while no other line takes that place (a
+  // wait, a confirm, a greyed control, a list of one, a fact blocker); then
+  // the note goes back under it as an aside, so it is never lost.
+  const otherLine = factBlocked || waiting || !!confirmKey || greyed || !!onlyItem
+  const tourLine = tourNote === null || otherLine ? null : tourNote || t('components.guideLayer.step_tour_stop_here', textVars)
+  const claimsHighlight = !tourNote && (step.textKey === 'components.guideLayer.step_ui_show_here' || step.textKey === 'components.guideLayer.step_ui_show_here_in')
   return (
     <>
       {factBlocked
         ? <FactBlocker step={step} verdict={verdict} />
         : looking && claimsHighlight ? null : (
-          <p className="m-0" aria-live="polite" data-testid="guide-step-text">
-            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : t(lineKey, textVars)}
+          <p className={tourLine !== null ? 'm-0 break-words' : 'm-0'} aria-live="polite" data-testid="guide-step-text">
+            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : tourLine ?? t(lineKey, textVars)}
           </p>
         )}
       {namedItem && (
@@ -974,8 +995,10 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
       {/* The offering agent's own words, always under the dashboard's line: the
           intro on the guide's first step, an action's note on that action's
           last. A step that is both shows one block, the note when there is one,
-          so a one-step guide never stacks two "From" lines. */}
+          so a one-step guide never stacks two "From" lines. A tour stop
+          already says its note as the step's own line. */}
       {(() => {
+        if (tourLine !== null && tourNote) return null
         const first = view.guide.action_index === 0 && view.guide.step_index === 0
         const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
         const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
@@ -1143,9 +1166,10 @@ export default function GuideLayer() {
   // control (`caution`) is different: its press usually opens a confirm, and
   // the guide must not end on the press alone. It ends once a dialog the press
   // opened has closed again (the person confirmed or backed out), or on Done.
-  const finalShowStep = tracking && !!rect && !!view && (view.action?.id === 'ui.show' || view.action?.id === 'ui.find')
-    && view.step?.complete.kind === 'ack' && isFinalGuideStep(view)
-  const finalStep = finalShowStep ? view?.step ?? null : null
+  // In a tour every stop's control works the same way, moving on as Next does.
+  const pressedShowStep = tracking && !!rect && !!view && (view.action?.id === 'ui.show' || view.action?.id === 'ui.find')
+    && view.step?.complete.kind === 'ack' && (isFinalGuideStep(view) || isGuideTour(view))
+  const pressStep = pressedShowStep ? view?.step ?? null : null
   const reportRef = useRef(ctx?.report)
   reportRef.current = ctx?.report
   // A destructive control's press starts the wait for its confirm. The wait
@@ -1159,10 +1183,10 @@ export default function GuideLayer() {
     setAwaitingStep('')
   }, [stepId])
   useEffect(() => {
-    if (!finalStep) return
-    const el = resolveStepTarget(finalStep)
+    if (!pressStep) return
+    const el = resolveStepTarget(pressStep)
     if (!el) return
-    if (stepCaution(finalStep, el)) {
+    if (stepCaution(pressStep, el)) {
       const owner = stepId
       const onCautionPress = () => {
         confirmWatch.current?.()
@@ -1181,7 +1205,7 @@ export default function GuideLayer() {
     const onPress = () => { reportRef.current?.('observed') }
     el.addEventListener('click', onPress)
     return () => el.removeEventListener('click', onPress)
-  }, [finalStep, stepId])
+  }, [pressStep, stepId])
   // The neighbouring controls the arrow keeps clear of, read from the page as
   // laid out now; the tracker hands back a new rect whenever the target moves.
   // The page can still be moving while the target stays put (a wizard step
@@ -1351,7 +1375,9 @@ export default function GuideLayer() {
       </>
     )
   } else if (view) {
-    const title = view.action ? t(view.action.titleKey, titleVars) : t('components.guideLayer.title_generic')
+    // A tour stop is titled by the place alone; "Show “X”" is the one-off guide's.
+    const tourLabel = view.action?.id === 'ui.show' && isGuideTour(view) ? titleVars?.label : undefined
+    const title = view.action ? tourLabel || t(view.action.titleKey, titleVars) : t('components.guideLayer.title_generic')
     const g = view.guide
     if (!view.resolved.ok) {
       body = (
@@ -1434,7 +1460,7 @@ export default function GuideLayer() {
   // finished chip waits until it closes instead of sitting on top of it.
   if (!body && showFinished && finished && !modalOpen) {
     announced = finishedText
-    const back = guideReturnFor(finished.slot_key, roster.data, roster.isError)
+    const back = guideReturnFor(finished.slot_key, roster.data, queryReadFailed(roster))
     const backLabel = t('components.meetCrewmatesFlow.back_to_chat')
     body = (
       <PillHead

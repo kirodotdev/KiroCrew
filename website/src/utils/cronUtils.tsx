@@ -12,7 +12,7 @@ export function renderThCells(cols: { h: string; w: string }[]) {
   return cols.map(c => <th key={c.h} className={`${TH_CLS} ${c.w}`}>{c.h}</th>)
 }
 
-const DOW_NAMES: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
+export const DOW_NAMES: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
 
 /** Resolve a single token (numeric or named) to a cron DOW number, or -1 if invalid */
 function parseDowToken(t: string): number {
@@ -176,20 +176,6 @@ export function fmtCron(expr: string): string {
     // "day N", so it takes the raw expression too.
     return dom === '*' ? clock : raw
   } catch { return expr }
-}
-
-/**
- * The Schedule column's value for a job — ONE definition, because the cell and
- * the column's sort comparator must agree. They did not before: the cell showed
- * a compact label while the comparator keyed on the verbose backend string, so
- * sorting ordered rows by text the user could not see.
- *
- * A cron job renders through `fmtCron` over the payload's `cron_expr`. An
- * interval or one-shot has no `cron_expr` and its backend string ("every 600s")
- * is already compact, so that is kept as-is.
- */
-export function scheduleLabel(j: CronJob): string {
-  return j.cron_expr ? fmtCron(j.cron_expr) : (j.schedule || '')
 }
 
 /**

@@ -381,7 +381,12 @@ def test_with_personal_ids_off_at_export_the_lake_gets_private(setup, monkeypatc
 def test_a_next_build_redacts_a_captured_personal_id_after_ids_turn_off(setup):
     from kiro_crew.config.sections_telemetry import TelemetryConfig
 
-    fu.set_personal_ids_wanted(True)
+    # Turning ids on starts the refresh thread; it ends before the ids turn off, so
+    # no import or module write of it runs past this test.
+    refresh = fu.set_personal_ids_wanted(True)
+    assert refresh is not None
+    refresh.join(timeout=30)
+    assert not refresh.is_alive()
     fu.set_personal_ids_wanted(False)
     current_ids = pa.wanted_by(TelemetryConfig(), (_dest("operator"),))
     assert current_ids is False

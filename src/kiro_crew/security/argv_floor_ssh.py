@@ -833,7 +833,9 @@ def _plain_case_word(word: str) -> bool:
     return bool(word) and all((c.isascii() and c.isalnum()) or c in "@/.-_*?|" for c in word)
 
 
-def _plain_case_patterns(written: "list[str]") -> "list[str] | None":
+def _plain_case_patterns(
+    written: "list[str]", spans: "list[tuple[int, int]] | None" = None
+) -> "list[str] | None":
     """The ``)``-ending pattern words of each ``case`` in *written*, or ``None``.
 
     *written* is the frame's words as the user wrote them, quotes, backslashes
@@ -887,6 +889,8 @@ def _plain_case_patterns(written: "list[str]") -> "list[str] | None":
             if not _plain_case_word(pattern) or written[start] in ("esac", "esac;"):
                 return None
             found.append(written[i].lower())
+            if spans is not None:
+                spans.append((start, i))
             i += 1
             # The arm body: simple words up to the ``;;`` that ends the arm, or an
             # ``esac`` right after the last arm's body.
@@ -932,6 +936,47 @@ def _plain_case_pattern_indices(tokens: "list[str]", written: "str | None") -> "
     )
     patterns = _plain_case_patterns(_shell_normalizer._split_shell_words(spaced))
     return reader if patterns == [tokens[i] for i in sorted(reader)] else set()
+
+
+def _case_pattern_globs(written: str) -> "set[int]":
+    """Offsets in *written* of each unquoted ``*`` and ``?`` in the pattern words of its
+    cases, when every case in it is plainly written (:func:`_plain_case_patterns`, on the
+    words :func:`_plain_case_pattern_indices` splits); else nothing. Nothing, too, for a
+    command with a backslash escape or a ``#`` outside quotes, a pattern list whose
+    blank-separated words no ``|`` joins (``(s?h 0)`` is a subshell) or that starts with
+    ``esac``, or a here-document whose text the letters would move."""
+    words: "list[str]" = []
+    globs: "list[list[int]]" = []
+    buf: "list[str]" = []
+    marks: "list[int]" = []
+    for step in _shell_normalizer._iter_shell_chars(written):
+        if step.text[:1] == "\\" and not step.state or step.active and step.char == "#":
+            return set()
+        if step.active and step.char.isspace():
+            if buf:
+                words.append("".join(buf))
+                globs.append(marks)
+                buf, marks = [], []
+            if step.char == "\n":
+                words.append(";")
+                globs.append([])
+            continue
+        if step.active and step.char in "*?":
+            marks.append(step.offset)
+        buf.append(step.text)
+    if buf:
+        words.append("".join(buf))
+        globs.append(marks)
+    spans: "list[tuple[int, int]]" = []
+    if not _plain_case_patterns(words, spans) or any(
+        words[a].startswith("esac")
+        or any(not (words[w].endswith("|") or words[w + 1].startswith("|")) for w in range(a, e))
+        for a, e in spans
+    ):
+        return set()
+    found = {o for a, e in spans for w in range(a, e + 1) for o in globs[w]}
+    letters = "".join("x" if i in found else c for i, c in enumerate(written))
+    return found if heredoc_text_spans(letters) == heredoc_text_spans(written) else set()
 
 
 def _bounded_ssh_reading(read: "Callable[..., bool]") -> "Callable[..., bool]":
@@ -1287,11 +1332,9 @@ def _judge_ssh_to_self(
         # when every case in the frame is plainly written, judged on the words as
         # the user wrote them; any other shape reads every word as a possible verb.
         case_patterns = _plain_case_pattern_indices(tokens, written_source)
-        # Bash runs ``s?h`` in ``cd tmp;s?h``. The glued-split reading only adds
-        # run positions, and only the glob verb test reads them.
-        run_globs = executed | _argv_rules._executed_program_indices(
-            tokens, cased_tokens, glue_split=True
-        )
+        # Bash runs ``s?h`` in ``cd tmp;s?h`` and ``ls`` in ``cd tmp;ls s* l*``
+        # (``_glued_run_positions``). Only the glob verb test reads them.
+        run_globs = _argv_rules._glued_run_positions(tokens, cased_tokens, executed)
         # Only a submitted line that is one simple ``git add`` gets this reading.
         file_operands = (
             _argv_rules._file_operand_indices(tokens, cased_tokens)

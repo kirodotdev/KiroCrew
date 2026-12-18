@@ -163,10 +163,11 @@ def _items_from_copy(
         revisions: list[tuple[str, str, float | None]] = []
         try:
             with vectors._db_lock:
+                # A `conflict` row is a proposal awaiting review: it replaced nothing.
                 rows = vectors.db.execute(
                     "SELECT record_id, before_json, created_at FROM memory_revisions "
                     "WHERE operation IN ('update', 'replace', 'set') AND before_json IS NOT NULL "
-                    "ORDER BY id DESC LIMIT 2000"
+                    "AND status = 'accepted' ORDER BY id DESC LIMIT 2000"
                 ).fetchall()
         except sqlite3.Error:
             rows = []

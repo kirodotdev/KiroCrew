@@ -1,4 +1,4 @@
-"""Streaming helpers: the three operations that can answer with server-sent events.
+"""Streaming helpers: the four operations that can answer with server-sent events.
 
 The spec describes the event payloads, and OpenAPI 3.1 has no way to say "a
 stream of these", so no generator writes this part. It is short: build the same
@@ -13,13 +13,14 @@ asyncio twins.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
+from contextlib import aclosing, closing
 from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from ._errors import CrewApiError, CrewResponseError
+from ._errors import CrewApiError, CrewResponseError, StreamClosedError
 from ._generated import models as m
 from ._transport import AsyncTransport, Transport
 
@@ -69,6 +70,19 @@ def _instance(conversation: str | None, bot: list[str] | None, since: int | None
     }
 
 
+def _chat(chat_id: str, response_id: str | None, starting_after: int | None) -> dict[str, Any]:
+    return {
+        "method": "GET",
+        "path": "/v1/crew/chats/{chat_id}/stream",
+        "path_params": {"chat_id": chat_id},
+        "query": {"response_id": response_id, "starting_after": starting_after},
+        "headers": {"Crew-API-Version": None},
+        "body": None,
+        "body_kind": None,
+        "auth": ["bearer"],
+    }
+
+
 def _parse(request: httpx.Request, event: str, data: str, model: type[T]) -> T:
     """One event, or the refusal a stream ends with, or CrewResponseError for a body off the spec.
 
@@ -93,7 +107,7 @@ def _parse(request: httpx.Request, event: str, data: str, model: type[T]) -> T:
         raise CrewResponseError(httpx.Response(200, request=request), str(exc)) from exc
 
 
-def _events(t: Transport, parts: dict[str, Any], model: type[T]) -> Iterator[T]:
+def _events(t: Transport, parts: dict[str, Any], model: type[T]) -> Generator[T, None, None]:
     request = t.build(**parts)
     for event, data, _id in t.stream(request, m.Error):
         if data == _DONE:
@@ -101,12 +115,60 @@ def _events(t: Transport, parts: dict[str, Any], model: type[T]) -> Iterator[T]:
         yield _parse(request, event, data, model)
 
 
-async def _aevents(t: AsyncTransport, parts: dict[str, Any], model: type[T]) -> AsyncIterator[T]:
+async def _aevents(t: AsyncTransport, parts: dict[str, Any], model: type[T]) -> AsyncGenerator[T, None]:
     request = await t.build(**parts)
     async for event, data, _id in t.stream(request, m.Error):
         if data == _DONE:
             return
         yield _parse(request, event, data, model)
+
+
+_TERMINAL = frozenset({"response.completed", "response.failed", "response.incomplete"})
+
+
+class _Cursor:
+    """The last response id and sequence number a chat stream named, and whether it ended."""
+
+    def __init__(self, response_id: str | None, starting_after: int | None) -> None:
+        self.response_id = response_id
+        self.sequence_number = starting_after
+        self.ended = False
+
+    def see(self, event: m.ResponseStreamEvent) -> None:
+        if event.response is not None and event.response.id:
+            self.response_id = event.response.id
+        self.sequence_number = event.sequence_number
+        self.ended = self.ended or event.type in _TERMINAL
+
+    def check(self) -> None:
+        if not self.ended:
+            raise StreamClosedError(self.response_id, self.sequence_number)
+
+
+def _chat_events(
+    t: Transport, chat_id: str, response_id: str | None, starting_after: int | None
+) -> Iterator[m.ResponseStreamEvent]:
+    cursor = _Cursor(response_id, starting_after)
+    with closing(_events(t, _chat(chat_id, response_id, starting_after), m.ResponseStreamEvent)) as events:
+        for event in events:
+            cursor.see(event)
+            yield event
+            if cursor.ended:
+                return
+    cursor.check()
+
+
+async def _achat_events(
+    t: AsyncTransport, chat_id: str, response_id: str | None, starting_after: int | None
+) -> AsyncIterator[m.ResponseStreamEvent]:
+    cursor = _Cursor(response_id, starting_after)
+    async with aclosing(_aevents(t, _chat(chat_id, response_id, starting_after), m.ResponseStreamEvent)) as events:
+        async for event in events:
+            cursor.see(event)
+            yield event
+            if cursor.ended:
+                return
+    cursor.check()
 
 
 def stream_response(
@@ -128,6 +190,16 @@ def stream_events(
     return _events(t, _instance(conversation, bot, since), m.Event)
 
 
+def stream_chat(
+    t: Transport, chat_id: str, *, response_id: str | None = None, starting_after: int | None = None
+) -> Iterator[m.ResponseStreamEvent]:
+    """GET /v1/crew/chats/{chat_id}/stream: a chat's running turn, for the owner. Resume with ``response_id`` and ``starting_after``.
+
+    Raises ``StreamClosedError`` when the stream ends before the turn's terminal event.
+    """
+    return _chat_events(t, chat_id, response_id, starting_after)
+
+
 def astream_response(
     t: AsyncTransport, body: m.CreateResponseRequest | dict[str, Any], *, idempotency_key: str | None = None
 ) -> AsyncIterator[m.ResponseStreamEvent]:
@@ -147,3 +219,10 @@ def astream_events(
 ) -> AsyncIterator[m.Event]:
     """The asyncio form of ``stream_events``."""
     return _aevents(t, _instance(conversation, bot, since), m.Event)
+
+
+def astream_chat(
+    t: AsyncTransport, chat_id: str, *, response_id: str | None = None, starting_after: int | None = None
+) -> AsyncIterator[m.ResponseStreamEvent]:
+    """The asyncio form of ``stream_chat``."""
+    return _achat_events(t, chat_id, response_id, starting_after)

@@ -1,0 +1,117 @@
+"""A small MCP client over Streamable HTTP, for the host's own calls to a channel server.
+
+Only what the events shim needs: ``initialize``, ``notifications/initialized``
+and ``tools/call``. The server is one this host started on loopback, so the URL
+is ours, redirects are refused and no header leaves this machine.
+"""
+
+from __future__ import annotations
+
+import json
+import types
+from typing import Any
+
+import aiohttp
+
+from kiro_crew.mcp_discovery_remote import _read_jsonrpc_response
+
+#: A handshake revision the pinned server SDK accepts with plain ``initialize``.
+PROTOCOL_VERSION = "2025-06-18"
+_SESSION_HEADER = "Mcp-Session-Id"
+
+
+class ChannelServerError(Exception):
+    """The server could not be reached, or answered with an error."""
+
+
+class McpHttpClient:
+    def __init__(self, url: str, key: str):
+        self.url = url
+        self._headers = {
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        self._session: aiohttp.ClientSession | None = None
+        self._id = 0
+
+    async def __aenter__(self) -> "McpHttpClient":
+        self._session = aiohttp.ClientSession()
+        try:
+            await self._initialize()
+        except BaseException:
+            await self._session.close()
+            raise
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: types.TracebackType | None,
+    ) -> None:
+        if self._session is not None:
+            await self._session.close()
+
+    async def _post(self, body: dict[str, Any], timeout: float) -> dict[str, Any] | None:
+        assert self._session is not None
+        try:
+            async with self._session.post(
+                self.url,
+                json=body,
+                headers=self._headers,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status == 202:
+                    return None
+                if resp.status != 200:
+                    raise ChannelServerError(f"HTTP {resp.status}")
+                if _SESSION_HEADER in resp.headers:
+                    self._headers[_SESSION_HEADER] = resp.headers[_SESSION_HEADER]
+                return await _read_jsonrpc_response(resp)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise ChannelServerError(type(exc).__name__) from exc
+
+    async def _request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        self._id += 1
+        answer = await self._post(
+            {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}, timeout
+        )
+        if not answer or "error" in answer or not isinstance(answer.get("result"), dict):
+            err = (answer or {}).get("error") or {}
+            raise ChannelServerError(str(err.get("message", "no result"))[:200])
+        return dict(answer["result"])
+
+    async def _initialize(self) -> None:
+        await self._request(
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "kirocrew-channel-host", "version": "1"},
+            },
+            30,
+        )
+        self._headers["MCP-Protocol-Version"] = PROTOCOL_VERSION
+        await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, 30)
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], timeout: float
+    ) -> dict[str, Any]:
+        """The tool's JSON result; a tool error raises :class:`ChannelServerError`."""
+        result = await self._request("tools/call", {"name": name, "arguments": arguments}, timeout)
+        content = result.get("content") or [{}]
+        text = str(content[0].get("text", "")) if isinstance(content[0], dict) else ""
+        if result.get("isError"):
+            raise ChannelServerError(text[:200] or "tool error")
+        structured = result.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+        try:
+            value = json.loads(text)
+        except ValueError as exc:
+            raise ChannelServerError("tool result is not JSON") from exc
+        if not isinstance(value, dict):
+            raise ChannelServerError("tool result is not an object")
+        return value

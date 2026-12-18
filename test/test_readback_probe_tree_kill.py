@@ -89,7 +89,8 @@ def _run_opencode(tmp_path: Path, argv: list[str]) -> None:
 
 def _run_opencode_version(tmp_path: Path, argv: list[str]) -> None:
     client = _client(tmp_path, ACP_BACKEND_OPENCODE)
-    assert opencode_mod._opencode_reported_major(client, argv) is None
+    with pytest.raises(subprocess.TimeoutExpired):
+        opencode_mod._opencode_reported_major(client, argv)
 
 
 def _run_mimocode(tmp_path: Path, argv: list[str]) -> None:
@@ -101,7 +102,8 @@ def _run_mimocode(tmp_path: Path, argv: list[str]) -> None:
 
 def _run_mimocode_version(tmp_path: Path, argv: list[str]) -> None:
     client = _client(tmp_path, ACP_BACKEND_MIMOCODE)
-    assert mimocode_mod._mimocode_reported_version(client, argv) is None
+    with pytest.raises(subprocess.TimeoutExpired):
+        mimocode_mod._mimocode_reported_version(client, argv)
 
 
 def _run_node_version(tmp_path: Path, argv: list[str]) -> None:

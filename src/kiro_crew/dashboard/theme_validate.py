@@ -1834,8 +1834,10 @@ def _theme_asset_descriptor(
             )
             # A UTF-16/UTF-32 file never reaches here from an install (refused
             # by _read_pack_text); one placed on disk by hand is not surfaced.
+            # Line endings fold as the injector's safe_read_file folds them, so
+            # the consent hash covers the text that is injected.
             _ptext = (
-                _pbytes.decode("utf-8", errors="replace")
+                _pbytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
                 if _pbytes is not None and wide_bom_reason(_pbytes) is None
                 else None
             )

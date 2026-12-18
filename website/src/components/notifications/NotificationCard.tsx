@@ -6,6 +6,8 @@ import Glass from '../Glass'
 import type { Notification } from '../../types'
 import { KIND_META, DEFAULT_META, notePriority, noteText, stripMd, fmtRelativeMinute, MAC_ACTION_BTN_CLASS } from './notifMeta'
 import { CrewmateNoteFace, CrewmateNoteName, noteMember } from './CrewmateNoteFace'
+import { i18nT } from '../../i18n/t'
+import { crewApiAppOf } from './crewApiNote'
 
 /** Corner radius of every notification pane (the card, a deck shell, the
  *  feed's controls card): Tailwind's `rounded-2xl`, in px for `Glass`. */
@@ -97,6 +99,8 @@ export default function NotificationCard({
   const km = KIND_META[n.kind] || DEFAULT_META
   const prio = notePriority(n)
   const member = noteMember(n)
+  // The app a Crew API note came from, so the app cannot pose as Kiro Crew or another app.
+  const fromApp = crewApiAppOf(n)
   const { title, body: noteBody } = noteText(n)
   const dim = muted ? 'opacity-50' : ((n.acked || settled) && !active) || prio === 'passive' ? 'opacity-55' : ''
   const kindIcon = <span className={`w-[26px] h-[26px] rounded-[8px] flex items-center justify-center shrink-0 text-[13px] ${km.color}`}>{km.icon}</span>
@@ -105,6 +109,7 @@ export default function NotificationCard({
       {member ? <CrewmateNoteFace member={member} size={26} fallback={kindIcon} /> : kindIcon}
       <div className="flex-1 min-w-0">
         {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight mb-0.5" />}
+        {!member && fromApp && <div className="block text-[11px] text-muted truncate leading-tight mb-0.5" title={fromApp}>{i18nT('components.notifications.notificationCard.from_app', { name: fromApp })}</div>}
         <div className={`text-[13px] font-semibold truncate leading-tight ${muted ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
         {bodyOverride !== undefined
           ? bodyOverride

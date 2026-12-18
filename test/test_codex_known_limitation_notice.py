@@ -1,9 +1,9 @@
-"""A codex chat whose codex-acp lacks ``external-sandbox`` says what happens to its
-shell commands.
+"""A codex chat that keeps ``read-only`` says what happens to its shell commands.
 
-The condition is the offer ``permission_value_for`` reads, so the notice shows
+The condition is the value ``permission_value_for`` writes, so the notice shows
 exactly when the session keeps ``read-only`` (whose own OS sandbox Crew's sandbox
-refuses) and stays silent once an adapter offers the mode.
+refuses) -- an adapter without the mode, or ``agent.codex_external_sandbox`` off --
+and stays silent once the session writes ``external-sandbox``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.agent_sdk import backends as sdk_backends
+from kiro_crew.agent_sdk import backends_routing
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PREFERRED_PERMISSION_CONFIG,
     KNOWN_LIMITATIONS,
@@ -45,15 +48,27 @@ def test_an_adapter_without_external_sandbox_gets_the_notice():
     assert "outside its own sandbox" in issue
     assert "inside Kiro Crew's sandbox" in issue
     assert "agentclientprotocol/codex-acp#732" in issue
+    assert "~/.codex/auth.json" in issue
+    assert "avoid Trust mode" in issue
 
 
 def test_the_released_adapter_crew_pins_gets_the_notice():
-    # codex-acp 2.12.1, the Real Adapter lane's pin, as recorded.
+    # codex-acp 2.13.0, the Real Adapter lane's pin, as recorded.
     assert known_limitation_issue(CODEX, _live_config_options())
 
 
-def test_an_adapter_offering_external_sandbox_is_silent():
+def _set_enabled(monkeypatch, enabled: bool) -> None:
+    monkeypatch.setattr(backends_routing, "codex_external_sandbox_enabled", lambda: enabled)
+
+
+def test_an_adapter_offering_external_sandbox_is_silent_once_turned_on(monkeypatch):
+    _set_enabled(monkeypatch, True)
     assert known_limitation_issue(CODEX, _mode("read-only", "external-sandbox")) == ""
+
+
+def test_an_offering_adapter_with_the_setting_off_gets_the_notice(monkeypatch):
+    _set_enabled(monkeypatch, False)
+    assert known_limitation_issue(CODEX, _mode("read-only", "external-sandbox"))
 
 
 def test_no_options_and_other_harnesses_are_silent():
@@ -62,7 +77,9 @@ def test_no_options_and_other_harnesses_are_silent():
     assert known_limitation_issue(sdk_backends.ACP_BACKEND_CLAUDE, _mode("read-only")) == ""
 
 
-def test_the_notice_agrees_with_the_permission_write():
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_notice_agrees_with_the_permission_write(monkeypatch, enabled):
+    _set_enabled(monkeypatch, enabled)
     for options in (_mode("read-only"), _mode("read-only", "external-sandbox")):
         keeps_read_only = permission_value_for(CODEX, options) != "external-sandbox"
         assert bool(known_limitation_issue(CODEX, options)) is keeps_read_only

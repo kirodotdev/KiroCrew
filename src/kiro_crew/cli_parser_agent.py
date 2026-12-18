@@ -250,6 +250,7 @@ Examples:
         help='Only list jobs in this existing Schedule-page folder, by name or id; "-" '
         "or --folder= lists jobs in no folder.",
     )
+    cron_list.add_argument("--json", action="store_true", help="Machine-readable output")
     cron_add = cron_sub.add_parser(
         "add",
         help="Add a cron job",
@@ -1254,9 +1255,7 @@ def register_memory_parser(sub: _Commands) -> None:
         default=None,
         choices=[
             "lesson_tier_policy",
-            "fact_origin_gate",
             "pref_kind_routing",
-            "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
             "lesson_triggers",
@@ -1271,6 +1270,13 @@ def register_memory_parser(sub: _Commands) -> None:
         "--store", default=None, help="Store to read (default: the default store)"
     )
     shadow_report.add_argument("--json", action="store_true", help="Print JSON")
+    mem_shown = mem_sub.add_parser("shown", help="Report which lessons recorded prompts carried")
+    mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
+    mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
+    mem_shown.add_argument(
+        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+    )
+    mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
 
 def register_agent_parser(sub: _Commands) -> None:

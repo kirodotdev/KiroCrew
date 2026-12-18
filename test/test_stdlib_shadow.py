@@ -344,6 +344,7 @@ class TestEntryRefusal:
             raise AssertionError("cli imported despite a shadowed stdlib")
 
         monkeypatch.setattr(_bootstrap, "_import_cli", _must_not_import)
+        monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: None)
         monkeypatch.setattr(sys, "argv", ["kirocrew", "doctor"])
         with pytest.raises(SystemExit) as exc:
             _bootstrap.main()

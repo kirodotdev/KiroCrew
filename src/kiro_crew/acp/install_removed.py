@@ -2,12 +2,14 @@
 
 An install manager such as Builder Toolbox puts each version in its own folder
 and deletes the previous one after an update, while a gateway started from that
-folder keeps running. Every agent start runs this process's own interpreter
-first (``sandbox_rlimit.spawn_shim_argv`` puts ``sys.executable`` at the head of
-the argv), so once that file is gone each start fails with ``[Errno 2] No such
-file or directory`` naming the interpreter. The spawn wrapper has already waited
-out a tree that is only being rebuilt in place by then, and a respawn meets the
-same missing file.
+folder keeps running. Every agent start runs through the spawn shim
+(``sandbox_rlimit.spawn_shim_argv``), so once ``sys.executable`` is gone each start
+fails with ``[Errno 2] No such file or directory`` naming it: where the shim runs
+that path its exec fails, and on Linux, where the shim runs the program this
+process runs, the spawn wrapper raises the same error itself
+(``sandbox_rlimit._fail_as_a_removed_interpreter``). The spawn wrapper has already
+waited out a tree that is only being rebuilt in place by then, and a respawn meets
+the same missing file.
 
 A running gateway is never restarted by an update (the decision entry "updates
 never restart a running gateway" in ``docs/decisions``), so the chat says what to

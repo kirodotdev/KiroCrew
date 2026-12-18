@@ -14,6 +14,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
@@ -46,6 +47,13 @@ def _shell_quoted(path: str | Path) -> str:
     from kiro_crew.shell_quoting import shell_quoted
 
     return shell_quoted(path)
+
+
+def _update_step() -> str:
+    """The hint's last step on this platform: the CLI verb, or the dashboard button."""
+    if hasattr(socket, "AF_UNIX"):
+        return f"then kirocrew app update {APP}"
+    return "then press Update (or Sync) on the app's page in the dashboard"
 
 
 def _write_app(folder: Path, name: str = APP) -> Path:
@@ -414,10 +422,24 @@ class TestFetch:
         (existing / "kept.txt").write_text("kept", encoding="utf-8")
         monkeypatch.setattr(git_install, "get_app", lambda name: {"name": name})
         _stub_clone(monkeypatch, _write_app)
-        with pytest.raises(GitInstallError, match=f"kirocrew app update {APP}"):
+        with pytest.raises(GitInstallError, match="is already installed; update it") as raised:
             fetch_app_from_git(URL)
+        if hasattr(socket, "AF_UNIX"):
+            assert f"`kirocrew app update {APP}`, or uninstall it first" in str(raised.value)
         assert (existing / "kept.txt").is_file()
         assert _root_entries(home) == {existing.name}
+
+    def test_with_no_unix_socket_an_installed_app_names_the_dashboard_button(
+        self, home, monkeypatch
+    ) -> None:
+        # Native Windows: `kirocrew app update` refuses there, so the refusal must not name it.
+        monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+        monkeypatch.setattr(git_install, "get_app", lambda name: {"name": name})
+        _stub_clone(monkeypatch, _write_app)
+        with pytest.raises(GitInstallError) as raised:
+            fetch_app_from_git(URL)
+        assert "kirocrew app update" not in str(raised.value)
+        assert "pressing Update (or Sync) on the app's page in the dashboard" in str(raised.value)
 
     def test_a_failed_clone_leaves_nothing(self, home, monkeypatch) -> None:
         def fail(dest: Path) -> None:
@@ -556,7 +578,7 @@ class TestCli:
         out = capsys.readouterr().out
         assert f"Cloning {URL}" in out
         assert f"kirocrew app enable {APP}" in out
-        assert f"git -C {_shell_quoted(checkout)} pull, then kirocrew app update {APP}" in out
+        assert f"git -C {_shell_quoted(checkout)} pull, {_update_step()}" in out
 
     def test_hands_the_cloned_folder_to_a_running_gateway(self, cli, monkeypatch, capsys) -> None:
         sent: list[str] = []
@@ -570,7 +592,7 @@ class TestCli:
         [checkout] = (cli / git_install.GIT_CHECKOUTS_DIRNAME).iterdir()
         assert sent == [str(checkout / "app")]
         assert _read_installed(APP) is None
-        assert f"kirocrew app update {APP}" in capsys.readouterr().out
+        assert _update_step() in capsys.readouterr().out
 
     def test_a_tag_install_says_how_to_move_the_tag(self, cli, monkeypatch, capsys) -> None:
         _stub_clone(monkeypatch, lambda dest: _write_app(dest / "app"), branch="")
@@ -582,7 +604,7 @@ class TestCli:
         out = capsys.readouterr().out
         shown = _shell_quoted(checkout)
         assert f"git -C {shown} fetch --depth 1 origin tag <tag>" in out
-        assert f"git -C {shown} checkout <tag>, then kirocrew app update {APP}" in out
+        assert f"git -C {shown} checkout <tag>, {_update_step()}" in out
         assert " pull," not in out
 
     @pytest.mark.skipif(os.sep != "/", reason="a control character is not a Windows name")
@@ -616,6 +638,21 @@ class TestCli:
         quoted = _shell_quoted(str(checkout))
         assert quoted != str(checkout)
         assert out.count(f"git -C {quoted} ") == (1 if branch else 2)
+
+    @pytest.mark.parametrize("branch", ["main", ""])
+    def test_with_no_unix_socket_the_hint_names_the_dashboard_button(
+        self, tmp_path, monkeypatch, capsys, branch: str
+    ) -> None:
+        # Native Windows: `kirocrew app update` refuses there, so the hint must not name it.
+        monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+        checkout = tmp_path / "my-app-x1"
+        fetched = git_install.FetchedApp(
+            name=APP, checkout=checkout, app_dir=checkout, commit="", branch=branch
+        )
+        _print_git_update_hint(fetched)
+        out = capsys.readouterr().out
+        assert "kirocrew app update" not in out
+        assert out.count("then press Update (or Sync) on the app's page in the dashboard") == 1
 
     @pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX shell quoting")
     def test_a_quoted_checkout_splits_back_to_one_argument(self, tmp_path) -> None:

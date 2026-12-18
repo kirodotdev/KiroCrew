@@ -14,7 +14,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -558,6 +558,56 @@ def _doctor_running_version(port: int, issues: list[str]) -> None:
         issues.append("gateway restart needed (running version differs from on-disk)")
 
 
+def _doctor_relay_key_set(port: int, issues: list[str]) -> None:
+    """The ``relay keys:`` row, only while the gateway cannot fetch its relay issuer's key set.
+
+    The gateway checks each relayed request's access token against the key set its
+    issuer publishes, and refuses the request when it holds no key for it. Its own
+    machine keeps working, so the gateway looks healthy here; this row reads the
+    owner ``/api/tunnel/status`` and, while it carries ``access_check``, names the
+    URL the gateway failed to reach and the egress it needs. Silent otherwise,
+    including when the read fails or the gateway hosts no relay.
+    """
+    # In-function: a family binds no project module at module scope (the facade rule).
+    from urllib.parse import urlsplit
+
+    from kiro_crew.cli_server import _owner_get
+
+    data = _owner_get(port, "tunnel/status", operation="gateway_tunnel_status")
+    check = data.get("access_check") if data else None
+    url = check.get("key_set_url") if isinstance(check, dict) else None
+    if not isinstance(url, str) or not url:
+        return
+    error = check.get("key_set_error") if isinstance(check, dict) else None
+    host = urlsplit(url).hostname or url
+    print(f"  relay keys:  ❌ cannot fetch {url} ({error or 'unknown error'})")
+    if isinstance(error, str) and "Timeout" in error:
+        # A path that drops or stalls traffic ends in the fetch's own deadline, so the
+        # refused request waits that long first: a slow first request after idle.
+        from kiro_crew.relay_client.access_token import KEY_SET_FETCH_TIMEOUT_SECONDS
+
+        print(
+            f"{render._INDENT}The fetch gave up after {KEY_SET_FETCH_TIMEOUT_SECONDS:g} s:"
+            " the path to it drops or stalls traffic."
+        )
+    if isinstance(check, dict) and check.get("key_set_ever_fetched") is True:
+        # Keys an earlier fetch returned are still held, so only a token signed
+        # by a key the Crew does not hold yet is refused.
+        print(
+            f"{render._INDENT}Requests signed by a key this Crew does not hold yet are"
+            " refused until it can; local use works."
+        )
+    else:
+        print(
+            f"{render._INDENT}Requests through the relay are refused until it can; local use works."
+        )
+    print(
+        f"{render._INDENT}Fix: allow outbound HTTPS (443) from where this Crew runs to"
+        f" {host} by name, or through the proxy named in HTTPS_PROXY"
+    )
+    issues.append(f"relay issuer key set unreachable ({host})")
+
+
 def _bundle_version_alignment() -> str:
     """The ``version_alignment:`` line ``kirocrew doctor --bundle`` puts in ``versions.txt``.
 
@@ -595,8 +645,11 @@ def _doctor_remote_access_hint(port: int) -> None:
         return
     server = urls.ssh_server_address()
     placeholder = "<the host you ssh to>" if is_ssh else "<the host you reach this box on>"
+    # The forward's target is resolved on this host: the literal the gateway holds
+    # while it holds one loopback family only (``urls.ssh_forward_spec``).
+    forward = urls.ssh_forward_spec(port)
     print("\n  💡 Remote access: Run on your LOCAL machine:")
-    print(f"     ssh -NL {port}:localhost:{port} {server or placeholder}")
+    print(f"     ssh -NL {forward} {server or placeholder}")
     if server is None and (mh := cli_doctor.machine_hostname()):
         print(f"     (this machine calls itself {mh})")
     if not is_ssh:
@@ -607,6 +660,13 @@ def _doctor_remote_access_hint(port: int) -> None:
             f"(localPortNumber={port}, portNumber={port})"
         )
     print("     Then run: kirocrew token")
+
+
+def _direct_urlopen(req: urllib.request.Request, timeout: float) -> Any:
+    """Open *req* straight to its host, never through ``http_proxy``: a proxy's 403 is
+    not the dashboard's. ``loopback_urlopen`` refuses a host off loopback."""
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
 
 
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
@@ -652,6 +712,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
 
         if gateway_up:
             _doctor_running_version(_port, issues)
+            _doctor_relay_key_set(_port, issues)
 
         _doctor_remote_access_hint(_port)
 
@@ -663,8 +724,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
             try:
                 ext_req = urllib.request.Request(f"http://{_host}:{_port}/api/status")
                 try:
-                    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
-                    with urllib.request.urlopen(ext_req, timeout=2) as resp:
+                    with _direct_urlopen(ext_req, timeout=2) as resp:
                         # 200 without token = auth is NOT enforced
                         print("  auth check:  ❌ external access allowed without token!")
                         issues.append("dashboard auth: no token required on external interface")

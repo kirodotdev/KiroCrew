@@ -11,6 +11,7 @@ so KAS classifies it as enterprise governance and emits the EXTERNAL_IDP TokenTy
 
 from __future__ import annotations
 
+import json
 import logging
 import urllib.parse
 from collections.abc import Mapping
@@ -22,6 +23,7 @@ import aiohttp
 from kiro_crew.auth.login.endpoints import DEFAULT_TOKEN_TTL_SECS, USER_AGENT
 from kiro_crew.auth.store import KasToken
 from kiro_crew.connections.l0_probe import _https_url, _validate_issuer, same_issuer
+from kiro_crew.dashboard.upstream_read import read_capped_response
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,8 @@ class PortalIdpHandoff:
 # cannot balloon the stored token or the authorization URL.
 _MAX_URL_LEN = 2048
 _MAX_FIELD_LEN = 1024
+# A real discovery document is a few KiB; this only stops an endless body.
+_MAX_DISCOVERY_BYTES = 1024 * 1024
 
 
 def handoff_from_callback(query: Mapping[str, str]) -> PortalIdpHandoff:
@@ -146,15 +150,25 @@ async def discover(
     a redirect that names one issuer cannot send the code exchange to another host.
     """
     url = discovery_url(handoff.issuer_url)
+    # No redirect: the issuer host cannot bounce this GET to an internal address.
     async with session.get(
-        url, headers={"User-Agent": USER_AGENT}, proxy=resolve_proxy(url)
+        url,
+        headers={"User-Agent": USER_AGENT},
+        proxy=resolve_proxy(url),
+        allow_redirects=False,
     ) as resp:
         if resp.status != 200:
             raise ExternalIdpAuthError(f"OIDC discovery failed: HTTP {resp.status}")
         try:
-            doc = await resp.json(content_type=None)
-        except (aiohttp.ClientError, ValueError) as err:
+            body = await read_capped_response(resp, _MAX_DISCOVERY_BYTES)
+        except aiohttp.ClientError as err:
             raise ExternalIdpAuthError("OIDC discovery returned an undecodable body") from err
+    if len(body) > _MAX_DISCOVERY_BYTES:
+        raise ExternalIdpAuthError("OIDC discovery document is too large")
+    try:
+        doc = json.loads(body)
+    except (ValueError, RecursionError) as err:
+        raise ExternalIdpAuthError("OIDC discovery returned an undecodable body") from err
     if not isinstance(doc, dict):
         raise ExternalIdpAuthError("OIDC discovery returned a non-object body")
     issuer = doc.get("issuer")

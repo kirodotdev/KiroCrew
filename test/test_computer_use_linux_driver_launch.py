@@ -226,8 +226,9 @@ def test_launch_refuses_a_second_copy(
 ) -> None:
     result = desk.backend.launch_app("calculator")
     assert not result.ok
-    assert result.text == ERR_LAUNCH_ALREADY_RUNNING.format(
-        app="Calculator", title="Calculator", tool="computer_get_state"
+    assert result.text == (
+        f"{ERR_LAUNCH_ALREADY_RUNNING.format(app='Calculator', title='Calculator')} "
+        "Call computer_get_state to read it"
     )
     assert launcher == []
 
