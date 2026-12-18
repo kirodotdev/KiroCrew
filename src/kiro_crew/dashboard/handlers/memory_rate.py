@@ -146,6 +146,9 @@ async def api_memory_rate(request: web.Request) -> web.Response:
         tier = await vector_memory_for_store(state, name)
         if tier is None:
             return _store_unavailable(name)
+        # The store's version key is made here, on the first rating that passed the
+        # write gates; until then recall shows ids without a version.
+        await asyncio.to_thread(memory_verdicts.ensure_key, tier)
         answer = await asyncio.to_thread(
             memory_verdicts.rate, tier, raw_id.strip(), verdict, replaced_by
         )

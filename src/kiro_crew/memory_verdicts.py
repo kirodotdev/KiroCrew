@@ -195,6 +195,12 @@ _KEY_SQL: Final = (
 _KEY_ATTR: Final = "_memory_verdict_key"
 
 
+def strip_key(db: Any) -> None:
+    """Drop the version key from a copy that leaves the host, inside the caller's
+    transaction. Without it the copy shows ids without a version, which still rate."""
+    db.execute("DROP TABLE IF EXISTS memory_verdict_key")
+
+
 def ensure_key(store: Any) -> None:
     """Give *store* its version key if it has none. Blocking.
 
@@ -410,21 +416,9 @@ def rate(
     if verdict not in VERDICTS:
         raise ValueError("verdict must be helped or wrong")
     with store._db_lock:
-        db = store.db
-        # The store's connection commits with synchronous=FULL: one fsync per write,
-        # kept on purpose for memories and lessons (vector_memory_lifecycle). A verdict
-        # is derived data, so this one write runs at NORMAL, which under WAL keeps the
-        # file consistent and drops the fsync (a power cut can lose the last verdicts,
-        # never corrupt the file); the connection's own level comes back after it.
-        level = db.execute("PRAGMA synchronous").fetchone()[0]
-        wal = db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        if wal and level > 1:
-            db.execute("PRAGMA synchronous = NORMAL")
-        try:
-            return _rate_locked(store, db, raw_id, verdict, replaced_by, now)
-        finally:
-            if wal and level > 1:
-                db.execute(f"PRAGMA synchronous = {int(level)}")
+        # At the store's own synchronous level: a rating the tool acknowledged survives
+        # a power cut like any other memory write.
+        return _rate_locked(store, store.db, raw_id, verdict, replaced_by, now)
 
 
 def _resolve(store: Any, raw: Any) -> tuple[Target | None, str | None]:

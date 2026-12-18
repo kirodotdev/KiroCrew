@@ -301,13 +301,13 @@ def test_a_failed_key_write_leaves_no_transaction_open(tmp_path, monkeypatch):
                     raise sqlite3.OperationalError("database is locked")
                 return real.execute(sql, *args)
 
-        monkeypatch.setattr(type(store), "db", property(lambda _self: Refusing()))
-        with pytest.raises(sqlite3.OperationalError):
-            mv.ensure_key(store)
+        with monkeypatch.context() as patch:
+            patch.setattr(type(store), "db", property(lambda _self: Refusing()))
+            with pytest.raises(sqlite3.OperationalError):
+                mv.ensure_key(store)
         assert not real.in_transaction
         assert mv.key(store) is None
     finally:
-        monkeypatch.undo()
         store.close()
 
 
@@ -548,8 +548,10 @@ def test_sums_decay_with_the_half_life_and_never_grow_on_a_clock_jump(v2):
     assert mv.read(v2, ["key:project.db"], now=earlier)["key:project.db"]["helped"] == 1.0
 
 
-def test_a_rating_gives_the_connection_its_own_sync_level_back(v2, monkeypatch):
+def test_a_rating_commits_at_the_stores_own_sync_level(v2, monkeypatch):
     level = v2.db.execute("PRAGMA synchronous").fetchone()[0]
+    # The store opens at FULL under WAL: an acknowledged rating survives a power cut.
+    assert level == 2 and v2.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     seen: list[int] = []
     apply = mv._apply
 
@@ -558,10 +560,8 @@ def test_a_rating_gives_the_connection_its_own_sync_level_back(v2, monkeypatch):
         return apply(db, *args, **kwargs)
 
     monkeypatch.setattr(mv, "_apply", spying)
-    mv.rate(v2, "key:project.db", "helped", now=DAY)
-    assert mv.rate(v2, "key:project.gone", "helped", now=DAY) == {"outcome": mv.NOT_FOUND}
-    # The write ran at NORMAL (1) under WAL; every other writer keeps the store's level.
-    assert seen == [1]
+    assert mv.rate(v2, "key:project.db", "helped", now=DAY)["outcome"] == mv.RATED
+    assert seen == [level]
     assert v2.db.execute("PRAGMA synchronous").fetchone()[0] == level
 
 
@@ -590,21 +590,15 @@ def _interrupted(*_args, **_kwargs):
     ],
     ids=["error-after-begin", "upsert-error", "base-exception"],
 )
-def test_every_exit_gives_the_connection_its_sync_level_back(v2, monkeypatch, where, fault, raised):
-    level = v2.db.execute("PRAGMA synchronous").fetchone()[0]
-    # The store opens at FULL under WAL, so the rating really lowers the level here.
-    assert level == 2 and v2.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+def test_every_failed_rating_rolls_back(v2, monkeypatch, where, fault, raised):
     monkeypatch.setattr(mv, where, fault)
     with pytest.raises(raised):
         mv.rate(v2, "key:project.db", "helped", now=DAY)
-    assert v2.db.execute("PRAGMA synchronous").fetchone()[0] == level
     assert not v2.db.in_transaction
     assert not mv._exists(v2.db)
 
 
-def test_a_busy_begin_gives_the_connection_its_sync_level_back(v2, tmp_path):
-    level = v2.db.execute("PRAGMA synchronous").fetchone()[0]
-    assert level == 2 and v2.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+def test_a_busy_begin_leaves_no_transaction_open(v2, tmp_path):
     timeout = v2.db.execute("PRAGMA busy_timeout").fetchone()[0]
     holder = sqlite3.connect(str(tmp_path / "member-alice" / "memory.db"), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
@@ -617,26 +611,8 @@ def test_a_busy_begin_gives_the_connection_its_sync_level_back(v2, tmp_path):
         v2.db.execute(f"PRAGMA busy_timeout = {int(timeout)}")
         holder.execute("ROLLBACK")
         holder.close()
-    assert v2.db.execute("PRAGMA synchronous").fetchone()[0] == level
     assert not v2.db.in_transaction
-
-
-def test_no_other_writer_can_use_the_connection_while_it_runs_at_normal(v2):
-    # Every change of the level runs with the store lock held, so no other writer of
-    # the connection can commit between lowering it and giving it back.
-    seen: list[tuple[str, bool]] = []
-
-    def trace(sql: str) -> None:
-        if "synchronous =" in sql:
-            seen.append((sql, v2._db_lock.held_by_current_thread()))
-
-    v2.db.set_trace_callback(trace)
-    try:
-        mv.rate(v2, "key:project.db", "helped", now=DAY)
-    finally:
-        v2.db.set_trace_callback(None)
-    assert [held for _sql, held in seen] == [True, True]
-    assert "NORMAL" in seen[0][0]
+    assert not mv._exists(v2.db)
 
 
 def test_a_wrong_verdict_is_refused_by_name():
@@ -671,3 +647,45 @@ def test_the_hint_goes_to_half_of_the_sessions_by_a_hash_of_the_key():
     assert 150 < len(shown) < 250
     # The same key always lands in the same half, so a reader recomputes it.
     assert [mv.show_hint(k) for k in keys] == [mv.show_hint(k) for k in keys]
+
+
+@pytest.mark.parametrize(
+    ("kind", "raw", "named"),
+    [
+        ("fact", "key:project.db@ab12", "project.db"),
+        ("fact", "project.db@AB12", "project.db"),
+        (
+            "episode",
+            "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0@cd34",
+            "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0",
+        ),
+        ("fact", "team@example", "team@example"),
+    ],
+)
+def test_a_pin_takes_the_id_a_recall_line_shows_with_its_version(kind, raw, named):
+    from kiro_crew.dashboard.handlers.pinned_memory import _target
+
+    assert _target({"kind": kind, "id": raw}) == (kind, named)
+
+
+def test_a_redacted_snapshot_leaves_the_version_key_behind(v2, tmp_path):
+    import shutil
+
+    from kiro_crew import snapshot_redact as redact
+
+    assert mv.key(v2) is not None
+    v2.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    copy = tmp_path / "copy" / "memory.db"
+    copy.parent.mkdir()
+    shutil.copy(tmp_path / "member-alice" / "memory.db", copy)
+    redact._redact_database(copy, redact.RedactionReport(), "memory.db", product=True)
+    conn = sqlite3.connect(str(copy))
+    try:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    finally:
+        conn.close()
+    assert "memory_verdict_key" not in tables
+    # VACUUM runs after the drop: the key's bytes are not left in a free page.
+    assert mv.key(v2) not in copy.read_bytes()
+    # The store itself keeps its key.
+    assert v2.db.execute("SELECT count(*) FROM memory_verdict_key").fetchone()[0] == 1

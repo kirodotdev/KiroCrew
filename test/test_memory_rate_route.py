@@ -25,7 +25,7 @@ from kiro_crew.vector_memory import create_member_database, open_member_database
 
 
 @pytest.fixture(autouse=True)
-def _one_rating_day(monkeypatch):
+def _one_rating_day(_floor_monkeypatch):
     """Every rating in this module reads one fixed UTC instant, so two ratings made by
     one test always share a day, whenever the test runs."""
     from datetime import datetime, timezone
@@ -37,7 +37,7 @@ def _one_rating_day(monkeypatch):
         def now(cls, tz=None):
             return instant
 
-    monkeypatch.setattr(mv, "datetime", _Clock)
+    _floor_monkeypatch.setattr(mv, "datetime", _Clock)
 
 
 @pytest.fixture
@@ -504,7 +504,12 @@ def test_exact_strips_the_version_of_an_episode_reference():
 
 
 @pytest.mark.asyncio
-async def test_the_first_recall_gives_a_store_its_version_key(tmp_path, monkeypatch):
+async def test_the_first_accepted_rating_gives_a_store_its_version_key(
+    tmp_path, monkeypatch, state
+):
+    import re
+
+    from kiro_crew import memory_recall_tools
     from kiro_crew.dashboard.handlers import memory_member as mm
 
     path = tmp_path / "member-carol" / "memory.db"
@@ -512,7 +517,6 @@ async def test_the_first_recall_gives_a_store_its_version_key(tmp_path, monkeypa
     fresh = open_member_database(path, member_id="carol", store_id="member-carol")
     try:
         assert fresh.set_semantic("project.db", "postgres 13", 0.9, "user_explicit") is None
-        assert mv.key(fresh) is None
         monkeypatch.setattr(mm, "_recognize_session", AsyncMock(return_value=None))
         monkeypatch.setattr(mm, "_blocks_reads_session", lambda *_a, **_kw: False)
         monkeypatch.setattr(mm, "resolve_lesson_memory_store", AsyncMock(return_value=("", None)))
@@ -520,9 +524,21 @@ async def test_the_first_recall_gives_a_store_its_version_key(tmp_path, monkeypa
         monkeypatch.setattr(mm, "markdown_memory_for_store", AsyncMock(return_value=None))
         monkeypatch.setattr(mm, "requesting_slot_project", lambda *_a, **_kw: None)
         monkeypatch.setattr(mm, "resolve_session_memory_mode", AsyncMock(return_value="persistent"))
+        monkeypatch.setattr(route, "vector_memory_for_store", AsyncMock(return_value=fresh))
+        # A recall writes nothing: it shows the bare id, and the store stays keyless.
         response = await mm.api_memory_recall(_recall_request())
         assert response.status == 200, response.text
+        context = json.loads(response.text)["semantic_context"]
+        assert "[memory:key:project.db]" in context
+        assert mv.key(fresh) is None
+        # A rating the write gates refuse leaves no key either.
+        status, _body = await _post(state, "dashboard:e1", _RATE)
+        assert status == 403
+        assert mv.key(fresh) is None
+        # The first accepted rating makes the key; recall shows versions from then on.
+        assert await _post(state, "dashboard:p1", _RATE) == (200, {"outcome": "rated"})
         assert mv.key(fresh) is not None
-        assert "@" in json.loads(response.text)["semantic_context"]
+        result = memory_recall_tools.run(fresh, "latest", "postgres", None, lambda text: text)
+        assert re.search(r"\[memory:key:project\.db@[0-9a-f]{4}\]", result["context"])
     finally:
         fresh.close()

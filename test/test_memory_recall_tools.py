@@ -1146,6 +1146,12 @@ async def test_the_route_answers_a_mode_from_the_sessions_store(env, monkeypatch
 
     status, body = await answer(q="alpha release", mode="words")
     assert status == 200 and body["ids"] == ["key:project.alpha"]
+    # No rating yet, so the store has no version key: the id is shown bare.
+    assert "[memory:key:project.alpha]" in body["context"]
+    from kiro_crew import memory_verdicts
+
+    memory_verdicts.ensure_key(tier)
+    status, body = await answer(q="alpha release", mode="words")
     assert re.search(r"\[memory:key:project\.alpha@[0-9a-f]{4}\]", body["context"])
     assert (await answer(q="alpha", mode="nearest"))[0] == 400
     assert (await answer(q="alpha", mode="words", kind="fact"))[0] == 400

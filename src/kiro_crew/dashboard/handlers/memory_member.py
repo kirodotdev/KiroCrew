@@ -423,22 +423,6 @@ async def _answer_tool_mode(
     )
 
 
-async def _ensure_version_key(state: Any, name: str) -> None:
-    """Give the store its ``memory_rate`` version key before a recall shows versions.
-
-    One write, the first time a store is recalled; a store that cannot take it shows
-    ids without a version, which ``memory_rate`` still rates. Never raises.
-    """
-    from kiro_crew import memory_verdicts
-
-    try:
-        tier = await vector_memory_for_store(state, name)
-        if tier is not None:
-            await asyncio.to_thread(memory_verdicts.ensure_key, tier)
-    except Exception:  # noqa: BLE001 -- a recall must not fail for want of a version
-        logger.debug("memory_rate version key not set for %r", name, exc_info=True)
-
-
 @memory_recall_deadline
 async def api_memory_recall(request: web.Request) -> web.Response:
     """GET /api/memory/recall: explicit recall from the caller's V1 or V2 store."""
@@ -495,7 +479,6 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             )
         # Read off the request: a malformed filter parses to no filter at all.
         filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
-        await _ensure_version_key(state, name)
         if mode == "open":
             if filtered:
                 return _filters_refused()
@@ -535,7 +518,6 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 body, ensure_ascii=False, context_cap=_RECALL_CONTEXT_CAP
             ),
         )
-    await _ensure_version_key(state, name)
     enter_work_phase("store_open")
     try:
         vector_unavailable = False
