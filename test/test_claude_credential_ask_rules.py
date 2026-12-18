@@ -335,6 +335,55 @@ class TestCredentialAskRules:
         # not stop the session for the rules the budget left out.
         asyncio.run(sibling._verify_claude_project_denies_unchanged())
 
+    def test_a_crew_seed_claude_code_rewrote_keeps_crews_copy_out_of_the_project_rules(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Claude Code rewrites the seed when it saves a choice there, such as a project
+        MCP server turned off or a tool allowed, so its bytes differ from the record and it reads as the
+        project's. The rules equal to the session's own are still Crew's copy: past
+        the budget they go, and the settings fit the command line.
+        """
+        owner = _client(tmp_path)
+        _seeded(owner)
+        owner.release_settings_seed_claim()
+        seed = _seed(tmp_path)
+        seed["permissions"] = dict(reversed(list(seed["permissions"].items())))
+        seed["permissions"]["allow"] = ["Bash(ls:*)"]
+        seed["disabledMcpjsonServers"] = ["project-server"]
+        _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert client._claude_local_settings_excluded is True
+        assert options["settings"]["permissions"]["ask"] == _CREW_ASKS
+        assert client._claude_rules_past_budget is False
+        assert options["settingsDelivery"] == "argv"
+        assert len(_logged(caplog, _BUDGET_WARNING)) == 1
+        asyncio.run(client._verify_claude_project_denies_unchanged())
+
+    def test_a_crew_seed_its_owner_edited_keeps_its_rules_the_projects(self, tmp_path, monkeypatch):
+        """An owner who edits a seed in place makes its rules theirs, Crew's included:
+        past the budget they all still ride, and none is left out."""
+        owner = _client(tmp_path)
+        _seeded(owner)
+        owner.release_settings_seed_claim()
+        seed = _seed(tmp_path)
+        seed["permissions"]["ask"].append("Bash(git push:*)")
+        seed["disabledMcpjsonServers"] = ["project-server"]
+        _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+
+        assert client._claude_local_settings_excluded is True
+        assert client._claude_rules_past_budget is True
+        assert {*_CREDENTIAL_ASKS, "Bash(git push:*)"} <= set(_envelope_ask(client))
+
     def test_a_target_set_that_cannot_be_built_starts_without_them(
         self, tmp_path, monkeypatch, caplog
     ):
