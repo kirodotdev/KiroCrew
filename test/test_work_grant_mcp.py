@@ -330,7 +330,7 @@ async def test_a_grant_writes_the_record_then_the_item_and_delivers(records, del
     # The item and its binding are the same: the worker goes on with them.
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item.state == "open" and item.worker_session_key == WORKER_KEY
-    # The dry run before the record write writes nothing: one record write, one decide.
+    # One record write, then one decide: the answer to the worker's question.
     assert records.written == [WORKER_KEY]
     assert [d["action"] for _u, d in records.logged].count("decide") == 1, records.logged
 
@@ -357,7 +357,8 @@ async def test_a_worker_with_every_server_has_nothing_to_grant(records, delivere
     assert status == 200 and body["servers_added"] == [] and delivered == []
 
 
-async def test_a_failed_ledger_write_puts_the_record_back(records, delivered, monkeypatch):
+async def test_a_failed_answer_keeps_the_grant_and_says_so(records, delivered, monkeypatch):
+    """The record is the grant: a ``decide`` that fails after it takes nothing back."""
     item_id = _open_item()
 
     def boom(*a, **k):
@@ -366,9 +367,9 @@ async def test_a_failed_ledger_write_puts_the_record_back(records, delivered, mo
     monkeypatch.setattr(wl, "apply_conductor_action", boom)
     status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
 
-    # Answered as the record route answers a store error (``_refuse_store_error``).
-    assert status == 400 and body["code"] == "io_error"
-    assert _granted(records) == () and delivered == []
+    assert status == 200 and body["servers_added"] == ["slack"], body
+    assert "answer on the item was not recorded" in body["note"] and "io_error" in body["note"]
+    assert _granted(records) == ("slack",) and delivered
 
 
 async def test_a_delivery_that_raises_leaves_the_grant_standing(records, monkeypatch):
@@ -602,25 +603,6 @@ async def test_a_drop_that_fails_is_logged_and_does_not_raise(records, monkeypat
     assert all(r.exc_info is None for r in caplog.records)
 
 
-async def test_a_drop_whose_first_write_loses_is_tried_once_more(records, monkeypatch):
-    item_id = _open_item()
-    _plant(records, HIST)
-    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
-    tries: list[str] = []
-
-    def lose_once(key, execution, **kw):
-        tries.append(key)
-        if len(tries) == 1:
-            raise ValueError("session changed during admission")
-        records.bind(key, execution, **kw)
-
-    monkeypatch.setattr(execution_context, "bind_session_execution", lose_once)
-
-    assert grant.drop_closed_grant(WORKER_KEY, HIST) is True
-    assert tries == [HIST, HIST]
-    assert "slack" not in (sel.session_scope(HIST)[0] or ())
-
-
 async def test_the_revive_check_reads_and_writes_nothing_with_the_switch_off(records, monkeypatch):
     _plant(records)
     reads: list[str] = []
@@ -843,7 +825,6 @@ async def test_the_tool_never_says_told_when_the_route_did_not_deliver():
     ("reply", "says"),
     [
         ({"error": "Item 'it_0000abcd' is done.", "code": "item_not_open"}, "nothing was granted"),
-        ({"error": "the put-back failed", "code": "outcome_unknown"}, "outcome unknown"),
         ({"error": "timed out", "transport_error": True}, "outcome unknown"),
         ({"error": "500: Internal Server Error", "server_fault": True}, "outcome unknown"),
     ],
@@ -953,10 +934,8 @@ async def test_the_grants_write_is_a_decide_in_its_fields_and_its_action(
     status, _body = await _grant({"item_id": item_id, "servers": ["slack"]})
 
     assert status == 200
-    # The dry run ahead of the record write, then the write itself.
-    assert [(a, c["action"], c["item_id"]) for a, c in handed] == [
-        ("decide", "decide", item_id)
-    ] * 2
+    # One write, after the record's: the answer to the worker's question.
+    assert [(a, c["action"], c["item_id"]) for a, c in handed] == [("decide", "decide", item_id)]
 
 
 async def test_a_refused_name_is_audited_as_denied(records, delivered, monkeypatch):
@@ -1075,6 +1054,7 @@ def _in_the_gap(monkeypatch, write) -> None:
 
 
 async def test_a_decide_in_the_gap_is_not_overwritten(records, delivered, monkeypatch):
+    """The grant stands; its answer is skipped, so the conductor's newer one is kept."""
     item_id = _open_item()
     wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
     _in_the_gap(
@@ -1084,18 +1064,10 @@ async def test_a_decide_in_the_gap_is_not_overwritten(records, delivered, monkey
 
     status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
 
-    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
-    assert "Nothing was granted" in json.dumps(body) and "retry" in json.dumps(body)
-    assert wl.read_work_item(CONDUCTOR, item_id).decision == "D1"
-    # Nothing of the grant took effect: the record, the selection, no notice owed.
-    assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
-    assert delivered == []
-
-    monkeypatch.setattr(grant, "_grant_record", _REAL_GRANT_RECORD)
-    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
-
     assert status == 200 and body["servers_added"] == ["puppeteer"], body
-    assert "Earlier decision: D1" in wl.read_work_item(CONDUCTOR, item_id).decision
+    assert grant.ITEM_CHANGED in body["note"], body
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == "D1"
+    assert _granted(records) == ("puppeteer",) and delivered
 
 
 async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkeypatch):
@@ -1104,9 +1076,9 @@ async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkey
 
     status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
 
-    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert status == 200 and grant.ITEM_CHANGED in body["note"], body
     assert wl.read_work_item(CONDUCTOR, item_id).ask is not None
-    assert _granted(records) == () and delivered == []
+    assert _granted(records) == ("puppeteer",)
 
 
 async def test_an_item_with_an_open_ask_is_refused_and_keeps_its_ask(records, delivered):
@@ -1145,32 +1117,29 @@ def _no_unit(mp: pytest.MonkeyPatch) -> None:
     [
         (lambda mp: mp.setattr(routes.crew_log_emit, "enabled", lambda: False), "crew_log_off"),
         (_no_unit, "crew_log_unit_unknown"),
-        (lambda mp: wl.mark_cache_dirty(CONDUCTOR, "test"), wl.CODE_CACHE_DIRTY),
         (
             lambda mp: mp.setattr(routes.crew_log_emit, "work_entry_fits", lambda data: False),
             "work_item_too_large",
         ),
     ],
 )
-async def test_a_refusal_the_ledger_write_makes_comes_before_the_record_write(
+async def test_a_refusal_of_the_answer_leaves_the_grant_and_names_why(
     refuse, code, records, delivered, monkeypatch
 ):
-    """Each check the decide makes ahead of its write refuses before the record write."""
+    """Each check the decide makes refuses only the answer: the grant stands."""
     item_id = _open_item()
     refuse(monkeypatch)
 
     status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
 
-    assert status in (400, 409) and body["code"] == code, body
-    assert records.written == [], records.written
-    assert not wl.read_work_item(CONDUCTOR, item_id).decision and delivered == []
+    assert status == 200 and code in body["note"], body
+    assert _granted(records) == ("puppeteer",)
+    assert not wl.read_work_item(CONDUCTOR, item_id).decision
 
 
-async def test_a_release_in_the_gap_is_refused_and_puts_the_record_back(
-    records, delivered, monkeypatch
-):
-    """The worker's chat is deleted while the grant is off the loop: no worker holds
-    the grant, so the board must not say granted."""
+async def test_a_release_in_the_gap_skips_the_answer(records, delivered, monkeypatch):
+    """The worker's chat is deleted while the grant is off the loop: the item is bound to
+    no worker, so no answer lands on it; the record goes with the chat."""
     item_id = _open_item()
     _in_the_gap(
         monkeypatch,
@@ -1179,11 +1148,9 @@ async def test_a_release_in_the_gap_is_refused_and_puts_the_record_back(
 
     status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
 
-    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert status == 200 and grant.ITEM_CHANGED in body["note"], body
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert not item.worker_session_key and not item.decision, item
-    assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
-    assert delivered == []
 
 
 async def test_a_single_grant_still_quotes_the_decision_it_read(records, delivered):
@@ -1347,47 +1314,6 @@ async def test_an_already_granted_answer_stays_true(asks, records, delivered, mo
     assert held <= set(_granted(records)), (out, _granted(records))
 
 
-async def test_a_refused_grant_on_an_old_item_keeps_the_grant_on_the_workers_next_item(
-    records, delivered, monkeypatch
-):
-    """Inside a grant on item A, the conductor closes A (its grants dropped), binds the
-    worker to item B and grants on B. A's refused decide rolls back its own names, and
-    must not take back what B's 200 just named: grants on one worker run one at a time."""
-    _with_github(monkeypatch)
-    watched = _Watched()
-    monkeypatch.setattr(grant, "_WORKER_LOCKS", watched.map(), raising=False)
-    item_a = _open_item()
-    loop = asyncio.get_running_loop()
-    on_b: list[Any] = []
-    real_grant = grant._grant_record
-
-    def gapped(session_key, slot, names, granter):
-        out = real_grant(session_key, slot, names, granter)
-        if on_b:
-            return out
-        wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_a, state="abandoned")
-        grant._clear(session_key, slot)
-        item_b = _open_item()
-        on_b.append(
-            asyncio.run_coroutine_threadsafe(_call({"item_id": item_b, "servers": ["slack"]}), loop)
-        )
-        on_b[0].add_done_callback(lambda _f: watched.note())
-        watched.until(
-            lambda: watched.parked == 1 or on_b[0].done(),
-            "the grant on B parked on the worker or ended",
-        )
-        return out
-
-    monkeypatch.setattr(grant, "_grant_record", gapped)
-
-    status_a, _body_a = await _call({"item_id": item_a, "servers": ["slack"]})
-    status_b, body_b = await asyncio.wrap_future(on_b[0])
-
-    assert status_a == 409, _body_a
-    assert status_b == 200 and "slack" in body_b["servers_added"] + body_b["already_granted"]
-    assert _granted(records) == ("slack",), (body_b, _granted(records))
-
-
 async def test_a_grant_cancelled_while_it_holds_the_locks_frees_them(records, monkeypatch):
     _with_github(monkeypatch)
     entered = asyncio.Event()
@@ -1446,115 +1372,6 @@ class _Flags:
             if not self.cond.wait_for(lambda: self.set_ & set(names), timeout=30):
                 raise AssertionError(f"never happened: {names}")
             return sorted(self.set_ & set(names))[0]
-
-
-def _pause_the_clear(monkeypatch, records, flags: _Flags) -> None:
-    """A clear's write waits, once, until the grant wrote: it read the record before."""
-    real = records.bind
-
-    def bind(key: str, execution: ExecutionContext, **kw: Any) -> None:
-        clearing = not execution.mcp_granted and getattr(kw.get("expected"), "mcp_granted", ())
-        if clearing and "drop_at_write" not in flags.set_:
-            flags.set("drop_at_write")
-            flags.until("grant_wrote")
-        real(key, execution, **kw)
-
-    monkeypatch.setattr(execution_context, "bind_session_execution", bind)
-
-
-@pytest.mark.parametrize("drop_reads_first", [True, False])
-async def test_a_close_through_the_route_beside_a_grant_leaves_no_grant(
-    drop_reads_first, records, delivered, monkeypatch
-):
-    """GPT 6.1 on 17522ca45a2. The close's clear runs under the board lock alone; a grant
-    in flight answers 409, and the item's older grant is gone when the close returns.
-    Also the deadlock probe: a close that waited for the worker lock under the board lock
-    hung against the grant waiting for the board lock (8aeecf069ff)."""
-    _with_github(monkeypatch)
-    item_id = _open_item()
-    assert (await _call({"item_id": item_id, "servers": ["slack"]}))[0] == 200
-    flags, loop, close = _Flags(), asyncio.get_running_loop(), []
-    at_close: list[tuple[str, ...]] = []
-    if drop_reads_first:
-        _pause_the_clear(monkeypatch, records, flags)
-    real = grant._grant_record
-
-    def gapped(*a: Any, **k: Any):
-        def start() -> None:
-            body = {"action": "close", "item_id": item_id, "state": "abandoned"}
-            close.append(asyncio.run_coroutine_threadsafe(_record_route(monkeypatch, body), loop))
-            close[0].add_done_callback(
-                lambda _f: (at_close.append(_granted(records)), flags.set("closed"))
-            )
-
-        if drop_reads_first:
-            start()
-            flags.until("drop_at_write")
-        out = real(*a, **k)
-        flags.set("grant_wrote")
-        if not drop_reads_first:
-            start()
-        flags.until("closed")
-        return out
-
-    monkeypatch.setattr(grant, "_grant_record", gapped)
-
-    status, body = await asyncio.wait_for(
-        _call({"item_id": item_id, "servers": ["puppeteer"]}), timeout=30
-    )
-
-    assert close[0].result().status == 200
-    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
-    assert "slack" not in at_close[0], at_close
-    assert _granted(records) == ()
-
-
-@pytest.mark.parametrize("drop_reads_first", [True, False])
-async def test_a_clear_after_the_dry_run_takes_the_grant(
-    drop_reads_first, records, delivered, monkeypatch
-):
-    """The commit point (``kept``): the dry run passed and let the board lock go, then the
-    worker's clear (``drop_grants``, what a close or bind runs) takes the record while the
-    grant writes it. The grant's own item is unchanged, so only the record tells: 409,
-    and no name is left. No route reaches this today with the item still open (a bind of
-    the worker's next item is refused ``worker_already_dispatched``); the clear is called
-    as a close or bind calls it."""
-    _with_github(monkeypatch)
-    item_id = _open_item()
-    assert (await _call({"item_id": item_id, "servers": ["slack"]}))[0] == 200
-    flags, loop, clear = _Flags(), asyncio.get_running_loop(), []
-    if drop_reads_first:
-        _pause_the_clear(monkeypatch, records, flags)
-    real = grant._grant_record
-
-    def gapped(*a: Any, **k: Any):  # after the dry run, under the worker lock only
-        def start() -> None:
-            clear.append(
-                asyncio.run_coroutine_threadsafe(grant.drop_grants(None, WORKER_KEY), loop)
-            )
-            clear[0].add_done_callback(lambda _f: flags.set("cleared"))
-
-        if drop_reads_first:
-            start()
-            flags.until("drop_at_write")
-        out = real(*a, **k)
-        flags.set("grant_wrote")
-        if not drop_reads_first:
-            start()
-        flags.until("cleared")
-        return out
-
-    monkeypatch.setattr(grant, "_grant_record", gapped)
-    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(), WORKER_KEY))
-
-    status, body = await asyncio.wait_for(
-        _call({"item_id": item_id, "servers": ["puppeteer"]}), timeout=30
-    )
-
-    assert clear[0].result() is None
-    assert wl.read_work_item(CONDUCTOR, item_id).state == "open"
-    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
-    assert _granted(records) == ()
 
 
 @pytest.mark.parametrize(
@@ -1617,60 +1434,20 @@ async def test_a_bind_through_the_route_beside_a_grant_on_its_item(
         assert at_answer == [] and _granted(records) == ()
 
 
-async def test_two_grants_and_a_close_leave_no_grant(records, delivered, monkeypatch):
-    _with_github(monkeypatch)
-    item_id = _open_item()
-    loop, close, second = asyncio.get_running_loop(), [], []
-    real = grant._grant_record
-
-    def gapped(*a: Any, **k: Any):
-        out = real(*a, **k)
-        if not close:
-            second.append(
-                asyncio.run_coroutine_threadsafe(
-                    _call({"item_id": item_id, "servers": ["slack"]}), loop
-                )
-            )
-            body = {"action": "close", "item_id": item_id, "state": "abandoned"}
-            close.append(asyncio.run_coroutine_threadsafe(_record_route(monkeypatch, body), loop))
-            flags = _Flags()
-            close[0].add_done_callback(lambda _f: flags.set("closed"))
-            flags.until("closed")
-        return out
-
-    monkeypatch.setattr(grant, "_grant_record", gapped)
-
-    first = await asyncio.wait_for(_call({"item_id": item_id, "servers": ["puppeteer"]}), 30)
-    other = await asyncio.wait_for(asyncio.wrap_future(second[0]), 30)
-
-    assert close[0].result().status == 200
-    assert first[0] == 409 and other[0] == 409, (first, other)
-    assert _granted(records) == ()
-
-
-@pytest.mark.parametrize(("losses", "cleared"), [(2, True), (3, False)])
-async def test_a_clear_is_tried_three_times(losses, cleared, records, monkeypatch):
+async def test_a_clear_whose_write_loses_raises_and_keeps_the_grant(records, monkeypatch):
     _plant(records)
-    tries: list[str] = []
 
     def lose(key, execution, **kw):
-        tries.append(key)
-        if len(tries) <= losses:
-            raise ValueError("session changed during admission")
-        records.bind(key, execution, **kw)
+        raise ValueError("session changed during admission")
 
     monkeypatch.setattr(execution_context, "bind_session_execution", lose)
 
-    if cleared:
+    with pytest.raises(ValueError):
         grant._clear(WORKER_KEY, None)
-        assert _granted(records) == () and len(tries) == 3
-    else:
-        with pytest.raises(ValueError):
-            grant._clear(WORKER_KEY, None)
-        assert len(tries) == 3 and _granted(records) == ("slack",)
+    assert _granted(records) == ("slack",)
 
 
-async def test_a_close_whose_clear_loses_three_times_still_lands_and_is_audited(
+async def test_a_close_whose_clear_loses_still_lands_and_is_audited(
     records, delivered, monkeypatch
 ):
     _with_github(monkeypatch)
