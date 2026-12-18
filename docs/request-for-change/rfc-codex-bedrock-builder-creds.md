@@ -1,11 +1,11 @@
 ---
 title: Bedrock credentials for a masked Codex -- the gateway runs the credential export outside the mask and hands Codex a short-lived credential
-status: proposed
+status: draft
 author: buluoray
 created: 2026-12-18
 last-audited: 2026-12-18
 audited-at: 14a8d20723
-doc-pr: TBD
+doc-pr: 55445
 implementation-prs: []
 tracking-issues: [55444]
 supersedes: []
