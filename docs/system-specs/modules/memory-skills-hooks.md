@@ -10537,6 +10537,17 @@ manager (`_build_heartbeat_hooks`) deliberately drops the user's
 approval authority, and
 re-reading the section would hand that widening straight back. It is re-derived
 from the primary each cycle, so it inherits the reload without subscribing.
+The primary manager also follows every other reload while its
+`confirm_tools_unknown` is set: a reload that leaves `hooks` unchanged, loaded
+the config files for this reload and read both of them rebuilds the section from
+that load, off the event loop, and installs it when the rebuild finds the list
+known again (`governance.confirm_tools_unknown`) and nothing replaced the section
+meanwhile. A config file that could not be read at boot then does not keep every
+`auto_approve_tools` grant asking until a restart, and the `confirm_tools`
+patterns it names apply once it reads. Of the reloads that leave `hooks`
+unchanged, one that carries a `.env` change, or a retry of a snapshot the
+watcher already held, clears nothing: either can hand over values read before
+the file was whole.
 
 The deny ceiling and the flat hook keys live in different files — the
 agent-unwritable `denied_commands.json` and the operator-editable `config.json` —
