@@ -644,6 +644,7 @@
    "kiro_crew.resolved_pass",
    "kiro_crew.resource_status",
    "kiro_crew.resource_status_agent_ceiling",
+   "kiro_crew.resource_status_gateway_cap",
    "kiro_crew.runtime_ownership",
    "kiro_crew.sandbox",
    "kiro_crew.sandbox_aliases",

@@ -659,6 +659,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WINDOWS_INERT_LIMITS_WARNED,
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS,
         _agents_slice_cgroup_dir,
+        _agents_slice_expected_cgroup_dir,
         _check_slice_memory_pressure,
         _default_max_total_memory_mb,
         _default_max_total_tasks,
