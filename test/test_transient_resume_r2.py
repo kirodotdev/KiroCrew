@@ -288,14 +288,6 @@ def test_a_settled_wait_is_not_resumed_after_a_restart(monkeypatch) -> None:
     assert slot.key not in _restart(again, slot).due
 
 
-def test_a_restart_skips_a_bound_session(monkeypatch) -> None:
-    slot = _died_slot()
-    _die(_state(slot), slot)
-    state = _state(slot)
-    monkeypatch.setattr(wr, "is_bound", lambda _k: True)
-    assert slot.key not in _restart(state, slot).due
-
-
 def test_an_agent_started_turn_is_not_taken() -> None:
     turn = SimpleNamespace(_prompt_depth=0, _agent_started=True)
     exc = Exception("throttled")

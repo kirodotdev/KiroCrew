@@ -328,15 +328,16 @@ def stop(rec: Any, slot: Any) -> asyncio.Task[bool] | bool:
 
 
 async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> None:
-    """At a gateway start an unbound chat still waiting on a pending row waits again,
-    its try read from that row, so the restart neither loses the wait nor a try. The
-    window is loaded first: the rows read are the ones the live path reads."""
+    """At a gateway start an unbound chat (*names* holds only those) still waiting on a
+    pending row waits again, its try read from that row, so the restart neither loses
+    the wait nor a try. The window is loaded first: the rows read are the ones the live
+    path reads."""
     from kiro_crew.dashboard import worker_recovery as wr
     from kiro_crew.dashboard.state import load_window_off_loop
 
     for name, key in names:
         slot = state._slots.get(name)
-        if slot is None or wr.is_bound(key) or getattr(slot, "_app", None):
+        if slot is None or getattr(slot, "_app", None):
             continue
         try:
             await load_window_off_loop(slot)
