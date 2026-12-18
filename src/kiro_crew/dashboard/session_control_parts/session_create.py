@@ -69,6 +69,7 @@ from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     inherited_project_folder,
 )
 from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
+    _child_model_pin,
     _inherited_pin_foreign_to_child,
     _model_pin_refusal,
 )
@@ -201,9 +202,9 @@ async def create_session(
     all (`app_scoped_caller`).
 
     ``model`` pins the model the child starts on, as the person's own pick in the
-    model dropdown would: same rejection guard, same pick-generation bump, and
-    recorded in the persist-at-birth metadata so an idle child keeps it across a
-    restart. It is not a privilege the caller lacks -- ``spawn_run`` already
+    model dropdown would: ``session_set_model``'s guard (:func:`_child_model_pin`),
+    the same pick-generation bump, and recorded in the persist-at-birth metadata
+    so an idle child keeps it across a restart. It is not a privilege the caller lacks -- ``spawn_run`` already
     takes a per-run ``model`` -- and it moves no memory boundary.
     ``reasoning_effort`` pins the level the same way, one of the five canonical
     levels ``session_set_model`` takes; any other value is refused
@@ -216,7 +217,7 @@ async def create_session(
     ``reasoning_effort`` pin (:func:`worker_session_defaults`). With no matching
     profile pin, the child remains unpinned and its own agent's or the global
     default decides. An explicit argument always wins, and the inherited model
-    runs the same guard an explicit one does.
+    runs the same guard an explicit one does; one it fails is dropped, not refused.
 
     ``autocompact_pct`` gives the child its own compaction threshold, the same
     per-session override a person sets with "Auto-compact at" in the context
@@ -670,7 +671,7 @@ async def create_session(
 
     # The model and effort the child starts on, checked BEFORE anything is
     # allocated, where refusing loses nothing (the model guard is
-    # `_model_pin_refusal`, the picker's own).
+    # `_child_model_pin`, the one `session_set_model` runs).
     #
     # The level is validated BEFORE the inheritance below fills the gaps: a malformed
     # explicit level is the caller's error and must be reported as such, not
@@ -757,7 +758,7 @@ async def create_session(
         )
         if backend_reason is not None:
             raise SessionControlError(backend_reason, code="capability_harness_unsupported")
-    model_reason = _model_pin_refusal(model_name, child_backend) if model_name else None
+    model_name, model_reason = _child_model_pin(model_name, child_backend)
     if model_reason is None and "model" in inherited_fields:
         model_reason = _inherited_pin_foreign_to_child(
             model_name,

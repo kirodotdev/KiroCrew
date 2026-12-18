@@ -491,8 +491,19 @@ async def api_kas_login_logout(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def _retire_runtimes_after_sign_out(request: web.Request) -> None:
-    """Recycle running agent processes once a Crew sign-out has removed the vault entry.
+async def _retire_runtimes_after_sign_out(
+    request: web.Request,
+    *,
+    fingerprint: str = "",
+    spare_children: bool = False,
+    defer_sessions: bool = False,
+) -> None:
+    """Recycle running agents after sign-out or an effective sign-in change.
+
+    Key saves pass the live fingerprint and spare children: no credential was
+    removed, so in-flight work can finish. Kind switches defer sessions to their
+    next turn even when their stamp matches. Sign-out and key removal keep the
+    default sweep, which cancels children using the removed credential.
 
     A KAS process spawned with Crew as its auth owner holds the access token it was
     last handed in memory and keeps serving turns on it until the engine's next
@@ -525,7 +536,10 @@ async def _retire_runtimes_after_sign_out(request: web.Request) -> None:
     if retire is None:
         return
     try:
-        retired, complete = await retire()
+        options = {"defer_sessions": True} if defer_sessions else {}
+        retired, complete = await retire(
+            fingerprint=fingerprint, spare_children=spare_children, **options
+        )
     except Exception:
         logger.warning("post-sign-out runtime retirement failed", exc_info=True)
         return

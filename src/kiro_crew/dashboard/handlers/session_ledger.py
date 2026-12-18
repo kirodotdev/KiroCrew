@@ -153,21 +153,11 @@ async def api_session_ledger_get(request: web.Request) -> web.Response:
     events = state_record.get("events", [])[-session_ledger._MAX_EVENT_TAIL :]
     # KAS saves a tool result at or past its cut to a file and shows the model only
     # its first and last 500 characters, so a caller on KAS is told that engine's
-    # smaller bound (``KAS_SKILL_READ_CAPACITY``), and the MCP tool fits the reply to it.
-    from kiro_crew.agent_discovery import served_provider_label
-    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+    # smaller bound, and the MCP tool fits the reply to it.
+    from kiro_crew.skills_body_reads import kas_read_budget
 
-    sessions = getattr(state, "sessions", None)
-    served = (
-        sessions.get_provider(request.headers.get("X-Session-Key", ""))
-        if sessions is not None
-        else None
-    )
-    budget = (
-        {"read_budget": KAS_SKILL_READ_CAPACITY}
-        if is_kas_provider_label(served_provider_label(served))
-        else {}
+    budget = kas_read_budget(
+        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
     )
     return web.json_response({"state": record, "events": events, **budget})
 

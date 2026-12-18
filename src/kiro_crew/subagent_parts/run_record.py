@@ -484,6 +484,9 @@ class SubagentInfo:
     # reload changes the manager default for future runs only; it never
     # rewrites this run's deadline.
     timeout_secs: int = 0
+    # Whether that capture happened: a captured ``0`` is "no deadline", which a
+    # later start of the same record (a recovery) and the reaper must keep.
+    _deadline_captured: bool = False
     # Cumulative across every attempted turn, including transient retries that
     # consumed credits before failing. Providers that do not bill in credits
     # report zero through the shared TurnUsage contract.
@@ -950,6 +953,15 @@ class SubagentInfo:
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).
     _stop_recovery_used: int = 0
+
+    def reap_deadline(self, live_default: float) -> float:
+        """The deadline the reaper holds this run to, in seconds; 0 is none.
+
+        A run that captured its deadline keeps it, a captured 0 included, so a
+        deadline set later is for the next run. Only a run that has not captured
+        one yet (parked before its first start) reads *live_default*.
+        """
+        return self.timeout_secs or (0 if self._deadline_captured else live_default)
 
     @property
     def made_no_tool_calls(self) -> bool:

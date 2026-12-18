@@ -119,7 +119,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "remove": ("function", True, "654d7fbe52bc", "teardown"),
     "remove_if_unclaimed": ("function", True, "1eda252b53bd", "teardown"),
     "reset": ("function", True, "5c423b13a12d", "teardown"),
-    "retire_kiro_identity_sessions": ("function", True, "0929bcd2b0e5", "identity_retirement"),
+    "retire_kiro_identity_sessions": ("function", True, "e80045c17ffe", "identity_retirement"),
     "retire_turn_permit": ("function", False, "a6707a152144", "turn_stop"),
     "set_child_teardown_handler": ("function", False, "fdd1c8c5bbb9", "parent_end"),
     "set_recycle_callback": ("function", False, "eb879633e29d", "session_lifecycle"),

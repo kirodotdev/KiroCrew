@@ -871,6 +871,36 @@ def background_jobs_section(prompt: str) -> str:
     return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
 
 
+# What a dispatched worker and a conductor are told when their session start stated
+# background jobs on: how a job meets the work ledger. Appended to their own contract,
+# so every other chat, and these two with jobs off, keep theirs byte for byte.
+JOBS_WORKER_RULE = (
+    "**A background job you started is live work on your item.** While it runs you may "
+    "end your turn with a `work_report` `progress`: your item is not flagged stale "
+    "while the job runs. When the job ends, a new turn usually starts that tells you "
+    "how it ended; go on from there and send your next report in that turn. If too "
+    "many such turns ran this hour, none starts: your item then goes stale and your "
+    "conductor checks on you. Never report `done` while a job you started still runs: "
+    "that report is refused, and closing your session would stop the job."
+)
+JOBS_CONDUCTOR_RULE = (
+    "**A worker's background job is live work.** A worker whose job runs may end its "
+    "turn with `progress`; its item is not stale while the job runs, and the turn the "
+    "job's end usually starts sends its next report. Past the hourly cap on such turns "
+    "none starts, and the item goes stale: then ask the worker for the job's result. "
+    "Do not close or redispatch a worker while its job runs: closing its session stops "
+    "the job. A job you start yourself works the same way: end your turn, and the turn "
+    "its end starts brings you the result, or ask for it if none comes."
+)
+
+
+def background_jobs_role_rule(kind: str) -> str:
+    """The job rule for a chat of *kind* (``background_tasks.chat_kind``), or ``""``."""
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
+
+    return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
+
+
 def names_background_jobs_rules(prompt: str) -> bool:
     """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
     return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt

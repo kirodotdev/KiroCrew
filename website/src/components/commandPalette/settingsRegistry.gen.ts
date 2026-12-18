@@ -106,17 +106,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Max Concurrent Subagents"
   },
   {
-    "id": "agent.max-turns-per-subagent",
-    "labelKey": "pages.overview.kiroCrewCfgTab.max_turns_per_subagent",
-    "tab": "agent",
-    "type": "input",
-    "occurrence": 1,
-    "configKey": "agent.subagent_max_turns",
-    "settingId": "agent.max-turns-per-subagent",
-    "label": "Max Turns per Subagent",
-    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000."
-  },
-  {
     "id": "agent.model-strands",
     "label": "Model (Strands)",
     "labelKey": "pages.developer.strandsSetup.model_label",
@@ -1230,19 +1219,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "sessions"
     },
     "configKey": "dashboard.folder_suggestions_auto_apply"
-  },
-  {
-    "id": "chat.approval-mode-for-new-chats",
-    "label": "Approval Mode for New Chats",
-    "labelKey": "pages.settings.chatPanel.default_approval_mode",
-    "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-    "tab": "chat",
-    "type": "select",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.default_approval_mode"
   },
   {
     "id": "chat.auto-compact-threshold",

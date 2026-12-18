@@ -30,12 +30,12 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_reload` | `POST /api/session-control/reload` | Relaunch the agent process of an idle session the caller created, through `chat_handlers.reload_slot_session` (shared with the tab menu's Reload session). The transcript is kept and gets one notice naming the caller, then one row once the respawn has ended: the agent is ready, it did not start (with the redacted error), or it starts with the next message (`_report_reload_respawn`). A message still waiting on the respawn gets that row. No row is added once a turn has answered after the reload notice (a reply, tool call or error card follows it): that turn already shows how the agent came back, and a respawn that ended late would put the row after it. Self, remote-crew and busy targets (turn running or starting, queued messages, sub-agents) are refused |
 | `session_rename` | `POST /api/session-control/rename` | Set the caller's own title or a target's through `chat_title.apply_manual_title`, the sidebar rename's code, after `authorize_target` with `allow_self`; a scheduled run's own session is still refused as `unattended_target`. The title is final (`_TITLE_ORIGIN_USER`). An empty title, one over 200 characters (before or after `_scrub_text` redaction, which lengthens credential-shaped text into markers), one with no character that renders (only whitespace, characters `terminal_safe._is_invisible` reports such as zero-width, variation-selector and Hangul-filler characters, or the blank Braille pattern U+2800), one containing U+2800 anywhere (scanning normalization keeps it, so it could split a secret past the redactors), or one with a control character or any text-direction control (embeddings, overrides, isolates and the U+200E/U+200F/U+061C marks), or any other `Cf` format character except U+200C/U+200D and the tag characters U+E0020..U+E007F that spell flag subdivisions (`_is_allowed_format_char`; the tag block's other `Cf` character, U+E0001 LANGUAGE TAG, is refused; its unassigned code points are not `Cf`), is refused with `invalid_title`; if the history write fails the live slot keeps and broadcasts the new title (best-effort, like the sidebar and channel renames; the next full save writes it) and the verb answers `title_persist_failed` (500) instead of `ok` |
 | `session_generate_title` | `POST /api/session-control/generate-title` | Regenerate a session's title through `chat_title.generate_manual_title` and `chat_title.apply_regenerated_title`, the sidebar "Regenerate title" code: one awaited titling-model call; the result replaces the current title (a hand-set one included) and stays auto. After `authorize_target` (no `allow_self`), the target must be one the caller created (`not_creator`, 403) for every caller class. One admitted call per target per `create_rate_limit.WINDOW_SECS` (300 s) through the shared creation limiter keyed by the target slot, stamped before the model call (`title_rate_limited`, 429). After the model answers, the slot identity and closing flag are checked (`target_replaced`, 409) and `authorize_target` runs again synchronously; then every field is assigned before the first await, as `session_rename` does, and the save only makes that change durable. The save passes `still_current` (slot identity), so `_persist_title` refuses the write under the history lock when the slot left its key, and the verb then answers `target_replaced` (409) rather than overwriting a successor's saved title. A rename that landed during the model call wins (`changed: false`). If the history write fails the live slot keeps the title and the verb answers `title_persist_failed` (500). The sidebar push is skipped when the slot left its key during the save |
-| `session_close` | `POST /api/session-control/close` | Close (archive) another session, or the caller itself, as the tab ✕ does — heavier than stop, and recoverable rather than a delete. The route is not replayed: the tool posts once, and a repeat answers `target_not_found` once the first close lands (with `crew`, `crew_target_not_dispatched` once the hub has dropped its dispatch record, or the crew's own `crew_slot_not_found` for a slot an open item still binds). A lost reply (the teardown outlasted the client's wait) is therefore reported with `mcp_session_once.lost_reply_error` as an unknown outcome that tells the caller to look for the target before closing it again, never as a refusal |
+| `session_close` | `POST /api/session-control/close` | Close (archive) another session, or the caller itself, as the tab ✕ does — heavier than stop, and recoverable rather than a delete. The route is not replayed: the tool posts once, and a repeat answers `target_not_found` once the first close lands (with `crew`, `crew_target_not_dispatched` once the hub has dropped its dispatch record, or the crew's own `crew_slot_not_found` for a slot an open item still binds). A lost reply (the teardown outlasted the client's wait) is therefore reported with `mcp_session_once.lost_reply_error` as an unknown outcome that tells the caller to look for the target before closing it again, never as a refusal. A target with running background jobs at the close's point of no return answers `background_jobs_running: <n>` too (with `crew`, the count the crew's own `DELETE /api/chat/slots/{slot}` answered), and the tool names that count without claiming the jobs stopped: a tab reopened on the same session keeps them |
 | `session_revive` | `POST /api/session-control/revive` | Bring an archived session back into the live sidebar, as clicking it in the History tab does — the mirror of close, optionally filing it into a folder |
 | `session_history_list` | `GET /api/session-control/history` | List the archived sessions the caller could revive, newest first, optionally narrowed to one folder; every row passes the same containment and ownership fence `session_revive` applies |
 | `session_send` | `POST /api/session-control/send` | Deliver a message that another session runs as its next turn, or cut it into the turn already running (`steer`) |
 | `session_broadcast` | `POST /api/session-control/broadcast` | Deliver ONE message to the named `targets`, or with `all: true` to every session the caller created, in a required `queue` or `steer` mode, reporting the outcome per target; a call that selects neither, or both, is refused |
-| `session_status` | `GET /api/session-control/status` | List the sessions the caller stood up and what each is doing, with the roster taken from the crew log's session tree so a session that is gone still appears; a live row's `activity` names the turn, running or queued sub-agents, workflow, synthesis, preparation, compaction or automation it owns |
+| `session_status` | `GET /api/session-control/status` | List the sessions the caller stood up and what each is doing, with the roster taken from the crew log's session tree so a session that is gone still appears; a live row's `activity` names the turn, running or queued sub-agents, workflow, synthesis, preparation, compaction, background job or automation it owns |
 | `session_adopt` | `POST /api/session-control/adopt` | Take another session under the caller in the session tree, keeping the parent it had on record; refused when the target is already above the caller |
 | `session_handoff` | `POST /api/session-control/handoff` | Make another session the manager of a target the caller manages, so the verbs that run the target answer to the new manager; `_created_by` does not move |
 | `session_release` | `POST /api/session-control/release` | Let a session the caller holds, or the caller itself, out from under its parent; the released session keeps its own subtree |
@@ -267,8 +267,15 @@ The row's `status` separates `working` / `queued` / `idle` / `closed` / `lost` /
 `unknown`. For a live row, `running` means the session still owns current execution,
 not only a model turn: `activity` is a closed list naming `turn`, `admission`,
 `subagents`, `subagents_queued`, `workflow`, `synthesis`, `preparing`, `compaction`,
-`automation`, or `unknown`; `turn` is the actual model-turn fact, and admission
-reads `admission`, never `turn`.
+`background_job`, `automation`, or `unknown`; `turn` is the actual model-turn fact,
+and admission reads `admission`, never `turn`. `background_job` is a running KAS
+task of the session in the background-task record (`BackgroundTaskStore.running_for_key`):
+a KAS job keeps running between turns, so a worker parked on one is working, not
+stale on the side board and to the work-ledger stall wake. It counts every job of the
+session, also one started for an earlier item the session was bound to; attributing
+jobs across a rebind is a follow-up.
+A slot row's `running` (the sidebar's stalled count) and a peer crew's item copy
+read the turn only, as they do for sub-agents and a workflow.
 `subagents` includes actual outer run tasks through task completion, including
 the inner done-to-report gap and remote or late cleanup after report settlement,
 live follow-up watchers and unfinished owned terminal reports, even after the
@@ -939,7 +946,12 @@ made before this rule are left where they are. Pinned in
 
 `session_create` also takes an optional `model` — the model the child starts
 on, pinned as the person's own pick in the model dropdown would be (same
-`_model_rejected_reason` guard, same pick-generation bump) — and an optional
+pick-generation bump) and judged as `session_set_model` judges a pick
+(`_child_model_pin`): the `_model_rejected_reason` guard, then a Kiro CLI alias is
+stored as the harness's own id (`acp_id_correction`), then `_unserved_model_reason`
+refuses an id the child's harness does not serve (no cached list, a registry id,
+or a Claude Code child passes; an id the account cannot run is still withheld by
+the first turn's cold start) — and an optional
 `reasoning_effort`, one of the five canonical levels `session_set_model` takes,
 pinned through the slot's effort setter and applied by the first turn's cold
 start exactly as the effort dropdown's value is. An id the guard refuses fails
@@ -996,7 +1008,7 @@ default, exactly as before. Nor does a child that is itself a Bot inherit:
 an explicit `agent` that selects a member runs that member's own profile through
 the crew-pin tier, and a copied pin would outrank it as a per-session pick. An
 explicit argument always wins. An inherited model runs the same guard an
-explicit one does (`_model_pin_refusal`, the picker's own), but a refusal there
+explicit one does (`_child_model_pin`), but a refusal there
 is DROPPED rather than raised: a profile pin goes stale (delisted, display-only,
 outside the account's entitlement, or an id only the Bot's own harness serves) without
 anyone looking at it, and a hard failure would stop every worker the Bot

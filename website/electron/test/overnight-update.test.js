@@ -138,12 +138,18 @@ test("OFF on the gateway's overnight_update stops it, and is kept for the lane",
   assert.strictEqual(overnight.overnightPreference(r.store), false);
 });
 
-test("an old autoDownloadUpdates OFF does not carry over", async () => {
-  const store = memoryStore({ autoDownloadUpdates: false });
-  assert.strictEqual(overnight.overnightPreference(store), true);
+test("an old autoDownloadUpdates value does not carry over; absent is OFF", async () => {
+  const store = memoryStore({ autoDownloadUpdates: true });
+  assert.strictEqual(overnight.overnightPreference(store), false);
   const r = rig({ store, setting: { enabled: null, zone: ZONE } });
   await r.cycle.step();
-  assert.strictEqual(r.restarts(), 1, "an older gateway with no key leaves the default ON");
+  assert.strictEqual(r.restarts(), 0, "an older gateway with no key leaves the default OFF");
+});
+
+test("a cached ON from the gateway's switch turns it on", () => {
+  assert.strictEqual(overnight.overnightPreference(memoryStore({ [overnight.PREF_KEY]: true })), true);
+  assert.strictEqual(overnight.overnightPreference(memoryStore({ [overnight.PREF_KEY]: "true" })), false);
+  assert.strictEqual(overnight.overnightPreference({ get: () => { throw new Error("x"); } }), false);
 });
 
 test("a gateway this app does not run is never read and never restarted for", async () => {
@@ -272,18 +278,20 @@ test("the switch read ON allows the download and asks for a check once", async (
   assert.strictEqual(r.known.length, 1);
 });
 
-test("an OFF set in this window holds on a local gateway the app did not start, never from a remote crew", async () => {
+test("a switch set in this window holds on a local gateway the app did not start, never from a remote crew", async () => {
   const quiet = { info: () => {}, error: () => {} };
   const notOwn = { isOwn: async () => false, readSetting: async () => ({ enabled: true, zone: ZONE }) };
   const local = memoryStore();
+  await overnight.savePreference({ store: local, gateway: notOwn, enabled: true, isLocal: () => true, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(local), true, "the person's ON is kept");
   await overnight.savePreference({ store: local, gateway: notOwn, enabled: false, isLocal: () => true, log: quiet });
   assert.strictEqual(overnight.overnightPreference(local), false, "the person's OFF is kept");
   const remote = memoryStore();
-  await overnight.savePreference({ store: remote, gateway: notOwn, enabled: false, isLocal: () => false, log: quiet });
-  assert.strictEqual(overnight.overnightPreference(remote), true, "a remote crew's switch is not this app's");
+  await overnight.savePreference({ store: remote, gateway: notOwn, enabled: true, isLocal: () => false, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(remote), false, "a remote crew's switch is not this app's");
   const broken = memoryStore();
-  await overnight.savePreference({ store: broken, gateway: notOwn, enabled: false, isLocal: () => { throw new Error("x"); }, log: quiet });
-  assert.strictEqual(overnight.overnightPreference(broken), true);
+  await overnight.savePreference({ store: broken, gateway: notOwn, enabled: true, isLocal: () => { throw new Error("x"); }, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(broken), false);
   // The app's own gateway: its switch is read back, whatever the window sent.
   const own = memoryStore();
   const ownGateway = { isOwn: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) };
@@ -300,8 +308,15 @@ test("a gateway that never answers keeps it off until the grace ends, then the c
   r.clock.t = 60_000;
   r.timers.shift().fn();
   await settle();
-  assert.strictEqual(r.gate.allowed(), true, "no cached OFF: on, as before");
+  assert.strictEqual(r.gate.allowed(), false, "no cached value: off, the default");
   assert.deepStrictEqual(r.known, [true]);
+  const cached = gateRig({ own: false, store: memoryStore({ [overnight.PREF_KEY]: true }) });
+  cached.gate.start();
+  await settle();
+  cached.clock.t = 60_000;
+  cached.timers.shift().fn();
+  await settle();
+  assert.strictEqual(cached.gate.allowed(), true, "a cached ON decides after the grace");
 });
 
 test("an install that throws before the quit spends the night but marks no version failed", async () => {

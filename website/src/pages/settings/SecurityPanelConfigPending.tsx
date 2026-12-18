@@ -164,6 +164,12 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'user_added',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
+  // Each rule's scope stop: a lower stop lets more chat modes skip the rule.
+  {
+    file: 'denied',
+    key: 'scope',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
   // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
   // what that rule refuses.
   {

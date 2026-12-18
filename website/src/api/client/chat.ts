@@ -576,12 +576,12 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     sideClose: closeSide,
     sideStop: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/side/stop', {}).then(j) as Promise<{ ok: boolean }>,
     chatMode: (mode: string, slot?: string) => post('/api/chat/mode', { mode, slot: slot || '' }).then(j),
-    /** The machine owner's acknowledgement of the YOLO confirmation, kept on the gateway. Owner only (403 for anyone else). */
-    yoloAck: () => fetch('/api/chat/yolo-ack').then(j) as Promise<{ acknowledged: boolean }>,
-    /** Record (or, with `false`, clear) the owner's YOLO confirmation acknowledgement; a browser's own `mc-yolo-ack` is untouched. */
-    setYoloAck: (acknowledged: boolean) => put('/api/chat/yolo-ack', { acknowledged }).then(j) as Promise<{ acknowledged: boolean }>,
-    /** End YOLO for every session; each chat keeps its own Normal, Reads or Trust. */
-    chatYoloOff: () => post('/api/chat/yolo-off').then(j) as Promise<{ ok: boolean }>,
+    /** Owner only. The picker's All chats pill: `mode` becomes the new-chat default and goes to every open chat with no pick of its own; `slot`, where it was pressed, takes it too. 409 `gateway_yolo_on` while YOLO is on for the whole gateway. */
+    chatAllChatsMode: (mode: 'normal' | 'trust_reads' | 'approve_for_me' | 'trust', slot: string) => post('/api/chat/all-chats-mode', { mode, slot }).then(j) as Promise<{ ok: boolean; mode: string; applied: number }>,
+    /** Owner only. Where YOLO applies: off, the whole gateway, or each chat's own pick. */
+    chatYoloScope: (scope: 'off' | 'gateway' | 'chat') => post('/api/chat/yolo-scope', { scope }).then(j) as Promise<{ ok: boolean; scope: string }>,
+    /** Owner only. Close the one-time banner about the old YOLO becoming Trust on all chats. */
+    dismissYoloMigrationNotice: () => post('/api/chat/yolo-migration-notice/dismiss').then(j) as Promise<{ ok: boolean }>,
     /** Owner only. */
     titlePrompt: () => fetch('/api/chat/title-prompt').then(j) as Promise<TitlePrompt>,
     generateTitle: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/generate-title').then(j),

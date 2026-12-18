@@ -2,6 +2,7 @@ import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
 import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
@@ -886,6 +887,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // here and keep their type-immediately autofocus. Live isMacPlatform()
     // call, not IS_MAC, so tests can exercise the Mac side via setPlatform.
     const kbSwitch = (key: string) => {
+      // Inert under a remote Crew, whose local chat is hidden but still mounted.
+      if (localCovered(appStore.getState())) return
       // Release only on a REAL target change: a same-key switch (self-jump,
       // or a single-session bracket/arrow wrap) produces no autoFocusKey
       // transition, so ChatInput's effect would never consume the one-shot —
@@ -1201,7 +1204,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       e.preventDefault()
       if (e.shiftKey) {
         // Walk back MRU history
-        if (slotHistory.length === 0) return
+        // Not even the cursor moves under a remote Crew (see kbSwitch).
+        if (slotHistory.length === 0 || localCovered(appStore.getState())) return
         mruIndexRef.current = Math.min(mruIndexRef.current + 1, slotHistory.length - 1)
         const target = slotHistory[slotHistory.length - 1 - mruIndexRef.current]
         if (target) kbSwitch(target)

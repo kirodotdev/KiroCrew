@@ -484,19 +484,22 @@ async def run_next_wake(
     turns: int,
     turn_limit: int,
     ended: Any = None,
+    *,
+    stop_why: str = "",
 ) -> tuple[bool, str]:
     """For a run whose own loop reads each prompt (a sub-agent): ``(wake?, stop line)``.
 
     True when a turn its jobs started is pending and the run has a turn left
     (*turns* of *turn_limit*; the caller counts this one). False with no line once
     nothing is left to read. Past the deadline (*seconds_left* less *margin*, kept
-    for the run's report) or with no turn left, the jobs still running are stopped,
-    within half the margin, and the line names them. Whenever a line comes back,
-    *ended* (the completion the run ends on) is marked :data:`WAKE_UNFINISHED`, so the
-    run ends as unfinished work, its text and the line kept.
+    for the run's report), with no turn left, or when the caller gives *stop_why* (a
+    limit of its own the run has reached, worded as the line's reason), the jobs still
+    running are stopped, within half the margin, and the line names them. Whenever a
+    line comes back, *ended* (the completion the run ends on) is marked
+    :data:`WAKE_UNFINISHED`, so the run ends as unfinished work, its text and the line kept.
     """
     wake, note = await _run_next_wake(
-        session_key, provider, seconds_left, margin, turns, turn_limit
+        session_key, provider, seconds_left, margin, turns, turn_limit, stop_why
     )
     if note and ended is not None:
         try:
@@ -513,8 +516,14 @@ async def _run_next_wake(
     margin: float,
     turns: int,
     turn_limit: int,
+    stop_why: str = "",
 ) -> tuple[bool, str]:
-    if turns < turn_limit:
+    if stop_why:
+        found = await next_wake(session_key, provider, awake())
+        if found == IDLE:
+            return False, lost_note(session_key, provider)
+        why = stop_why
+    elif turns < turn_limit:
         found = await next_wake(session_key, provider, awake() + max(0.0, seconds_left - margin))
         if found == WAKE:
             begin_wake(session_key, provider)

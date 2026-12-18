@@ -395,8 +395,8 @@ class WaveDigestCoordinator(ManagerComponent):
         and wave close — so neither can fire while a straggler is simply *not
         finishing*. With the default count (10) above any realistic wave size,
         the only flush that ever fires is the wave-close one, and a member that
-        HANGS rather than fails withholds every sibling's finished result for
-        the full ``_TIMEOUT_SECS`` reap window.
+        HANGS rather than fails withholds every sibling's finished result until
+        it ends.
 
         This sweep is the timer the event-driven triggers lack: when the OLDEST
         outstanding hold in a wave has aged past :data:`DIGEST_HOLD_SECS` and

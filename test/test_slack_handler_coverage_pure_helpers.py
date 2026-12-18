@@ -183,6 +183,15 @@ class TestPureHelpers:
         h.disable_yolo()
         assert h.is_session_trusted("t1")
 
+    def test_disable_yolo_with_no_grant_still_moves_the_off_fence(self):
+        """r86: an explicit Slack off fences a kept restore and an old YOLO's move."""
+        from kiro_crew.safety_override import safety_override
+
+        before = safety_override()._off_epoch
+        assert not safety_override().has_grant()
+        h.disable_yolo()
+        assert safety_override()._off_epoch == before + 1
+
     def test_disable_yolo_clears_trusted_sessions(self):
         h.enable_yolo_with_ttl(600)
         h.add_trusted_session("t1")

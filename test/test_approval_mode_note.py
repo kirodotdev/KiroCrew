@@ -211,6 +211,7 @@ async def test_a_chat_yolo_reaches_is_told_and_untold_once_yolo_is_off(
     state = _turn_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("yolo-chat")
     monkeypatch.setattr(state, "is_yolo_active", lambda: True)
+    monkeypatch.setattr(state, "yolo_reaches", lambda *_a, **_k: True)
     assert await _told(state, slot)
 
     monkeypatch.setattr(state, "is_yolo_active", lambda: False)
@@ -234,6 +235,7 @@ async def test_a_wake_is_not_told_even_under_yolo(tmp_path, monkeypatch) -> None
     state = _turn_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("yolo-chat")
     monkeypatch.setattr(state, "is_yolo_active", lambda: True)
+    monkeypatch.setattr(state, "yolo_reaches", lambda *_a, **_k: True)
     assert not await _told(state, slot, sent_by_person=False)
 
 
@@ -249,5 +251,6 @@ async def test_a_reply_from_a_linked_channel_thread_is_not_told(
         slot._trust = True
     else:
         monkeypatch.setattr(state, "is_yolo_active", lambda: True)
+        monkeypatch.setattr(state, "yolo_reaches", lambda *_a, **_k: True)
     assert not await _told(state, slot, from_channel=True)
     assert await _told(state, slot)

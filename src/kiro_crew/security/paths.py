@@ -1077,6 +1077,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
         _CHILD_FAULT_WARN_STREAK,
+        _DOT_DOT_SEGMENT_RE,
         _FS_BLOCKING_SYSCALLS,
         _FS_BLOCKING_SYSCALLS_BY_ARCH,
         _ON_WINDOWS,
@@ -1095,6 +1096,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WIN_DEFAULT_STREAM_RE,
         _WIN_DEVICE_NS_RE,
         _WIN_LOCAL_NS_RE,
+        _WIN_LOOPBACK_ADMIN_SHARE_RE,
         StallCause,
         StallStage,
         _absolutized,
@@ -1107,7 +1109,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _climbs_past_drive,
         _expanded_spellings,
         _extend_cooldown,
+        _fold_loopback_admin_share,
         _fold_same_file_alias,
+        _fold_windows_namespace,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
@@ -1127,6 +1131,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _spelling_joins,
         _stall_prefix,
         _tool_expandvars,
         _trim_windows_name_ends,

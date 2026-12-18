@@ -18,7 +18,7 @@ from kiro_crew.dashboard.deny_override import (
     client_accepts_deny_waivers,
     deny_key_family,
     deny_key_note_label,
-    override_offer_key,
+    override_offer_scoped,
     slot_deny_waivers,
 )
 from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
@@ -884,16 +884,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             _deny_title = _redact_display_text(event.title)
             _deny_msg, _ = redact_exfiltration_urls(_deny_reason)
             _deny_msg, _ = redact_credentials(_deny_msg)
-            # A deny-rules refusal in a session a person drives from the dashboard is
-            # an override offer, so no auto-approve rung below answers it: a live YOLO
-            # or the chat's "Trust all tools" allows it once with no card, except that
-            # Trust leaves a rule held for a person to the card (grant_override);
-            # otherwise the card decides.
-            # The offer reads governance pins off the loop; a queue timeout offers
-            # nothing, so the flat refusal below stands.
-            _override_key = (
+            # A deny-rules refusal in a session a person drives from the dashboard is an override
+            # offer, so no auto-approve rung below answers it: a chat mode above the rule's scope
+            # stop allows it once with no card (grant_override); otherwise the card decides. The
+            # offer reads governance pins off the loop; a queue timeout offers nothing, so the flat
+            # refusal below stands.
+            _offer = (
                 await run_in_tool_gate_pool(
-                    override_offer_key,
+                    override_offer_scoped,
                     tool_result,
                     slot,
                     event,
@@ -902,14 +900,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 if client_accepts_deny_waivers(client)
                 else None
             )
-            if _override_key is not None:
+            if _offer is not None:
+                _override_key, _stop = _offer
                 turn._deny_override = DenyOverrideOffer(
                     key=_override_key,
                     reason=_deny_msg,
                     detail=deny_key_description(_override_key),
+                    stop=_stop,
                 )
-                if _by := override_answered_by(state, slot, turn, _override_key, event):
-                    _bg().note_timed_grant_call(event, _by == "yolo")  # YOLO alone waived it
+                if _by := override_answered_by(state, slot, turn, _override_key, event, stop=_stop):
+                    _bg().note_timed_grant_call(event, _by == "yolo", session_key)  # YOLO alone
                     return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
                 _bg().note_card_call(event, slot.key)  # its card, which a YOLO may answer
                 return None
@@ -1723,7 +1723,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
         # Read before the approval's await, which the timed grant may outlive.
-        _yolo_only = yolo_active and not (slot_trusted or afm_allows) and _bg().timed_grant_active()
+        _yolo_only = yolo_active and not (slot_trusted or afm_allows) and _bg().timed_grant_on(slot)
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
@@ -1792,7 +1792,7 @@ def _request_deny_waivers(slot: Any, event: Any, client: Any) -> frozenset[str]:
     return slot_deny_waivers(slot, event)
 
 
-def _no_override_offer(_waited: float) -> str | None:
+def _no_override_offer(_waited: float) -> tuple[str, str] | None:
     """The offer when no gate worker took the lookup in time: none, so the refusal stands."""
     return None
 

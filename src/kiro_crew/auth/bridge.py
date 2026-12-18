@@ -113,8 +113,10 @@ def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) ->
     machine mode is off (``kas_machine.configured_machine_auth``; it wins, as the
     spawn strips the key there), the vault holds no identity
     (:func:`vault_holds_identity`; a stored sign-in wins, as in
-    :class:`KasAuthProvider`), and the key is set in *environ* or the data home's
-    ``.env`` -- where ``config.loader.inject_kiro_cli_api_key`` reads it at launch.
+    :class:`KasAuthProvider`) or ``agent.kas_api_key_first`` puts the key ahead of
+    it (never on a workload-identity host), and the key is set in *environ* or the
+    data home's ``.env`` -- where ``config.loader.inject_kiro_cli_api_key`` reads it
+    at launch.
     The bundle route then plans the process cli-owned, so the key is handed to the
     engine and the identity sweep counts it. Also read by ``kirocrew doctor``.
     Blocking file IO -- call off the loop. Never raises: a failed read is ``False``,
@@ -122,7 +124,9 @@ def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) ->
     timer (the dashboard's status poll), as in :func:`vault_holds_identity`.
     """
     try:
-        return _api_key_sign_in_offered(environ) and not vault_holds_identity(warn=warn)
+        if not _api_key_sign_in_offered(environ):
+            return False
+        return _api_key_first() or not vault_holds_identity(warn=warn)
     except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
         logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
         return False
@@ -132,7 +136,8 @@ def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) 
     """True when ``KIRO_API_KEY`` would sign the engine in, but a stored sign-in wins.
 
     The other half of :func:`api_key_sign_in_applies`: the same opt-in, machine
-    mode and key, with a sign-in stored in the vault, usable or lapsed. The spawn
+    mode and key, with a sign-in stored in the vault, usable or lapsed, and
+    ``agent.kas_api_key_first`` off. The spawn
     is then Crew-owned and the key is not handed over until that sign-in is
     removed (``kirocrew kas logout``), so a sign-in message for that engine names
     the sign-out. False on a workload-identity host, where no sign-out lets the
@@ -145,10 +150,28 @@ def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) 
         return (
             _api_key_sign_in_offered(environ)
             and not workload_identity.active()
+            and not _api_key_first()
             and vault_holds_identity(warn=warn)
         )
     except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
         logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def _api_key_first() -> bool:
+    """``agent.kas_api_key_first``: the key comes before a stored sign-in.
+
+    Never on a workload-identity host, whose own identity always signs the Crew
+    in. A config that cannot be read answers False, the order before the setting.
+    """
+    from kiro_crew import workload_identity
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        return bool(KiroCrewConfig.load().agent.kas_api_key_first) and not (
+            workload_identity.active()
+        )
+    except Exception:  # noqa: BLE001 - an unread setting keeps the stored sign-in first
         return False
 
 

@@ -282,6 +282,12 @@ export interface KasBundleStatus {
    * built-in engine, which is started without it.
    */
   api_key_ignored?: boolean
+  /** Owner only: where the effective key is set, independent of the engine route. */
+  api_key_source?: 'env_file' | 'launch' | ''
+  /** Owner only: `agent.kas_api_key_first`, the key comes before a stored sign-in. */
+  api_key_first?: boolean
+  /** Owner only: key priority can take effect; false under machine or workload sign-in. */
+  api_key_can_take_priority?: boolean
 }
 
 export interface KasLoginStatus {
@@ -608,6 +614,12 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // Kiro Crew's own KAS engine. The switch is the ordinary config PATCH of
     // `agent.kas_bundle`; these two only read and install the pinned engine. The
     // install answers 202 with the same status shape and runs in the background.
+    // Save the KIRO_API_KEY the built-in engine signs in with (none: keep the one
+    // set and change only `first`), or take it out. The key is sent, never read back.
+    kasApiKeySave: (body: { key?: string; first?: boolean }) =>
+      post('/api/kas-login/api-key', body).then(j) as Promise<{ ok: boolean }>,
+    kasApiKeyRemove: () =>
+      post('/api/kas-login/api-key/remove').then(j) as Promise<{ ok: boolean }>,
     kasBundleStatus: () => get('/api/kas-bundle').then(j) as Promise<KasBundleStatus>,
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
     onboardingImportScan: () =>

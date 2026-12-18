@@ -588,16 +588,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   // primitives the extractor reads. The cards mount after a lazy import and the
   // config read, so `settingId` makes the highlight wait for each row's anchor.
   {
-    id: 'agent.max-turns-per-subagent',
-    labelKey: 'pages.overview.kiroCrewCfgTab.max_turns_per_subagent',
-    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100',
-    tab: 'agent',
-    type: 'input',
-    occurrence: 1,
-    configKey: 'agent.subagent_max_turns',
-    settingId: 'agent.max-turns-per-subagent',
-  },
-  {
     id: 'agent.max-concurrent-subagents',
     labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',
     tab: 'agent',

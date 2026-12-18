@@ -327,7 +327,7 @@ def clamp_session_mode(mode: str) -> str:
     return "normal"
 
 
-def stored_auto_permitted() -> bool:
+def stored_auto_permitted(session: str = "") -> bool:
     """Whether an ``approval_policy="auto"`` grant may still be honoured. From memory.
 
     ``"auto"`` is written by a session Trust (slot trust, a messaging Trust press, a
@@ -336,16 +336,21 @@ def stored_auto_permitted() -> bool:
     own approval) trust it as is. With ``trust`` denied it holds only while a
     session-wide YOLO grant is live; YOLO revocation already clears what it wrote.
     A ``gateway --approval yolo`` grant (``is_cli_launch``) reaches dashboard chats
-    only, so it keeps no ``"auto"`` here.
-    shortcut: the readers pass no session, so a CLI launch keeps none, a dashboard
-    one included; carry the session through if that ever needs to differ.
+    only, so it keeps no ``"auto"`` here. A chat's own YOLO (``chat_yolo``) keeps it
+    for that chat's *session* only.
+    shortcut: a CLI launch keeps none, a dashboard session included; check the
+    session's channel if that ever needs to differ.
     """
     if session_mode_permitted("trust"):
         return True
     from kiro_crew.safety_override import safety_override
 
     so = safety_override()
-    return bool(so.is_active()) and so.is_cli_launch is not True
+    if bool(so.is_active()) and so.is_cli_launch is not True:
+        return True
+    from kiro_crew.dashboard import chat_yolo
+
+    return chat_yolo.live(session)
 
 
 def disabled_session_modes() -> list[str]:

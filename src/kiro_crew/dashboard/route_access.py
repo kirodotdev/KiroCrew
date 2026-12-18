@@ -73,6 +73,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
+    # Owner dashboard only (handlers/deny_scope_route.py). The write sets deny
+    # rules' scope stops in the keystone denied_commands.json.
+    ("PATCH", "/api/security/denied-commands/scope"): RouteAccess(
+        "security.denied_commands.scope", UNSTABLE
+    ),
     # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
     # soft-confirm row on or off in the keystone denied_commands.json.
     ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),
@@ -487,6 +492,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a Shared Crew teammate (dashboard/handlers/yolo_off.py); an app token
     # and every internal-auth caller get 403. Ends YOLO for every session.
     ("POST", "/api/chat/yolo-off"): RouteAccess("chat.yolo.turn_off", UNSTABLE),
+    # Machine owner only (dashboard/mode_scope.py); 403 for anyone else.
+    # Sets the All chats mode and applies it to every open chat with no own pick.
+    ("POST", "/api/chat/all-chats-mode"): RouteAccess("chat.all_chats_mode.set", UNSTABLE),
+    # Machine owner only; moves YOLO to off, the whole gateway or per chat.
+    ("POST", "/api/chat/yolo-scope"): RouteAccess("chat.yolo_scope.set", UNSTABLE),
+    # Machine owner only; closes the one-time banner of an old YOLO moved to Trust.
+    ("POST", "/api/chat/yolo-migration-notice/dismiss"): RouteAccess(
+        "chat.yolo_migration_notice.dismiss", UNSTABLE
+    ),
     # Owner dashboard only (dashboard/handlers/title_prompt.py); built-in prompt text,
     # reads no conversation and writes nothing.
     ("GET", "/api/chat/title-prompt"): RouteAccess("chat.title_prompt.read", UNSTABLE),
@@ -769,6 +783,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # Owner dashboard only (handlers/kas_api_key.py): save the KIRO_API_KEY the
+    # built-in engine signs in with, with its settings, or take it out again.
+    ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
+    ("POST", "/api/kas-login/api-key/remove"): RouteAccess("kas_login.api_key_remove", UNSTABLE),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).

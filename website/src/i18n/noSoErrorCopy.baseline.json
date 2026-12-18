@@ -11,8 +11,6 @@
   "apps.awsControl.console.backup_nightly_sessions_blocked_redaction",
   "apps.awsControl.page.error_forbidden_body",
   "components.agentImportFlow.found_setup_but_could_not_read_it",
-  "components.approvalModePicker.yolo_ack_read_failed",
-  "components.approvalModePicker.yolo_ack_save_failed",
   "components.appstore.trustAppModal.failed_generic_next_offline",
   "components.canvas.masked_refused_message",
   "components.changeCards.expired",

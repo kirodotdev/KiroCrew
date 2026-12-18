@@ -146,11 +146,15 @@ async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = 
 
 
 async def retire_kiro_identity_sessions(
-    self: SessionManager, fingerprint: str = "", *, spare_children: bool = False
+    self: SessionManager,
+    fingerprint: str = "",
+    *,
+    spare_children: bool = False,
+    defer_sessions: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children
+        fingerprint, spare_children=spare_children, defer_sessions=defer_sessions
     )
 
 

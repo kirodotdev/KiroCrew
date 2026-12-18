@@ -1444,9 +1444,9 @@ test("registerUpdater owns the preload's update handlers and preserves lazy gate
   assert.equal(h.store.data.autoDownloadUpdates, true, "the app writes no switch of its own");
 });
 
-// Owner ruling 2026-12-08: the app's auto-download is the gateway's
-// overnight_update switch, and an old OFF of the app's own switch does not carry.
-test("the app's auto-download follows overnight_update and ignores an old autoDownloadUpdates OFF", () => {
+// The app's auto-download is the gateway's overnight_update switch (off by
+// default), and an old value of the app's own switch does not carry over.
+test("the app's auto-download follows overnight_update and ignores an old autoDownloadUpdates value", () => {
   let deps;
   const h = harness({
     storeValues: { autoDownloadUpdates: false },
@@ -1459,7 +1459,9 @@ test("the app's auto-download follows overnight_update and ignores an old autoDo
   // Nothing downloads before the gateway's switch is read this run
   // (overnight-update.test.js drives the read itself).
   assert.equal(deps.getAutoDownloadPreference(), false, "the switch is not read yet");
-  assert.equal(overnight.overnightPreference(h.store), true, "an old OFF does not carry over");
+  assert.equal(overnight.overnightPreference(h.store), false, "an empty cache is off, the default");
+  h.store.data.overnightUpdate = true;
+  assert.equal(overnight.overnightPreference(h.store), true, "an ON on the new switch wins over the old OFF");
   h.store.data.overnightUpdate = false;
   assert.equal(overnight.overnightPreference(h.store), false, "an OFF on the new switch is kept");
 });

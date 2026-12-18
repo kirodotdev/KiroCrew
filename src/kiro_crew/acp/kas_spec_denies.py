@@ -629,6 +629,9 @@ def spec_denies_record(
 #: (``kas_hook_coverage.withhold_hook_gated_auto_approval``), as a KAS consent names
 #: it in ``matchedRule``.
 _HOOK_SHELL_ASK: dict[str, str] = {"capability": "shell", "effect": "ask"}
+#: The consent scope KAS names a rule of the agent entry by (live, kiro-cli 3.12.1:
+#: ``scope: agent``, ``source: agent-profile``; the user's rule file reads ``user``).
+_AGENT_SCOPE = "agent"
 
 
 def hook_added_shell_ask(unhooked: Any, hooked: Any) -> bool:
@@ -767,6 +770,10 @@ def with_kas_verdict(denies: Any, params: object, *, own_request: bool = False) 
                 and own_request
                 and record.hook_shell_ask
                 and consent.get("matchedRule") == _HOOK_SHELL_ASK
+                # Only the agent entry's own rule: the same unscoped ask from the
+                # user's rule file (scope `user`) or an organisation's keeps its
+                # prompt. An engine that names no scope is read as before.
+                and consent.get("scope", _AGENT_SCOPE) == _AGENT_SCOPE
             )
         )
         and isinstance(resource, str)
@@ -777,19 +784,39 @@ def with_kas_verdict(denies: Any, params: object, *, own_request: bool = False) 
     return denies
 
 
+def _with_crew_shell_ask(
+    custom_agents: Any, entry: Any, record: SpecDeniedGrant | None
+) -> SpecDeniedGrant | None:
+    """*record* marked ``hook_shell_ask`` when the wire copy of *entry* gets Crew's
+    unscoped shell ``ask`` for a limit only the gate enforces
+    (``kas_gate_only_asks.crew_adds_shell_ask``): a request that ask matched is read
+    like one the hook's ask matched, so it withholds no grant either."""
+    from kiro_crew.acp.kas_gate_only_asks import crew_adds_shell_ask
+
+    if record is None or record.hook_shell_ask:
+        return record
+    if not (record.asked_commands or record.asked_rules):
+        return record
+    if not crew_adds_shell_ask(custom_agents, entry):
+        return record
+    return dataclasses.replace(record, hook_shell_ask=True)
+
+
 def projected_spec_denies(custom_agents: Any, agent_id: str, cwd: str) -> SpecDeniedGrant | None:
     """*agent_id*'s registered entry's record, matched like
     ``kas_agents.projected_crew_answered``."""
     from kiro_crew.acp.kas_agents import _registered_entry
 
-    return _entry_spec_denies(_registered_entry(custom_agents, agent_id), cwd)
+    entry = _registered_entry(custom_agents, agent_id)
+    return _with_crew_shell_ask(custom_agents, entry, _entry_spec_denies(entry, cwd))
 
 
 def switched_spec_denies(custom_agents: Any, mode_id: str, cwd: str) -> SpecDeniedGrant | None:
     """That record once a KAS mode switch moves the session to *mode_id*."""
     from kiro_crew.acp.kas_agents import _switched_entry
 
-    return _entry_spec_denies(_switched_entry(custom_agents, mode_id), cwd)
+    entry = _switched_entry(custom_agents, mode_id)
+    return _with_crew_shell_ask(custom_agents, entry, _entry_spec_denies(entry, cwd))
 
 
 def unjudged_denied_commands(
