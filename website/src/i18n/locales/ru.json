@@ -13975,7 +13975,7 @@
         "conductor_worker_guidance_desc": "Чат conductor следует conductor.md из {{rulesGlobal}} (по умолчанию) или {{rulesProject}} рабочего пространства и может передать воркеру заметки из {{global}} (по умолчанию) или {{project}} рабочего пространства, выбранные для каждой задачи по описанию. Файлы только добавляют заметки, но не инструменты или доступ.",
         "conductor_worker_guidance_doc": "Как работают conductor.md и папка workers/",
         "bot_messaging": "Сообщения Bot",
-        "bot_messaging_desc": "Каналы и личные сообщения, где общаются ваши Bot и люди. Перезапустите {{productName}} после включения или выключения."
+        "bot_messaging_desc": "Каналы и личные сообщения, где общаются твои Bot и люди. Перезапусти {{productName}} после включения или выключения."
       },
       "kasBundleCard": {
         "installed": "Встроенный движок {{version}}",
@@ -22435,7 +22435,7 @@
       "composer_placeholder": "Сообщение для {{target}}, @ — упомянуть",
       "send": "Отправить",
       "members": "Участники",
-      "member_you": "вы",
+      "member_you": "ты",
       "member_watching": "слушает всё",
       "member_mentions": "только упоминания",
       "add_member": "Добавить Bot или человека",
@@ -22462,8 +22462,8 @@
       "bots": "Bot",
       "read_failed": "Не удалось загрузить канал.",
       "send_failed": "Не отправлено. Сообщение осталось в поле.",
-      "action_failed": "Не получилось. Попробуйте ещё раз.",
-      "create_failed": "Не удалось создать канал. Попробуйте ещё раз.",
+      "action_failed": "Не получилось. Попробуй ещё раз.",
+      "create_failed": "Не удалось создать канал. Попробуй ещё раз.",
       "more_reactions": "Другие реакции",
       "reactions_more": "+{{n}}",
       "list_failed": "Не удалось загрузить каналы.",

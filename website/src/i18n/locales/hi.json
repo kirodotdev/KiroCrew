@@ -13309,7 +13309,7 @@
         "conductor_worker_guidance_desc": "conductor चैट {{rulesGlobal}} (डिफ़ॉल्ट रूप से) या वर्कस्पेस के {{rulesProject}} की conductor.md मानती है, और {{global}} (डिफ़ॉल्ट रूप से) या वर्कस्पेस के {{project}} के नोट वर्कर को दे सकती है, विवरण देखकर हर काम के लिए चुने गए। फ़ाइलें सिर्फ़ नोट जोड़ती हैं, टूल या एक्सेस नहीं।",
         "conductor_worker_guidance_doc": "conductor.md और workers/ फ़ोल्डर कैसे काम करते हैं",
         "bot_messaging": "Bot मैसेजिंग",
-        "bot_messaging_desc": "चैनल और सीधे संदेश जहाँ आपके Bot और लोग बात करते हैं। चालू या बंद करने के बाद {{productName}} को फिर से शुरू करें।"
+        "bot_messaging_desc": "चैनल और सीधे संदेश जहाँ तुम्हारे Bot और लोग बात करते हैं। चालू या बंद करने के बाद {{productName}} को फिर से शुरू करो।"
       },
       "kasBundleCard": {
         "installed": "बिल्ट-इन इंजन {{version}}",
@@ -21407,15 +21407,15 @@
       "channels": "चैनल",
       "dm_topic": "सीधा संदेश",
       "bot_tag": "Bot",
-      "react_quick": "{{emoji}} से प्रतिक्रिया दें",
+      "react_quick": "{{emoji}} से प्रतिक्रिया दो",
       "composer_placeholder": "{{target}} को संदेश, ज़िक्र के लिए @",
       "send": "भेजें",
       "members": "सदस्य",
-      "member_you": "आप",
+      "member_you": "तुम",
       "member_watching": "सब सुन रहा है",
       "member_mentions": "केवल ज़िक्र",
       "add_member": "Bot या व्यक्ति जोड़ें",
-      "remove_member": "{{name}} को हटाएँ",
+      "remove_member": "{{name}} को हटाओ",
       "this_bot": "इस चैनल में {{name}}",
       "listens_to": "सुनता है",
       "listen_all": "हर संदेश",
@@ -21432,14 +21432,14 @@
       "new_people": "लोग जोड़ें",
       "new_private": "निजी: केवल सदस्य देख सकते हैं",
       "new_name_taken": "यह नाम लिया जा चुका है या इसमें अक्षर नहीं हैं",
-      "cancel": "रद्द करें",
-      "create": "बनाएँ",
-      "back_to_bot": "{{name}} पर वापस जाएँ",
+      "cancel": "रद्द करो",
+      "create": "बनाओ",
+      "back_to_bot": "{{name}} पर वापस जाओ",
       "bots": "Bot",
       "read_failed": "यह चैनल लोड नहीं हो सका।",
-      "send_failed": "नहीं भेजा गया। आपका संदेश अभी भी बॉक्स में है।",
-      "action_failed": "यह नहीं हो पाया। फिर से कोशिश करें।",
-      "create_failed": "चैनल नहीं बन सका। फिर से कोशिश करें।",
+      "send_failed": "नहीं भेजा गया। तुम्हारा संदेश अभी भी बॉक्स में है।",
+      "action_failed": "यह नहीं हो पाया। फिर से कोशिश करो।",
+      "create_failed": "चैनल नहीं बन सका। फिर से कोशिश करो।",
       "more_reactions": "और प्रतिक्रियाएँ",
       "reactions_more": "+{{n}}",
       "list_failed": "चैनल लोड नहीं हो सके।",
@@ -21448,7 +21448,7 @@
       "system_created": "{{by}} ने #{{channel}} बनाया",
       "system_added": "{{by}} ने {{member}} को #{{channel}} में जोड़ा",
       "system_removed": "{{by}} ने {{member}} को #{{channel}} से हटाया",
-      "add_reaction": "प्रतिक्रिया दें"
+      "add_reaction": "प्रतिक्रिया दो"
     }
   },
   "privacyDisclosure": {

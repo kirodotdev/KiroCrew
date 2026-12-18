@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import Clickable from '../../../components/Clickable'
 import CrewAvatar from '../../../components/CrewAvatar'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useEscapeLayer } from '../../../hooks/useEscapeLayer'
 import { useImeGuard } from '../../../hooks/useImeGuard'
 import Modal from '../../../components/Modal'
 import SegmentedControl from '../../../components/SegmentedControl'
@@ -190,7 +191,7 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
         )}
       </div>
       {/* Hidden by opacity, not display, so Tab still reaches the reactions. */}
-      <div className="absolute right-2 -top-3 flex gap-0.5 rounded-md border border-border bg-bg-elevated p-0.5 opacity-0 pointer-events-none shadow-sm group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto" data-testid="bot-messaging-message-actions">
+      <div className="absolute right-2 -top-3 flex gap-0.5 rounded-md border border-border bg-bg-elevated p-0.5 opacity-0 pointer-events-none shadow-sm group-hover:opacity-100 group-hover:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto" data-testid="bot-messaging-message-actions">
         {/* One labelled picker, not bare icons: each reaction is named beside its glyph. */}
         <ReactionMenu
           label={t('pages.botMessaging.add_reaction')}
@@ -338,12 +339,8 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
   const actions = useBotMessagingActions()
   const action = useAction()
   const [adding, setAdding] = useState(false)
-  useEffect(() => {
-    if (!onClose) return undefined
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  // Through the page's Escape stack, so an open menu or dialog above it takes Escape first.
+  useEscapeLayer(!!onClose, () => { onClose?.() })
   if (!c) return null
   const listen = c.listen[bot] ?? 'all'
   const botHere = !!bot && c.members.includes(bot)
@@ -375,7 +372,7 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
               <Btn
                 aria-label={t('pages.botMessaging.remove_member', { name: name(id) })}
                 title={t('pages.botMessaging.remove_member', { name: name(id) })}
-                className="border-transparent px-1 py-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                className="border-transparent px-1 py-0 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-visible:opacity-100"
                 onClick={() => action.run(actions.removeMember(c.id, id))}
                 data-testid="bot-messaging-remove-member"
               >
