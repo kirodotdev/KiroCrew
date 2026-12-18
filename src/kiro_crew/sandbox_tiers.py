@@ -1274,6 +1274,12 @@ _CC_EXPOSE_FILES: list[str] = [
     ".aws/config",
 ]
 
+# macOS: tier entries whose masks take no unlink deny. A tool refreshing a cached AWS
+# token writes a temp file and renames it over the old one, so ``.aws`` keeps renames.
+_UNLINK_EXEMPT_DIRS: list[str] = [
+    ".aws",
+]
+
 # CC mode: individual sensitive files that aren't inside the hidden dirs above.
 # These require file-level (not directory-level) sandbox enforcement.
 _CC_FILES: list[str] = [
