@@ -703,7 +703,9 @@ level) until that last claim ends. Only three kinds are ever held: a sub-agent's
 key (`runtime_spread.is_busy_key`), a session running the Bot worker agent now
 (`kas_projected_agent == MATE_WORKER_AGENT`), or a work-item-bound session (a stat of
 its binding, run last and in a worker thread, never on the loop, as a hook task: a Stop,
-close or shutdown during it cancels it, so no hold follows). The hold point asks the kind before `takes_return`, so a turn
+close or shutdown during it cancels it, so no hold follows; a Stop in the loop step after
+it ends is read from the handle's `_cancelled` right before the hold. A close or shutdown
+in that one step still leaves a hold, which the turn's end drops, `_forget`). The hold point asks the kind before `takes_return`, so a turn
 of any other kind never joins the line or the width's count, and asks it only of a turn
 `could_take` (memory only) says the budget could take: an agent turn back from a park
 and not in a retry. A person's or a conductor's turn, and one that never parked, pays
