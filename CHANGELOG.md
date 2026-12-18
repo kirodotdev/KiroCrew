@@ -34,7 +34,7 @@ In the macOS desktop app, the Ask Kiro Crew card under Settings > Computer Use s
 ### Chat
 
 - **Mark a reply unread**: an agent reply's menu has Mark unread from here, and when you come back to the chat it opens at that reply.
-- **Where you left off**: a chat you return to after 30 minutes or more ends with a Where you left off line taken from its session summary.
+- **Where you left off**: with Session summaries on under Settings > Chat > Sessions, a chat you return to after 30 minutes or more ends with a Where you left off line taken from its session summary.
 - **Search**: Search this chat marks its matches in the transcript and gives each result Show in chat, and a right-click on selected message text offers Search with Google.
 
 ### Sessions and sidebar
@@ -51,12 +51,12 @@ In the macOS desktop app, the Ask Kiro Crew card under Settings > Computer Use s
 
 ### Background tasks
 
-A chat's background tasks show in a Background tasks list in the composer dock and the side panel, with Stop on each task and Stop all tasks. With KAS background jobs on under Settings > Developer > Feature previews, a long tool call in a Kiro Agent chat moves to a background job, and the chat replies when the job ends.
+A chat's background tasks show in a Background tasks list in the composer dock and the side panel, with Stop on each task and Stop all tasks. With KAS background jobs on under Settings > Developer > Feature previews, a long tool call in a personal Kiro Agent chat moves to a background job, and the chat replies when the job ends. Bot chats keep their tool calls in the foreground.
 
 ### Usage
 
 - **What each model delivered**: `kirocrew usage models` prints each model's sub-agent runs, the runs that ended clean, the credits per clean run and the median run time, and `--by-effort`, `--by-kind` and `--by-tier` split the rows.
-- **Defaults per kind of work**: `agent.task_kind_models` and `agent.task_kind_efforts` set the model and effort for coding, research, writing and review sub-agents, and both are empty by default.
+- **Defaults per kind of work**: the `subagent_coding`, `subagent_research`, `subagent_writing` and `subagent_review` roles in `agent.role_models` and `agent.role_efforts` set the model and effort for each kind of sub-agent. All are empty by default.
 - **Usage limits (Preview)**: under Settings > Developer > Feature previews, Usage limit windows shows your usage windows in the credit pill. Pause agent work until your usage limit resets holds background work until the reset.
 
 ### Slack
