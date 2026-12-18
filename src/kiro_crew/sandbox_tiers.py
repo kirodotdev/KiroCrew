@@ -16,6 +16,7 @@ import os
 import stat
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import kiro_crew as _kiro_crew_pkg
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
@@ -33,6 +34,9 @@ from kiro_crew.sandbox_leaves import (
     _RELOCATED_CREW_HIDDEN_LEAVES,
     _crew_home_entries,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew import sandbox_plan
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -1266,6 +1270,128 @@ def _relocated_policy_cache_dirs() -> list[str]:
         logger.debug("could not resolve the policy-cache path for sandbox masking", exc_info=True)
         return []
     return [] if resolved == default else [resolved]
+
+
+#: Where a tool's own environment variable moves a store that a tier entry hides at its
+#: ``$HOME`` default: ``(tier entry, variable, leaf joined to the value, store is a file)``.
+#: ``KUBECONFIG`` holds a list, split on ``os.pathsep``. A row for a Go tool, which cleans
+#: a ``..`` as text, is also named in ``_moved_store_targets``.
+_MOVED_STORE_VARS: tuple[tuple[str, str, str, bool], ...] = (
+    (".config/gh", "GH_CONFIG_DIR", "", False),
+    (".config/gh", "XDG_CONFIG_HOME", "gh", False),
+    (".docker", "DOCKER_CONFIG", "", False),
+    (".config/gcloud", "CLOUDSDK_CONFIG", "", False),
+    (".aws", "AWS_CONFIG_FILE", "", True),
+    (".aws", "AWS_SHARED_CREDENTIALS_FILE", "", True),
+    (".kube", "KUBECONFIG", "", True),
+)
+
+
+def _moved_store_targets(
+    home: str, tier_dirs: tuple[str, ...], request: sandbox_plan.SandboxRequest
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """The tool stores the gateway's environment moves out from under a tier mask.
+
+    Returns ``(dirs, files, parents)``. For each ``_MOVED_STORE_VARS`` row whose entry is in
+    *tier_dirs*, the absolute path its variable names, when that path holds a store of the
+    row's kind (a regular file or a folder, links followed) whose resolved path lies outside
+    every tier entry, which is masked already (the namespace launcher's mount masks an
+    entry's resolved path, a Seatbelt rule the entry as named), and is not a folder holding
+    ``$HOME`` under either spelling. A device or other special file is never masked:
+    ``/dev/null`` is how a tool's config is switched off. A row is skipped when the spawn
+    reads its default store anyway: *request* lifts the entry (``extra_visible_dirs``) or
+    re-exposes a file inside it (the cc tier's ``~/.aws/config``, a harness's
+    ``extra_expose_files``), so the tool reads the same store wherever its variable points.
+    Relative values are skipped. The kind is read from the kernel's walk of the value as
+    written, the walk the tool's own open makes, so a value that walk fails on for a reason
+    other than a missing name or a folder it may not search (a file before a ``/`` or a
+    ``..``) is skipped. The gh and docker values are first cleaned as text, as Go's
+    ``filepath.Join`` does, so a ``..`` drops the name before it; a value of any other row
+    with a ``..`` part is listed by its resolved path.
+
+    A store is listed by its resolved path, which the namespace launcher masks once
+    whatever names reach it. On Seatbelt, whose rules are paths, a path that is not there
+    yet is listed too, since a rule applies once the store is created and Seatbelt matches
+    the resolved spelling (``/tmp`` and ``/var`` are links on macOS), but never when its
+    resolved path exists while the value does not open: realpath then stepped a ``..``
+    (the value's or a link target's) past a missing or locked folder, onto another file.
+    One named inside a tier entry is listed only when it resolves outside them all.
+    Seatbelt also lists the path as named, unless it lies inside a tier entry, whose rule
+    holds that name. *parents* (Seatbelt only) are the stores the spawn does not lift and
+    the folders above them, those that exist, rename-guarded like a tier mask's parents
+    (``tier_mask_parents``); they may be the person's own folders, so no operator exception
+    is checked against them.
+    """
+    from kiro_crew import sandbox_plan  # on use: a helper's start never needs the plan
+
+    visible = request.extra_visible_dirs
+    exposed = (
+        *(os.path.join(home, rel) for rel in _CC_EXPOSE_FILES if request.tier == "cc"),
+        *(os.path.abspath(path) for path in request.extra_expose_files),
+    )
+    keep_missing = request.backend != sandbox_plan.BACKEND_NAMESPACE
+    defaults = [os.path.normpath(os.path.join(home, rel)) for rel in tier_dirs]
+    home_spellings = (os.path.normpath(home), os.path.realpath(home))
+    # The entries a mask holds: as named on Seatbelt, resolved (on first use) by a mount.
+    held: list[str] = defaults if keep_missing else []
+    dirs: dict[str, None] = {}
+    files: dict[str, None] = {}
+    for rel, name, leaf, is_file in _MOVED_STORE_VARS:
+        default = os.path.join(home, rel)
+        if rel not in tier_dirs or sandbox_plan.hidden_path_contains_visible_path(default, visible):
+            continue
+        if any(sandbox_plan.path_within(path, default) for path in exposed):
+            continue
+        raw = os.environ.get(name, "")
+        for value in raw.split(os.pathsep) if name == "KUBECONFIG" else [raw]:
+            if not os.path.isabs(value):
+                continue
+            joined = os.path.join(value, leaf) if leaf else value
+            if name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME", "DOCKER_CONFIG"):
+                # gh and docker are Go: filepath.Join drops a ``..`` as text before any open.
+                joined = os.path.normpath(joined)
+            # A ``..`` climbs out of the links before it, so only the resolved path names it.
+            climbs = os.pardir in joined.split(os.sep)
+            path = os.path.realpath(joined) if climbs else os.path.normpath(joined)
+            named_in_default = any(sandbox_plan.path_within(path, entry) for entry in defaults)
+            if not is_file and sandbox_plan.path_within(os.path.normpath(home), path):
+                continue
+            # The kind comes from the tool's own open of the value as written: a file before
+            # a ``/`` or ``..`` fails it, though normpath or realpath steps past that file; a
+            # missing name or a locked folder leaves a store not there yet.
+            try:
+                mode: int | None = os.stat(joined).st_mode
+            except (FileNotFoundError, PermissionError):
+                mode = None
+            except OSError:
+                continue
+            if mode is None and not keep_missing:
+                continue
+            if mode is not None and not (stat.S_ISREG(mode) if is_file else stat.S_ISDIR(mode)):
+                continue
+            real = os.path.realpath(path)
+            # A value that does not open, resolved onto something that exists: realpath took a
+            # ``..`` (the value's or a link target's) past a name that walk stops at.
+            if mode is None and os.path.lexists(real):
+                continue
+            if not is_file and any(sandbox_plan.path_within(h, real) for h in home_spellings):
+                continue
+            if mode is not None or named_in_default:
+                held = held or [os.path.realpath(d) for d in defaults]
+                if any(sandbox_plan.path_within(real, entry) for entry in held):
+                    continue
+            kept = files if is_file else dirs
+            if keep_missing and not named_in_default:
+                kept[path] = None
+            kept[real] = None
+    parents = tuple(
+        entry
+        for target in (*dirs, *files)
+        if keep_missing and not sandbox_plan.hidden_path_contains_visible_path(target, visible)
+        for entry in (target, os.path.dirname(target))
+        if os.path.lexists(entry)
+    )
+    return tuple(dirs), tuple(files), parents
 
 
 # CC mode: files to expose read-only inside otherwise-hidden dirs.

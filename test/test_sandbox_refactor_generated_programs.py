@@ -130,6 +130,11 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     monkeypatch.setenv("KIROCREW_HOME", str(pinned.crew))
     for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
         monkeypatch.delenv(name, raising=False)
+    # The tool-store variables move a masked store off its default: none is set, and the
+    # config home is the pinned home's own.
+    for _rel, name, _leaf, _is_file in sandbox._MOVED_STORE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(pinned.home / ".config"))
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: pinned.home / ".kiro" / "agents")
     # kiro-cli's MCP registry and the user's hooks dir ride the agents tree's field; their
@@ -877,6 +882,7 @@ def _raiser(label: str) -> Callable[..., object]:
 _HOST_READERS: dict[str, tuple[str, ...]] = {
     sandbox_plan.BACKEND_NAMESPACE: (
         "_md_notebook_degraded_mask_dirs",
+        "_moved_store_targets",
         "_relocated_crew_targets",
         "_relocated_policy_cache_dirs",
         "_resolved_kiro_agents_targets",
@@ -888,6 +894,7 @@ _HOST_READERS: dict[str, tuple[str, ...]] = {
     ),
     sandbox_plan.BACKEND_SEATBELT: (
         "_md_notebook_degraded_mask_dirs",
+        "_moved_store_targets",
         "_relocated_crew_targets",
         "_relocated_policy_cache_dirs",
         "_resolved_kiro_agents_targets",

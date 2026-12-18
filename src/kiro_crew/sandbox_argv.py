@@ -94,6 +94,7 @@ from kiro_crew.sandbox_tiers import (
     _STANDARD_DIRS,
     _UNLINK_EXEMPT_DIRS,
     _crew_home_alias_roots,
+    _moved_store_targets,
     _pod_host_crew_secret_targets,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
@@ -548,6 +549,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         if entry not in tier_dirs
     )
     tier_dirs = (*tier_dirs, *app_hidden)
+    moved_dirs, moved_files, moved_parents = _moved_store_targets(home, tier_dirs, request)
     relocated_crew_hidden = tuple(
         (
             *_relocated_crew_targets(
@@ -817,6 +819,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A folder a hook's chain steps through, one a ``..`` climbs out of included, is
     # guarded against rename on both backends, like a project file's parents.
     project_parents += tuple(entry for entry in hook_way_folders if os.path.lexists(entry))
+    project_parents += moved_parents
     if namespace:
         # Each link on a hook chain, pinned as the link itself: a pin does not follow it.
         project_parents += tuple(
@@ -1109,6 +1112,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         home=home,
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
+        moved_store_dirs=moved_dirs,
+        moved_store_files=moved_files,
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),

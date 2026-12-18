@@ -104,6 +104,19 @@ def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_moved_tool_store(_floor_monkeypatch):
+    """Pin the tool-store variables off, so the population is the one a host without them plans.
+
+    A store such a variable moves is masked by its own name below one of the person's
+    own folders, so the population would follow the environment the suite runs in. The
+    config home stays the floor's.
+    """
+    for _rel, name, _leaf, _is_file in sandbox._MOVED_STORE_VARS:
+        if name != "XDG_CONFIG_HOME":
+            _floor_monkeypatch.delenv(name, raising=False)
+
+
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
 #: including after the gateway atomically republishes the index.
