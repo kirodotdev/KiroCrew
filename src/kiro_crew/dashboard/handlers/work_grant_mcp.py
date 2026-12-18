@@ -70,6 +70,8 @@ ASKED_TEXT = (
 )
 #: A clear's tries. Under a close's or bind's board lock a grant writes this record at
 #: most twice: the put-back of the one that just left the lock, the write of the next.
+#: Not with a grant cancelled (gateway stop) after its write: no put-back runs, so its
+#: names stay until the revive drop (item closed) or the next close or bind (item open).
 _CLEAR_TRIES = 3
 #: One lock per (conductor, item); weak values, so an idle key keeps nothing.
 _ITEM_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -489,6 +491,7 @@ def _clear(session_key: str, slot: Any) -> str | None:
             )
             break
         except Exception:  # noqa: BLE001 - another writer won: again on a fresh read
-            if not tries_left:
+            if not tries_left:  # never log-only: an audit row (it never raises)
+                routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
                 raise
     return _slot_backend(slot, execution)[0] if slot is not None else None
