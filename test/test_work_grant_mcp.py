@@ -1509,6 +1509,54 @@ async def test_a_close_through_the_route_beside_a_grant_leaves_no_grant(
     assert _granted(records) == ()
 
 
+@pytest.mark.parametrize("drop_reads_first", [True, False])
+async def test_a_clear_after_the_dry_run_takes_the_grant(
+    drop_reads_first, records, delivered, monkeypatch
+):
+    """The commit point (``kept``): the dry run passed and let the board lock go, then the
+    worker's clear (``drop_grants``, what a close or bind runs) takes the record while the
+    grant writes it. The grant's own item is unchanged, so only the record tells: 409,
+    and no name is left. No route reaches this today with the item still open (a bind of
+    the worker's next item is refused ``worker_already_dispatched``); the clear is called
+    as a close or bind calls it."""
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    assert (await _call({"item_id": item_id, "servers": ["slack"]}))[0] == 200
+    flags, loop, clear = _Flags(), asyncio.get_running_loop(), []
+    if drop_reads_first:
+        _pause_the_clear(monkeypatch, records, flags)
+    real = grant._grant_record
+
+    def gapped(*a: Any, **k: Any):  # after the dry run, under the worker lock only
+        def start() -> None:
+            clear.append(
+                asyncio.run_coroutine_threadsafe(grant.drop_grants(None, WORKER_KEY), loop)
+            )
+            clear[0].add_done_callback(lambda _f: flags.set("cleared"))
+
+        if drop_reads_first:
+            start()
+            flags.until("drop_at_write")
+        out = real(*a, **k)
+        flags.set("grant_wrote")
+        if not drop_reads_first:
+            start()
+        flags.until("cleared")
+        return out
+
+    monkeypatch.setattr(grant, "_grant_record", gapped)
+    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(), WORKER_KEY))
+
+    status, body = await asyncio.wait_for(
+        _call({"item_id": item_id, "servers": ["puppeteer"]}), timeout=30
+    )
+
+    assert clear[0].result() is None
+    assert wl.read_work_item(CONDUCTOR, item_id).state == "open"
+    assert status == 409 and body["code"] == grant.ITEM_CHANGED, body
+    assert _granted(records) == ()
+
+
 @pytest.mark.parametrize(
     ("order", "answer"),
     [("grant_waits_for_the_bind", 200), ("clear_ends_first", 200)],
