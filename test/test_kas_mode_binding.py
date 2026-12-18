@@ -306,6 +306,7 @@ class TestModeBinding:
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
         monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: (2, 32, 0))
+        monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _b, **_kw: (2, 32, 0))
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsn", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -320,7 +321,8 @@ class TestModeBinding:
         finally:
             await runtime.kill()
         for handle in (new, loaded):
-            assert "kiro-cli 2.32.0 is older than 2.33.1" in handle.kas_agent_prompt_notice
+            notice = handle.kas_agent_prompt_notice
+            assert "kiro-cli 2.32.0 at " in notice and " is older than 2.33.1" in notice
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
