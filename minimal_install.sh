@@ -172,7 +172,7 @@ elif has npm; then
     fi
 else
     echo "⚠ npm not found — install the agent backend later:"
-    echo "    npm i -g $ACP_NPM_PKG"
+    echo "    npm i -g $(acp_adapter_spec "$REPO_DIR" || printf '%s@<version>' "$ACP_NPM_PKG")"
 fi
 echo "⚠ The default Kiro agent requires Kiro CLI; this installer does not install or sign in to it."
 echo "  Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"

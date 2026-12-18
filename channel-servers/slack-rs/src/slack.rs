@@ -1,8 +1,12 @@
-//! Slack Web API client: the same retries the Python server got from slack_sdk
+//! Slack Web API client: the same retries the Python server gives its calls
 //! (an HTTP 429 waits its `Retry-After` and retries up to 3 times; a dropped
 //! connection retries twice) and the same body rules (form for the read methods
 //! real Slack accepts only that way, JSON for the rest). Redirects are refused.
+//! A post or edit (`call_may`) asks Kiro Crew's policy again before each resend,
+//! after a 429 or a dropped connection.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap};
@@ -32,6 +36,12 @@ fn is_form(method: &str) -> bool {
 /// Why a call failed: Slack's own error code, or a transport failure name.
 #[derive(Debug)]
 pub struct ApiError(pub String);
+
+/// The error `call_may` gives when Kiro Crew's policy said no before a resend.
+pub const REVOKED_ERROR: &str = "posting_revoked";
+
+/// Asks Kiro Crew's policy whether a further write may go out.
+pub type May<'a> = &'a (dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> + Sync);
 
 #[derive(Clone)]
 pub struct Slack {
@@ -91,6 +101,30 @@ impl Slack {
         method: &str,
         body: Map<String, Value>,
     ) -> Result<(Value, HeaderMap), ApiError> {
+        self.call_inner(token, method, body, None).await
+    }
+
+    /// A post or edit: an HTTP 429 or a dropped connection is waited out and resent
+    /// only while `may` (Kiro Crew's policy, asked again after each wait) says yes;
+    /// otherwise [`REVOKED_ERROR`].
+    pub async fn call_may(
+        &self,
+        method: &str,
+        body: Map<String, Value>,
+        may: May<'_>,
+    ) -> Result<Value, ApiError> {
+        self.call_inner(&self.token, method, body, Some(may))
+            .await
+            .map(|(v, _)| v)
+    }
+
+    async fn call_inner(
+        &self,
+        token: &str,
+        method: &str,
+        body: Map<String, Value>,
+        may: Option<May<'_>>,
+    ) -> Result<(Value, HeaderMap), ApiError> {
         let mut clean: Map<String, Value> =
             body.into_iter().filter(|(_, v)| !v.is_null()).collect();
         if matches!(method, "chat.postMessage" | "chat.update") {
@@ -120,6 +154,11 @@ impl Slack {
                 Err(e) if (e.is_connect() || e.is_request()) && conn < CONNECT_RETRIES => {
                     conn += 1;
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                    if let Some(may) = may
+                        && !may().await
+                    {
+                        return Err(ApiError(REVOKED_ERROR.into()));
+                    }
                     continue;
                 }
                 Err(e) => return Err(ApiError(transport_name(&e))),
@@ -134,6 +173,11 @@ impl Slack {
                         .and_then(|v| v.trim().parse::<u64>().ok())
                         .unwrap_or(1);
                     tokio::time::sleep(Duration::from_secs(wait.min(120))).await;
+                    if let Some(may) = may
+                        && !may().await
+                    {
+                        return Err(ApiError(REVOKED_ERROR.into()));
+                    }
                     continue;
                 }
                 return Err(ApiError("ratelimited".into()));

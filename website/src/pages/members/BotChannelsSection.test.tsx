@@ -8,7 +8,7 @@ import BotChannelsSection from './BotChannelsSection'
 import { api } from '../../api/client'
 import type { BotChannelsRead } from '../../api/client/agents'
 import { i18nT } from '../../i18n/t'
-import { PREVIEW_CHANNEL_SERVERS, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
 
 vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
@@ -33,19 +33,29 @@ beforeEach(() => {
   vi.mocked(api.botChannels).mockReset()
   vi.mocked(api.saveBotChannel).mockReset()
   vi.mocked(api.removeBotChannel).mockReset()
+  // Slack v2 needs MCP events on; the off case below turns Slack v2 itself off.
+  setPreviewFlag(PREVIEW_MCP_EVENTS, true)
 })
-afterEach(() => { setPreviewFlag(PREVIEW_CHANNEL_SERVERS, false) })
+afterEach(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
 
 describe('BotChannelsSection', () => {
+  it('renders nothing and reads nothing while Slack v2 is on but MCP events is off', () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, false)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(screen.queryByTestId('bot-channels')).toBeNull()
+    expect(api.botChannels).not.toHaveBeenCalled()
+  })
+
   it('renders nothing and reads nothing while the preview is off', () => {
-    setPreviewFlag(PREVIEW_CHANNEL_SERVERS, false)
+    setPreviewFlag(PREVIEW_SLACK_V2, false)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     expect(screen.queryByTestId('bot-channels')).toBeNull()
     expect(api.botChannels).not.toHaveBeenCalled()
   })
 
   it('offers Connect Slack and says a restart is needed', async () => {
-    setPreviewFlag(PREVIEW_CHANNEL_SERVERS, true)
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(EMPTY)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     expect(await screen.findByTestId('bot-channel-connect-slack')).toBeTruthy()
@@ -53,7 +63,7 @@ describe('BotChannelsSection', () => {
   })
 
   it('creates a connection with both tokens and the owner as the only sender', async () => {
-    setPreviewFlag(PREVIEW_CHANNEL_SERVERS, true)
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(EMPTY)
     vi.mocked(api.saveBotChannel).mockResolvedValue(SAVED)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
@@ -84,7 +94,7 @@ describe('BotChannelsSection', () => {
   })
 
   it('warns that Trust holds Slack messages only when the read says so', async () => {
-    setPreviewFlag(PREVIEW_CHANNEL_SERVERS, true)
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, trust_holds_messages: true })
     const { unmount } = renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     expect(await screen.findByTestId('bot-channels-trust-holds')).toBeTruthy()
@@ -97,7 +107,7 @@ describe('BotChannelsSection', () => {
   })
 
   it('removes only after the second step in the same dialog', async () => {
-    setPreviewFlag(PREVIEW_CHANNEL_SERVERS, true)
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(SAVED)
     vi.mocked(api.removeBotChannel).mockResolvedValue(EMPTY)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
@@ -110,7 +120,7 @@ describe('BotChannelsSection', () => {
   })
 
   it('edits without resending a token the person left empty', async () => {
-    setPreviewFlag(PREVIEW_CHANNEL_SERVERS, true)
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(SAVED)
     vi.mocked(api.saveBotChannel).mockResolvedValue(SAVED)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)

@@ -227,8 +227,13 @@ class FakeSlack:
                 if m["ts"] == a["ts"] and m["channel"] == a["channel"]:
                     if m["user"] != BOT_USER:
                         return {"ok": False, "error": "cant_update_message"}
-                    m["text"] = a["text"]
-                    m["blocks"] = a.get("blocks")
+                    # As real Slack: blocks sent replace the old ones; a text sent with
+                    # no blocks drops them; neither keeps them.
+                    if "blocks" in a:
+                        m["blocks"] = a["blocks"]
+                    elif "text" in a:
+                        m["blocks"] = None
+                    m["text"] = a.get("text", m["text"])
                     return {"ok": True, "ts": m["ts"]}
             return {"ok": False, "error": "message_not_found"}
         if method == "reactions.add":
