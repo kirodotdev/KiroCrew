@@ -776,7 +776,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   landed, so it is neither written nor seeded twice. When the bind is still refused the
   opened session is closed (a close that fails is named) and one checked decide says why;
   a seed that was not delivered, with no setup report landed, ends in a decide too. A
-  decide that is refused as well leaves its text in `STARTS.failed`, per conductor.
+  decide that is refused as well, or raises (a failing board volume), leaves its text in
+  `STARTS.failed`, per conductor, and the queue goes on to its next item.
   The summary read and `retry_unbound`'s reply (read before that call queues anything)
   show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
   `unfinished` reasons of 300 characters, neither key when none is kept; the

@@ -661,6 +661,29 @@ def test_a_refused_restart_writes_no_decide_over_an_open_ask(monkeypatch) -> Non
     assert [f["item_id"] for a, f in writes.writes if a == "decide"] == [plain]
 
 
+def test_a_decide_that_raises_keeps_its_reason_and_the_queue_goes_on(monkeypatch) -> None:
+    gateway, writes = _Gateway(monkeypatch), _Writes()
+    first, second = _items(2)
+
+    def fails_first() -> None:
+        if len(gateway.created) == 1:
+            raise RuntimeError("no engine")
+
+    async def raising(action: str, fields: dict) -> str:
+        raise OSError("board volume failing")
+
+    gateway.on_create = fails_first
+    writes.write = raising  # type: ignore[method-assign]
+    batch.STARTS.failed.clear()
+    try:
+        _run_starts(gateway, writes, [first, second])
+        assert gateway.created == [first, second]
+        assert batch.STARTS.failed[CONDUCTOR][first]
+        assert batch.STARTS.queued(CONDUCTOR) == frozenset()
+    finally:
+        batch.STARTS.failed.clear()
+
+
 def test_a_refused_owed_decide_is_logged(monkeypatch, caplog) -> None:
     import logging
 
