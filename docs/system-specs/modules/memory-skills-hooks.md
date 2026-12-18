@@ -1835,7 +1835,27 @@ terminated and, if it survives the grace, killed, and joined before anything els
 the child cannot start, exits non-zero, exits without a result or times out, the parent
 runs the full pass in process and logs one WARNING that names the reason. A busy write lock is not a failure: the child
 leaves no marker and exits 0, exactly as the in-process pass does, and the next start
-repeats the pass. Warnings the pass itself logs (rows skipped for lack of an id) are sent
+repeats the pass. One hand-edited row cannot fail the open of the whole store. A row
+with no id is skipped and left untouched. A row with a BLOB in any other column but
+`embedding` (`memory_record_metadata.binary_columns`) was edited by hand: JSON, the
+content hash and the model prompt have no form for bytes and no text stands for them
+faithfully, so the pass leaves that row out of the journal and does not change it. Its
+metadata stays as it was, and a repair of the row is noted and journalled like any
+edit. Each pass that meets such rows logs one WARNING per relation naming each row's
+key and columns (the first 20, then a count), never a value. The other paths that
+read whole rows leave it out by the same rule: the lesson reads built on
+`vector_memory_runtime.lessons._lesson_rows_sql` and `count_lessons` (rendering, the
+population checks, the dashboard, CLI and Slack lists, the write and delete scans),
+the consolidation snapshot (`_semantic_snapshot_in_pages`) and the Records list
+(`memory_edit._rows`). A write that names the row's key fails in `sync_record` and
+rolls back, so the row stays as stored until a person rewrites the column as text or
+deletes the row. A value nested past the interpreter's limit is journalled with its
+stored text searched for email addresses, and a restore of that version answers
+`memory_revision_unreadable`. Every lesson read decodes `value_json` through
+`lesson_value_decode.decode_lesson_value`, which answers `UNREADABLE` for a BLOB, for
+text that is not JSON and for a value nested past that limit, and each path skips that
+row and keeps the others.
+Warnings the pass itself logs (rows skipped for lack of an id) are sent
 back over the pipe, the first 50 plus a count of the rest, and logged by the parent. `limit_v1_accepted_history` always runs in the
 parent, after the child has finished. `kirocrew doctor --reconcile-memory` runs its full
 pass in the doctor process. Reconcile skips rows whose content hash is unchanged, and the history
