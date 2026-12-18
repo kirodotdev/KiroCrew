@@ -179,7 +179,9 @@ door it goes through (`page_summaries._record`). The book's rows are bounded: ea
 keeps only the applied summaries' names, and deleting a Bot drops its rows as a step of
 its own (`page_summaries.forget`), so a cron store that cannot be read does not leave
 them. Only a model call moves the floor's clock, so an over-budget note does not delay
-the next real summary, and the floor never holds back such a note either. A result is written only while its definition is still in force,
+the next real summary, and the floor never holds back such a note either. A row a summary wrote is never read as a source's
+data, and each summary after the first in one pass reads the fold again, so it neither
+says data an earlier model call outlived nor spends its floor on it. A result is written only while its definition is still in force,
 read again after the model call under the page's write lock (`instance.write_lock`, the
 lock apply, rollback and adopt hold) together with the append (`_record_if_current`), so a page applied meanwhile (a new prompt, or the name
 reused as a refresh type) never gets the old answer over its own record. The book's
