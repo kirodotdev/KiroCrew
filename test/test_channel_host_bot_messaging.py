@@ -1354,6 +1354,12 @@ class TestRoutes:
         assert "list_channels" not in [t for t, _a in client.chat.calls]
         r = await client.post("/v1/crew/bot-messaging/channels", json={"name": "!!!"})
         assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
+        # An id starts with a letter or digit: a leading "_" is dropped, not refused.
+        r = await client.post("/v1/crew/bot-messaging/channels", json={"name": "_review"})
+        made = [a for t, a in client.chat.calls if t == "create_channel"]
+        assert r.status == 201 and made[-1]["conversation"] == "review"
+        r = await client.post("/v1/crew/bot-messaging/channels", json={"name": "__"})
+        assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
 
     @pytest.mark.asyncio
     async def test_a_read_mark_goes_up_to_the_message_on_screen(self, client: Any) -> None:

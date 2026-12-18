@@ -311,7 +311,9 @@ async def _create_channel(request: web.Request) -> web.Response:
         raise _Refused(400, "invalid_request", "name must be a string")
     if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
         raise _Refused(400, "invalid_request", "members must be a list of ids")
-    channel = _CHANNEL_NAME_JUNK.sub("-", name.lower()).strip("-")[:80]
+    # An id starts with a letter or digit (the server's own rule), so a leading
+    # "_" or "-" goes too: "_review" is "review", never a refusal read as taken.
+    channel = _CHANNEL_NAME_JUNK.sub("-", name.lower()).strip("-_")[:80].strip("-_")
     if not channel:
         raise _Refused(400, "invalid_request", "the name holds no letter or digit")
     # Every member is resolved first: a Bot removed since the dialog loaded refuses

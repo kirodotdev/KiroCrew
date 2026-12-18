@@ -128,7 +128,7 @@ export function createMockBotMessagingApi(): BotMessagingApi {
     },
 
     async createChannel({ name, members, private: isPrivate }: NewChannel) {
-      const id = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+      const id = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '')
       if (!id) throw new Error('bad_name')
       if (store.some(s => s.id === id)) throw new Error('name_taken')
       const all = [...new Set([ME, ...members])]
