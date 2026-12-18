@@ -604,7 +604,7 @@ export default function App() {
       <div className="flex-1 min-h-0 relative">
       {/* Local pane: the native dashboard. Hidden (not unmounted) while a remote
           instance tab is active, so local state/websocket survive the switch. */}
-      <div className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
+      <div data-local-pane className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
       {/* Floating layers this pane opens portal into a container hidden with it
           (see components/overlayRoot), and while the first-run sign-in holds the
           app (FirstRunSignInHold hides the pane itself). */}
