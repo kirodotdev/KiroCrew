@@ -345,7 +345,7 @@ def test_a_restart_refusal_the_conductors_retry_meets_too_names_no_retry(why) ->
     assert "retry_unbound=true" in batch.unstarted_decision("needs a person")
 
 
-@pytest.mark.parametrize("caller_folder", ["fld-team", ""])
+@pytest.mark.parametrize("caller_folder", ["fld-team", "", "cleared"])
 def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folder) -> None:
     """As a one-item ``work_dispatch`` is, per the creator-folder decision: the
     caller's own folder, inherited; an unfiled caller's workers open at the top level."""
@@ -357,10 +357,14 @@ def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folde
 
     async def create(state, **kw):
         asked.append({k: kw.get(k) for k in ("folder_id", "folder_inherited")})
+        if caller_folder == "cleared":  # its folder is deleted after the first start
+            conductor.folder_id = ""
         return await made(state, **kw)
 
     monkeypatch.setattr(sc, "create_session", create)
-    conductor = SimpleNamespace(folder_id=caller_folder)
+    conductor = SimpleNamespace(
+        folder_id="fld-team" if caller_folder == "cleared" else caller_folder
+    )
     monkeypatch.setattr(sc, "caller_slot_key", lambda _s, k: "chat-1" if k == CONDUCTOR else "")
     state = SimpleNamespace(get_slot=lambda name: conductor if name == "chat-1" else None)
     ids = _items(2)
@@ -377,5 +381,12 @@ def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folde
             bind=board.bind,
         )
     )
+    if caller_folder == "cleared":  # read at each create: the second opens unfiled
+        filed, unfiled = {"folder_id": "fld-team", "folder_inherited": True}, {
+            "folder_id": "",
+            "folder_inherited": False,
+        }
+        assert asked == [filed, unfiled] and len(gateway.created) == 2
+        return
     want = {"folder_id": caller_folder, "folder_inherited": bool(caller_folder)}
     assert asked == [want, want]

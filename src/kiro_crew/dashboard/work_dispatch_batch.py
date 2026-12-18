@@ -489,10 +489,6 @@ async def start_items(
         return why
 
     write = logged
-    try:  # filed in the caller's folder, as a one-item create is; a failed read files none
-        folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
-    except Exception:  # noqa: BLE001
-        folder = ""
 
     for item_id, spec in queue:
         try:
@@ -513,7 +509,7 @@ async def start_items(
                     await _start_one(
                         state,
                         key,
-                        {**session, "folder_id": folder},
+                        session,
                         item_id,
                         spec,
                         fence=fence,
@@ -622,6 +618,10 @@ async def _start_one(
         await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
     await sc.prewarm_enabled_check()
+    try:  # filed in the caller's folder, as a one-item create is; a failed read files none
+        folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
+    except Exception:  # noqa: BLE001
+        folder = ""
     try:
         created = await sc.create_session(
             state,
@@ -629,8 +629,8 @@ async def _start_one(
             title=str(spec.get("session_title") or spec.get("title") or ""),
             agent=str(session.get("agent") or ""),
             agent_kind=str(session.get("agent_kind") or ""),
-            folder_id=str(session.get("folder_id") or ""),
-            folder_inherited=bool(session.get("folder_id")),
+            folder_id=folder,
+            folder_inherited=bool(folder),
             model=str(session.get("model") or ""),
             reasoning_effort=session.get("reasoning_effort"),
             trigger_skills=session.get("skills"),
