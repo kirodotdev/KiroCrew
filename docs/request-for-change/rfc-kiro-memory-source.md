@@ -1,12 +1,12 @@
 ---
 title: The Memory page shows and manages Kiro Memory as one more source
-status: draft
+status: accepted
 author: buluoray, with Kiro Crew
 created: 2026-12-09
 last-audited: 2026-12-10
 audited-at: 17459a7d5e
 doc-pr: 50392
-implementation-prs: []
+implementation-prs: [50776]
 tracking-issues: [50387]
 supersedes: []
 superseded-by: []
@@ -450,6 +450,25 @@ been made yet.
     answer when the cloud does not answer (`cloudUnavailable`)?
 12. How long until a second device signed in to the same account shows an edit
     and a delete made on the page.
+
+### 9.1 Results of the first signed-in run
+
+Run on 2026-12-18 for the Phase 1 head `7a52fe673e47`, on a throwaway Amazon
+Linux 2023 x86_64 machine, Kiro Crew installed as a system service, KAS through
+`kiro-cli acp --agent-engine v3` (kiro-cli 3.12.0), one signed-in account and one
+made-up memory (`kc-test-50776-color`). Bodies and steps:
+[#50776 comment](https://github.com/kirodotdev/KiroCrew/pull/50776#issuecomment-7829805971).
+
+| Item | Answer from this run |
+|---|---|
+| 1 (kiro-cli's v3 engine) | Yes. A session-less `_kiro/memory/list` on the engine of a running Crew chat returned the made-up memory (`total: 1`, counts by type and scope). Crew's own bundle process is not answered: this run used the kiro-cli route. |
+| 2 | `createdAt` and `updatedAt` are ISO 8601 UTC with milliseconds (`2026-12-18T03:44:51.735Z`). `usage` appears (`accessCount`, `useCount`). The entry also carries `unresolvedConflict`. No `_meta.kiro.cloudState` appeared on this account. |
+| 4 | `getSyncStatus` answered `{"state": "off"}` on an account without sync; no `pending` count. A synced account is not answered. |
+| 9 (kiro-cli's v3 engine) | Yes for `create` and `delete`: both answered session-less on a fresh `kiro-cli acp --agent-engine v3` process sent only `initialize`; a `get` of the deleted id then failed. `update` and Crew's own process are not answered. |
+| Phase 1 routes | Switch off: all three routes answer `{"available": false, "reason": "switch_off"}`. Switch on: list, get by id and sync answer 200 with the made-up memory. Main answers 404 on every route. |
+
+Items 3, 5, 6, 7, 8, 10, 11 and 12, and the §7 numbers, are not answered by this
+run.
 
 ## 10. Migration plan
 
