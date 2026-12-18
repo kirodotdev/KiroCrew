@@ -464,7 +464,8 @@ def test_a_board_the_tool_gate_refuses_is_left_unstarted_and_said_once(monkeypat
     )
     with caplog.at_level(logging.INFO, logger="kiro_crew.dashboard.work_dispatch_batch"):
         assert asyncio.run(batch.restart_unstarted(_live(CONDUCTOR))) == 0
-    assert gateway.created == [] and writes.writes == []
+    assert gateway.created == [] and [a for a, _f in writes.writes] == ["decide", "decide"]
+    assert all("(needs a person)" in f["decision"] for _a, f in writes.writes)
     assert audits == [("denied", "restart 2", "needs a person")]
     said = [r.getMessage() for r in caplog.records if "left unstarted" in r.getMessage()]
     assert said == ["batch dispatch: 2 item(s) of a board left unstarted: needs a person"]
@@ -541,7 +542,8 @@ def test_a_start_that_cannot_be_recorded_is_not_made(monkeypatch) -> None:
 
     monkeypatch.setattr(batch, "note_start", unrecordable)
     _run_starts(gateway, writes, [item])
-    assert gateway.created == [] and writes.writes == []
+    assert gateway.created == [] and [a for a, _f in writes.writes] == ["decide"]
+    assert "step note_start" in writes.writes[0][1]["decision"]
 
 
 def _quiet_pass(monkeypatch, caplog, verdict: str) -> tuple[list[str], list[tuple]]:

@@ -199,8 +199,9 @@ def test_a_refused_bind_is_logged_and_leaves_the_item_unstarted(monkeypatch, cap
     assert all("crew log unit is not known" in r.getMessage() for r in refused)
 
 
-class _GatewayExit(Exception):
-    """The gateway stopping between two writes of the batch call."""
+class _GatewayExit(BaseException):
+    """The gateway stopping between two writes of the batch call: not an error the
+    call answers, so it is no ``Exception``."""
 
 
 def _dispatch_until_exit(gateway: _Gateway, n: int, *, exit_after_creates: int) -> list[str]:

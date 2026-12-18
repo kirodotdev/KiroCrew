@@ -339,3 +339,16 @@ def test_every_real_acceptance_kind_passes_for_a_full_batch_with_room(acceptance
     assert size * 20 < MAX_ENTRY_BYTES
     _template, specs = batch.plan(body)
     assert all(isinstance(spec, dict) for spec in specs)
+
+
+def test_only_the_values_the_template_names_are_kept(monkeypatch):
+    """Every value is checked, but a key the template never names is not copied."""
+    seen: list[set] = []
+    real = batch.render
+    monkeypatch.setattr(batch, "render", lambda t, v: seen.append(set(v)) or real(t, v))
+    row = {"x": "a", **{f"unused{i}": "v" for i in range(50)}}
+    _template, specs = batch.plan(_body([row] * 3, seed="do {{x}}"))
+    assert specs[0]["seed"] == "do a" and seen and all(keys <= {"x"} for keys in seen)
+    bad = {**row, "unused7": True}  # a bad value under an unused key still refuses its row
+    _template, specs = batch.plan(_body([row, bad], seed="do {{x}}"))
+    assert specs[1] == "item 1: every per-item value must be a string or an integer"
