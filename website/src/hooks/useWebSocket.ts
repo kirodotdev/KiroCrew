@@ -806,7 +806,7 @@ export function useWebSocket() {
             break
           }
           case 'subagent_tool':
-            dispatch(sseSubagentTool(data as { slot: string; id: string; tool: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }))
+            dispatch(sseSubagentTool(data as { slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }))
             break
           case 'subagent_tool_result':
             dispatch(sseSubagentToolResult(data as SubagentToolCallRecord & { slot: string; id: string }))
