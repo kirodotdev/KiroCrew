@@ -250,13 +250,14 @@ test("the overnight restart (unattended) installs with no install window; Restar
   await untilQuitAndInstall(night.h);
   assert.ok(night.h.timeline.includes("quitAndInstall"));
   assert.deepStrictEqual(night.windowsShown, [], "docs/decisions/2026-12-08: no update window opens by itself");
-  assert.strictEqual(night.records.length, 1, "the record is still written, so a cut-short night install is retried");
+  assert.strictEqual(night.records.length, 0, "a night install that does not land stays with the overnight scheduler, not the start-time retry");
 
   const click = restartHarness();
   await click.h.updater.install();
   click.h.updater.relaunch();
   await untilQuitAndInstall(click.h);
   assert.deepStrictEqual(click.windowsShown, ["1.1.0"]);
+  assert.strictEqual(click.records.length, 1, "a person's Restart now is recorded for the start-time retry");
 });
 
 test("off macOS a plain quit's install neither records nor says the app reopens", async () => {

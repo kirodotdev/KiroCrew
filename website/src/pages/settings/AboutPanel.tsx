@@ -1513,10 +1513,13 @@ export function AboutPanel() {
           {installRetryFailed && (
             // One line and the one way forward: Install again runs the same
             // check Check for updates does, which brings the update card back.
+            // Install again shows only where Check for updates would (an
+            // updater that can check); the notice and the hand-off stay either way.
             <ErrorNotice
               message={i18nT('pages.settings.aboutPanel.install_retry_failed', { version: installRetryFailed })}
               testId="update-install-retry-failed"
-              actions={(
+              askAgent
+              actions={showCheckButton && (
                 <button
                   type="button"
                   className="whitespace-nowrap"

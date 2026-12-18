@@ -171,6 +171,16 @@ describe('AboutPanel download states', () => {
     expect(again.textContent).toBe(i18nT('pages.settings.aboutPanel.install_again'))
     fireEvent.click(again)
     await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+    // The failure keeps its agent hand-off (errors-use-error-notice).
+    expect(within(note).getByRole('button', { name: /ask the agent/i })).toBeTruthy()
+  })
+
+  it('keeps the notice but offers no Install again where the updater cannot check', async () => {
+    mountWithStates({ installRetryFailed: '0.1.3', disabled: 'volume' })
+    const note = await screen.findByTestId('update-install-retry-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.install_retry_failed', { version: '0.1.3' }))
+    expect(within(note).queryByTestId('update-install-again')).toBeNull()
+    expect(screen.queryByTestId('about-check-for-updates')).toBeNull()
   })
 
   it('renders a determinate progress bar when percent is present', async () => {

@@ -995,7 +995,10 @@ function createFeedLane({
       }
       installing = true;
       deferredInstalling = true;
-      if (osPlatform === "darwin") {
+      // An overnight install that does not land stays with the overnight
+      // scheduler (one try a night, no window): it records nothing for the
+      // start-time retry.
+      if (osPlatform === "darwin" && !unattendedInstall) {
         try { onInstallStarting({ from: app.getVersion(), to: stagedVersion, file: stagedFile }); } catch (err) {
           log.error("[update] could not record the install for a retry at start", err);
         }
