@@ -1520,6 +1520,27 @@ def _push_yolo_policy() -> None:
     # same state (idempotently) and the shared channel-trust mapping with it, so the
     # restore callable is simply dropped.
     _revoke_grants_for_policy_deny()
+    _notify_policy_deny_listeners()
+
+
+#: Called once per resolved deny of ``yolo``, never for the mask an install holds
+#: while it resolves: grants kept outside this module (a dashboard chat's own YOLO,
+#: ``dashboard.chat_yolo``) end there too. Filled at import by their owners.
+_policy_deny_listeners: list[Callable[[], None]] = []  # process-cache-ok: import-time hooks
+
+
+def add_policy_deny_listener(listener: Callable[[], None]) -> None:
+    """Call *listener* after each resolved deny of ``yolo``. Never called for a mask."""
+    if listener not in _policy_deny_listeners:
+        _policy_deny_listeners.append(listener)
+
+
+def _notify_policy_deny_listeners() -> None:
+    for listener in list(_policy_deny_listeners):
+        try:
+            listener()
+        except Exception:
+            logger.warning("a policy-deny listener raised; its grants may stay", exc_info=True)
 
 
 def _revoke_grants_for_policy_deny() -> None:

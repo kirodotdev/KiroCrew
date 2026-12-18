@@ -202,20 +202,10 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # KAS saves a tool result of 30,000 characters or more to a file and shows the
     # model only its first and last 500, so a caller on KAS is told that engine's
     # smaller bound, and the MCP tool fits the reply to it.
-    from kiro_crew.agent_discovery import served_provider_label
-    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+    from kiro_crew.skills_body_reads import kas_read_budget
 
-    sessions = getattr(state, "sessions", None)
-    served = (
-        sessions.get_provider(request.headers.get("X-Session-Key", ""))
-        if sessions is not None
-        else None
-    )
-    budget = (
-        {"read_budget": KAS_SKILL_READ_CAPACITY}
-        if is_kas_provider_label(served_provider_label(served))
-        else {}
+    budget = kas_read_budget(
+        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
     )
     if published_only:
         return web.json_response(

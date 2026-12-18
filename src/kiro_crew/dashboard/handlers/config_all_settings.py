@@ -70,8 +70,8 @@ READONLY_REASONS: dict[str, str] = {
     # (agent_sdk/backends_routing.permission_value_for).
     "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
-    # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
-    # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
+    # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the page has no
+    # range that says "0 or at least SUBAGENT_TIMEOUT_MIN", so it could save one.
     "agent.subagent_timeout_secs": WHY_SAFETY,
     "mcp.honour_auto_approve": WHY_SAFETY,
     "mcp.protect_kiro_permission_rules": WHY_SAFETY,
@@ -96,6 +96,9 @@ READONLY_REASONS: dict[str, str] = {
     # Settings -> Security -> Browser.
     "browser.local_network_access": WHY_REACH,
     "agent.kas_api_key_sign_in": WHY_SIGN_IN,
+    # On, chats use KIRO_API_KEY ahead of the stored Kiro sign-in; Settings ->
+    # Kiro account's key form writes it (kas_api_key.py).
+    "agent.kas_api_key_first": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).
     "agent.kas_auth": WHY_SIGN_IN,
@@ -202,7 +205,6 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     "session.pool_size": {"tab": "agent"},
     "session.pool_agent": {"tab": "agent"},
     "session.pool_ttl_secs": {"tab": "agent"},
-    "agent.subagent_max_turns": {"tab": "agent"},
     "agent.max_subagents": {"tab": "agent"},
     "agent.subagent_auto_max": {"tab": "agent"},
     # Settings -> Developer -> Configuration.

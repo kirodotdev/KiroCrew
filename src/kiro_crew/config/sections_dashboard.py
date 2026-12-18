@@ -32,10 +32,12 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
     "xfce4-terminal",
 )
 
-# The values ``dashboard.default_approval_mode`` takes: the mode a plain chat the
-# owner starts from the dashboard opens on (``dashboard.chat_default_mode``).
-# ``yolo`` is process-wide, never one chat's start mode.
-DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
+# The values ``dashboard.default_approval_mode`` takes: the picker's "All chats"
+# mode, which a plain chat the owner starts from the dashboard opens on
+# (``dashboard.chat_default_mode``) and which every open chat with no pick of its
+# own takes when it is set (``dashboard.mode_scope``). ``yolo`` is set in
+# Settings > Security, never as All chats.
+DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "approve_for_me", "trust")
 
 # Feature previews that run only while each preview they name is on too. The
 # stored switches are never changed for it: a dependent whose prerequisite is off
@@ -754,12 +756,14 @@ class DashboardConfig:
     default_approval_mode: str = field(
         default="normal",
         metadata=_meta(
-            "New chats start on",
-            "Approval mode a plain chat you start from the dashboard opens on: "
-            "'normal' asks before each tool; 'trust_reads' runs read-only tools "
-            "and read-only shell commands without asking; 'trust' runs tools without "
-            "asking and answers block-rule override cards, as picking Trust in the chat "
-            "does. Crewmates, channels, "
+            "All chats mode",
+            "The approval mode the chat picker's All chats pill sets: plain chats you "
+            "start from the dashboard open on it, and open chats with no pick of their "
+            "own take it when it is set. 'normal' asks before each tool; 'trust_reads' "
+            "runs read-only tools and read-only shell commands without asking; "
+            "'approve_for_me' lets the engine approve the calls it judges safe, where the "
+            "chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without "
+            "asking, as picking Trust in the chat does. Crewmates, channels, "
             "schedules and agents keep their own settings, and the approval-modes "
             "policy can hold a chat on 'normal'.",
             enum=list(DEFAULT_APPROVAL_MODES),

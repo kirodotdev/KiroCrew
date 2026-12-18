@@ -794,7 +794,7 @@ async def steer_into_running_turn(
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
         slot._turn_owner_sent = False
-        note_steer(slot, loop_wake=nudge_meta is not None)
+        note_steer(slot, loop_wake=nudge_meta is not None, state=state)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (

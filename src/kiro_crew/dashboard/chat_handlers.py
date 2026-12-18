@@ -300,6 +300,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _STRICT_NATIVE_ACTIONS,
     _apply_inherited_postures,
     _approval_target_required,
+    _audit_yolo_override,
     _deny_approval_mode,
     _deny_override_answer_refusal,
     _deny_trust_pattern,
@@ -322,6 +323,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     bare_approval_decide_allowed,
     deny_session_approval_caller,
     finish_approval_change,
+    sync_session_policies,
 )
 from kiro_crew.dashboard.chat_api.slot_assignment_preflight import (  # noqa: F401
     _check_new_slot_assignment,

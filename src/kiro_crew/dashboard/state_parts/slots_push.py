@@ -544,7 +544,11 @@ def broadcast(self: DashboardState, bare: list[dict] | None, bare_secs: float) -
     if fabric:
         slots_push_fabric.note_inline_pass(self, bare)
 
-    yolo_active = self.is_yolo_active()  # expire first if needed
+    from kiro_crew.safety_override import safety_override
+
+    # The gateway grant only (expired first if needed): the frame's ``yolo`` is
+    # the app-wide switch, and a chat's own YOLO rides on its row (``chat_yolo``).
+    yolo_active = safety_override().is_active()
     # PUBLIC-repo chip status rides the general frame so any authenticated
     # dashboard user (SSE and WS both run on dashboard-user tokens) sees the
     # merged/closed/CI glyph for a repo whose lifecycle is already

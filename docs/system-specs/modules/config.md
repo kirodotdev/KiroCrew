@@ -954,10 +954,11 @@ whose stored value equals the old default, comparing type as well as value so a
 stored `0` is not read as `False`.
 
 Every registered row is listed once, in the table under *Auto-adoption* below,
-with its change and the reason it adopts or only reports. **Five** carry
-`auto_adopt` -- the agent timeout budgets, the spawn memory floor, the KAS
-MCP sign-in vault and the Windows unsandboxed-exec acknowledgement -- and every
-other row is report-only.
+with its change and the reason it adopts or only reports (a key with two old
+defaults has two rows). The rows that carry `auto_adopt` are the ones the table
+marks `adopts` -- the chat-turn ceiling, the spawn memory floor, the KAS MCP
+sign-in vault, the Windows unsandboxed-exec acknowledgement and the memory index
+mode -- and every other row is report-only.
 `test_the_spec_table_lists_every_registered_row` keeps that table equal to the
 registry.
 
@@ -1007,10 +1008,12 @@ an operator's deliberate cap. The three-hour execution timeout remains separate.
 ### Auto-adoption, and the line it does not cross
 
 Reporting is the right answer only while the two readings of a stored value are
-indistinguishable AND holding the old value is survivable. On the two agent timeout
-budgets neither holds: an install carrying `agent.subagent_timeout_secs: 1800` reaps
-every subagent at 30 minutes on a build whose default is 10800, and its operator
-sees timeouts instead of results having never chosen 1800. Nor on the spawn
+indistinguishable AND holding the old value is survivable. On the chat-turn ceiling
+neither holds: an install carrying `agent.chat_turn_timeout_secs: 7200` cuts a turn at
+two hours, below the longest turn the shipped budgets produce, and its operator sees
+the agent stop mid-work having never chosen 7200. (The sub-agent deadline adopted
+the same way until its default became no deadline at all; a row whose adoption would
+remove a limit outright is report-only.) Nor on the spawn
 memory floor: a materialized `agent.spawn_min_memory_gb: 4.0` keeps 4 GB free after
 every start, which a 16 GB laptop rarely has, so its subagents wait in the queue
 and essentially never start. The existing mechanism's
@@ -1026,7 +1029,6 @@ names that test; every other report-only row gives its plain reason:
 
 | Key | Change | | Pinned by, or why |
 |---|---|---|---|
-| `agent.subagent_timeout_secs` | 1800 -> 10800, #8891 | adopts | -- |
 | `agent.chat_turn_timeout_secs` | 7200 -> 14400, #8949 | adopts | -- |
 | `agent.spawn_min_memory_gb` | 4.0 -> 2.0, #15890 | adopts | -- (the 4.0 inputs in the admission tests set a floor, they do not pin a stored 4.0 as supported; the opt-out is `0`, not the old default) |
 | `agent.kas_persist_mcp_sign_in` | false -> true, #28630 | adopts | -- (false was the default until this change, so the only value an owner had reason to write was true; a false set back after the one-shot adoption is kept as the opt-out) |
@@ -1038,7 +1040,8 @@ names that test; every other report-only row gives its plain reason:
 | `mcp_gateway.forward_declared_env` | false -> true, #4566 | reports | `test_a_real_false_still_turns_it_off` |
 | `stt.model` | "turbo" -> "base", 0.5.0 | reports | a picker value; adopting changes transcription accuracy |
 | `instances.warm_set_cap` | 5 -> 0, #7248 | reports | 5 is an ordinary deliberate cap |
-| `agent.subagent_max_turns` | 100 -> 1000, #12203 | reports | an explicitly stored 100 is a supported cost/turn cap |
+| `agent.subagent_timeout_secs` | 1800 -> 0, #8891 | reports | a stored 1800 adopted onto 10800 until the default became no deadline; adopting it now leaves the run with none, so an unacknowledged 1800 (possibly typed after the ledger was written) is reported. Installs already adopted keep their ledger record |
+| `agent.subagent_timeout_secs` | 10800 -> 0, #54932 | reports | a stored 10800 may be a deadline the operator chose; adopting it removes the deadline, which only the operator decides |
 | `agent.session_control` | false -> true, #8375 | reports | false is the supported withdrawal of peer-session tools from ordinary agents; crew members and the owner-tab Conductor keep a creator-fenced dispatch bypass unless `agent.member_dispatch` is also false; its `note` reaches the load line too (`meaning_moved`, above) |
 | `skills.lazy_load` | false -> true, #12131 | reports | false is the supported switch to the short skill entry; its `note` reaches the load line too (`meaning_moved`, above) |
 | `agent.subagent_spawn_stagger_secs` | 2.0 -> 0.25, #12203 | reports | the knob to raise when the host or provider is the bottleneck |
@@ -1127,6 +1130,9 @@ contended acquire raises `BlockingIOError`, which the migration treats as "defer
 the next load" -- the same deferral `_persist_config_migration` already takes on a
 contended config lock. A CLI caller keeps the wait: no loop to stall, no later retry.
 
+An acknowledgment answers the one stored value it was given for (`drift_is_acked`, type
+included): a key can have a row per old default, so keeping an old 100 does not affirm a
+1000 stored later, in the load line, the listing, `doctor` or a bare `--keep`/`--adopt`.
 `--keep` still wins: an acknowledged value is not drift, so affirming a key before
 it is adopted keeps it, which is the answer for an operator who did choose 1800.
 
@@ -2192,7 +2198,7 @@ an underscore, or appears in one of two explicit maps in `resolution.py`:
 | map | why the key is excluded |
 | --- | --- |
 | `_SECTION_KEYS_EMITTED_ELSEWHERE` | `to_dict()` writes it from outside the section dataclass, either conditionally (`slack.channels`, `dm_activation`, `trusted_bot_ids` — absence is a deliberate deletion) or from the top-level object (`slack.observe_max_messages`, `observe_ttl_hours`). |
-| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. |
+| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys, `agent.subagent_max_turns` — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. A retired key in `_RETIRED_SECTION_KEYS_WARNED` gets one load-time warning (`warn_retired_section_keys`) when its stored value is none of the defaults a build wrote for it, listed per key (`agent.subagent_max_turns`: 0, 100 and 1000; `dashboard.use_builtin_browser`: true; `dashboard.browser_view_port`: 0). A stored written default also warns if the acknowledgment for that key matches both its value and its type. |
 
 A key the schema DOES model but validation rejected also stays dropped, because
 re-emitting it would make the bad value permanent and re-warn on every load.
@@ -4231,8 +4237,8 @@ class AgentConfig:
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (the agent budget, and spawn_min_memory_gb where chats do not share). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
-    subagent_max_turns: int = 1000  # default per-subagent tool-call budget. Load-time clamped to [1, 1000]
-    subagent_timeout_secs: int = 10800  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 uses the default; load-time clamped to 60..86400
+    subagent_timeout_secs: int = 0  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 is no deadline; a positive value below 60 is raised to 60, with no upper bound
+    subagent_max_credits: float = 5000.0  # credits one run may spend before it is stopped with its partial result kept; 0 is off; only a credit-billed harness counts toward it
     subagent_result_ttl_secs: int = 3600  # seconds a delivered subagent's result.txt is retained before the reaper prunes it
     chat_turn_timeout_secs: int = 14400  # wall-clock ceiling for one chat turn. Load-time clamped to [300, 86400]; the ACP prompt wait follows it (resolve_prompt_timeout)
     tool_approval_timeout_secs: int = 600  # how long a chat turn waits for a human to answer a tool-approval prompt. Load-time clamped to [30, 7200] AND to 60s below chat_turn_timeout_secs
@@ -4416,7 +4422,7 @@ class DashboardConfig:
     url: str = ""                  # public URL for the dashboard (used in Slack links); restart=True
     # ... restore_sessions / bot_name / avatar / widget_density / auto_open_browser / etc.
     default_memory_mode: str = "persistent"  # persistent | incognito | temporary; default for user-created dashboard chats only
-    default_approval_mode: str = "normal"  # normal | trust_reads | trust (DEFAULT_APPROVAL_MODES); the approval mode the machine owner's plain New chat opens on (Settings → Chat → Sessions → **Approval Mode for New Chats**; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). Any other value, a wrong type or an absent key builds "normal". Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
+    default_approval_mode: str = "normal"  # normal | trust_reads | approve_for_me | trust (DEFAULT_APPROVAL_MODES); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat with no pick of its own (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere; decision 2026-12-15-the-chat-picker-has-four-modes-each-with-an-all-chats-pill.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). Any other value, a wrong type or an absent key builds "normal". Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
     verbosity: str = "answer_only" # "default" | "concise" | "answer_only" (retired "ultra" is read as "answer_only"); anything but "default" injects a [RESPONSE PREFERENCES] block into SESSION CONTEXT for every agent (see "Response verbosity reaches every agent" below). Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). A fresh install starts at "answer_only"; an existing config keeps the level it already stores, since every full save writes the key. An unrecognized value injects nothing.
     preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. A set code also picks the language of the gateway-written return brief (session.md, "The four parts"), English where the brief has no row for it. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
     theme_mode: str = ""           # "dark" | "light" | "system" | "schedule"; empty = unset (frontend falls back to localStorage or "system")
@@ -4940,8 +4946,6 @@ and re-exported by `sections.py` and `loader.py`; the load-time clamp lives in
 | Constant | Value | Field |
 |----------|-------|-------|
 | `SUBAGENT_AUTO_MAX_CEILING` | 64 | `agent.subagent_auto_max`, `agent.max_subagents` |
-| `SUBAGENT_MAX_TURNS_CEILING` | 1000 | `agent.subagent_max_turns` |
-| `SUBAGENT_TIMEOUT_MAX` (`constants.py`, beside `SUBAGENT_TIMEOUT_MIN`) | 86400 | `agent.subagent_timeout_secs` |
 | `POOL_SIZE_MAX` | 10 | `session.pool_size` |
 | `CHAT_TURN_TIMEOUT_MIN` / `_MAX` | 300 / 86400 | `agent.chat_turn_timeout_secs` |
 | `TOOL_APPROVAL_TIMEOUT_MIN` / `_MAX` | 30 / 7200 | `agent.tool_approval_timeout_secs` |
@@ -6119,9 +6123,10 @@ read. An integer listed in `loader_builders._SECURITY_BOUNDED_FIELDS` takes that
 range instead (`_security_bounds`): the loader records a clamp of one of those as
 possible tampering, so a save from this page must never need one. A curated rule
 for such a key already uses the same range, and a test checks every row of the
-table. A bounded key that `_clamp_security_bounds` also clamps past the table's
-range is read-only instead: `agent.subagent_timeout_secs` (`safety`; a non-zero
-value below `SUBAGENT_TIMEOUT_MIN` is raised) and `agent.tool_approval_timeout_secs`
+table. A key that `_clamp_security_bounds` also clamps past the range the page
+can state is read-only instead: `agent.subagent_timeout_secs` (`safety`; no table
+row, because the rule is 0 or at least `SUBAGENT_TIMEOUT_MIN`, and a non-zero
+value below it is raised) and `agent.tool_approval_timeout_secs`
 (`compound`; lowered to `chat_turn_timeout_secs` less `APPROVAL_TURN_MARGIN_SECS`).
 A number field that declares `min` or `max` in its `_meta` takes that side instead
 (`_declared_bounds`): its loader replaces a value past it with the default or an

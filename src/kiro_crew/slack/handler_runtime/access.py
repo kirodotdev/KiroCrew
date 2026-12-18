@@ -194,10 +194,15 @@ def disable_yolo() -> None:
     reports False while the governance verdict is momentarily unknown, so gating an
     explicit off on it skipped the teardown and let the grant resume once the refresh
     settled -- the operator's revocation silently undone.
+
+    ``deactivate`` runs with no grant too: it is silent then, and it still moves the
+    off-switch fence a kept grant's restore and an old YOLO's pending move to Trust
+    check (``SafetyOverride._off_epoch``), so an explicit off in the boot window wins.
     """
-    if not safety_override().has_grant():
-        return
+    had_grant = safety_override().has_grant()
     safety_override().deactivate("slack")
+    if not had_grant:
+        return
     # Through the shared revoke, which undoes BOTH halves of each grant. Dropping
     # only the in-memory mapping leaves every granted session's approval_policy at
     # "auto", and a subagent reads that policy rather than the mapping, so a later

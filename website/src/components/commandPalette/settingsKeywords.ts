@@ -38,7 +38,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'agent.kept-ready': ['warm pool', 'pool size', 'pre-started sessions', 'prestarted sessions', 'keep agents ready', 'faster new chat'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
   'agent.max-concurrent-subagents': ['subagent concurrency', 'parallel subagents', 'how many subagents at once', 'max subagents', 'subagent limit'],
-  'agent.max-turns-per-subagent': ['subagent max turns', 'subagent turn limit', 'turn limit', 'max turns', 'tool call budget', 'subagent stops at 100 turns', 'raise subagent turns'],
   'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
   'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
   'agent.retire-after': ['warm pool ttl', 'pool ttl', 'pool expiry', 'restart waiting agent'],
@@ -152,7 +151,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Chat
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
-  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default', 'start new chats in trust', 'trust by default instead of yolo'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
   'chat.auto-open-git-in-side-panel': ['open the git panel automatically', 'git side panel', 'show git changes'],

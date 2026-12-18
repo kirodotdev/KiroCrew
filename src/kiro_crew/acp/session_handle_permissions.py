@@ -1042,8 +1042,13 @@ def _child_is_the_shipped_helper(handle: AcpSessionHandle, params: object) -> bo
     )
 
 
-def _stamp_own_agent_grants(handle: AcpSessionHandle, event: AcpEvent, params: object) -> None:
+def _stamp_own_agent_grants(
+    handle: AcpSessionHandle, event: AcpEvent, params: object
+) -> list[Any] | None:
     """Stamp the session agent's grants on the request of a person's own agent.
+
+    Returns the entries of that agent and of the agents between it and the
+    session's, or ``None`` when nothing was stamped.
 
     Only when the registration mounted the shipped helper for the agent the session
     runs (:func:`_shipped_helper_mounted`) and the engine names, on this one
@@ -1066,7 +1071,7 @@ def _stamp_own_agent_grants(handle: AcpSessionHandle, event: AcpEvent, params: o
     from kiro_crew.acp.kas_wire import requesting_subagent
 
     if not _shipped_helper_mounted(handle):
-        return
+        return None
     note_start_request(handle, params)
     named = named_own_agent(
         requesting_subagent(params),
@@ -1074,9 +1079,29 @@ def _stamp_own_agent_grants(handle: AcpSessionHandle, event: AcpEvent, params: o
         str(getattr(handle, "kas_projected_agent", "") or ""),
         started_by(handle, params),
     )
-    if named is not None:
-        _stamp_parent_grants(handle, event)
-        narrow(event, *named)
+    if named is None:
+        return None
+    _stamp_parent_grants(handle, event)
+    narrow(event, *named)
+    child, _agent_entry, starters = named
+    return [child, *starters]
+
+
+def _crew_shell_ask_only(handle: AcpSessionHandle, entries: list[Any]) -> bool:
+    """Whether a native child's request given its parent's grants may read an
+    ``explicit`` shell consent as Crew's own ask (``with_kas_verdict``'s
+    *own_request*): Crew added the unscoped shell ``ask`` to the session agent's
+    entry and to each of *entries* (the child, and the agents between it and the
+    session's) rather than any of them writing it
+    (``kas_gate_only_asks.crew_adds_shell_ask``). KAS judges the child under all of
+    their rules, so one authored ask among them keeps the prompt."""
+    from kiro_crew.acp.kas_agents_registered import _registered_entry
+    from kiro_crew.acp.kas_gate_only_asks import crew_adds_shell_ask
+
+    registered = getattr(handle, "kas_registered_agents", None)
+    agent = str(getattr(handle, "kas_projected_agent", "") or "")
+    session_entry = _registered_entry(registered, agent)
+    return all(crew_adds_shell_ask(registered, e) for e in (session_entry, *entries))
 
 
 def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpEvent | None:
@@ -1186,19 +1211,25 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             # engine names it, is given them less the grants on servers it does not
             # share. A request naming no tool call counts as a child's for want of
             # proof and keeps no grant.
+            crew_ask_entries: list[Any] | None = None
             if event.tool_call_id and _child_is_the_shipped_helper(self, _perm_params):
                 _stamp_parent_grants(self, event)
+                crew_ask_entries = []
             elif event.tool_call_id:
-                _stamp_own_agent_grants(self, event, _perm_params)
+                crew_ask_entries = _stamp_own_agent_grants(self, event, _perm_params)
+            own_request = crew_ask_entries is not None and _crew_shell_ask_only(
+                self, crew_ask_entries
+            )
         else:
             # What this session's own agent granted and the KAS policy kept at
             # ask, so the gate can answer the request itself after its checks.
             # A request under a foreign sessionId never reaches this branch.
             _stamp_parent_grants(self, event)
+            own_request = True
         # KAS's own verdict on this one request, which a scoped shell ask's grant
         # waits on (``kas_spec_denies.with_kas_verdict``).
         event.spec_denied_grant = with_kas_verdict(
-            event.spec_denied_grant, _perm_params, own_request=not event.native_child_call
+            event.spec_denied_grant, _perm_params, own_request=own_request
         )
     if self._runtime.acp_backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
         # A harness that never reads ``toolsSettings`` (claude): the shell and write

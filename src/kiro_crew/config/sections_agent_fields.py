@@ -151,6 +151,41 @@ KAS_AUTH_MODES = (KAS_AUTH_CALLBACK, KAS_AUTH_MACHINE)
 #: names the file; only the engine opens it.
 KAS_MACHINE_TOKEN_PATH_DEFAULT = ""
 
+#: Help for the two ``KIRO_API_KEY`` sign-in keys, kept here so the ``agent`` section
+#: DTO stays under its line budget.
+KAS_API_KEY_HELP = {
+    "kas_api_key_sign_in": (
+        "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
+        "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
+        "key set in the gateway's environment or in the data home's .env is "
+        "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
+        "cannot finish a browser sign-in, such as CI and test machines. A "
+        "stored Kiro Crew sign-in, even an expired one, still wins over the key "
+        "(remove it with 'kirocrew kas logout') unless agent.kas_api_key_first "
+        "is on, and with false a key in the "
+        "environment has no effect on this route. The agent's own commands can "
+        "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+        "and the dashboard's sign-in card name the key as the sign-in in use, the "
+        "model picker lists the models the key is served once a chat has started, "
+        "and credit usage shows the balance of the key's account when Kiro "
+        "answers for the key (otherwise it says Kiro Crew is running on a key and "
+        "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
+        "names the key. Sign out does not turn the key off: set "
+        "this to false and restart to stop using it, or use Remove key on "
+        "Settings > Kiro account, which also takes a key saved there out of the "
+        "data home's .env."
+    ),
+    "kas_api_key_first": (
+        "When true, with agent.kas_api_key_sign_in on and KIRO_API_KEY set, Kiro "
+        "Crew's own engine signs in with the key even when a Kiro Crew sign-in is "
+        "stored. The stored sign-in is kept, and turning this off uses it again. "
+        "A workload identity still wins over the key. The dashboard's 'Use a Kiro "
+        "API key' form sets this with its 'Use this key instead of my sign-in' "
+        "box."
+    ),
+}
+
+
 #: Help for the machine-mode keys, kept here so the ``agent`` section DTO stays
 #: under its line budget.
 KAS_MACHINE_HELP = {

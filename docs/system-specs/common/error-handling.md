@@ -662,8 +662,14 @@ FAILS the prompt with a JSON-RPC error (0.115.0, live captures
 `acp_frames/claude/credential-expired-live.jsonl` and
 `credential-unloadable-live.jsonl`). A Bedrock token the provider calls expired
 (Claude Code's `authentication_failed`) ends as a bare `-32000 Authentication
-required` with no `data`, which the formatter reads as a sign-out of Claude Code;
-a cloud credential that cannot load ends as `-32603` with
+required` with no `data`, which the formatter reads as a sign-out of Claude Code.
+claude-agent-acp 0.117.1 ends the same answer as `-32603` with
+`data.errorKind: authentication_failed` and the chunk's prose, which names a "proxy
+token" beside the provider's 403; that kind is tagged the same sign-in failure,
+terminal, and worded "The model provider refused the agent's credentials … Details:
+<the provider's prose>" by the formatter itself, so a chat on the shared runtime reads
+it too (`structured_error_data.frame_names_authentication_failure`). It is read ahead of
+the proxy-refusal arm; the prose without the kind is not. A cloud credential that cannot load ends as `-32603` with
 `data.errorKind: cloud_credential_error`. `AcpClient.stream_events` wraps a
 member's turn in `acp.failure_text_hold.hold_failure_text`:
 

@@ -86,15 +86,6 @@
       "guidable": true
     },
     {
-      "id": "agent.max-turns-per-subagent",
-      "label": "Max Turns per Subagent",
-      "tab": "agent",
-      "route": "/settings/agent?highlight=key%3Aagent.subagent_max_turns",
-      "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000.",
-      "configKey": "agent.subagent_max_turns",
-      "guidable": true
-    },
-    {
       "id": "agent.model-strands",
       "label": "Model (Strands)",
       "tab": "agent",
@@ -806,15 +797,6 @@
       "hint": "File a new session into the matching folder without asking. A card says where it went, with an undo.",
       "configKey": "dashboard.folder_suggestions_auto_apply",
       "guidable": true
-    },
-    {
-      "id": "chat.approval-mode-for-new-chats",
-      "label": "Approval Mode for New Chats",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-      "configKey": "dashboard.default_approval_mode",
-      "guidable": false
     },
     {
       "id": "chat.auto-compact-threshold",

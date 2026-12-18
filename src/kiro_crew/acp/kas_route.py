@@ -758,21 +758,27 @@ def bundle_route_lacks_sign_in(
         return False
 
 
-def crew_sign_in_lapsed() -> bool:
+def crew_sign_in_lapsed(*, pin: str = "") -> bool:
     """Whether the stored Kiro Crew sign-in a KAS spawn takes does not resolve.
 
     A stored entry makes every KAS spawn Crew-owned, on the relay too
     (``auth.bridge.vault_holds_identity``), so one that lapsed (expired with nothing
     to renew it, or a renewal Kiro refused once it expired) stops it, and so does one
     that cannot be read: the spawn takes it and fails on it. False in KAS machine
-    mode and on a workload-identity host, whose spawns never take it, and on any
-    other failure. Blocking (config and vault reads); never raises.
+    mode and on a workload-identity host, whose spawns never take it, when
+    ``agent.kas_api_key_first`` has the bundle sign in with the key instead, and on any
+    other failure. *pin* selects the Bot's route, as in :func:`resolve_kas_route`.
+    Blocking (config and vault reads); never raises.
     """
     try:
         from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
-        from kiro_crew.auth.bridge import vault_holds_identity
+        from kiro_crew.auth.bridge import api_key_sign_in_applies, vault_holds_identity
 
-        if configured_machine_auth() is not None or not vault_holds_identity(warn=False):
+        if configured_machine_auth() is not None:
+            return False
+        if api_key_sign_in_applies(os.environ, warn=False) and resolve_kas_route(pin=pin).bundle:
+            return False
+        if not vault_holds_identity(warn=False):
             return False
         try:
             return not _crew_holds_usable_sign_in()

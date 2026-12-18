@@ -6,8 +6,9 @@ Code's synthetic API-error assistant message to a client without JetBrains AIR's
 under a messageId of its own. Two milliseconds later it fails the prompt with a
 JSON-RPC error. Shown as it arrives, that text is an English "reply" above the
 error card, and for an expired Bedrock token the error itself is a bare
-``-32000 Authentication required`` that the formatter reads as a sign-out of
-Claude Code, which is the wrong remedy.
+``-32000 Authentication required`` (0.117.1: ``-32603`` with ``errorKind:
+authentication_failed``) that the formatter reads as a sign-out of Claude Code,
+which is the wrong remedy.
 
 :func:`hold_failure_text` wraps a member's prompt events
 (``AcpClient.stream_events``). It holds the first text chunk of each new message
@@ -32,6 +33,7 @@ from contextlib import aclosing
 from typing import AsyncGenerator
 
 from kiro_crew.acp._dispatch import redact_text
+from kiro_crew.acp.structured_error_data import CREDENTIALS_REFUSED_TEXT
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
 
@@ -40,12 +42,6 @@ _LOGIN_PROMPT = re.compile(r"\brun /login\b", re.IGNORECASE)
 
 #: The longest failure text kept on the error.
 FAILURE_TEXT_MAX = 2000
-
-#: The message of a ``sign_in_needed`` error whose turn sent the provider's text first.
-CREDENTIALS_REFUSED_TEXT = (
-    "The model provider refused the agent's credentials. Refresh them, then send "
-    "your message again. Details: {detail}"
-)
 
 
 def _opens_message(event: AcpEvent, last_id: str) -> bool:

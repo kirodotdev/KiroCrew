@@ -1717,13 +1717,23 @@ class SessionAllocationService:
             return None
         return session.provider.is_process_alive()
 
-    def get_approval_policy(self, key: str) -> str:
-        session = self._sessions.get(self._owner._fold_key(key))
+    def get_approval_policy(self, key: str, *, yolo_session: str = "") -> str:
+        """*key*'s stored policy, ``""`` for an ``"auto"`` nothing keeps any more.
+
+        *yolo_session* names the chat whose own YOLO also keeps it (a sub-agent's
+        lineage root, ``turn_session.yolo_session_of``); empty adds none.
+        """
+        folded = self._owner._fold_key(key)
+        session = self._sessions.get(folded)
         policy = session.approval_policy if session else ""
         if policy == "auto":
             from kiro_crew.approval_mode_policy import stored_auto_permitted
 
-            if not stored_auto_permitted():
+            if not (
+                stored_auto_permitted(folded)
+                or (key != folded and stored_auto_permitted(key))
+                or (yolo_session and stored_auto_permitted(yolo_session))
+            ):
                 return ""
         return policy
 

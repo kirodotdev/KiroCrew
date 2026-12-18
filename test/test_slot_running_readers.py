@@ -202,6 +202,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A mode change ends approve-for-me but never resets a session a
                 # turn holds or that waits on a person; the restart waits for idle.
                 ("chat_api/slot_effort.py", "_restart_for_approve_for_me"),
+                # All chats' Approve for me re-pick skips a chat a send holds, as
+                # the approve-for-me route refuses one.
+                ("mode_scope.py", "approve_for_me_eligible"),
                 # Reload refuses a reserved slot or sibling alias through
                 # _switch_target_busy, as the session_reload verb does.
                 ("chat_api/session_relaunch.py", "api_chat_slot_reload"),
@@ -397,6 +400,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # A worker's report asks whether a background job's turn runs now,
+                # through the same snapshot's `turn` kind.
+                ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 # The sign-in poll waits while the canary's turn is admitted but not
                 # running yet; a running turn is the test.
                 ("worker_recovery.py", "_Recovery._canary_out"),

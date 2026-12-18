@@ -816,6 +816,10 @@ async def start_dashboard(
     # rebuilt the slot set, a list read here would be missing every tab it has
     # not reached yet.
     state.begin_slot_list_rebuild()
+    from kiro_crew.dashboard.chat_trust_restart import expect_record
+
+    # Likewise: until the restore arms the chats record, a widening pick is refused.
+    expect_record(state)
 
     # --- Pending-skill approval notifications ---
     _register_pending_skill_hooks(state)

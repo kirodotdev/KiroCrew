@@ -114,6 +114,19 @@ def _approval_lineage(
     return None if inherited is None else (*inherited, own)
 
 
+def yolo_session_of(lineage: tuple[tuple[str, int], ...] | None, fallback: str) -> str:
+    """The session whose own YOLO keeps a stored ``"auto"`` resting on *lineage* alive
+    while the policy denies ``trust``: the lineage's root, the chat the chain of runs
+    hangs off. A chat's YOLO reaches every run under it, so a sub-agent of a sub-agent
+    answers to that chat, not to its immediate parent (which holds no grant). ``""``
+    when the root is itself a sub-agent: no chat to read, so no per-chat YOLO keeps it.
+    *fallback* with no lineage (a grant of the spawn's or the operator's own)."""
+    if not lineage:
+        return fallback
+    root = lineage[0][0]
+    return "" if root.startswith("subagent:") else root
+
+
 def parent_trust_revoked(
     sessions: Any, lineage: tuple[tuple[str, int], ...] | None
 ) -> Callable[[], bool] | None:
@@ -133,11 +146,22 @@ def approval_policy_of(manager: Any, key: str) -> str:
     """The approval policy *key* passes to its spawns and their tool calls: the stored
     one, else, for a live sub-agent on its parent's shared runtime (no session in the
     store), ``"auto"`` while that run's lineage starts at a session that is not a
-    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on."""
-    policy = manager._sessions.get_approval_policy(key)
-    if policy or not key.startswith("subagent:"):
-        return policy
+    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on.
+    A sub-agent's stored ``"auto"`` is judged by the per-chat YOLO of its lineage's
+    root (:func:`yolo_session_of`)."""
+    if not key.startswith("subagent:"):
+        return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
+    yolo_session = yolo_session_of(getattr(run, "_approval_lineage", None), "")
+    # The keyword only when there is a root chat to name: a store without it
+    # answers the plain read.
+    policy = (
+        manager._sessions.get_approval_policy(key, yolo_session=yolo_session)
+        if yolo_session
+        else manager._sessions.get_approval_policy(key)
+    )
+    if policy:
+        return policy
     if run is None or run.done or run._session_sharing is not True:
         return ""
     lineage = run._approval_lineage
@@ -145,6 +169,20 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+
+    Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
+    rests on the chat's own YOLO alone for a spawn a turn that does not follow the
+    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    """
+    if not parent_key or approval_policy_of(manager, parent_key) != "auto":
+        return False
+    from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
+
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:

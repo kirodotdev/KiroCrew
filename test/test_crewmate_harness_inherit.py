@@ -388,7 +388,7 @@ class TestPanelReadout:
             "kiro_crew.agent_sdk.kas_bundle.bundle_route_lacks_sign_in", _lacks
         )
         _floor_monkeypatch.setattr(
-            "kiro_crew.agent_sdk.kas_bundle.crew_sign_in_lapsed", lambda: state["lapsed"]
+            "kiro_crew.agent_sdk.kas_bundle.crew_sign_in_lapsed", lambda pin="": state["lapsed"]
         )
         return state
 

@@ -31,6 +31,7 @@ from kiro_crew.subagent_parts import run_surface as _run_surface
 from kiro_crew.subagent_parts import terminal_surface as _terminal_surface
 from kiro_crew.subagent_parts.run_limits import (
     _MAX_CONCURRENT,
+    _MAX_CREDITS,
     _STALL_IDLE_SECS,
     _TIMEOUT_SECS,
     _TURN_LIMIT,
@@ -148,6 +149,7 @@ class SubagentManager:
         memory_mode_for_session: Callable[[str], str] | None = None,
         defer_queue_dispatch: bool = False,
         hold_orphan_notices: bool = False,
+        default_max_credits: float = _MAX_CREDITS,
     ):
         self._sessions = sessions
         # Run ids a parent-end teardown stopped, read by the delivery gate. Keyed by
@@ -206,6 +208,7 @@ class SubagentManager:
         self._cap_raise_listener: Callable[[], object] | None = None
         self._default_turn_limit = default_turn_limit
         self._default_timeout = default_timeout if default_timeout > 0 else _TIMEOUT_SECS
+        self._default_max_credits = max(0.0, float(default_max_credits))
         # A positive value pins the window; 0 derives it from the budget.
         self._startup_timeout_override = startup_timeout if startup_timeout > 0 else None
         self._stall_idle_secs = stall_idle_secs if stall_idle_secs > 0 else _STALL_IDLE_SECS
@@ -735,8 +738,8 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
-        "agent.subagent_max_turns",
         "agent.subagent_timeout_secs",
+        "agent.subagent_max_credits",
         "agent.subagent_stall_idle_secs",
         "agent.subagent_spawn_stagger_secs",
         "agent.subagent_result_ttl_secs",
@@ -868,9 +871,12 @@ class SubagentManager:
         return held + len(self._abandoned_state_writers)
 
     # Bounds for the follow_up watcher: poll cadence, post-done busy retries
-    # (finalization may briefly hold the conversation), and a hard deadline so
-    # a wedged run can never leave an immortal watcher behind.
+    # (finalization may briefly hold the conversation), and the grace it gives past
+    # a run's deadline, or past the end of a run that has none, so a wedged teardown
+    # can never leave an immortal watcher behind.
     _FOLLOWUP_POLL_SECS = 2.0
+
+    _FOLLOWUP_TEARDOWN_GRACE_SECS = 300.0
 
     _FOLLOWUP_BUSY_RETRIES = 10
 

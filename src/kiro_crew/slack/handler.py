@@ -291,6 +291,7 @@ from kiro_crew.slack.handler_runtime import access as _owner_access
 from kiro_crew.slack.handler_runtime import agent_names as _owner_agent_names
 from kiro_crew.slack.handler_runtime import approvals as _owner_approvals
 from kiro_crew.slack.handler_runtime import commands as _owner_commands
+from kiro_crew.slack.handler_runtime import commands_yolo as _owner_commands_yolo
 from kiro_crew.slack.handler_runtime import delivery as _owner_delivery
 from kiro_crew.slack.handler_runtime import dispatch as _owner_dispatch
 from kiro_crew.slack.handler_runtime import finalize as _owner_finalize
@@ -364,7 +365,6 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_title,
     _bang_trust,
     _bang_voice,
-    _bang_yolo,
     _handle_compact_command,
     _handle_cron_command,
     _handle_run_command,
@@ -373,6 +373,7 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _is_sessions_keyword,
     _route_bang_command,
 )
+from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401
 from kiro_crew.slack.handler_runtime.delivery import (  # noqa: F401
     _deliver_answer,
 )
@@ -433,6 +434,7 @@ from kiro_crew.slack.handler_runtime.permission_ladder import (  # noqa: F401
     _screen_tool_call,
     _should_auto_approve_spawn,
     _steer_host_deny,
+    _yolo_for,
     handle_interaction,
 )
 from kiro_crew.slack.handler_runtime.reactions import (  # noqa: F401
@@ -1250,6 +1252,7 @@ _facade_compose(
         _owner_agent_names,
         _owner_approvals,
         _owner_commands,
+        _owner_commands_yolo,
         _owner_delivery,
         _owner_dispatch,
         _owner_finalize,

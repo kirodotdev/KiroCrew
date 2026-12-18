@@ -21,7 +21,6 @@ import kiro_crew.config.resolution as _resolution
 from kiro_crew.config.loader import (
     MAX_SUBAGENTS_FIXED_FLOOR,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     KiroCrewConfig,
 )
 from kiro_crew.dashboard.handlers._shared import (
@@ -300,8 +299,8 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
 
 # ── Kiro Crew Config API ──
-# The security-relevant ceilings (SUBAGENT_AUTO_MAX_CEILING,
-# SUBAGENT_MAX_TURNS_CEILING) are imported from ``config.loader`` — the single
+# The security-relevant ceiling (SUBAGENT_AUTO_MAX_CEILING) is imported from
+# ``config.loader`` — the single
 # source of truth shared by this API-write gate and the loader's load-time
 # clamp, so the two cannot drift apart. subagent_auto_max is the security cap
 # that bounds max_subagents, so it needs its own hard upper bound to stop a
@@ -412,18 +411,7 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             # "was changed" — see the no-op-save comments in messaging.py.
             before = dict(agent)
 
-            limits = {"subagent_max_turns": SUBAGENT_MAX_TURNS_CEILING}
             applied: list[str] = []
-            for key, upper in limits.items():
-                if key in agent_settings:
-                    val = agent_settings[key]
-                    if isinstance(val, bool) or not isinstance(val, int) or val < 1 or val > upper:
-                        _validation_error.append(
-                            (f"{key} must be an integer between 1 and {upper}", 400)
-                        )
-                        return None
-                    agent[key] = val
-                    applied.append(key)
 
             # Capture the hard cap from the *persisted* config BEFORE applying any
             # subagent_auto_max from this request — deny-by-default prevents a

@@ -132,6 +132,7 @@ class _ChatSlot:
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
+        "_mode_own_pick",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -669,6 +670,7 @@ class _ChatSlot:
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
+    _mode_own_pick: bool
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool

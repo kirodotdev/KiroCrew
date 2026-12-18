@@ -159,6 +159,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.config.superseded_defaults import (
     SupersededDefault,
+    acked_superseded,
     adoption_held,
     auto_adoptable,
 )
@@ -1485,7 +1486,7 @@ def build_config(
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
         _resolution.warn_misspelled_section_keys(data, cfg)
-        _resolution.warn_retired_section_keys(data)
+        _resolution.warn_retired_section_keys(data, read_acks=acked_superseded)
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable

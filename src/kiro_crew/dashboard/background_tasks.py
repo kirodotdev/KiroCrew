@@ -15,7 +15,8 @@ adapters). This module ties it to chat slots:
   time-limited Trust grant when that grant ends (:func:`on_timed_grant_expired`).
 * :func:`wake_allowed` counts the turns KAS starts on a chat: past
   :data:`WAKE_CAP` in :data:`WAKE_WINDOW_SECS` the chat's next wakes are stopped and
-  the chat says so.
+  the chat says so. :data:`GATEWAY_WAKE_CAP` bounds them across every chat of the
+  gateway the same way, since workers' wake turns run with nobody watching.
 
 While the ``kas_background_jobs`` Feature Preview is off no frame is sent and no
 session starts with jobs, so there is nothing to hold or stop. A job that already runs
@@ -48,6 +49,8 @@ WS_WAKE_TURN_END = "background_wake_turn_end"
 
 #: Most turns KAS may start on one chat in :data:`WAKE_WINDOW_SECS`.
 WAKE_CAP = 10
+#: Most turns KAS may start across every chat of this gateway in :data:`WAKE_WINDOW_SECS`.
+GATEWAY_WAKE_CAP = 30
 WAKE_WINDOW_SECS = 3600.0
 
 #: ``meta.kind`` of the notice rows this module writes.
@@ -90,6 +93,11 @@ _WAKE_NOTICE = (
     "Kiro Crew allows. Until {until} a job that ends does not start a turn here; "
     "ask the agent for its result when you need it."
 )
+_GATEWAY_WAKE_NOTICE = (
+    "⚠ Background jobs on this computer started {cap} turns in the last hour, the most "
+    "Kiro Crew allows across all chats. Until {until} a job that ends does not start a "
+    "turn here; ask the agent for its result when you need it."
+)
 
 
 def preview_on() -> bool:
@@ -111,6 +119,7 @@ def _registry(state: Any) -> dict[str, Any]:
             "wakes": {},
             "paused_until": {},
             "announced": {},
+            "gateway_wakes": deque(),
         }
         state._background_tasks_registry = reg
     return reg
@@ -292,21 +301,24 @@ def _on_any_change(state: Any) -> bt.Listener:
         # A card that a YOLO switched on while it waited answered (the sweep in
         # chat_api/slot_approval.py) counts too, unless that YOLO has no end.
         running = task.status == bt.STATUS_RUNNING
+        chat = bt.STORE.session_key_of(session_id)
         # A cron run's or a sub-agent's job (no chat slot), first seen: no chat card
         # records who approved its call, so a time-limited grant on now, or one that
         # ended during the run, may have.
         # Once per job: a stop already marked (this one's own notify) is not judged again.
         first = running and not task.limits_seen and task.stop_reason is None
         run_since = _run_started(state, session_id) if first else None
-        if running and (
+        by_card = running and (
             _approved_by_timed_grant(task.tool_call_id)
-            or (_card_swept_by_yolo(state, task.tool_call_id) and not _permanent_grant_active())
-            or (run_since is not None and (_timed_grant_active() or _GRANT_ENDED_AT[0] > run_since))
-        ):
-            if _timed_grant_active():
+            or (_card_swept_by_yolo(state, task.tool_call_id) and not _permanent_for(chat))
+        )
+        late = run_since is not None and (_timed_grant_active() or _GRANT_ENDED_AT[0] > run_since)
+        if running and (by_card or late):
+            if _timed_for(chat):
                 bt.STORE.mark_under_timed_grant(session_id, task.id)
-            else:
-                # The grant that approved it ended before its card named the call.
+            elif not by_card or not _permanent_for(chat):
+                # The grant that approved it ended before its card named the call, or,
+                # for a run with no card, at any time during the run.
                 notice = _TRUST_NOTICE.format(description=task.description or task.id)
                 crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
         if not bt.STORE.first_running(session_id, task.id):
@@ -346,14 +358,17 @@ _GRANT_CALLS: OrderedDict[str, None] = OrderedDict()
 _GRANT_CALLS_MAX = 1024
 
 
-def note_timed_grant_call(event: Any, yolo_only: bool, *, checked: bool = False) -> None:
+def note_timed_grant_call(
+    event: Any, yolo_only: bool, session_key: str = "", *, checked: bool = False
+) -> None:
     """When *yolo_only*, a time-limited YOLO alone approved *event*'s tool call.
 
     Not Trust or a person. *checked*: the caller read the grant itself before it
-    sent the approval, which the grant may have outlived; else it is read here.
+    sent the approval, which the grant may have outlived; else it is read here,
+    the gateway's or chat *session_key*'s own.
     """
     tool_call_id = getattr(event, "tool_call_id", "") or ""
-    if not yolo_only or not tool_call_id or not (checked or _timed_grant_active()):
+    if not yolo_only or not tool_call_id or not (checked or _timed_for(session_key)):
         return
     _GRANT_CALLS[tool_call_id] = None
     _GRANT_CALLS.move_to_end(tool_call_id)
@@ -404,6 +419,35 @@ def _card_swept_by_yolo(state: Any, tool_call_id: str | None) -> bool:
     return False
 
 
+def _chat_yolo_left(session_key: str) -> int:
+    """Seconds left on chat *session_key*'s own YOLO: -1 until shutdown, 0 when none."""
+    try:
+        from kiro_crew.dashboard import chat_yolo
+
+        return chat_yolo.remaining_secs(session_key) if session_key else 0
+    except Exception:  # noqa: BLE001 -- unknown: no grant of its own
+        return 0
+
+
+def _permanent_for(session_key: str) -> bool:
+    """Whether a grant with no end reaches chat *session_key*: the gateway's or its own."""
+    return _chat_yolo_left(session_key) < 0 or _permanent_grant_active()
+
+
+def _held_for(session_key: str) -> bool:
+    """Whether any YOLO still holds a job of chat *session_key*: one that ends or not.
+
+    A grant replaced by one with no end (a timed YOLO, then an ``until_shutdown`` one
+    for the whole gateway) never stopped holding the job, so it is not stopped.
+    """
+    return _timed_for(session_key) or _permanent_for(session_key)
+
+
+def _timed_for(session_key: str) -> bool:
+    """Whether a time-limited grant reaches chat *session_key*: its own YOLO or the gateway's."""
+    return _chat_yolo_left(session_key) > 0 or _timed_grant_active()
+
+
 def _permanent_grant_active() -> bool:
     """Whether a Trust grant with no end (a permanent override) is on."""
     try:
@@ -415,9 +459,11 @@ def _permanent_grant_active() -> bool:
         return False
 
 
-def timed_grant_active() -> bool:
-    """Whether a time-limited Trust grant (an override that is not permanent) is on."""
-    return _timed_grant_active()
+def timed_grant_on(slot: Any) -> bool:
+    """Whether a time-limited grant reaches *slot*: its own YOLO or the gateway's."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return _timed_for(effective_session_key(slot))
 
 
 def _timed_grant_active() -> bool:
@@ -445,6 +491,14 @@ def on_timed_grant_expired(state: Any) -> int:
         if crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice):
             stopped += 1
     return stopped
+
+
+def _on_chat_yolo_change(state: Any) -> None:
+    """Stop each job a time-limited grant approved once no YOLO holds its chat."""
+    for session_id, task in bt.STORE.under_timed_grant():
+        if not _held_for(bt.STORE.session_key_of(session_id)):
+            notice = _TRUST_NOTICE.format(description=task.description or task.id)
+            crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
 
 
 def _process_groups(engine_pid: int) -> list[tuple[float, int]]:
@@ -744,6 +798,19 @@ def install(state: Any) -> None:
     uninstall()
     _UNINSTALL.append(bt.STORE.add_global_listener(_on_any_change(state)))
     _UNINSTALL.append(runtime_death.subscribe(_on_runtime_death(state)))
+    from kiro_crew.dashboard import chat_yolo
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # installed off a loop: no job stop to schedule on
+        loop = None
+    if loop is not None:
+
+        def _yolo_changed() -> None:
+            # From any thread, maybe under chat_yolo's lock: the stop runs on the loop.
+            loop.call_soon_threadsafe(_on_chat_yolo_change, state)
+
+        _UNINSTALL.append(chat_yolo.add_change_listener(_yolo_changed))
     sessions = getattr(state, "sessions", None)
     set_hold = getattr(sessions, "set_idle_hold", None)
     if callable(set_hold):
@@ -787,6 +854,32 @@ def wake_follows_chat_mode(slot: Any) -> bool:
         return preview_enabled() is False
     except Exception:  # noqa: BLE001 -- unreadable: the card asks
         return False
+
+
+class JobsAtClose:
+    """A slot close's ``pre_pop_check`` that also counts the slot's running KAS jobs.
+
+    A job ends with its session (KAS stops it as ``session_close``), so the count is
+    taken at the close's point of no return, after *inner* (the route's own check)
+    passes; :meth:`reply` names it in the close's answer, and a crew close forwards it.
+    """
+
+    def __init__(self, slot: Any, inner: Callable[[], None] | None) -> None:
+        self._slot = slot
+        self._inner = inner
+        self.running = 0
+
+    def __call__(self) -> None:
+        if self._inner is not None:
+            self._inner()
+        if getattr(self._slot, "key", ""):
+            from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+            self.running = bt.STORE.running_for_key(effective_session_key(self._slot))
+
+    def reply(self) -> dict[str, int]:
+        """``{"background_jobs_running": n}`` when any ran, else ``{}``."""
+        return {"background_jobs_running": self.running} if self.running else {}
 
 
 # ── the wake cap ──
@@ -837,28 +930,38 @@ def wake_turn_ended(state: Any, slot_key: str) -> None:
 def wake_allowed(state: Any, slot_key: str) -> bool:
     """Count one wake turn on *slot_key*; False when it is past the cap (then stop it).
 
-    The first wake past the cap pauses waking for the rest of the window, writes one
-    notice row and sends ``background_wake_state``.
+    The first wake past the chat's cap pauses waking for the rest of the window, writes
+    one notice row and sends ``background_wake_state``. A wake past
+    :data:`GATEWAY_WAKE_CAP`, counted over every chat, pauses this chat the same way
+    until the gateway's oldest counted wake leaves the window.
     """
     if wake_paused_until(state, slot_key) is not None:
         return False
     now = time.monotonic()
     reg = _registry(state)
     wakes: deque[float] = reg["wakes"].setdefault(slot_key, deque())
-    while wakes and now - wakes[0] > WAKE_WINDOW_SECS:
-        wakes.popleft()
-    if len(wakes) < WAKE_CAP:
+    gateway: deque[float] = reg.setdefault("gateway_wakes", deque())
+    for window in (wakes, gateway):
+        while window and now - window[0] > WAKE_WINDOW_SECS:
+            window.popleft()
+    if len(wakes) >= WAKE_CAP:
+        full, cap, notice = wakes, WAKE_CAP, _WAKE_NOTICE
+    elif len(gateway) >= GATEWAY_WAKE_CAP:
+        full, cap, notice = gateway, GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE
+    else:
         wakes.append(now)
+        gateway.append(now)
         return True
-    resume_in = WAKE_WINDOW_SECS - (now - wakes[0])
+    resume_in = WAKE_WINDOW_SECS - (now - full[0])
     until_iso = _now_iso(resume_in)
     reg["paused_until"][slot_key] = (now + resume_in, until_iso)
     _broadcast(state, WS_WAKE_STATE, {"slot": slot_key, "wake_paused_until": until_iso})
-    _notice(state, slot_key, _WAKE_NOTICE.format(cap=WAKE_CAP, until=until_iso))
+    _notice(state, slot_key, notice.format(cap=cap, until=until_iso))
     return False
 
 
 __all__ = [
+    "GATEWAY_WAKE_CAP",
     "HOLD_NAME",
     "NOTICE_KIND",
     "WAKE_CAP",
@@ -876,7 +979,7 @@ __all__ = [
     "wake_paused_until",
     "wake_follows_chat_mode",
     "watch",
-    "timed_grant_active",
+    "timed_grant_on",
     "gateway_stopping",
     "wake_turn_started",
     "load_interrupted",

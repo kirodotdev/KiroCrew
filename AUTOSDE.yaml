@@ -612,6 +612,15 @@ custom-rules:
           under test: `r.name == <module>.logger.name`, plus the subject's own
           id in the message when earlier tests use the same logger
           (testing-conventions § Leaked async objects, K25).
+      22. A test that patches a process-wide function (`monkeypatch.setattr(
+          module, "leave", wrapper)`) and sets an `Event` or appends to a list
+          in the wrapper for EVERY call, then waits on it as proof that its own
+          subject got there. A worker an earlier test left running (a hung
+          capture released at teardown) calls the same function, fires the
+          signal for the wrong subject, and the test reads its own state too
+          early (`assert 34 not in {34: [...]}`, run 50338807016). Fire the
+          signal only for the subject's own key or id (testing-conventions §
+          Leaked async objects).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

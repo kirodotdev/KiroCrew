@@ -349,9 +349,9 @@ def _crewmate_harness() -> Dict[str, Any] | None:
         # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each
         # distinct pin of a Bot on KAS is asked once.
         pins = kas_bot_route_pins(config)
-        readout["bots_need_sign_in"] = bool(pins) and (
-            kas_bundle.crew_sign_in_lapsed()
-            or any(kas_bundle.bundle_route_lacks_sign_in(pin) for pin in sorted(pins))
+        readout["bots_need_sign_in"] = any(
+            kas_bundle.crew_sign_in_lapsed(pin) or kas_bundle.bundle_route_lacks_sign_in(pin)
+            for pin in sorted(pins)
         )
         return readout
     except Exception:

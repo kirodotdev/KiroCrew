@@ -4686,6 +4686,16 @@ or through a list bound to a name first in the same function
 its count at the merge base, so the sites already on main (about 440 when the
 widening landed) block nothing until their file is touched, and a new one is refused.
 
+The same leftover worker fires a SIGNAL as well as a log record. A test that wraps a
+process-wide function to learn when its subject got there
+(`monkeypatch.setattr(stuck_windows, "leave", leave)` with a `cleared.set()` inside)
+hears every caller of that function, and an earlier test's hung capture, released at
+that test's teardown and never awaited, calls it too. On macOS shard 4 window 0x20's
+late return set `cleared` during the next test, which then found its own window 0x22
+still held (`assert 34 not in {34: [...]}`, run 50338807016). Set the event only for
+the subject's own key or id (`if entry.key == 0x22: cleared.set()`), the way a log
+count names the subject's id in the message.
+
 The other member of this class is a **module-level asyncio primitive** in production
 code — a `Lock`, `Event`, `Future`, or an in-flight `dict` of tasks created at import.
 `pytest-asyncio` gives every test a fresh loop, the primitive stays bound to the loop

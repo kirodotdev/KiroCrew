@@ -744,6 +744,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_transient_ladder_started": ("value", "0.0"),
     "_trust_card_scoped": ("value", "False"),
     "_trust_owner_set": ("value", "False"),
+    "_mode_own_pick": ("value", "False"),
     "_trust_held": ("value", "False"),
     "_trust_reads_held": ("value", "False"),
     "_posture_inherited": ("value", "False"),

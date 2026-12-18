@@ -32,6 +32,17 @@ from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
 
 
+def jobs_stopped(resp: dict[str, Any]) -> str:
+    """The close receipt's line for the background jobs the close stopped, or ""."""
+    running = resp.get("background_jobs_running")
+    if isinstance(running, int) and not isinstance(running, bool) and running > 0:
+        return (
+            f" It had {running} background job(s) running when its tab closed; this "
+            "receipt does not confirm that they stopped."
+        )
+    return ""
+
+
 def _on(resp: dict[str, Any]) -> str:
     name = resp.get("crew_name") or resp.get("crew") or ""
     return f"on crew `{name}`"
@@ -261,5 +272,5 @@ def run_crew_close(args: dict[str, Any], ctx: ToolContext) -> str:
         return redact(f"Error: could not close that crew session: {refused.error}")
     return redact(
         f"\U0001f5d1\ufe0f Closed `{resp.get('target')}` {_on(resp)}; that crew archives it "
-        "to its own history."
+        f"to its own history.{jobs_stopped(resp)}"
     )
