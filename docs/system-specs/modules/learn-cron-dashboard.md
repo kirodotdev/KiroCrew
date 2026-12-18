@@ -484,7 +484,8 @@ looked through. The pending row the chat waits on (`_pending_row`) is the newest
 no turn row, give-up row or Stop card after it; the gateway start's
 `resume_after_start` reschedules an unbound chat that still has one, from its try, in a
 task of its own, started once one thread hop has classified the candidates as bound or
-unbound (it runs inline if that hop fails) and held in the state's
+unbound (if that hop fails every candidate reads unbound, as for an unreadable store, and
+nothing is stat'ed on the loop) and held in the state's
 background set like the start's other tasks: nothing it raises or awaits can stop or delay
 the worker resumes, `report_orphans` (and its 60 s orphan grace) or the batch restart, and
 nothing they raise or await can stop or delay it. A raise is logged by the task's done
@@ -806,6 +807,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   `hold_instead_of_sleep` ends the turn at once, so it hands back its session
   lease and agent-budget place, and its queued retry is held off
   `_start_next_queued_turn` (`holding`) until the backoff, x1-1.5 jitter, ends.
+  A Stop that lands during the binding's stat, before the hold exists, holds
+  nothing: the call answers True and the turn's own Stop re-read drops the retry.
   A Stop during the hold drops that retry, as the in-turn wait's own Stop re-read
   does (the ladder's last row and budget refresh): one recorded before the turn
   ended when the hold ends, and one pressed while it is held (the Stop button or

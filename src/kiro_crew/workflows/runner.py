@@ -133,10 +133,14 @@ def _refuse_oversized_fanout(kind: str, entries: Any) -> Any:
     # With the runtime fabric off, main's: the entries untouched, no bound.
     if not runtime_fabric_on():
         return entries
-    entries = list(entries)  # once, so a generator or a zip is counted and kept
+    from itertools import islice
+
+    # Once, so a generator or a zip is counted and kept, and never past one over the cap.
+    entries = list(islice(entries, MAX_FANOUT_ENTRIES + 1))
     if len(entries) > MAX_FANOUT_ENTRIES:
         raise BudgetExceeded(
-            f"{kind} of {len(entries)} entries refused: at most {MAX_FANOUT_ENTRIES} per call"
+            f"{kind} of more than {MAX_FANOUT_ENTRIES} entries refused: at most "
+            f"{MAX_FANOUT_ENTRIES} per call"
         )
     return entries
 
@@ -576,7 +580,7 @@ class _RunContext:
             raise TypeError(
                 f"{type(self).__qualname__}.agent() got an unexpected keyword argument 'mcp_servers'"
             )
-        if mcp_servers is not None:  # on only; parsed before the call starts
+        if mcp_servers is not None and runtime_fabric_on():  # parsed before the call starts
             from kiro_crew.worker_mcp_selection import parse
 
             # A string is refused invalid_field_type, never read as its letters.

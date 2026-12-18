@@ -250,6 +250,35 @@ def test_a_later_call_with_another_list_is_refused_and_names_the_session(first, 
     assert after_second == after_first
 
 
+def test_a_later_call_from_another_dir_keeps_the_first_calls_servers(_floor_monkeypatch):
+    """The names are checked once, in the first call's dir: a later call with the same
+    list from a dir whose spec lacks one of them is the same session, not refused."""
+    from kiro_crew import workflow_memory
+    from kiro_crew.agent_sdk import worker_session_spec
+    from kiro_crew.execution_context import read_session_execution
+
+    def _spec_in(agent, backend, cwd=None):
+        spec = _spec(agent)
+        if cwd == "/other":
+            del spec["mcpServers"]["slack"]
+        return spec
+
+    _floor_monkeypatch.setattr(worker_session_spec, "worker_session_spec", _spec_in)
+    run = workflow_memory.WorkflowScope(
+        "r1", "default", "dashboard:p", execution_context=_execution()
+    )
+    key = run.worker_key("named:s")
+
+    async def go(cwd):
+        await run.prepare(
+            SimpleNamespace(), key, step_agent="", mcp_servers=["slack"], session="s", cwd=cwd
+        )
+        return read_session_execution(key)
+
+    first = asyncio.run(go("/first"))
+    assert asyncio.run(go("/other")) == first and first.mcp_selection == ("slack",)
+
+
 def _step_then_turn(step_agent, names, *, session=None, again=False):
     """A step's prepare, then ``WorkflowScope.prompt``'s own prepare (no step agent),
     on the real record writer: the record the session ends with."""
