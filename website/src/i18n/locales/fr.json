@@ -14476,7 +14476,7 @@
         "bots_failed": "Impossible de charger les Bots.",
         "for_bot": "Pour {{name}}",
         "removed_bot": "un Bot supprimé",
-        "add_for": "Pour"
+        "add_for": "Disponible pour"
       }
     },
     "localStorageDebug": {

@@ -383,9 +383,11 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   )
 }
 
-export default function SourcesList({ audience = '', audienceBots = [], onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
-  /** The page's audience picker: which sources show, and whom an added one is for. */
+export default function SourcesList({ audience = '', audienceBots = [], addFor: pageFor, setAddFor: setPageFor, onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
+  /** The page's audience picker: which sources show, and where the form's For starts. */
   audience?: string; audienceBots?: AudienceBot[]
+  /** The form's For value, when the page holds it (see `addFor` below). */
+  addFor?: string; setAddFor?: (v: string) => void
   onIngest: (files: File[], bot: string | undefined) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
   namespaces: NamespaceInfo[]; ingestionJobs: IngestionJob[]
   // Derived once in index.tsx next to `uploadAccept` (same source list, so the
@@ -406,10 +408,22 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
   // The MB figure is rounded for display, so the pre-check uses the exact bytes.
   const maxUploadBytes = maxUploadMb === null ? null : servedUploadMb(dashCfg?.knowledge_upload_max_bytes)
   const [showAdd, setShowAdd] = useState(false)
-  // Whom a new source is for: its own choice in the form, starting from the
-  // page's picker each time the form opens ('' is Global).
-  const [addFor, setAddFor] = useState('')
-  useEffect(() => { if (showAdd) setAddFor(addAudienceBot(audience) ?? '') }, [showAdd, audience])
+  // Whom a new source is for ('' is Global), held by the page so a tab switch
+  // that remounts this list keeps it. Set once when a closed form opens, from
+  // the page's picker (Global when it names no listed bot); after that only
+  // the person changes it, so a failed upload that reopens the form or a
+  // picker change while it is open keeps the choice. Without the page's pair
+  // (a list rendered on its own) the list holds it itself.
+  const [ownFor, setOwnFor] = useState('')
+  const addFor = pageFor ?? ownFor
+  const setAddFor = setPageFor ?? setOwnFor
+  const openAdd = () => {
+    if (!showAdd) {
+      const bot = addAudienceBot(audience)
+      setAddFor(bot && audienceBots.some(b => b.name === bot) ? bot : '')
+    }
+    setShowAdd(true)
+  }
   // A file over the ceiling is refused here, before any request; the rest of
   // the drop still uploads (each file is its own request). The panel stays open
   // when anything was refused: the refusal and the upload rows live in it.
@@ -486,7 +500,7 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
     setAddKbRegion(target.region)
     setAddKbProfile(target.profile)
     setAddKbProfileCommitted(target.profile)
-    setShowAdd(true)
+    openAdd()
     setConsentNudge(true)
     setConsentFocusTick(n => n + 1)
   }
@@ -814,7 +828,7 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
   }, [])
   const openFolder = (folder: { name: string; path: string }) => {
     const usable = folder.path !== '' && sameHostRef.current
-    setShowAdd(true); setFolderOpen(true)
+    openAdd(); setFolderOpen(true)
     setAddUri(usable ? folder.path : ''); setFolderNeedsPath(!usable)
     if (folder.name) setAddName(folder.name)
   }
@@ -905,14 +919,13 @@ export default function SourcesList({ audience = '', audienceBots = [], onIngest
           // and a site added in a terminal shows up without a reload.
           queryClient.invalidateQueries({ queryKey: ['knowledge-config'] })
           setFolderOpen(false); setFolderNeedsPath(false)
-          setShowAdd(true)
+          openAdd()
         }} className="px-3 py-1.5 text-[13px] bg-accent text-accent-fg rounded-md hover:bg-accent/80" {...uiLocation('knowledge.add-source')}>{i18nT('pages.knowledge.sourcesList.add_source')}</button>
       </div>
 
       {showAdd && (
         <div className="border border-border rounded-lg p-4 bg-bg-elevated space-y-3">
           <div className="text-sm font-medium" id="knowledge-add-source-label">{i18nT('pages.knowledge.sourcesList.add_source_2')}</div>
-          {/* Whom it is for follows the page's picker; a remote KB is always Global. */}
           <RadioChipGroup className="flex gap-2 flex-wrap" ariaLabelledBy="knowledge-add-source-label">
             {(['local', 'url', 'bedrock_kb'] as const).map(t => (
               <button key={t} type="button" onClick={() => setAddType(t)} {...radioChip(addType === t)}

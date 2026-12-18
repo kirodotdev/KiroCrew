@@ -293,6 +293,9 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const [addedFrom, setAddedFrom] = useState('')
   const [addedTo, setAddedTo] = useState('')
   const [uploadNamespace, setUploadNamespace] = useState('default')
+  // Whom the Add Source form adds for ('' is Global). SourcesList sets it when
+  // its form opens; it lives here so a tab switch keeps it (#53649).
+  const [addFor, setAddFor] = useState('')
   // Whose documents the page shows and adds: '' every source, 'global', or a
   // bot's name. The Memory page links here with ?audience=<bot>.
   const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
@@ -916,7 +919,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         ) : tab === 'settings' ? (
           <SettingsTab />
         ) : (
-          <SourcesList audience={audience} audienceBots={audienceBots} onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
+          <SourcesList audience={audience} audienceBots={audienceBots} addFor={addFor} setAddFor={setAddFor} onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
         )}
       </div>
 

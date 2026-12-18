@@ -14128,7 +14128,7 @@
         "bots_failed": "Die Bots konnten nicht geladen werden.",
         "for_bot": "Für {{name}}",
         "removed_bot": "einen entfernten Bot",
-        "add_for": "Für"
+        "add_for": "Verfügbar für"
       }
     },
     "localStorageDebug": {

@@ -7751,7 +7751,7 @@
         "bots_failed": "Couldn't load the bots.",
         "for_bot": "For {{name}}",
         "removed_bot": "a removed bot",
-        "add_for": "For"
+        "add_for": "Available to"
       }
     },
     "libraryPage": {

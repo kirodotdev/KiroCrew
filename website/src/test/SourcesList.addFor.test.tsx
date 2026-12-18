@@ -26,7 +26,7 @@ async function openAdd(audience: string) {
   return { onIngest }
 }
 
-const forTrigger = () => screen.getByRole('combobox', { name: 'For' })
+const forTrigger = () => screen.getByRole('combobox', { name: 'Available to' })
 
 async function pickFor(label: string) {
   fireEvent.click(forTrigger())

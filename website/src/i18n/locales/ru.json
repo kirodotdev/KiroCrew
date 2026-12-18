@@ -14824,7 +14824,7 @@
         "bots_failed": "Не удалось загрузить список Bot.",
         "for_bot": "Для {{name}}",
         "removed_bot": "удалённого Bot",
-        "add_for": "Для"
+        "add_for": "Доступно для"
       }
     },
     "localStorageDebug": {
