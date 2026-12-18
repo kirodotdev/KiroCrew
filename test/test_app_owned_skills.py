@@ -890,6 +890,43 @@ def test_the_staged_notice_names_the_app_and_the_kind(
     assert "Generated from a session" in own
 
 
+@pytest.fixture()
+def consumed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    from kiro_crew import skills_auto_model
+
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(skills_auto_model, "_PENDING_CONSUMED_HOOK", seen.append)
+    return seen
+
+
+def test_every_way_a_candidate_leaves_the_queue_retires_its_notice(
+    loader: SkillsLoader, consumed: list[dict[str, Any]]
+) -> None:
+    """Each event carries ``consumed_at``, which the notice resolver requires."""
+    store = store_mod.AppSkillStore(loader, APP)
+    first = store.create("approved", _body("approved"))
+    _approve(loader, APP, "approved")
+    store.create("dismissed", _body("dismissed"))
+    store.dismiss("dismissed", None)
+    store.create("deleted", _body("deleted"))
+    store.delete("deleted")
+    store.update("approved", _body("approved", "changed"), first["hash"])
+    store.update(
+        "approved", _body("approved"), store_mod.content_hash(_body("approved", "changed"))
+    )
+    store.create("left", _body("left"))
+    store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
+    assert [(c["slug"], c["outcome"]) for c in consumed] == [
+        (store_mod.pending_id(APP, "approved"), "approved"),
+        (store_mod.pending_id(APP, "dismissed"), "dismissed"),
+        (store_mod.pending_id(APP, "deleted"), "withdrawn"),
+        (store_mod.pending_id(APP, "approved"), "withdrawn"),
+        (store_mod.pending_id(APP, "left"), "uninstalled"),
+    ]
+    assert all(c["consumed_at"] and c["app"] == APP for c in consumed)
+    assert consumed[0]["name"] == f"{APP}/user/approved"
+
+
 class _Trickle:
     """A request body that arrives in pieces of at most 1,000 bytes."""
 

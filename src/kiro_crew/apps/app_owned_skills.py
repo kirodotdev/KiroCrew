@@ -589,7 +589,7 @@ class AppSkillStore:
         if live is not None and content == live.content:
             # Back to the approved body: nothing to review.
             if self._drop_pending(slug):
-                self._emit_consumed(slug)
+                self._emit_consumed(slug, "withdrawn")
             _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
         elif pending is None or content != pending[0]:
             self._stage(slug, content, kind="update" if live is not None else "new")
@@ -647,16 +647,14 @@ class AppSkillStore:
         removed = _remove_file(self.ns / _DISABLED_DIR / f"{slug}.md") or removed
         if self._drop_pending(slug):
             removed = True
-            self._emit_consumed(slug)
+            self._emit_consumed(slug, "withdrawn")
         removed = _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json") or removed
         if live is not None:
             invalidate_catalogs(self.root)
         return removed
 
-    def _emit_consumed(self, slug: str) -> None:
-        from kiro_crew.skills_auto_model import _emit_pending_consumed
-
-        _emit_pending_consumed({"slug": pending_id(self.app, slug), "app": self.app})
+    def _emit_consumed(self, slug: str, outcome: str, name: str = "") -> None:
+        _emit_consumed(self.app, slug, outcome, name)
 
     # ---- the owner's review
 
@@ -763,7 +761,7 @@ class AppSkillStore:
         self._drop_pending(slug)
         _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
         invalidate_catalogs(self.root)
-        self._emit_consumed(slug)
+        self._emit_consumed(slug, "approved", name)
         return name
 
     def dismiss(self, slug: str, seen_sha256: str | None) -> bool:
@@ -785,8 +783,27 @@ class AppSkillStore:
         except AppSkillError:
             raise PendingDismissRefused("invalid_layout") from None
         self._drop_pending(slug)
-        self._emit_consumed(slug)
+        self._emit_consumed(slug, "dismissed")
         return True
+
+
+def _emit_consumed(app_name: str, slug: str, outcome: str, name: str = "") -> None:
+    """Tell the pending-consumed hook *app_name*'s candidate *slug* left the queue.
+
+    ``consumed_at`` is what lets the dashboard retire the candidate's "awaiting
+    review" notice, the same payload the auto-skill queue sends.
+    """
+    from kiro_crew.skills_auto_model import _emit_pending_consumed
+
+    payload: dict[str, Any] = {
+        "slug": pending_id(app_name, slug),
+        "app": app_name,
+        "outcome": outcome,
+        "consumed_at": datetime.now(tz=timezone.utc).isoformat(),
+    }
+    if name:
+        payload["name"] = name
+    _emit_pending_consumed(payload)
 
 
 def invalidate_catalogs(skills_root: Path) -> None:
@@ -908,6 +925,11 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         return None
     if not any(_is_real_dir(ns / sub) for sub in (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR)):
         return None
+    waiting = [
+        entry[:-3]
+        for entry in _list_names(ns / _PENDING_DIR)
+        if entry.endswith(".md") and SLUG_RE.fullmatch(entry[:-3])
+    ]
     stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backups_root.mkdir(parents=True, exist_ok=True)
     if not _is_real_dir(backups_root):
@@ -925,6 +947,9 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
     except OSError:
         pass
     invalidate_catalogs(skills_root)
+    # The candidates left the owner's queue with the folder: retire their notices.
+    for slug in waiting:
+        _emit_consumed(app_name, slug, "uninstalled")
     return dest
 
 

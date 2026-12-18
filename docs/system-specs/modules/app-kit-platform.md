@@ -2232,7 +2232,10 @@ redacted body and, for an update, the live body and a unified diff; approve and 
 dispatch on the id under `_SKILL_WRITE_LOCK`, approve compares `content_sha256` with the
 candidate (409 `pending_skill_changed`) and re-checks the content contract (refusal
 `invalid_candidate` for a candidate that reached the folder another way), and neither
-runs the auto-skill lifecycle bound. The staged notice names the app ("Written by the
+runs the auto-skill lifecycle bound. A candidate that leaves the queue (approved,
+dismissed, withdrawn by the app's update or delete, or moved out by an uninstall) emits
+the pending-consumed event with `consumed_at` and an `outcome`, which retires its
+"awaiting review" notice. The staged notice names the app ("Written by the
 app <app>"), the kind and the redacted description. A candidate folder of a name with no install record is not listed. The Skills tab
 badges such a row "From <app>".
 
