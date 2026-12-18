@@ -8,7 +8,7 @@ gateway serves today. A planned operation enters the client when the spec marks 
 | Directory | What is in it |
 |---|---|
 | `spec/crew-api.openapi.json` | The available operations as one OpenAPI document. Generated |
-| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview), released to npm under the `preview` dist-tag |
+| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview), released to npm |
 | `typescript/src/generated/` | Types and one function per operation. Generated |
 | `typescript/src/index.ts` | The hand-written part: address, Bearer credential, `Crew-API-Version`, typed errors, streaming |
 | `rust/` | `kiro-crew`, the Rust client (preview), released to crates.io as a pre-release |
@@ -127,8 +127,10 @@ follow the Crew API version; the third is the client's own fixes.
 
 `@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`
 when a maintainer pushes a `kiro-crew-ts-v<version>` tag that matches `package.json`;
-install it with `npm i @aws/kiro-crew@preview`. Until its first release is on npm,
-or to use changes that are not released, build it from `typescript/`.
+install it with `npm i @aws/kiro-crew`. To use changes that are not released,
+build it from `typescript/`. Each package README has a quickstart: how an app
+gets a grant through local authorization, lists its Bots, streams a turn and
+handles a revoked grant.
 
 `kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
 when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
