@@ -62,6 +62,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
+    # Owner dashboard only (same module): the model list of that entry's base URL.
+    ("POST", "/api/strands-providers/models"): RouteAccess("strands_providers.models", UNSTABLE),
     # Owner dashboard only (handlers/strands_python_env.py): the Strands project
     # environment's readiness and package releases, and the job that installs them.
     ("GET", "/api/strands-python-env"): RouteAccess("strands_python_env.read", UNSTABLE),
