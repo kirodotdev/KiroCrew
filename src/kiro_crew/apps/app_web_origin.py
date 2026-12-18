@@ -54,7 +54,7 @@ import yarl
 from aiohttp import web
 from multidict import CIMultiDict
 
-from kiro_crew.relay_client.connection import env_proxy_for
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 from kiro_crew.sel import sel, sel_is_warm
 
 if TYPE_CHECKING:
