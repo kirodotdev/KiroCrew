@@ -8778,7 +8778,14 @@ and sets the bounds at once: the window never animates. A display added, removed
 changed while the panel shows places it again as a show does, at the top center of the
 display under the pointer, so an undocked display never keeps it. On macOS it draws the
 window's shadow again after every fit, a size the window already has included,
-because the surface changes shape inside it. The colors are the theme's tokens in light and dark,
+because the surface changes shape inside it. Kiro Crew keeps its Dock tile, which a
+person clicks to show the main window, while the panel shows and after it hides: on
+macOS the call that puts the panel on every Space and over full-screen apps
+(`setVisibleOnAllWorkspaces` with `visibleOnFullScreen`) makes Electron take the app
+out of the Dock, so the shell makes it Regular and shows its tile again right after
+that call (`keep-in-dock.js`, which the desktop window host's overlays and panels use
+too). Showing, focusing and hiding the panel do not take the tile away.
+The colors are the theme's tokens in light and dark,
 and a theme or mode picked in the main window repaints the panel at once (themes.md,
 *The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an
 exhaustive switch: `dispatched` confirms the row, `queued` drops it for the chat's
