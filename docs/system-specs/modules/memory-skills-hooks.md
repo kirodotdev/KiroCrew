@@ -8243,6 +8243,7 @@ not scored and the run says so in its warnings. A cleanup reads a store as empty
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
 measured (never zero), a text-overlap proxy labelled `proxy` for a provider that keeps
 no origin, and paired sign tests on the same per-dimension metric as the provider's own section.
+A provider a budget stop never reached (after the one the run's checkpoint names) has no rows; its section carries `not_run` ("not run: the call budget ran out before this provider"), which is the reason on every dimension the report shows (the other providers' dimensions) and on its Markdown cells, and a line of the report's warnings.
 Every hit keeps its rank: an unattributed or repeated hit is a non-gold place, never
 dropped. Answer mode renders hits through the provider render
 path's own framing and neutralizer and runs a reader and judge on the `background` role

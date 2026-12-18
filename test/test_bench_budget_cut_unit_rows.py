@@ -39,16 +39,16 @@ def _unit(name: str) -> ItemUnit:
     return ItemUnit(name, items, queries)
 
 
-def _new_run(max_calls: int, mode: str = "answer") -> provider_run.BenchRun:
-    request = {"suite": "tiny", "providers": [PID], "k": [1, 5], "limit_instances": None}
+def _new_run(max_calls: int, mode: str = "answer", providers=(PID,)) -> provider_run.BenchRun:
+    request = {"suite": "tiny", "providers": list(providers), "k": [1, 5], "limit_instances": None}
     options = provider_run.RunOptions.from_request(
         request | {"mode": mode, "max_llm_calls": max_calls}
     )
     return provider_run.BenchRun(id=provider_run.new_run_id(), options=options, caller="owner")
 
 
-def _run(units: int, max_calls: int, mode: str = "answer", target=None):
-    run = _new_run(max_calls, mode)
+def _run(units: int, max_calls: int, mode="answer", target=None, providers=(PID,)):
+    run = _new_run(max_calls, mode, providers)
     corpus = ItemCorpus("tiny", "v", tuple(_unit(f"u{n}") for n in range(units)))
     judged: list[str] = []
 
@@ -59,7 +59,7 @@ def _run(units: int, max_calls: int, mode: str = "answer", target=None):
         judged.append(prompt)
         return "yes"
 
-    targets = {"baseline:recency": target or RecencyBaseline()}
+    targets = {p: target or RecencyBaseline() for p in providers}
     done = asyncio.run(
         provider_run.run_bench(run, corpus, SUITE, targets, reader=reader, judge=judge)
     )
@@ -104,13 +104,19 @@ def test_rows_answered_before_the_budget_ran_out_are_kept(units, max_calls, mode
 
 
 def test_a_run_that_finishes_within_its_budget_is_unchanged() -> None:
-    done, _corpus, judged = _run(2, 100)
-    assert done.state == "done" and len(judged) == 2 * QUERIES
+    providers = (PID, "baseline:recency-2")
+    done, _corpus, judged = _run(2, 100, providers=providers)
+    assert done.state == "done" and len(judged) == 2 * 2 * QUERIES
     rows = provider_run.read_results(done.id)
-    assert len([r for r in rows if r.get("correct") is not None]) == 2 * QUERIES
-    assert len([r for r in rows if r.get("cat") == "ingest"]) == 2
+    for pid in providers:
+        mine = [r for r in rows if r.get("provider") == pid]
+        assert len([r for r in mine if r.get("correct") is not None]) == 2 * QUERIES
+        assert len([r for r in mine if r.get("cat") == "ingest"]) == 2
+        assert done.progress[pid]["done"] == 2
     assert not [w for w in done.warnings if "budget" in w]
-    assert done.progress["baseline:recency"]["done"] == 2
+    built = report.build(done, rows, suite=SUITE.to_dict())
+    assert not [p for p in built["providers"] if "not_run" in p]
+    assert "not run" not in report.markdown(built)
 
 
 class _ResetFails(RecencyBaseline):
@@ -202,3 +208,24 @@ def test_a_usage_row_or_a_failed_usage_write_does_not_lose_the_cut(monkeypatch) 
     assert run.warnings == [f"{PID}: u0 cut by the call budget after 1 of {QUERIES} queries"]
     monkeypatch.setattr(provider_run, "_append_unit", mock.Mock(side_effect=OSError("disk full")))
     assert _run(1, 6)[0].state == "budget_exhausted"  # the cut unit's usage write failed
+
+
+@pytest.mark.parametrize("planned_na", [False, True])
+def test_a_provider_the_budget_stop_never_reached_says_so_in_the_report(planned_na: bool) -> None:
+    later = "baseline:recency-2"
+    done, _corpus, _judged = _run(2, 13, providers=(PID, later))
+    assert done.state == "budget_exhausted"
+    rows = provider_run.read_results(done.id)
+    assert not [r for r in rows if r.get("provider") == later]
+    if planned_na:
+        # A planned "cannot measure" reason gives way: it is not why this provider has no value.
+        done.plan = {"providers": [{"id": later, "name": later, "na": {"M1": "keeps no origin"}}]}
+    built = report.build(done, rows, suite=SUITE.to_dict())
+    first, second = built["providers"]
+    assert "not_run" not in first and second["not_run"] == report.NOT_RUN
+    assert first["dims"] and set(second["dims"]) == set(first["dims"])
+    assert {cell["reason"] for cell in second["dims"].values()} == {report.NOT_RUN}
+    assert f"{later}: {report.NOT_RUN}" in second["warnings"]
+    assert f"{later}: {report.NOT_RUN}" in built["warnings"]
+    text = report.markdown(built)
+    assert f"n/a ({report.NOT_RUN})" in text and "n/a ()" not in text
