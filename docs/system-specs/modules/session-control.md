@@ -1300,10 +1300,11 @@ crew-log entry). Its `before_write` skips it (`item_changed`) when the item clos
 holds an ask, was decided or rebound since the grant read it, so no answer replaces a
 person's ask or a newer decision. A skipped or refused answer (`crew_log_off`,
 `cache_dirty`, a store error, the size refusals) leaves the grant standing: 200 with a
-`note` that the servers were granted and the answer was not recorded, and why. A grant
-call that finds every name already on the record and the worker's `question` still
-unanswered (`fabric_work_ledger_grant.unanswered`) writes the same answer, so a cancel
-or a crash between the record write and the answer is repaired by the next call.
+`note` that the servers were granted and the answer was not recorded, and why. A lost
+answer (a refusal, a cancel or a crash between the record write and the answer) leaves
+the worker's question open, and the conductor answers it with its own `decide`; a
+repeat grant call for names already held answers `already_granted` and writes nothing,
+so it never answers a question the worker asked since.
 Delivery is at a turn boundary: KAS marks the provider
 (`mark_mcp_config_changed`, applied by `apply_pending_mcp_reinjection` at the next
 turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. A

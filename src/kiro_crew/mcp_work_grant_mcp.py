@@ -38,7 +38,8 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
     item = resp.get("item_id") or args.get("item_id")
     if not added:
         return (
-            f"Item `{item}`: the worker already has {', '.join(held) or 'them'}; nothing changed."
+            f"Item `{item}`: the worker already has {', '.join(held) or 'them'}; nothing changed. "
+            "If its question is still open, answer it with your own decide."
         )
     when = _WHEN.get(str(resp.get("delivery") or ""), "its delivery is unknown")
     if resp.get("note"):

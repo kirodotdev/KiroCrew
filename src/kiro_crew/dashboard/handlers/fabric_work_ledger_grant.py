@@ -31,11 +31,6 @@ def read_own_item(key: str, item_id: str) -> work_ledger.WorkItem | None:
         return None
 
 
-def unanswered(item: work_ledger.WorkItem) -> bool:
-    """Whether *item*'s worker waits on a ``question`` no ``decide`` answered yet."""
-    return item.status == "question" and work_ledger._decided_after_report(item) is None
-
-
 def holds_open_item(slot_key: str) -> bool:
     """Whether *slot_key*'s binding names an item that is not terminal. An unreadable
     binding or item reads as none. Blocking."""

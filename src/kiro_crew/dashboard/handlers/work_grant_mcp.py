@@ -19,7 +19,7 @@ order, and every refusal writes nothing:
 Then the worker's execution record gains the names (``mcp_granted``): that write is
 the grant, the one place that says which servers were added. After it the worker is
 told, and one best-effort ``decide`` answers its question on the item; a lost answer
-leaves the grant and is written by the next grant call. Nothing
+leaves the grant and the question open for the conductor to answer. Nothing
 else changes: no ``allowedTools`` entry, no ``autoApprove``, so every call of a
 granted server meets Crew's gate as it would on a worker dispatched with it.
 
@@ -323,12 +323,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
             )
             return routes._refuse_503("worker_record_unavailable", f"The worker's record: {exc}")
-        if not added:  # a retry: the answer a cancel or a crash lost is written now
-            unanswered = bool(held) and grant_routes.unanswered(item)
-            note = await _answer(state, key, item, held) if unanswered else ""
+        if not added:
             return web.json_response(
                 {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
-                | ({"note": note} if note else {})
             )
         note = ""
         try:
