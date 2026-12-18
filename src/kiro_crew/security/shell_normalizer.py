@@ -33,19 +33,22 @@ from __future__ import annotations
 
 import bisect
 import contextvars
+import importlib
 import math
 import os
 import re
-import shlex
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
+from . import shell_normalizer_escapes
 from .call_views import once_per_call, substitution_budget
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
     _decode_printf_escapes,
+    _decode_shell_quoted_literals,
+    _shell_tokens,
 )
 from .shell_normalizer_globs import (  # noqa: F401  (also re-exported for importers)
     _BRACE_GROUP_BUDGET,
@@ -84,6 +87,7 @@ from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for i
 from .shell_normalizer_values import (  # noqa: F401  (also re-exported for importers)
     _INDIRECT_VAR_USE_RE,
     _PARAM_TRANSFORM_RE,
+    _expand_variable_uses,
     _protected_name_in_substitution,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
@@ -111,6 +115,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _is_computed_value,
     _is_shell_variable_reference,
     _iter_shell_chars,
+    _matching_close_backtick,
     _matching_close_paren,
     _only_single_quoted_openers,
     _opens_comment,
@@ -826,7 +831,8 @@ def _masked_script(script: str) -> str:
         return re.sub("\ue000(\\d+)\ue001", lambda m: bodies[int(m.group(1))], masked)
 
     try:
-        return mask(_decode_shell_quoted_literals(script), outer=True)
+        # Read from its owner, where a test's patch of the package name lands.
+        return mask(shell_normalizer_escapes._decode_shell_quoted_literals(script), outer=True)
     except Exception:
         return script
 
@@ -1251,13 +1257,7 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
             # matters where it is used as a program or verb, and a wrong guess there is a
             # refusal, not a bypass.  The ``:-``/``:+``/``:=``/``:?`` DEFAULT forms are
             # excluded: they carry their own literal and are resolved separately.
-            token = _PARAM_TRANSFORM_RE.sub(lambda m: _value(m, values.get(m.group(1))), token)
-            token = _INDIRECT_VAR_USE_RE.sub(
-                lambda m: _value(m, values.get(values.get(m.group(1), ""))), token
-            )
-            token = _VAR_USE_RE.sub(
-                lambda m: _value(m, values.get(m.group(1) or m.group(2))), token
-            )
+            token = _expand_variable_uses(token, values, charge)
         out.append(token)
     return out
 
@@ -1595,30 +1595,64 @@ def _nested_shell_payloads(
 # ``${a[@]}`` / ``${a[*]}`` / ``$a[@]`` -- the whole array as separate words.
 
 
+#: The carrier view's names, read from ``shell_normalizer_carriers`` on first use: only the
+#: glued-separator check and a frame holding a shell carrier load it.
+_CARRIER_VIEW_OWNER = "kiro_crew.security.shell_normalizer_carriers"
+_CARRIER_VIEW_NAMES = (
+    "_every_carrier_source",
+    "_glued_carrier_payloads",
+    "_line_plain_for_data_consumer_exemption",
+)
+
+
+def _carrier_view():  # type: ignore[no-untyped-def]
+    return importlib.import_module(_CARRIER_VIEW_OWNER)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _CARRIER_VIEW_NAMES:
+        return getattr(_carrier_view(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _shell_payload_walk(
     text_lower: str, *, literal_single_quotes: bool = True, kept: "frozenset[str]" = frozenset()
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
     call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
+    frames, _carriers = _shell_payload_walk_cached(
+        text_lower, literal_single_quotes=literal_single_quotes, kept=kept
+    )
+    return frames
+
+
+def _shell_payload_walk_cached(
+    text_lower: str, *, literal_single_quotes: bool = True, kept: "frozenset[str]" = frozenset()
+) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
+    """The one walk per text inside a ``sharing_views`` call, memoised; returns fresh
+    frame lists (so a caller editing its argv cannot reach the next) and the shared,
+    immutable carrier-source set."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes, None, kept)
+        out, carriers = _shell_payload_walk_uncached(text_lower, literal_single_quotes, None, kept)
+        return [(source, list(tokens)) for source, tokens in out], carriers
     # A tuple, since redirect views' keys are str; the masked reading of a text walks it
     # otherwise (``_MASK_SEPARATORS``), and so does a walk given *kept*.
     mask = _MASK_SEPARATORS.get()
     key = ("payload_walk", text_lower, literal_single_quotes, mask, *((kept,) if kept else ()))
-    frames = memo.get(key)
-    if frames is None:
+    cached = memo.get(key)
+    if cached is None:
         # The text as the gate call submitted it, when this is that text: only the
         # reset reading of a ``<<`` line reads it (``_keep_submitted_command``).
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
-        frames = memo[key] = _shell_payload_walk_uncached(
+        cached = memo[key] = _shell_payload_walk_uncached(
             text_lower, literal_single_quotes, cased, kept
         )
-    return [(source, list(tokens)) for source, tokens in frames]
+    out, carriers = cached
+    return [(source, list(tokens)) for source, tokens in out], carriers
 
 
 def _path_reading(text: str) -> str:
@@ -1636,8 +1670,11 @@ def _shell_payload_walk_uncached(
     literal_single_quotes: bool = True,
     cased: "str | None" = None,
     kept: "frozenset[str]" = frozenset(),
-) -> "list[tuple[str, list[str]]]":
-    """``(source, argv)`` for *text_lower* and every nested shell payload in it.
+) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
+    """``((source, argv) frames, carrier-source set)`` for *text_lower* and every nested
+    shell payload in it. The second element is every shell-carrier payload any frame holds
+    (``_nested_shell_payloads`` edges), each also continuation-folded, which the
+    glued-separator scan judges; see :func:`_every_carrier_source`.
 
     ``bash -c "kirocrew token"`` tokenizes to ``['bash', '-c', 'kirocrew token']``
     -- the dangerous command is a single opaque token, so a direct scan cannot
@@ -1668,6 +1705,15 @@ def _shell_payload_walk_uncached(
     seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
     appended: set[tuple[str, tuple[str, ...]]] = set()
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
+    # Each frame's CARRIER children only -- the ``sh -c`` / ``bash -lc`` / ``eval``
+    # payloads from ``_nested_shell_payloads``, NOT the ``$( )`` / backtick / ``<( )``
+    # substitution bodies, the xargs rebuild, or the redirect-hidden operand. Every
+    # frame's children are the set a glued-separator scan must judge: a separator glued
+    # before an assignment inside a substitution body runs in a subshell and cannot
+    # rebind the parent, so the body itself must not pull the parent into a naive-twin
+    # read, while a carrier inside it holds its own binding and use. Read by
+    # ``_every_carrier_source``.
+    carrier_children: dict[str, set[str]] = {}
     # The third field is whether this frame may perform the ``eval`` argument join.
     # A frame PRODUCED by a join may not, which is what bounds the walk: see
     # ``_nested_shell_payloads``. The fourth is the here-document SECOND reading --
@@ -1743,13 +1789,41 @@ def _shell_payload_walk_uncached(
         # reads folded, and the fold preserves single-quoted and ANSI-C spans, so a
         # continuation that bash keeps literal stays literal in the body too.
         joined_here: set[str] = set()
-        nested = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
-        scripts = set(nested)  # each one a whole script a word carries
+        carrier_raw = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
+        scripts = set(carrier_raw)  # each one a whole script a word carries
+        # Record this frame's carrier children (decoded to match the frame sources the
+        # walk stores) for ``_every_carrier_source``. Only the
+        # ``_nested_shell_payloads`` payloads count as carriers, matching the older
+        # ``_payload_is_glued`` traversal exactly; the redirect-hidden operand, xargs
+        # rebuild and substitution bodies below are deliberately excluded.
         # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
         # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds
 
-        nested = list(nested) + redirect_hidden_payloads(source)
+        redirect_hidden = redirect_hidden_payloads(source)
+        if carrier_raw:
+            # A nested-shell verb that is a data consumer's PRINTED argument
+            # (``echo eval '<script>'``) is not a carrier for the glued-separator scan: its
+            # output goes nowhere a shell reads. Dropped by verb INDEX here, at the
+            # glued-separator path's own carrier set, NOT in the shared
+            # ``_nested_shell_payloads`` -- the self-protection floors (ssh-self, git-tar, rm)
+            # read that extractor directly and must keep refusing the same shape.
+            recorded = _carrier_view()._glued_carrier_payloads(
+                tokens, carrier_raw, source, allow_join=allow_join, top_level=source == text_lower
+            )
+            if recorded:
+                carrier_children.setdefault(source, set()).update(
+                    _decode_printf_escapes(payload) for payload in recorded
+                )
+        if redirect_hidden:
+            # A redirect before the ``-c`` operand (``sh -c 2>/dev/null '<glued mint>'``) hides the
+            # carrier script from ``carrier_raw``, so the glued-separator scan never saw it and a
+            # redirect got the mint past the twin. These are shell-carrier scripts, not
+            # substitution subshells, so record them for the scan the same way ``recorded`` is.
+            carrier_children.setdefault(source, set()).update(
+                _decode_printf_escapes(payload) for payload in redirect_hidden
+            )
+        nested = list(carrier_raw) + redirect_hidden
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source in roots  # payloads are shorter
@@ -1776,76 +1850,15 @@ def _shell_payload_walk_uncached(
             seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
             pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:], True))
-    return out
+    # Every frame's carrier children, wherever the frame sits (a carrier inside a ``$( )``
+    # body holds its binding and its use in its own script), each also as its shell folds it.
+    carriers = {child for children in carrier_children.values() for child in children}
+    return out, frozenset(carriers | {_fold_line_continuations(c) for c in carriers})
 
 
 def _is_mint_verb(token: str) -> bool:
     """True if *token* is the credential-minting verb, however it is dressed."""
     return _normalize_operand(token) == "token"
-
-
-def _decode_shell_quoted_literals(cmd: str) -> str:
-    """Resolve each ``$'…'`` span, and reduce each ``$"…"`` to plain double quotes.
-
-    ``rm -rf $'/'`` runs exactly what ``rm -rf /`` runs, and ``$'\\x2d\\x76'`` is
-    ``-v``, so a matcher that has not resolved these is reading a spelling the
-    shell never hands over.  An ANSI-C value is re-quoted with ``shlex.quote`` so a
-    value containing whitespace or a quote stays ONE token through ``shlex.split``.
-
-    ``$"…"`` is LOCALE TRANSLATION, and it is NOT ANSI-C -- measured, because
-    treating the two alike is a bypass.  Bash
-    gives ``$"\\r\\mAA"`` the word ``\\r\\mAA``, byte-identical to plain
-    ``"\\r\\mAA"``: inside double quotes a backslash escapes only ``$``, `````,
-    ``"``, ``\\`` and a newline, so ``\\r`` is a literal backslash-r and NOT a
-    carriage return.  Decoding it as ANSI-C turned that ``\\r`` into whitespace and
-    the command vanished from the view, while the inner shell of
-    ``bash -c $"\\r\\m -rf /"`` resolves the backslashes in its OWN lexing pass and
-    runs the destructive command (measured: it executes ``rmAA`` for
-    ``bash -c $"\\r\\mAA"``).  So the ``$`` is dropped and the double-quoted text is
-    left for ``shlex`` to resolve by double-quote rules -- which also keeps
-    ``rm -rf $"/"`` reaching the rule, since bash's operand there is ``/``.
-    """
-
-    def _replace(match: re.Match[str]) -> str:
-        ansi_c_body = match.group(1)
-        if ansi_c_body is not None:
-            return shlex.quote(_decode_ansi_c_body(ansi_c_body))
-        return '"' + (match.group(2) or "") + '"'
-
-    return _ANSI_C_QUOTE_RE.sub(_replace, cmd)
-
-
-@once_per_call(fresh=list)
-def _shell_tokens(cmd: str) -> list[str]:
-    """Tokenize *cmd* the way a POSIX shell hands argv to a program.
-
-    Quote removal, backslash de-escaping (``shlex`` POSIX mode), ANSI-C / locale
-    quoting (``$'…'``, ``$"…"`` -- see :func:`_decode_shell_quoted_literals`),
-    empty-string concatenation (``g""it`` -> ``git``) and whitespace-run collapsing
-    -- and NOTHING else: no tilde, no ``$HOME``, no path resolution.  This is the
-    shared core of two callers that need the same token identity but must stop at
-    different points:
-
-    * :func:`normalize_shell_command` continues on to expand ``~``/``$HOME``,
-      because it feeds path matchers that decide FILE identity.
-    * :func:`_deny_segment_views` stops here, because expansion is
-      platform-dependent and would land the operator's real home path in the
-      audit trail -- see that function.
-
-    On parse failure (unbalanced quotes) falls back to whitespace splitting with
-    quote/backslash stripping, so a hostile unterminated quote yields a degraded
-    view rather than no view.
-    """
-    if not cmd or not cmd.strip():
-        return []
-    cmd = _decode_shell_quoted_literals(cmd)
-    try:
-        tokens = shlex.split(cmd, posix=True)
-    except ValueError:
-        # Unbalanced quotes or other parse errors — fall back to basic split.
-        tokens = [t.strip("\"'\\") for t in cmd.split()]
-    # Strip empty-string concatenation artifacts: ca""t -> cat, g''it -> git
-    return [_EMPTY_QUOTE_RE.sub("", token) for token in tokens]
 
 
 def normalize_shell_command(cmd: str) -> list[str]:

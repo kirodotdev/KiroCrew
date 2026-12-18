@@ -21,7 +21,8 @@ decides an allow.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar, cast
 
@@ -114,6 +115,42 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
         return bool(state["spent"] <= SUBSTITUTION_BUDGET_CHARS)
 
     return charge
+
+
+@contextmanager
+def own_substitution_budget() -> Iterator[None]:
+    """Give one read of the current gate call a budget of its own: a second read of a
+    respelled text is charged from zero, not on top of the first read's spend, and the
+    first read's state is back when it ends. Each read stays bounded by the same budget."""
+    views = _CALL_VIEWS.get()
+    if views is None:
+        yield
+        return
+    saved = views.pop(_BUDGET, None)
+    if saved is not None and saved["spent"] > SUBSTITUTION_BUDGET_CHARS:
+        # A reading the spent budget cut short may already sit in this call's memo, and
+        # this read would take it from there uncharged. So it reads with a memo of its own,
+        # keeping only the call-wide values (one-string tuple keys, such as the command as
+        # submitted and a lookup's wait deadline), and recomputes every reading.
+        own = {key: value for key, value in views.items() if _call_wide(key)}
+        scope = _CALL_VIEWS.set(own)
+        try:
+            yield
+        finally:
+            _CALL_VIEWS.reset(scope)
+            views[_BUDGET] = saved
+        return
+    try:
+        yield
+    finally:
+        views.pop(_BUDGET, None)
+        if saved is not None:
+            views[_BUDGET] = saved
+
+
+def _call_wide(key: Hashable) -> bool:
+    """Whether *key* holds a call-wide value rather than a reading: a one-string tuple."""
+    return isinstance(key, tuple) and len(key) == 1 and isinstance(key[0], str)
 
 
 def substitution_budget_spent() -> bool:

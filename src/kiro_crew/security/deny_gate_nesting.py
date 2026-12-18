@@ -19,8 +19,8 @@ _DEPTH_NOTE = (
 )
 
 
-def _nested_past_cap(text: str) -> bool:
-    """True once *text* nests command text more than ``_MAX_SUBSTITUTION_DEPTH`` deep.
+def _nested_past_cap(text: str, cap: int = _MAX_SUBSTITUTION_DEPTH) -> bool:
+    """True once *text* nests command text more than *cap* (``_MAX_SUBSTITUTION_DEPTH``) deep.
 
     One pass, linear in *text*. The floors re-walk every substitution body as its own
     string, so their cost grows with depth times length; past the cap the command is
@@ -111,7 +111,7 @@ def _nested_past_cap(text: str) -> bool:
             else:
                 stack.append("b")
                 cases.append(0)
-        if depth > _MAX_SUBSTITUTION_DEPTH:
+        if depth > cap:
             return True
         i += 1
     return False

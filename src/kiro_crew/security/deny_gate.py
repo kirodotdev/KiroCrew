@@ -27,17 +27,22 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib
 import re
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
-from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
+from .call_views import (
+    _SUBSTITUTION_NOTE,
+    _SUBSTITUTION_REFUSAL,
+    substitution_budget_spent,
+)
 from .deny_gate_narrowing import (
     _deny_exception_mechanism_for,
     _file_body_narrows,
@@ -68,6 +73,13 @@ def _audit_clip(text: str) -> str:
         return redact_and_truncate(text, 200)
 
 
+#: The audit writes of one :func:`is_denied` judgement, held while it runs so that only
+#: the final verdict's are written (the spaced-twin reads run the whole gate again).
+_AUDIT_HELD: "ContextVar[list[tuple[str, tuple[Any, ...]]] | None]" = ContextVar(
+    "deny_gate_audit_held", default=None
+)
+
+
 def _schedule_push_allow_audit(command: str) -> None:
     """Fire-and-forget audit write offloaded to the maintenance executor.
 
@@ -77,6 +89,10 @@ def _schedule_push_allow_audit(command: str) -> None:
     synchronous write when no event loop is running (sync/test contexts).
     """
     if _AUDIT_MUTED.get():
+        return
+    held = _AUDIT_HELD.get()
+    if held is not None:
+        held.append(("push", (command,)))
         return
     try:
         loop = asyncio.get_running_loop()
@@ -255,7 +271,9 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
     # like the walk below: this is the permission gate, so a decoder that raises
     # must cost the extra view, never the decision.
     try:
-        start = _shell_normalizer._decode_shell_quoted_literals(segment).lower()
+        start = (
+            _submodule("shell_normalizer_escapes")._decode_shell_quoted_literals(segment).lower()
+        )
     except Exception:
         logger.debug("deny-view quote decode failed; raw view only", exc_info=True)
         start = segment.lower()
@@ -736,9 +754,7 @@ def _refusing_uncheckable_characters(judge):  # type: ignore[no-untyped-def]
     return run
 
 
-@sharing_views
-@_refusing_uncheckable_characters
-def is_denied(
+def _is_denied_once(
     tool_name: str,
     extra_patterns: list[str] | None = None,
     *,
@@ -748,6 +764,7 @@ def is_denied(
     rm_floor: bool = True,
     posix_shell: bool = False,
     posix_shell_only: bool = False,
+    waiver: "_DenyWaiver | None" = None,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -853,7 +870,8 @@ def is_denied(
 
     lower = tool_name.lower()
     _submodule("shell_normalizer")._keep_submitted_command(tool_name)
-    waive = _DenyWaiver(tool_name, frozenset(waived))
+    # One judgement's waiver, shared by its twin reads, audits each key once.
+    waive = waiver if waiver is not None else _DenyWaiver(tool_name, frozenset(waived))
 
     def _reason(
         matched: str,
@@ -1062,6 +1080,9 @@ def is_denied(
                 continue
             if waive(tag):
                 publish_waived = True
+                held = _AUDIT_HELD.get()
+                if held is not None:  # the final audit writes no branch-gate allow for it
+                    held.append(("publish_waived", ()))
                 continue
             # SEL keeps the PATTERN (that is what maps an event to a catalog row),
             # while the human-facing refusal leads with the rule ID: the chip in
@@ -1570,6 +1591,10 @@ def _emit_deny_event(
     """
     if _AUDIT_MUTED.get():
         return
+    held = _AUDIT_HELD.get()
+    if held is not None:
+        held.append(("deny", (tool_name, deny_pattern, segment, raw_segment)))
+        return
     try:
         sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
@@ -1632,6 +1657,11 @@ def _emit_deny_exception_event(
     such as the rule id and port of an owner-listed tunnel port. *critical* writes
     the event synchronously through ``SecurityEventLog.log(critical=True)``, so a
     failed append returns False instead of being queued or dropped.
+
+    Inside :func:`is_denied` the row is held, like the deny and push rows, with its
+    *extra* and *critical*, and written with the final verdict against the command as
+    submitted (never a twin's text). The exception is then granted if the log can be
+    built, and a write that fails at the end turns the allow into this rule's refusal.
     """
     metadata = {"deny_pattern": deny_pattern, "mechanism": mechanism, **(extra or {})}
     resources = f"deny_pattern={deny_pattern}"
@@ -1640,6 +1670,15 @@ def _emit_deny_exception_event(
     try:
         sel = SecurityEventLog()
         if _AUDIT_MUTED.get():
+            return True
+        held = _AUDIT_HELD.get()
+        if held is not None:
+            held.append(
+                (
+                    "exception",
+                    (deny_pattern, mechanism, tuple(sorted((extra or {}).items())), critical),
+                )
+            )
             return True
         sel.log(
             SecurityEvent(
@@ -1714,3 +1753,51 @@ def audit_injection_dropped(
             surface,
             exc_info=True,
         )
+
+
+#: The twin judgement's two refusals, read from ``deny_gate_twins`` on first use: that
+#: module loads only when a command is judged, so no server loads it on its first calls.
+_TWIN_OWNER = "kiro_crew.security.deny_gate_twins"
+_TWIN_REFUSALS = ("_GLUED_AFTER_EXPANSION", "_NAIVE_TWIN_TOO_LONG")
+
+
+def __getattr__(name: str) -> Any:
+    if name in _TWIN_REFUSALS:
+        return getattr(importlib.import_module(_TWIN_OWNER), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _judge_with_twins(tool_name: str, *args: Any, **kwargs: Any) -> str | None:
+    """:func:`deny_gate_twins._judge_with_twins`, looked up here so a test patch on this
+    module reaches :func:`deny_gate_twins.judged_and_audited`."""
+    return _submodule("deny_gate_twins")._judge_with_twins(  # type: ignore[no-any-return]
+        tool_name, *args, **kwargs
+    )
+
+
+@sharing_views
+@_refusing_uncheckable_characters
+def is_denied(
+    tool_name: str,
+    extra_patterns: list[str] | None = None,
+    *,
+    denied_regexes: list[str] | None = None,
+    reason_notes: dict[str, str] | None = None,
+    waived: "frozenset[str]" = frozenset(),
+    rm_floor: bool = True,
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
+) -> str | None:
+    """:func:`_is_denied_once` for *tool_name*, and for each spaced twin of a command whose
+    separators are glued to the next word, with the audit written once for the final verdict
+    (:func:`deny_gate_twins.judged_and_audited`). Arguments are :func:`_is_denied_once`'s."""
+    return _submodule("deny_gate_twins").judged_and_audited(  # type: ignore[no-any-return]
+        tool_name,
+        extra_patterns,
+        denied_regexes=denied_regexes,
+        reason_notes=reason_notes,
+        waived=waived,
+        rm_floor=rm_floor,
+        posix_shell=posix_shell,
+        posix_shell_only=posix_shell_only,
+    )
