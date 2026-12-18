@@ -50,6 +50,14 @@ def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str
                 f"{path}.name", "must be a custom record type: letters, digits and _ only"
             )
         assert isinstance(name, str)  # custom_type_name_ok holds only for a str
+        # A name is served as a record type: one the redactor would rewrite is refused.
+        from kiro_crew.platform.context import redact_via_context
+        from kiro_crew.security import refuses
+
+        if refuses(name, redact_via_context):
+            raise _refuse(
+                f"{path}.name", f"{redact_via_context(name)!r} is shaped like a credential"
+            )
         if "__" in name:
             # The record door refuses it too: '__' spells an installed app's key.
             raise _refuse(f"{path}.name", "must not contain '__', reserved for app records")

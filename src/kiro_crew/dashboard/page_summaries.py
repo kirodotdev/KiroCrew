@@ -341,15 +341,18 @@ async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any]
     except Exception:
         logger.warning("page summary %r: the model call failed", summary.get("name"), exc_info=True)
         return ""
-    return " ".join(str(text or "").split())
+    return str(text or "")
 
 
 def _clean(text: str) -> str:
-    """*text* as the page may show it: credentials and exfiltration URLs masked, and at
-    most :data:`MAX_TEXT_CHARS`, as a script's record is scrubbed."""
+    """*text* as the page may show it: credentials and exfiltration URLs masked, then
+    its whitespace collapsed to one line and at most :data:`MAX_TEXT_CHARS`, as a
+    script's record is scrubbed. Masked FIRST, on the text as written: a multi-line
+    key the redactor knows by its line breaks must still have them."""
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-    return redact_credentials(redact_exfiltration_urls(text)[0])[0][:MAX_TEXT_CHARS]
+    masked = redact_credentials(redact_exfiltration_urls(text)[0])[0]
+    return " ".join(masked.split())[:MAX_TEXT_CHARS]
 
 
 def _record_if_current(

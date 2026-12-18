@@ -175,7 +175,8 @@ the record door reserves for app records. The book holds hashes and times only, 
 text kept there could reach the page as the gateway's own summary. A summary record
 that leaves the fold (evicted, or overwritten by another writer) over unchanged inputs
 runs again under the same floor. Every summary record is scrubbed and capped at the one
-door it goes through (`page_summaries._record`). The book's rows are bounded: each write
+door it goes through (`page_summaries._record`), masked on the text as the model wrote
+it before its lines are joined. A summary name the redactor would rewrite is refused. The book's rows are bounded: each write
 keeps only the applied summaries' names, and deleting a Bot drops its rows as a step of
 its own (`page_summaries.forget`), so a cron store that cannot be read does not leave
 them. Only a model call moves the floor's clock, so an over-budget note does not delay
