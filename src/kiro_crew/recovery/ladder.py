@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import re
 import threading
@@ -221,6 +222,19 @@ _RECOVERABLE_INFRA_MARKERS: tuple[re.Pattern[str], ...] = (
 )
 
 
+def _retry_hint(raw: float | str) -> float | None:
+    """*raw* as seconds, or None when it is past float range or not finite.
+
+    A hint like ``1e999`` is no usable pause, and an ``inf`` would raise later
+    where the retry prompt rounds it to whole seconds.
+    """
+    try:
+        value = float(raw)
+    except OverflowError:  # an int past float range
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _classify_error_object(err: Mapping[str, Any]) -> InfraError | None:
     code = err.get("code")
     data = err.get("data")
@@ -230,10 +244,7 @@ def _classify_error_object(err: Mapping[str, Any]) -> InfraError | None:
         klass = data.get("class")
         raw = data.get("retry_after_secs")
         if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0:
-            try:
-                retry_after = float(raw)
-            except OverflowError:
-                retry_after = float("inf")  # past float range: the backoff cap bounds it
+            retry_after = _retry_hint(raw)
     message = str(err.get("message") or "")
     if klass == CLASS_CAPACITY or (
         code == JSONRPC_CAPACITY_CODE and _STUB_CAPACITY_MESSAGE_RE.search(message)
@@ -285,7 +296,7 @@ def classify_infra_error(payload: Any) -> InfraError | None:
             if found is not None:
                 return found
     m = _RETRY_AFTER_RE.search(text)
-    retry_after = float(m.group(1)) if m else None
+    retry_after = _retry_hint(m.group(1)) if m else None
     if _CAPACITY_CLASS_RE.search(text) or (
         _CAPACITY_CODE_RE.search(text) and _STUB_CAPACITY_MESSAGE_RE.search(text)
     ):
