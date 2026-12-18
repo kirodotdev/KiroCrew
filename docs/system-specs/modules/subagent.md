@@ -1851,7 +1851,7 @@ execution record is derived and before the manager counts the submission:
   the record back. A stale mirror with a named list is a 400 `worker_spec_stale`
   (on `spawn_run` too); a compare-and-set miss inside the grant, or a record that
   cannot be put back because another write landed first, is a 503
-  `outcome_unknown`, as `work_grant_mcp` answers; the admitted child is abandoned
+  `outcome_unknown`; the admitted child is abandoned
   on every refusal of a run known not to have started, and the undo runs whatever
   the abandon does (`continue_mcp_grant.abandon_and_undo`). A dispatch that raises
   is different: its run may have started, so the grant is put back, the admitted

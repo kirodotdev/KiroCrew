@@ -16,8 +16,10 @@ order, and every refusal writes nothing:
 3. the worker runs on a backend that carries a per-session selection
    (``mcp_selection_unsupported``).
 
-Then the worker's execution record gains the names (``mcp_granted``), then the item
-gets a ``decide`` naming them; a failed ledger write puts the record back. Nothing
+Then the worker's execution record gains the names (``mcp_granted``): that write is
+the grant, the one place that says which servers were added. After it the worker is
+told, and one best-effort ``decide`` answers its question on the item; a lost answer
+leaves the grant and is written by the next grant call. Nothing
 else changes: no ``allowedTools`` entry, no ``autoApprove``, so every call of a
 granted server meets Crew's gate as it would on a worker dispatched with it.
 
@@ -63,20 +65,13 @@ NOW = "now"
 AT_TURN_END = "at_turn_end"
 AT_NEXT_START = "at_next_start"
 NOT_DELIVERED = "not_delivered"
-#: The refusal when the item changed between the grant's read and its ``decide``.
+#: Why the answering ``decide`` was skipped: the item changed after the grant's read.
 ITEM_CHANGED = "item_changed"
 ASKED_TEXT = (
     "Nothing was granted: item {item_id!r} has an open ask; record its decision, then grant."
 )
-#: A clear's tries. Under a close's or bind's board lock a grant writes this record at
-#: most twice: the put-back of the one that just left the lock, the write of the next.
-#: Not with a grant cancelled (gateway stop) after its write: no put-back runs, so its
-#: names stay until the revive drop (item closed) or the next close or bind (item open).
-_CLEAR_TRIES = 3
 #: One lock per (conductor, item); weak values, so an idle key keeps nothing.
 _ITEM_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
-#: One per worker session, taken after its item's: always in that order, so no cycle.
-_WORKER_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
 #: The attribute on the gateway state holding ``{slot key: [notices owed at the reload]}``.
 _OWED_NOTICES = "_work_grant_owed_notices"
@@ -169,18 +164,6 @@ def _grant_record(
     return done.before, done.after, list(done.added), list(done.held), backend
 
 
-def _restore_record(session_key: str, before: Any, after: Any) -> None:
-    """Take back only this grant's names, on the record as it is now. Blocking."""
-    from kiro_crew import mcp_grant_record
-    from kiro_crew.execution_context import read_session_execution
-
-    now = read_session_execution(session_key)
-    assert now is not None  # a record gone mid-grant: the caller answers outcome_unknown
-    mine = set(after.mcp_granted) - set(before.mcp_granted)
-    back = replace(now, mcp_granted=tuple(n for n in now.mcp_granted if n not in mine))
-    mcp_grant_record.restore(session_key, mcp_grant_record.Grant(back, now, (), ()))
-
-
 def _tell(state: Any, slot: Any, notice: str) -> None:
     """Queue *notice* for the worker's next turn and wake it when idle."""
     from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
@@ -265,11 +248,6 @@ def _live_worker(state: Any, worker_key: str) -> tuple[Any, str]:
     return (slot, slot_history_key(slot)) if slot is not None else (None, "")
 
 
-def _premises(item: Any) -> tuple[Any, ...]:
-    bound = (item.is_terminal, item.worker_session_key, getattr(item, "worker_instance_id", None))
-    return (*bound, item.decision, item.decided_at, item.ask)
-
-
 async def api_work_grant_mcp(request: web.Request) -> web.Response:
     """POST /api/work-ledger/grant-mcp: add servers to the worker an open item is bound to."""
     from kiro_crew import worker_mcp_selection as sel
@@ -297,8 +275,8 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
     _record, refusal = await routes._own_ledger(key, OPERATION)
     if refusal is not None:
         return refusal
-    # Grants on one item (so on its one worker) run one at a time, from the item read to
-    # the notice or the rollback: no write or rollback of one lands inside another's.
+    # Grants on one item (so on its one worker) run one at a time, so the second of two
+    # never loses the record's compare-and-set and each notice is told once.
     async with _ITEM_LOCKS.setdefault(f"{key}/{item_id}", asyncio.Lock()):
         try:
             item = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
@@ -318,113 +296,92 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             return routes._refuse_409(
                 "item_not_bound", f"Item {item_id!r} is bound to no open session on this gateway."
             )
-        if item.ask:  # before the record write; ``unchanged`` covers an ask filed after
+        if item.ask:  # a decide would clear the person's ask: refused, nothing written
             routes._audit(key, OPERATION, "denied", resources=item_id, error="item_asked")
             return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
-        ok, dec = web.Response(status=204), _decision(names, item.decision or "")
-        r = await grant_routes.record_decision(
-            state, key, item_id, dec, operation=OPERATION, before_write=lambda: asyncio.sleep(0, ok)
-        )
-        if r is not ok:  # a dry run of the decide: the write's own checks run, nothing is written
-            return r
-        # And on one worker, whose record a grant on its earlier item can still roll back.
-        async with _WORKER_LOCKS.setdefault(session_key, asyncio.Lock()):
-            try:
-                before, after, added, held, backend = await asyncio.to_thread(
-                    _grant_record, session_key, slot, names, granter
-                )
-            except sel.SelectionRefused as exc:
-                routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
-                return routes._refuse_409(exc.code, str(exc))
-            except DerivedSpecStale:
-                # As spawn, continue and create answer it: the worker's servers are unknown.
-                routes._audit(key, OPERATION, "denied", resources=item_id, error=sel.STALE_CODE)
-                return routes._refuse_409(sel.STALE_CODE, f"{sel.STALE_TEXT}; nothing was granted")
-            except (OSError, ValueError) as exc:
-                routes._audit(
-                    key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
-                )
-                return routes._refuse_503(
-                    "worker_record_unavailable", f"The worker's record: {exc}"
-                )
-            if not added:
-                return web.json_response(
-                    {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
-                )
-            failure: web.Response | None = None
-
-            async def unchanged() -> web.Response | None:
-                # Under the board lock: every premise read above still holds (open, the same
-                # worker), and a decide or an ask written since the read is never replaced.
-                now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
-                if now is not None and _premises(now) == _premises(item) and now.ask:
-                    # A decide clears an ask (``work_ledger_writes``): the person's comes first.
-                    return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
-                # And the commit point: a close's or bind's clear that ran since took them.
-                from kiro_crew.execution_context import read_session_execution
-
-                rec = await asyncio.to_thread(read_session_execution, session_key)
-                kept = rec is not None and set(added) <= set(rec.mcp_granted)
-                if now is not None and _premises(now) == _premises(item) and kept:
-                    return None
-                return routes._refuse_409(
-                    ITEM_CHANGED,
-                    f"Nothing was granted: item {item_id!r} changed while granting; read it and retry.",
-                )
-
-            try:
-                recorded = await grant_routes.record_decision(
-                    state,
-                    key,
-                    item_id,
-                    _decision(added, item.decision or ""),
-                    operation=OPERATION,
-                    before_write=unchanged,
-                )
-                if recorded.status != 200:
-                    failure = recorded
-            except Exception as exc:  # noqa: BLE001 - every failure puts the record back
-                code = getattr(exc, "code", "") or "ledger_write_failed"
-                failure = routes._refuse_409(
-                    code, f"Nothing was granted: the item could not be written ({exc})."
-                )
-            if failure is not None:
-                try:
-                    await asyncio.to_thread(_restore_record, session_key, before, after)
-                except Exception:  # noqa: BLE001
-                    logger.warning("grant on %s could not be put back", item_id, exc_info=True)
-                    return routes._refuse_503(
-                        "outcome_unknown",
-                        "The ledger write failed and the worker's record could not be put back; "
-                        "read the item before granting again.",
-                    )
-                return failure
-            note = ""
-            try:
-                delivery = await deliver(
-                    state, slot, session_key, backend, granted_text(added), reload_row=GRANTED_ROW
-                )
-            except Exception:  # noqa: BLE001 - the grant is committed; say so, never a 500
-                logger.warning("grant on %s committed but not delivered", item_id, exc_info=True)
-                delivery = NOT_DELIVERED
-                note = (
-                    "the grant stands and reaches the worker at its next start; the notice was "
-                    "not delivered, so tell the worker yourself if it is waiting"
-                )
+        try:
+            _before, _after, added, held, backend = await asyncio.to_thread(
+                _grant_record, session_key, slot, names, granter
+            )
+        except sel.SelectionRefused as exc:
+            routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
+            return routes._refuse_409(exc.code, str(exc))
+        except DerivedSpecStale:
+            # As spawn, continue and create answer it: the worker's servers are unknown.
+            routes._audit(key, OPERATION, "denied", resources=item_id, error=sel.STALE_CODE)
+            return routes._refuse_409(sel.STALE_CODE, f"{sel.STALE_TEXT}; nothing was granted")
+        except (OSError, ValueError) as exc:
             routes._audit(
-                key, OPERATION, "ok", resources=f"{item_id} {','.join(added)} {reason}".strip()
+                key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
             )
+            return routes._refuse_503("worker_record_unavailable", f"The worker's record: {exc}")
+        if not added:  # a retry: the answer a cancel or a crash lost is written now
+            unanswered = bool(held) and grant_routes.unanswered(item)
+            note = await _answer(state, key, item, held) if unanswered else ""
             return web.json_response(
-                {
-                    "ok": True,
-                    "item_id": item_id,
-                    "servers_added": added,
-                    "already_granted": held,
-                    "delivery": delivery,
-                    **({"note": note} if note else {}),
-                    **({"reason": reason} if reason else {}),
-                }
+                {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
+                | ({"note": note} if note else {})
             )
+        note = ""
+        try:
+            delivery = await deliver(
+                state, slot, session_key, backend, granted_text(added), reload_row=GRANTED_ROW
+            )
+        except Exception:  # noqa: BLE001 - the grant is committed; say so, never a 500
+            logger.warning("grant on %s committed but not delivered", item_id, exc_info=True)
+            delivery = NOT_DELIVERED
+            note = (
+                "the grant stands and reaches the worker at its next start; the notice was "
+                "not delivered, so tell the worker yourself if it is waiting"
+            )
+        routes._audit(
+            key, OPERATION, "ok", resources=f"{item_id} {','.join(added)} {reason}".strip()
+        )
+        note = "; ".join(n for n in (note, await _answer(state, key, item, added)) if n)
+        return web.json_response(
+            {
+                "ok": True,
+                "item_id": item_id,
+                "servers_added": added,
+                "already_granted": held,
+                "delivery": delivery,
+                **({"note": note} if note else {}),
+                **({"reason": reason} if reason else {}),
+            }
+        )
+
+
+async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
+    """The one ``decide`` that answers the worker's question, written after the grant.
+
+    Best-effort: ``""`` when written, else why not; the grant stands either way. Skipped
+    when, under the board lock, the item is closed or bound to another worker, holds an
+    ask, or was decided since the grant read it: no answer replaces another.
+    """
+
+    async def same() -> web.Response | None:
+        now = await asyncio.to_thread(grant_routes.read_own_item, key, item.item_id)
+        seen = (item.decision, item.decided_at, item.worker_session_key)
+        if now is None or now.is_terminal or now.ask:
+            return routes._refuse_409(ITEM_CHANGED, "the item closed or holds an ask")
+        if (now.decision, now.decided_at, now.worker_session_key) != seen:
+            return routes._refuse_409(ITEM_CHANGED, "the item was decided or rebound since")
+        return None
+
+    try:
+        r = await grant_routes.record_decision(
+            state,
+            key,
+            item.item_id,
+            _decision(names, item.decision or ""),
+            operation=OPERATION,
+            before_write=same,
+        )
+    except Exception as exc:  # noqa: BLE001 - the grant is committed; say so, never a 500
+        return f"the servers were granted, but the answer on the item was not recorded ({exc})"
+    if r.status == 200:
+        return ""
+    return f"the servers were granted, but the answer on the item was not recorded ({r.text})"
 
 
 async def drop_grants(state: Any, worker_key: str) -> None:
@@ -485,22 +442,19 @@ def _clear(session_key: str, slot: Any) -> str | None:
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.worker_mcp_selection import selection_of
 
-    for tries_left in reversed(range(_CLEAR_TRIES)):
-        execution = read_session_execution(session_key)
-        # ``selection_of`` is None off: an on run's grant is carried as found, never dropped.
-        if execution is None or not execution.mcp_granted or selection_of(execution) is None:
-            return None
-        try:
-            bind_session_execution(
-                session_key,
-                replace(execution, mcp_granted=()),
-                replace_existing=True,
-                expected=execution,
-                vouch=False,
-            )
-            break
-        except Exception:  # noqa: BLE001 - another writer won: again on a fresh read
-            if not tries_left:  # never log-only: an audit row (it never raises)
-                routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
-                raise
+    execution = read_session_execution(session_key)
+    # ``selection_of`` is None off: an on run's grant is carried as found, never dropped.
+    if execution is None or not execution.mcp_granted or selection_of(execution) is None:
+        return None
+    try:
+        bind_session_execution(
+            session_key,
+            replace(execution, mcp_granted=()),
+            replace_existing=True,
+            expected=execution,
+            vouch=False,
+        )
+    except Exception:  # another writer won: the next close, bind or revive drops it
+        routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
+        raise
     return _slot_backend(slot, execution)[0] if slot is not None else None
