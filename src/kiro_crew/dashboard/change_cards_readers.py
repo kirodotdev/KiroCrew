@@ -38,7 +38,6 @@ from kiro_crew.dashboard.change_cards_settings import (
     read_setting_value,
     resolve_setting,
 )
-from kiro_crew.security import redact_exfiltration_urls_then_credentials
 
 
 def _crewmate_key(name: str) -> str:
@@ -1321,6 +1320,7 @@ def _theme_install_context(params: dict[str, Any], state: Any, slot_key: str) ->
         preview_theme_install,
         selected_theme_label,
     )
+    from kiro_crew.security import redact_exfiltration_urls_then_credentials
 
     refused = _theme_install_admission()
     if refused is not None:
