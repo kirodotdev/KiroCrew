@@ -587,6 +587,8 @@ class ResourceLimitsConfig:
             "0-10000; unset uses the module default. Linux with a delegated cpu "
             "controller and the runtime_fabric feature preview on only.",
             nullable=True,
+            min=0,
+            max=10000,
         ),
     )
     max_cpu_percent: int | None = field(
