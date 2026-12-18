@@ -378,8 +378,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
         _PYTHON_ACCEPTED_NAMES,
         _PYTHON_BODY_NODE_CAP,
+        _PYTHON_COMMENT_LINE_RE,
+        _PYTHON_COOKIE_RE,
         _PYTHON_INERT_CALL_NAMES,
         _PYTHON_INERT_CTORS,
+        _PYTHON_UTF8_COMPATIBLE_CODECS,
         _PYTHON_WRITE_METHODS,
         _assign_target_rebinds,
         _ast_arg_is_constant,
@@ -387,6 +390,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ast_expr_is_inert,
         _import_rebinds_accepted_name,
         _python_body_is_data,
+        _python_declares_non_utf8,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,

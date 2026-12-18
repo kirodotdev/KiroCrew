@@ -12,6 +12,8 @@ reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import ast
+import codecs
+import re
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
 #: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
@@ -110,6 +112,47 @@ def _ast_expr_is_inert(node: "ast.AST") -> bool:
     return False
 
 
+#: A PEP 263 source-encoding declaration after a ``#``, with the name it gives.
+_PYTHON_COOKIE_RE = re.compile(r"coding[:=][ \t]*([-\w.]*)")
+#: A line Python reads a declaration on: only blanks before its ``#``.
+_PYTHON_COMMENT_LINE_RE = re.compile(r"[ \t\f]*#")
+
+#: The codec names :func:`codecs.lookup` reports that read a body as the text
+#: :mod:`ast` reads: UTF-8, Python's default, and ASCII, which decodes an ASCII body
+#: the same and refuses any other, so Python then runs nothing.
+_PYTHON_UTF8_COMPATIBLE_CODECS = frozenset({"utf-8", "utf-8-sig", "ascii"})
+
+
+def _python_declares_non_utf8(body: str) -> bool:
+    """True if *body* may make Python decode it as anything but UTF-8.
+
+    Python reads a program on stdin as UTF-8 unless its first line, or its second
+    when the first is blank or a comment, declares another encoding, and :mod:`ast`
+    reads the text already decoded, so only a declaration can make the two differ (a
+    body with a BOM does not parse, so is never data). Python may end a line at a
+    ``\\r`` as well as a ``\\n``, so both splits are read. On each such line that
+    opens with a ``#`` after blanks only, as Python reads a declaration, every
+    ``coding:`` / ``coding=`` must name a codec :func:`codecs.lookup` resolves to one
+    of :data:`_PYTHON_UTF8_COMPATIBLE_CODECS`. An allowlist: an unknown, empty or
+    unresolvable name counts as another encoding.
+    """
+    for lines in (body.split("\n"), re.split(r"\r\n|\r|\n", body)):
+        first = lines[0]
+        blank_or_comment = not first.strip(" \t\f") or _PYTHON_COMMENT_LINE_RE.match(first)
+        for line in lines[:2] if blank_or_comment else lines[:1]:
+            comment = _PYTHON_COMMENT_LINE_RE.match(line)
+            if comment is None:
+                continue  # Python reads a declaration only on a line that is a comment
+            for match in _PYTHON_COOKIE_RE.finditer(line, comment.end()):
+                try:
+                    name = codecs.lookup(match.group(1)).name
+                except (LookupError, ValueError, TypeError):
+                    return True
+                if name not in _PYTHON_UTF8_COMPATIBLE_CODECS:
+                    return True
+    return False
+
+
 def _python_body_is_data(body: str) -> bool:
     """True if every statement of a Python program on stdin only stores or prints.
 
@@ -124,8 +167,13 @@ def _python_body_is_data(body: str) -> bool:
     at run time, so the name is matched identical and lower-cased (the floor
     lower-cases its input). A parse or a classification that exhausts the recursion
     limit (a deeply nested expression -- GPT 6.1 F2) is treated as not data, never as
-    a crash, and the tree is capped first so the walk is bounded.
+    a crash, and the tree is capped first so the walk is bounded. Python applies a
+    source-encoding declaration to a program on stdin too, and :mod:`ast` reading the
+    decoded text does not, so a body that may declare one other than UTF-8 is not
+    data (:func:`_python_declares_non_utf8`).
     """
+    if _python_declares_non_utf8(body):
+        return False
     try:
         tree = ast.parse(body)
         if sum(1 for _ in ast.walk(tree)) > _PYTHON_BODY_NODE_CAP:
