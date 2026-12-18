@@ -330,6 +330,9 @@ async def test_a_grant_writes_the_record_then_the_item_and_delivers(records, del
     # The item and its binding are the same: the worker goes on with them.
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item.state == "open" and item.worker_session_key == WORKER_KEY
+    # The dry run before the record write writes nothing: one record write, one decide.
+    assert records.written == [WORKER_KEY]
+    assert [d["action"] for _u, d in records.logged].count("decide") == 1, records.logged
 
 
 async def test_a_name_already_held_writes_nothing(records, delivered):
@@ -950,7 +953,10 @@ async def test_the_grants_write_is_a_decide_in_its_fields_and_its_action(
     status, _body = await _grant({"item_id": item_id, "servers": ["slack"]})
 
     assert status == 200
-    assert [(a, c["action"], c["item_id"]) for a, c in handed] == [("decide", "decide", item_id)]
+    # The dry run ahead of the record write, then the write itself.
+    assert [(a, c["action"], c["item_id"]) for a, c in handed] == [
+        ("decide", "decide", item_id)
+    ] * 2
 
 
 async def test_a_refused_name_is_audited_as_denied(records, delivered, monkeypatch):
@@ -1128,6 +1134,36 @@ async def test_an_open_ask_is_refused_before_the_record_is_written(records, deli
 
     assert status == 409 and body["code"] == "item_asked", body
     assert records.written == [], records.written
+
+
+def _no_unit(mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(routes, "unit_for_session_key", lambda sessions, key: "")
+
+
+@pytest.mark.parametrize(
+    "refuse, code",
+    [
+        (lambda mp: mp.setattr(routes.crew_log_emit, "enabled", lambda: False), "crew_log_off"),
+        (_no_unit, "crew_log_unit_unknown"),
+        (lambda mp: wl.mark_cache_dirty(CONDUCTOR, "test"), wl.CODE_CACHE_DIRTY),
+        (
+            lambda mp: mp.setattr(routes.crew_log_emit, "work_entry_fits", lambda data: False),
+            "work_item_too_large",
+        ),
+    ],
+)
+async def test_a_refusal_the_ledger_write_makes_comes_before_the_record_write(
+    refuse, code, records, delivered, monkeypatch
+):
+    """Each check the decide makes ahead of its write refuses before the record write."""
+    item_id = _open_item()
+    refuse(monkeypatch)
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status in (400, 409) and body["code"] == code, body
+    assert records.written == [], records.written
+    assert not wl.read_work_item(CONDUCTOR, item_id).decision and delivered == []
 
 
 async def test_a_release_in_the_gap_is_refused_and_puts_the_record_back(
@@ -1475,13 +1511,14 @@ async def test_a_close_through_the_route_beside_a_grant_leaves_no_grant(
 
 @pytest.mark.parametrize(
     ("order", "answer"),
-    [("grant_writes_first", 409), ("clear_reads_first", 409), ("clear_ends_first", 200)],
+    [("grant_waits_for_the_bind", 200), ("clear_ends_first", 200)],
 )
 async def test_a_bind_through_the_route_beside_a_grant_on_its_item(
     order, answer, records, monkeypatch
 ):
-    """The grant reads the item the bind just wrote, before the bind's clear. Either its
-    names are on the record when it says 200, or it says 409 and they are not."""
+    """The grant reads the item the bind just wrote, before the bind's clear. Its dry run
+    needs the bind's board lock, so its record write comes after the clear: 200, its
+    names on the record."""
     _with_github(monkeypatch)
     at_answer: list[tuple[str, ...]] = []
 
@@ -1497,21 +1534,18 @@ async def test_a_bind_through_the_route_beside_a_grant_on_its_item(
     at_answer.clear()
     item_id = _open_item(bound=False)
     flags, on_item = _Flags(), []
-    if order == "clear_reads_first":
-        _pause_the_clear(monkeypatch, records, flags)
     real_grant, real_drop = grant._grant_record, grant.drop_grants
 
     def gapped(*a: Any, **k: Any):
-        if order != "grant_writes_first":
-            flags.until("drop_at_write" if order == "clear_reads_first" else "dropped")
+        if order == "clear_ends_first":
+            flags.until("dropped")
+        assert "dropped" in flags.set_, "the record was written inside the bind's board lock"
         out = real_grant(*a, **k)
         flags.set("grant_wrote")
         return out
 
     async def drop(state, worker_key):  # under the bind's board lock
         on_item.append(asyncio.ensure_future(_call({"item_id": item_id, "servers": ["puppeteer"]})))
-        if order == "grant_writes_first":
-            await asyncio.to_thread(flags.until, "grant_wrote")
         await real_drop(state, worker_key)
         flags.set("dropped")
 
