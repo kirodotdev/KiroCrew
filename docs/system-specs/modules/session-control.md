@@ -1328,10 +1328,11 @@ A close or bind holds the board lock only, and its `drop_grants` takes no grant 
 The clear writes once on a fresh read; a write that loses raises, the close or bind
 still lands, the grant stays on the record, and an `error` audit row names
 `grants_not_dropped` and the record's key; the next bind or a revive clears it.
-Limit: a grant racing a close can land after it: the grant read the item open, the
-close cleared the record, then the grant wrote. Its answer is skipped (the item
-closed); the names stay until the worker's next bind or a revive, which drops a closed
-item's grant.
+The check that the item is still open and bound to the same worker, and the record
+write, run as one step under the board lock a close and a bind hold (after the item
+lock, never the other way): a close or bind lands either before it, and the grant is
+refused `item_changed` with nothing written, or after it, and its own `drop_grants`
+clears the grant.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is

@@ -67,6 +67,7 @@ AT_NEXT_START = "at_next_start"
 NOT_DELIVERED = "not_delivered"
 #: Why the answering ``decide`` was skipped: the item changed after the grant's read.
 ITEM_CHANGED = "item_changed"
+CHANGED = "the item closed or was rebound since it was read; read it and retry."
 ASKED_TEXT = (
     "Nothing was granted: item {item_id!r} has an open ask; record its decision, then grant."
 )
@@ -296,13 +297,18 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             return routes._refuse_409(
                 "item_not_bound", f"Item {item_id!r} is bound to no open session on this gateway."
             )
+        session_owner = item.worker_session_key
         if item.ask:  # a decide would clear the person's ask: refused, nothing written
             routes._audit(key, OPERATION, "denied", resources=item_id, error="item_asked")
             return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
-        try:
-            _before, _after, added, held, backend = await asyncio.to_thread(
-                _grant_record, session_key, slot, names, granter
-            )
+        try:  # check and write in one step under the board lock a close or a bind holds
+            async with routes._board_lock(key):
+                now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
+                if now is None or now.is_terminal or now.worker_session_key != session_owner:
+                    return routes._refuse_409(ITEM_CHANGED, f"Nothing was granted: {CHANGED}")
+                _before, _after, added, held, backend = await asyncio.to_thread(
+                    _grant_record, session_key, slot, names, granter
+                )
         except sel.SelectionRefused as exc:
             routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
             return routes._refuse_409(exc.code, str(exc))
