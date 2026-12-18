@@ -11172,7 +11172,9 @@ Kiro Crew maps no letter itself; with none mapped the share is passed as before.
 
 **A failed hook is logged once, by `fire()`.** A hook command whose exit is
 neither 0 nor 2 logs one WARNING, `Hook <name> (<event>) failed: <failure_detail>`;
-exit 0 and exit 2 log the INFO `Hook <name> (<event>): <status> in Nms (exit=N)`.
+exit 2 logs the INFO `Hook <name> (<event>): <status> in Nms (exit=N)`, and exit 0
+logs the same line at DEBUG, because a PostToolUse hook exits 0 after every tool call
+it matches.
 The SessionLaneChanged runner (`_run_one_lane_hook`), which calls
 `run_script_hook` without `fire()`, logs the same WARNING. Callers decide what
 the failure blocks, allows or injects and do not log it again: the spec-hook

@@ -58,6 +58,9 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     "kirocrew": 5_143,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
+    # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
+    # next 50 up.
+    "kirocrew-mate-conductor": 300,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
     # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``; then +100
     # for the reach sentence on the session_send, session_read_message and
@@ -241,6 +244,13 @@ class TestJobToolIds:
             "mcpServers": {"kirocrew-work": {}, "my-server": {}},
         }
         assert job_tool_ids("kirocrew-worker", own_spec) == ["kirocrew-work::work_brief"]
+
+    def test_a_bots_chat_keeps_only_its_quiet_end_direct(self):
+        """A Bot's heartbeat wake ends on ``nothing_to_do``; deferred, every quiet
+        wake would pay a load first. Nothing else the Bot's chat mounts joins it."""
+        assert job_tool_ids("kirocrew-mate-conductor", {"tools": _ALL_SERVERS}) == [
+            "kirocrew-core::nothing_to_do"
+        ]
 
     def test_a_spec_under_a_shipped_name_that_mounts_no_row_tool_lists_nothing(self):
         own_spec = {"tools": ["tool_search", "@my-server"], "mcpServers": {"my-server": {}}}

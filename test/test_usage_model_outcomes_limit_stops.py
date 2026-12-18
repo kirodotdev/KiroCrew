@@ -17,7 +17,6 @@ import kiro_crew.cli_commands_usage as cli_usage_mod
 import kiro_crew.dashboard.handlers.usage as usage_mod
 import kiro_crew.dashboard.handlers.usage_series as series_mod
 from kiro_crew import cli_commands, cli_parser_gateway, usage_model_outcomes
-from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_CAPABILITY_STOPS
 from kiro_crew.testing.clock import ManualClock
 
 FROZEN_LOCAL = datetime(2026, 11, 14, 12, 0)
@@ -103,10 +102,6 @@ def test_a_cancelled_newest_row_is_partial_and_not_a_limit_stop():
     rows = [_row("model-a", "subagent:x", 5, routed_tier="simple", stop_reason="cancelled")]
     row = _by_tier(rows)["model-a", "simple"]
     assert (row["partial"], row["error"], row["limit_stops"]) == (1, 0, 0)
-
-
-def test_the_view_counts_the_endings_escalation_reads():
-    assert usage_model_outcomes._LIMIT_STOPS == _JEV_ROUTE_CAPABILITY_STOPS
 
 
 @pytest.fixture

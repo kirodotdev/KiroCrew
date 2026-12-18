@@ -38,10 +38,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_REASON_CANCEL_UNACKED,
-    STOP_REASON_MAX_TOKENS,
-    STOP_REASON_MAX_TURN_REQUESTS,
     classify_stop_reason,
 )
 from kiro_crew.session import process_shutdown_requested
@@ -62,9 +61,6 @@ RESULTS = frozenset({RESULT_COMPLETED, RESULT_CANCELLED, RESULT_FAILED, RESULT_I
 #: What ``turn_exit.ended`` holds once the frame was decided, so a second call sends nothing.
 _ANNOUNCED = "announced"
 
-#: Limit stops: the turn's steps ran and its reply was cut short.
-_INCOMPLETE_REASONS = frozenset({STOP_REASON_MAX_TOKENS, STOP_REASON_MAX_TURN_REQUESTS})
-
 
 def ran_result(stop_reason: str, *, terminal: bool) -> str:
     """The result of a turn that ran, from its stop reason and whether it ended cleanly.
@@ -83,7 +79,8 @@ def ran_result(stop_reason: str, *, terminal: bool) -> str:
         return RESULT_CANCELLED
     if not terminal:
         return RESULT_FAILED
-    if stop_reason in _INCOMPLETE_REASONS:
+    if stop_reason in LIMIT_STOP_REASONS:
+        # The turn's steps ran and its reply was cut short.
         return RESULT_INCOMPLETE
     return RESULT_COMPLETED if stop_class.is_success else RESULT_FAILED
 

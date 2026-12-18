@@ -313,6 +313,10 @@ _MAIN_CHAT_MOST_USED = (
     "kirocrew-core::skill_search",
     "kirocrew-core::wait",
 )
+#: How a Bot's chat ends a heartbeat wake with nothing to say. Every wake's prompt
+#: tells it to (``dashboard.goal_reminder.heartbeat_prompt``); deferred, each quiet
+#: wake would pay a load first.
+_QUIET_END = ("kirocrew-core::nothing_to_do",)
 #: A dispatched worker's two calls: read its item, report on it.
 _WORK_ITEM = ("kirocrew-work::work_brief", "kirocrew-work::work_report", *_MCP_LOADING)
 #: Dispatching items to worker sessions, waiting on them, patrolling and closing them.
@@ -354,6 +358,7 @@ JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "kirocrew": (*_SUB_AGENTS, *_MAIN_CHAT_MOST_USED),
         "kirocrew-worker": _WORK_ITEM,
         "kirocrew-mate-worker": _WORK_ITEM,
+        "kirocrew-mate-conductor": _QUIET_END,
         "kirocrew-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-ledger-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-team-lead": _DISPATCH_UNDER_A_PARENT,
