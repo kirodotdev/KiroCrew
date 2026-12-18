@@ -40,8 +40,10 @@ split combines with the other two. Each row then also carries ``limit_stops``: h
 its error runs ended at a limit stop (``max_tokens`` or ``max_turn_requests``), where the
 model ran out of output room or of requests in one turn. Those are the two endings
 ``model.route`` reads as a tier set too low; a refusal, a provider error and an unknown
-reason are errors that say nothing about the tier. Both are stops the backend reports: a
-run Kiro Crew ends at its own turn limit is a cancelled prompt, which is partial.
+reason are errors that say nothing about the tier. Both are stops the backend reports. A
+run Kiro Crew ends at its own turn limit is not one: its cancelled prompt leaves a row
+only when its terminal reports billing, and the run ends as its newest stored row says
+(partial for a ``cancelled`` row) or, with no stored row, is not in the result.
 """
 
 from __future__ import annotations

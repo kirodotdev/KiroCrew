@@ -98,8 +98,8 @@ def test_a_reason_that_is_not_a_limit_stop_is_not_counted(reason):
     assert _by_tier(rows)["model-a", "simple"]["limit_stops"] == 0
 
 
-def test_a_run_cut_at_its_own_turn_limit_is_partial_and_not_a_limit_stop():
-    """Kiro Crew cancels the prompt it stops at a run's turn limit: its row reads ``cancelled``."""
+def test_a_cancelled_newest_row_is_partial_and_not_a_limit_stop():
+    """What a run cut at its own turn limit stores when its cancelled prompt is billed."""
     rows = [_row("model-a", "subagent:x", 5, routed_tier="simple", stop_reason="cancelled")]
     row = _by_tier(rows)["model-a", "simple"]
     assert (row["partial"], row["error"], row["limit_stops"]) == (1, 0, 0)
