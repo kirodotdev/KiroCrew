@@ -212,7 +212,8 @@ async def test_a_stalled_upstream_handshake_ends_and_closes_its_session(monkeypa
     # a stalled upgrade never returns, and its open-socket slot is never given back.
     _StalledSession.made = []
     monkeypatch.setattr(peer_mod.aiohttp, "ClientSession", _StalledSession)
-    monkeypatch.setattr(peer_mod, "_WS_HANDSHAKE_TIMEOUT_SECS", 0.05)
+    # The upstream never answers, so the deadline always fires: no race on its length.
+    monkeypatch.setattr(peer_mod, "_WS_HANDSHAKE_TIMEOUT_SECS", 0.05)  # flake-ok: never answered
 
     async def _headers(*_a):
         return {}
