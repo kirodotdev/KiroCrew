@@ -207,12 +207,40 @@ declare global {
     signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
   }
 
-  /** Has macOS ask for Computer Use's Accessibility grant, from a setup click,
-   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`).
-   *  Resolves one word; see `GrantAnswer` in pages/settings/computerUseSetup.ts.
-   *  macOS desktop app only. */
+  /** Has macOS ask for one of Computer Use's two grants, from a setup click,
+   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`),
+   *  then opens the grant's pane and the permission guide. Resolves one word;
+   *  see `GrantAnswer` in pages/settings/computerUseSetup.ts. macOS desktop app
+   *  only. */
   interface ComputerUseGrantAPI {
-    ask: (grant: 'accessibility') => Promise<string>
+    ask: (grant: 'accessibility' | 'screen_recording') => Promise<string>
+    /** This app's own readings of the two grants, which never prompt
+     *  (`computer-use:grant-state`): `{ accessibility, screen_recording }`, each
+     *  `granted`, `missing`, `unknown`, or `restart` for Screen Recording turned
+     *  on after a reading in this run said otherwise. Optional: a desktop app
+     *  older than this page has only `ask`. */
+    state?: () => Promise<unknown>
+    /** Hears that those readings changed while a permission guide this
+     *  document's Allow showed is open (`computer-use:grant-changed`), with no
+     *  payload; returns its unsubscribe. Optional, as `state` is. */
+    onChanged?: (cb: () => void) => () => void
+  }
+
+  /** The permission guide window's own bridge (`permission-guide:*`): the tile
+   *  (this app's bundle name and Finder icon as a data URL, or null), the drag
+   *  of that bundle, which main starts and names, the close button, and the
+   *  hand-off of the prompts its "Ask the agent" staged, which resolves whether
+   *  the main window staged them in its chat. `onHandoff` is the main window's
+   *  side: it hears those prompts once the desktop app let this window take
+   *  them up, with no deadline from then on, answers or resolves true once it
+   *  staged them (main closes the guide only then), and returns its
+   *  unsubscribe. macOS desktop app only. */
+  interface PermissionGuideAPI {
+    tile: () => Promise<unknown>
+    drag: () => void
+    close: () => void
+    handoff: (prompts: string[]) => Promise<unknown>
+    onHandoff: (cb: (prompts: unknown) => boolean | Promise<boolean>) => () => void
   }
 
   /** The desktop agent's shortcut and setup, as the app holds them
@@ -239,8 +267,14 @@ declare global {
   interface DesktopAgentAPI {
     getConfig: () => Promise<DesktopAgentConfig>
     setConfig: (cfg: { enabled?: boolean; hotkey?: string }) => Promise<{ ok: boolean; error: DesktopAgentConfigError }>
+    /** Start the Ask app nested in this app, as a Dock click does. Resolves
+     *  whether it opened. Absent in an app that predates it. */
+    openAskApp?: () => Promise<boolean>
     /** The shortcut was pressed; the panel decides what it means. */
     onShortcut: (cb: () => void) => () => void
+    /** The Ask app was clicked: the field takes the keys, never a listen, a send or a
+     *  stop. Absent in an app that predates it. */
+    onSummon?: (cb: () => void) => () => void
     /** What the panel is doing, for the tray Stop item and the shortcut.
      *  Resolves true once the app has applied it, false when it refused it
      *  (the panel's document went away while it waited, or the app's gate
@@ -529,6 +563,7 @@ declare global {
     gatewayRestartAPI?: GatewayRestartAPI
     desktopSignInAPI?: DesktopSignInAPI
     computerUseGrantAPI?: ComputerUseGrantAPI
+    permissionGuideAPI?: PermissionGuideAPI
     desktopAgentAPI?: DesktopAgentAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI

@@ -4355,7 +4355,14 @@ breaker trips well below Discord's 10,000-per-10-minutes IP-block ceiling and
 refuses to send during a cool-off, because that block costs the whole channel
 rather than one call. Failures are classified (`DiscordApiResult`): a 4xx other
 than 429 is permanent and never retried, while 429/5xx/timeout/connector
-failures retry within per-class budgets. A caller that only checks truthiness
+failures retry within per-class budgets. One call serves at most
+`_MAX_RETRY_AFTER_SECS` of a route-scoped 429, but the route is held for the
+`retry_after` Discord sent, up to `_MAX_PREEMPT_SECS`, so the next call on it
+waits instead of earning another 429. A sealed reply part
+(`DiscordRenderer._land_sealed`) whose fresh send the ladder gave up on with a
+429 is sent once more, after that hold; a 429 means the create did not land. A
+create that timed out or got a 5xx may have landed and is not sent again, so the
+part is marked with the lost-part notice instead. A caller that only checks truthiness
 still reads a failure as falsy, so the classification is additive. Malformed
 (non-JSON) response bodies degrade to an error result and never propagate into
 rendering. Attachments ride the same ladder over multipart
@@ -5129,7 +5136,12 @@ worse than one clean bubble followed by its pictures. The picture send is
   the aggregate that bounds resident bytes — ten photos at the per-file ceiling
   would be 100 MiB). `_api_multipart` sits beside `_api` and both run through one
   `_api_request`, so the single 429 `retry_after` back-off exists once; a
-  non-finite `retry_after` (JSON `NaN`, `Infinity`) waits the 1s default. The body is
+  non-finite `retry_after` (JSON `NaN`, `Infinity`) waits the 1s default. That one
+  wait is capped by `max_retry_after`, 5 s by default so a streaming edit never
+  stalls behind flood control; a segment seal's edits and sends (`_seal_text`, and
+  `_seal_chunk_html` for the leading chunks of an overflowing segment) pass
+  `_SEAL_MAX_RETRY_AFTER` (30 s), because a seal refused there loses that part of
+  the answer, while the live bubble and the lost-part notice keep the default. The body is
   a FACTORY, rebuilt per attempt, because an aiohttp form is consumed as it is
   written. Every `attach://` descriptor is built where its part is added.
 - **Only semantic seals extract, once.** `_rotate_on_length` holds the earliest
@@ -8051,7 +8063,8 @@ the old install is not put on `sys.path`, the SDK reads as missing, and the same
 two paths (the background install for an enabled channel, the panel's Install)
 build the new set. The old directory stays until the new one is built and is
 deleted only after the new one has been renamed into its place; a failed
-install leaves the old directory on disk, still not loaded.
+install leaves the old directory on disk, still not loaded. Each rename retries
+Windows' short sharing-violation window (`atomic_write.rename_with_retry`).
 pip first uses the index the user set for pip (the gateway's `PIP_INDEX_URL` and
 related variables, merged key by key over the index lines of `pip config list`), and on a download
 failure there runs once more against pypi.org; nothing else from pip's config

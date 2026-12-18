@@ -1220,7 +1220,7 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
         logger.info("ACP session created: %s (model=%s)", self._session_id, _model_log)
         if self._pins_starting_mode:
             await self._pin_starting_mode(session_resp)
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     # The session exists, so the pi process that read the MCP handoff file has
     # started; the file has no further reader and goes now.
     # Its own process then says which of those servers it registered, before the

@@ -62,6 +62,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
+    # Owner dashboard only (same module): the model list of that entry's base URL.
+    ("POST", "/api/strands-providers/models"): RouteAccess("strands_providers.models", UNSTABLE),
     # Owner dashboard only (handlers/strands_python_env.py): the Strands project
     # environment's readiness and package releases, and the job that installs them.
     ("GET", "/api/strands-python-env"): RouteAccess("strands_python_env.read", UNSTABLE),
@@ -159,6 +161,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # record list of GET /api/memory/records, its parameters in a JSON body, for a
     # graph box select whose disc boxes outgrow a URL. Reads, writes nothing.
     ("POST", "/api/memory/records"): RouteAccess("memory.records.list", UNSTABLE),
+    # The Kiro Memory source: the person's Kiro memories, owner only (handlers/memory_kiro.py).
+    ("GET", "/api/memory/kiro"): RouteAccess("memory.kiro.list", UNSTABLE),
+    ("GET", "/api/memory/kiro/sync"): RouteAccess("memory.kiro.sync.read", UNSTABLE),
+    ("GET", "/api/memory/kiro/items/{id}"): RouteAccess("memory.kiro.item.read", UNSTABLE),
     # Owner dashboard only (handlers/memory_copy_jobs.py): a bot memory's copy jobs and
     # the copies one memory sent, read; start one, and undo its unchanged copies.
     # The gateway's scheduler copies and undoes to the end; no route does.
@@ -646,7 +652,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate and a non-owner; 404 off macOS. Read writes nothing; summon reads the
     # frontmost app; ask makes or reuses the desktop chat and seats its request context;
     # stop, pause and resume move the run; panel-input marks a click or key down on the
-    # panel as its own, so the takeover check passes it over.
+    # panel as its own, so the takeover check passes it over; settings-window reads System
+    # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
+    # null unless the keystone is on.
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -659,6 +667,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
+    ),
+    ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
+        "desktop_agent.settings_window", UNSTABLE
     ),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.

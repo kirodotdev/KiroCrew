@@ -129,6 +129,35 @@ jobs:
           fi
           echo "PR template sections present."
 
+      # ── Evidence that names this head ───────────────────────────────
+      # The template check sees only that `## Real-machine verification` exists.
+      # This one reads it, the screenshot section and any RFC the diff edits:
+      # no N/A or not-run note on a diff that changes code, an After sha that is
+      # this head (or an ancestor only tests/docs/CI changed after), no "to follow"
+      # frames, and no RFC left in draft without saying so (rules: the script).
+      # Shape and history only; whether the run is convincing is the
+      # reviewers' job. The script is read from the base ref so a branch cannot
+      # weaken its own check; the checkout copy runs only while the base tip has
+      # no such file. WARN mode: findings annotate and exit 0 for pull requests
+      # opened before ENFORCE_FROM in the script.
+      - name: Check the evidence sections name this head
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          BASE_TIP: ${{ github.event.pull_request.base.sha }}
+          MERGE_BASE: ${{ steps.diffbase.outputs.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          script="$(mktemp)"
+          listed="$(git ls-tree --name-only "$BASE_TIP" -- .github/scripts/pr_evidence_check.py)"
+          if [ -n "$listed" ]; then
+            git show "$BASE_TIP:.github/scripts/pr_evidence_check.py" > "$script"
+          else
+            cp .github/scripts/pr_evidence_check.py "$script"
+          fi
+          python3 "$script"
+
       # ── Pattern harvest on fix PRs ──────────────────────────────────
       # Every fix is a chance to retire its whole defect class. Fix/revert
       # PRs must carry a "Pattern harvest" section stating either a rule

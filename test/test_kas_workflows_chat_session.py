@@ -181,10 +181,9 @@ def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():
 
 
 def test_enabled_chats_stay_bounded(monkeypatch):
-    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
     for n in range(3):
-        asyncio.run(chat.wants_workflows(f"chat-{n}"))
+        chat.record_session_workflows(f"chat-{n}", True)
     assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
 
 

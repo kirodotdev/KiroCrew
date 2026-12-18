@@ -5,7 +5,8 @@
 // protected, transparent panel at the top center of the display under the
 // pointer, the size its page reports (desktop-agent-island.test.js), signed
 // in to the dashboard's /desktop-agent route, shown without activating the app
-// and made the key window so the person's typing reaches it. Also what the
+// and made the key window so the person's typing reaches it, with the app kept
+// in the macOS Dock. Also what the
 // shell does when the panel's document goes away during a run: it stops the run
 // at the gateway itself (runtime/desktop-agent/run-stop.js) and keeps Stop in
 // the tray until that answers. Every stop that starts in the shell (the tray's
@@ -20,6 +21,8 @@ const {
   createPanelWindow, panelBounds, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_PATH, PANEL_TITLE,
 } = require("../runtime/desktop-agent/panel-window");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
+const { EXTERNAL_URLS } = require("../external-scheme");
+const { PANE_URLS } = require("../computer-use-grant");
 const {
   createRunStopper, runNotGoing, REQUEST_TIMEOUT_MS, STATE_PATH, STOP_PATH,
 } = require("../runtime/desktop-agent/run-stop");
@@ -214,7 +217,7 @@ test("the page cannot change the panel's title", BOUNDED, async () => {
   assert.equal(prevented, true);
 });
 
-test("the panel stays on the dashboard's origin and opens web links outside it", BOUNDED, async () => {
+test("the panel stays on the dashboard's origin and opens web links and the two Privacy panes outside it", BOUNDED, async () => {
   const opened = [];
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
   const panel = createPanelWindow({
@@ -243,10 +246,23 @@ test("the panel stays on the dashboard's origin and opens web links outside it",
     assert.equal(navigate(name, "not a url"), true, name);
   }
   assert.equal(navigate("will-attach-webview", `${BACKEND_URL}/chat`), true);
-  for (const url of ["https://example.com/a", "http://example.com/b", "file:///etc/hosts", "javascript:alert(1)", ""]) {
+  const offPane = "x-apple.systempreferences:com.apple.preference.sharing?Services_RemoteLogin";
+  for (const url of [
+    "https://example.com/a",
+    "http://example.com/b",
+    ...EXTERNAL_URLS,
+    "file:///etc/hosts",
+    "javascript:alert(1)",
+    offPane,
+    `${EXTERNAL_URLS[0]}&x`,
+    "vscode://file/etc/hosts",
+    "",
+  ]) {
     assert.deepEqual(wc.windowOpenHandler({ url }), { action: "deny" }, url);
   }
-  assert.deepEqual(opened, ["https://example.com/a", "http://example.com/b"]);
+  // The two Privacy panes the Permissions card opens, byte for byte, and no other custom scheme.
+  assert.deepEqual(opened, ["https://example.com/a", "http://example.com/b", ...EXTERNAL_URLS]);
+  assert.deepEqual(EXTERNAL_URLS, [PANE_URLS.accessibility, PANE_URLS.screen_recording]);
   // No token: the bare load, no sign-in request.
   assert.equal(await wc.loaded, `${BACKEND_URL}${PANEL_PATH}`);
   assert.deepEqual(wc.fetches, []);
@@ -294,6 +310,95 @@ test("off macOS the panel is an ordinary window", () => {
   });
   panel.show();
   assert.equal("type" in made[0].options, false);
+});
+
+// --- the Dock ---------------------------------------------------------------
+//
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })`
+// makes Electron turn the app into an accessory, which takes its tile out of
+// the Dock until the app is opened again. That tile is how a person brings
+// the main window back.
+
+/** The panel owner alone on `platform`; `appFor(made)` is Electron's `app`, given the windows it made. */
+function panelOn(platform, appFor) {
+  const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
+  const panel = createPanelWindow({
+    BrowserWindow: FakeBrowserWindow,
+    app: appFor(made),
+    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: "/p.js",
+    mintLocalToken: async () => "",
+    isLocalSurface: () => true,
+    admitLocalSurface: () => () => {},
+  });
+  return { panel, made };
+}
+
+test("on macOS a shortcut press that creates and shows the panel keeps Kiro Crew Regular and in the Dock", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  assert.deepEqual(h.dock, [], "nothing before the panel exists");
+  press();
+  const back = [["setActivationPolicy", "regular"], ["dock.show"]];
+  assert.deepEqual(h.dock, back);
+  // Showing, focusing and hiding the panel again do not take the tile away,
+  // so they do not put it back either.
+  const win = h.panel();
+  await h.send("desktop-agent:hide", win.webContents);
+  press();
+  press();
+  assert.equal(win.visible, true);
+  assert.deepEqual(h.dock, back);
+  // A renderer that died is replaced by a new window, which makes the call again.
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  press();
+  assert.equal(h.made.length, 2);
+  assert.deepEqual(h.dock, [...back, ...back]);
+});
+
+test("the panel puts the app back in the Dock after the call that takes it out, before the panel shows", () => {
+  // Recorded on the panel's own calls, so the order between them shows.
+  const { panel, made } = panelOn("darwin", (windows) => ({
+    setActivationPolicy: (policy) => windows[0].record("app.setActivationPolicy", policy),
+    dock: { show: () => windows[0].record("app.dock.show") },
+  }));
+  panel.show({ focus: true });
+  const calls = made[0].calls;
+  const names = calls.map(([name]) => name);
+  assert.deepEqual(calls.filter(([name]) => name.startsWith("app.")), [["app.setActivationPolicy", "regular"], ["app.dock.show"]]);
+  assert.ok(names.indexOf("setVisibleOnAllWorkspaces") < names.indexOf("app.setActivationPolicy"), "after the call that demotes the app");
+  assert.ok(names.indexOf("app.setActivationPolicy") < names.indexOf("app.dock.show"), "Regular, then the tile");
+  assert.ok(names.indexOf("app.dock.show") < names.indexOf("showInactive"), "back in the Dock before the panel shows");
+  panel.dispose();
+});
+
+test("off macOS the panel leaves the activation policy and the Dock alone", () => {
+  for (const platform of ["linux", "win32"]) {
+    const calls = [];
+    const app = { setActivationPolicy: (policy) => calls.push(policy), dock: { show: () => calls.push("dock.show") } };
+    const { panel, made } = panelOn(platform, () => app);
+    panel.show({ focus: true });
+    panel.hide();
+    panel.show();
+    assert.ok(made[0].calls.some(([name]) => name === "showInactive"), platform);
+    assert.deepEqual(calls, [], platform);
+    panel.dispose();
+  }
+});
+
+test("on macOS a Dock call that throws, or an app without one, still shows the panel", () => {
+  const throwing = {
+    setActivationPolicy() { throw new Error("no activation policy"); },
+    dock: { show() { throw new Error("no Dock"); } },
+  };
+  for (const app of [throwing, {}, { dock: null }, undefined]) {
+    const { panel, made } = panelOn("darwin", () => app);
+    assert.doesNotThrow(() => panel.show({ focus: true }));
+    const names = made[0].calls.map(([name]) => name);
+    assert.ok(names.includes("showInactive") && names.at(-1) === "focus", "shown and made key");
+    panel.dispose();
+  }
 });
 
 test("the panel is admitted to the local gate while it is open, and only then", BOUNDED, async () => {

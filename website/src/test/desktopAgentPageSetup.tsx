@@ -111,7 +111,7 @@ import { createTestStore, renderWithProviders } from './helpers'
 import { selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
 import DesktopAgentPage from '../pages/desktop-agent/DesktopAgentPage'
-import { INPUT_MODE_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
+import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
 
 export const state = (run: DesktopAgentState['run']['state'], extra: Partial<DesktopAgentState> = {}): DesktopAgentState => ({
   available: true,
@@ -130,6 +130,7 @@ export type Bridge = {
 
 export let bridge: Bridge
 export let shortcut: () => void = () => {}
+export let summon: () => void = () => {}
 export let shellStop: () => void = () => {}
 export const calls: string[] = []
 /** The chat's answer to a send unless a test says otherwise: dispatched. */
@@ -142,7 +143,9 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
   bridge = {
     getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
+    openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
+    onSummon: vi.fn((cb: () => void) => { summon = cb; return () => {} }),
     reportState: vi.fn(answerReport),
     hidePanel: vi.fn(),
     getMicStatus: vi.fn(async () => mic),
@@ -155,9 +158,11 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
 }
 
-export function mount(initial: DesktopAgentState, store = createTestStore()) {
+/** The panel page on `initial`; `queryDefaults` replaces the test client's
+ *  query defaults (the app's own, for a case that depends on staleness). */
+export function mount(initial: DesktopAgentState, store = createTestStore(), queryDefaults?: Record<string, unknown>) {
   vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(initial)
-  return renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent', store })
+  return renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent', store, queryDefaults })
 }
 
 export const SLOT = 'desktop-1'
@@ -221,5 +226,6 @@ export function resetDesktopAgentPageCase() {
 export function endDesktopAgentPageCase() {
   delete window.desktopAgentAPI
   localStorage.removeItem(INPUT_MODE_STORAGE_KEY)
+  localStorage.removeItem(UNSENT_WORDS_STORAGE_KEY)
   vi.restoreAllMocks()
 }

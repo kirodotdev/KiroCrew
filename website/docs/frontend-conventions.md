@@ -656,8 +656,9 @@ input has focus — the Ctrl+digit session jumps and the Settings chord among
 them. A dialog holding unsaved input must stop those chords, or one mistyped
 Ctrl+digit navigates away and unmounts the dialog with the draft still in it.
 
-A window that answers no shell chord at all, the desktop agent's panel
-(`/desktop-agent`, `lib/framedWindow.ts`), passes `chordsOff` to
+A window that answers no shell chord at all, the desktop agent's panel or its
+permission guide (`/desktop-agent`, `/desktop-agent/guide`,
+`lib/framedWindow.ts`), passes `chordsOff` to
 `useShellKeyboard`. That registers none of the `useKeyboardShortcuts` listeners
 (its `off`, which also covers the chords that ignore `disabled`), no palette
 trigger and no instance digits; Escape still stops a reply being read aloud.
@@ -1167,7 +1168,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.

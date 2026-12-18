@@ -700,9 +700,14 @@ Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same co
 So are the Computer Use live stream's routes, `/api/computer-use/live/*`
 (`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
 scope it yet. A teammate keeps the Computer Use settings and the relay frames.
-So are the desktop agent panel's routes, `/api/computer-use/desktop-agent` and its
-five POST children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's
-frontmost app and start, pause and stop work on the host's desktop.
+So are the desktop agent's routes, `/api/computer-use/desktop-agent` and its
+children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's frontmost
+app and System Settings' window frame, and start, pause and stop work on the host's
+desktop.
+`/api/memory/kiro` and everything under it (`KIRO_MEMORY_PATH_PREFIXES`) are
+owner-only for teammates too: they read the machine owner's own Kiro account
+memories, and the handler (`dashboard/handlers/memory_kiro.py`) refuses a teammate on
+its own as well.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -1362,8 +1367,11 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    characters, at most `OLD_MAX` (5) old ones. No full lesson body, prompt text or
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
-   sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone but the
-   operator has been seen), appends a system
+   sharing path is on, the Crew is a team Crew on the Kiro relay, or the relay is on
+   and not bound yet with start lease settings that could bind as a team (a team key or
+   a workload identity, not the Crew's own Kiro sign-in; `RelayIngress.team_capable`,
+   read by `kiro_relay.caller.relay_team_may_reach`),
+   or anyone but the operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator
    (`broadcast_to_collaborators`). The notice is an assistant row with
@@ -1384,8 +1392,9 @@ One store means a stored fact about a person (`user.name`, `user.email`,
 (`shared_crew/speaker.py`) says so in two prompts, on a Shared Crew only.
 
 Shared. Both prompts ask `memory_changes.crew_is_shared`, the answer memory notices
-use: a sharing path is on, the Crew is a team Crew on the Kiro relay, or a person has
-come in over a network path since the gateway started. No writer is passed, because
+use: a sharing path is on, the Crew is a team Crew on the Kiro relay or the relay is
+on and not bound yet with a team-capable lease config, or a person has come in over a
+network path since the gateway started. No writer is passed, because
 a stored author is the public label and carries no provenance. Unreadable state
 answers false. Consolidation asks its span first (below),
 because the gateway forgets who came in when it restarts and a span is consolidated

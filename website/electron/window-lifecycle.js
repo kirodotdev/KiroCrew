@@ -242,6 +242,15 @@ function createWindowLifecycle(options) {
   const LINUX_FRAMELESS = !!(LINUX_FRAME_DECISION && LINUX_FRAME_DECISION.frameless);
 
   let mainWindow = null;
+  // Whether the main window has shown since it was built. One built hidden (a
+  // launch for the Ask app) has not taken its saved frame yet, so its state is
+  // never saved over the person's.
+  let mainWindowShown = false;
+  // Whether the person asked to see the main window before it was built: a
+  // Dock click or a relaunch while the boot still waits (an update apply, a
+  // dialog) reaches no window. The window is then built shown, even on a
+  // launch that would start it hidden.
+  let showRequestedBeforeWindow = false;
   let tray = null;
   let appMenu = null;
   // The fullscreen-transition watch for the current main window. Its `pending()`
@@ -459,6 +468,7 @@ function createWindowLifecycle(options) {
   }
 
   function persistMainWindowState() {
+    if (!mainWindowShown) return;
     const state = captureWindowState(mainWindow, {
       // DOM fullscreen belongs to the playing element, not the user's launch
       // preference. The bridge is the only owner that can identify it.
@@ -470,7 +480,19 @@ function createWindowLifecycle(options) {
     if (state) store.set("windowState", state);
   }
 
-  function createWindow() {
+  /** A person asked to see the main window; remembered only before it exists. */
+  function noteShowRequest() {
+    if (mainWindow === null) showRequestedBeforeWindow = true;
+  }
+
+  // `show: false` builds the window without showing it (main.js, for a launch
+  // from the Ask app), unless a show was asked for before it existed
+  // (noteShowRequest). Its saved maximized or fullscreen frame then waits for
+  // its first show, since either one would show it now, and nothing saves its
+  // state before then.
+  function createWindow({ show = true } = {}) {
+    const hidden = show === false && !showRequestedBeforeWindow;
+    showRequestedBeforeWindow = false;
     const state = sanitizeWindowState(store.get("windowState"), {
       displays: screen.getAllDisplays().map((display) => ({
         workArea: display.workArea,
@@ -491,16 +513,26 @@ function createWindowLifecycle(options) {
 
     // Restore fullscreen/always-on-top as constructor options so the window
     // never flashes in the wrong state. Normal bounds remain the restore frame.
-    if (state.fullScreen) opts.fullscreen = true;
+    if (state.fullScreen && !hidden) opts.fullscreen = true;
     if (state.alwaysOnTop) opts.alwaysOnTop = true;
     if (typeof state.x === "number" && typeof state.y === "number") {
       opts.x = state.x;
       opts.y = state.y;
     }
+    if (hidden) opts.show = false;
 
     mainWindow = new BaseWindow(opts);
+    mainWindowShown = !hidden;
     // Maximized has no constructor option; the bounds above stay its restore frame.
-    if (state.maximized) mainWindow.maximize();
+    if (hidden) {
+      const win = mainWindow;
+      win.once("show", () => {
+        if (win.isDestroyed()) return;
+        if (win === mainWindow) mainWindowShown = true;
+        if (state.maximized) win.maximize();
+        if (state.fullScreen) win.setFullScreen(true);
+      });
+    } else if (state.maximized) mainWindow.maximize();
     if (IS_WINDOWS && typeof mainWindow.setMenuBarVisibility === "function") {
       mainWindow.setMenuBarVisibility(false);
     }
@@ -1048,8 +1080,14 @@ function createWindowLifecycle(options) {
 
   // A relaunch brings back each connection window the last run kept open, on
   // its own gateway port, at the dashboard root: a New Session Window's
-  // one-shot /chat?new=1 is not replayed.
+  // one-shot /chat?new=1 is not replayed. A main window built hidden (a launch
+  // for the Ask app) brings them back at its first show, which its own show
+  // listener, added at build, has marked shown by then.
   function restoreConnectionWindows() {
+    if (mainWindow && !mainWindowShown) {
+      mainWindow.once("show", restoreConnectionWindows);
+      return;
+    }
     for (const connectionPort of relaunchWindows.takeRemembered()) {
       const connectionBackendUrl = `http://localhost:${connectionPort}`;
       const connWin = createConnectionWindow(connectionBackendUrl, connectionPort);
@@ -1490,6 +1528,7 @@ function createWindowLifecycle(options) {
     focusedDashboardWebContents,
     showMainWindow,
     activateMainWindow,
+    noteShowRequest,
     windowForWebContents,
     positionTrafficLights,
     persistMainWindowState,

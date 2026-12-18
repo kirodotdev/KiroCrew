@@ -28,7 +28,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Collection
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard, launch_tuning, pi_steer_turn, transport_framing
 from kiro_crew.acp.client_claude_session import (  # noqa: F401 -- CLAUDE_ACP_TESTED_VERSION
@@ -146,7 +146,7 @@ GOOSE_STEER_MIN_VERSION = (1, 38, 0)
 _STEER_MIN_VERSIONS: dict[str, tuple[tuple[int, int, int], str]] = {
     ACP_BACKEND_CLAUDE: (
         CLAUDE_ACP_STEERING_MIN_VERSION,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]}",
+        CLAUDE_ACP_TESTED_INSTALL,
     ),
     ACP_BACKEND_GOOSE: (
         GOOSE_STEER_MIN_VERSION,
@@ -265,20 +265,27 @@ def _outside_tested_range(backend: str, agent_version: str) -> tuple[str, str, b
     return _tested_range_label(low, high), fix, newer
 
 
-def untested_version_issue(backend: str, agent_version: str) -> str:
+def untested_version_issue(
+    backend: str, agent_version: str, *, binary: str = "", update_step: str = ""
+) -> str:
     """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
 
-    A warning only: the session still runs.
+    A warning only: the session still runs. A caller that knows the file it runs
+    passes it as *binary*, named in the notice, and *update_step*, the step that
+    updates that file, in place of the table's install command.
     """
     outside = _outside_tested_range(backend, agent_version)
     if outside is None:
         return ""
     tested, fix, newer = outside
     advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
-        f"To install the tested release, run '{fix}', then start a new chat."
+        update_step or f"To install the tested release, run '{fix}', then start a new chat."
     )
+    name = _NOTICE_NAMES.get(backend, backend)
+    if binary:
+        return f"{name} {agent_version} at {binary} is outside the tested range {tested}. {advice}"
     return (
-        f"{_NOTICE_NAMES.get(backend, backend)} {agent_version} is outside the tested "
+        f"{name} {agent_version} is outside the tested "
         f"range {tested}, so parts of it may behave in ways Crew has not checked. {advice}"
     )
 
@@ -589,7 +596,7 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
         # append or a stall must not refresh the activity clock the
         # wedged-turn probes read.
         if outcome == "drained":
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
         logger.debug("cancel_session: wrote session/cancel notification (%s)", outcome)
     except Exception:
         logger.debug("Cancel notification failed", exc_info=True)

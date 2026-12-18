@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -24,6 +25,13 @@ from kiro_crew.context_assembly import agent_spec, sections
 
 _PROMPT = (Path(jobs.__file__).parents[1] / "config" / "prompt.md").read_text(encoding="utf-8")
 _CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS)}}}
+
+
+@pytest.fixture(autouse=True)
+def _off_windows(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases pin the POSIX rule on every host. Native Windows swaps the same
+    rule for its own, which ``test_windows_command_cron_text.py`` covers."""
+    _floor_monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
 
 
 @pytest.fixture

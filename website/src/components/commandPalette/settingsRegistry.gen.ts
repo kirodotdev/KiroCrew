@@ -2959,7 +2959,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   {
     "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
     "label": "Give each bot its own Slack app and full Slack tools",
-    "labelKey": "pages.developer.featurePreviewsTab.channel_servers",
+    "labelKey": "pages.developer.featurePreviewsTab.slack_v2",
     "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
     "tab": "developer",
     "type": "toggle",
@@ -3068,6 +3068,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.mcp-events",
+    "label": "MCP events",
+    "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
+    "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "settingId": "developer.mcp-events"
   },
   {
     "id": "developer.mcp-sign-in-by-kiro-crew",
@@ -3454,7 +3467,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.font-family",
     "label": "Font Family",
     "labelKey": "pages.settings.displayPanel.font_family",
-    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
     "tab": "display",
     "type": "buttonGroup",
     "occurrence": 1,

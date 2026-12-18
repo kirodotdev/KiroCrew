@@ -2065,6 +2065,14 @@
       "guidable": true
     },
     {
+      "id": "developer.mcp-events",
+      "label": "MCP events",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.mcp-events",
+      "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+      "guidable": true
+    },
+    {
       "id": "developer.mcp-sign-in-by-kiro-crew",
       "label": "MCP sign-in by Kiro Crew",
       "tab": "developer",
@@ -2326,7 +2334,7 @@
       "label": "Font Family",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.font-family",
-      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
       "guidable": true
     },
     {
