@@ -244,6 +244,7 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
             if isinstance(raw.get("source_mirror_pending"), str)
             else ""
         ),
+        source_mirror_pending_as_given=raw.get("source_mirror_pending_as_given") is True,
         folder_id=str(raw.get("folder_id") or ""),
         pinned=bool(raw.get("pinned", False)),
         session_key=str(raw.get("session_key", "")),
