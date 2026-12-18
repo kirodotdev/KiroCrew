@@ -444,6 +444,18 @@ describe('Bot messaging channel pane', () => {
     expect(mark).toHaveBeenCalledWith('team', 7)
   })
 
+  it('a reply that lands while the tab is hidden is marked read only once the owner is back', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    renderPane()
+    await screen.findByText('hi')
+    expect(mark).not.toHaveBeenCalled()
+    hidden.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 7))
+  })
+
   it('an unread reply below the fold is marked read only once the pane reaches it', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([

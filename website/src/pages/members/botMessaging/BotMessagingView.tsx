@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useTranslation } from 'react-i18next'
 import { AtSign, Eye, Hash, HandHeart, Info, Lock, Plus, SmilePlus, Sparkles, ThumbsUp, X, type LucideIcon } from 'lucide-react'
 
-import { Badge, Btn, Checkbox, Input, PanelSectionHeader, SendBtn } from '../../../components/ui'
+import { Btn, Checkbox, Input, PanelSectionHeader, SendBtn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import Clickable from '../../../components/Clickable'
 import CrewAvatar from '../../../components/CrewAvatar'
@@ -17,7 +17,7 @@ import { useImeGuard } from '../../../hooks/useImeGuard'
 import Modal from '../../../components/Modal'
 import SegmentedControl from '../../../components/SegmentedControl'
 import { fmtTime } from '../../../i18n/format'
-import { BOT_MESSAGING_MOCK, type Conversation as Channel, type Msg } from './botMessagingApi'
+import type { Conversation as Channel, Msg } from './botMessagingApi'
 import {
   botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
 } from './useBotMessaging'
@@ -228,8 +228,11 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const sendFailed = useBotMessagingSendFailed(c.id)
   const setSendFailed = (failed: boolean) => setBotMessagingSendFailed(c.id, failed)
   const ime = useImeGuard()
-  // Also told to every error notice, which then offers no hand-off that would lose it.
-  useEffect(() => { setBotMessagingDraft(c.id, text) }, [c.id, text])
+  // Each edit goes to the kept draft as it is made (also told to every error
+  // notice, which then offers no hand-off that would lose it). Never from an
+  // effect: a box mounted mid-send would write its empty first text over a failed
+  // send's draft.
+  const edit = (value: string) => { setText(value); setBotMessagingDraft(c.id, value) }
   // A failed send from a box since unmounted writes its text back to the kept
   // draft; the box on screen shows it.
   const kept = useBotMessagingDraft(c.id)
@@ -275,7 +278,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     // mentions-only Bot hears nothing else.
     const lead = `${text.slice(0, start)}@${id} `
     const next = `${lead}${rest.startsWith(' ') ? rest.slice(1) : rest}`
-    setText(next)
+    edit(next)
     setQuery(null)
     // The caret goes right after the mention and its space, where typing continues.
     caretAfter.current = lead.length
@@ -298,10 +301,8 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     } catch {
       const now = getBotMessagingDraft(c.id)
       const back = now.trim() ? `${sent}\n${now}` : sent
-      // Both: the store for a box since remounted, the state for this one, whose
-      // own effect would otherwise write its emptied text over the store.
-      setBotMessagingDraft(c.id, back)
-      setText(back)
+      // Both: the store for a box since remounted, the state for this one.
+      edit(back)
       setSendFailed(true)
     } finally {
       setSending(false)
@@ -339,7 +340,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           className="flex-1 resize-none bg-transparent text-[14px] text-text outline-none placeholder:text-muted"
           data-testid="bot-messaging-input"
           {...ime.bindComposition<HTMLTextAreaElement>()}
-          onChange={e => { setText(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
+          onChange={e => { edit(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
           // A caret moved by a key or a click asks the list again.
           onSelect={e => readQuery(e.currentTarget.value, e.currentTarget.selectionStart)}
           onKeyDown={e => {
@@ -554,6 +555,9 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     // The details drawer lies over the pane (all of it on a phone): nothing under
     // it counts as shown. Closing it reports again.
     if (!el || !onReached || real.length === 0 || infoOpen) return
+    // A hidden tab shows nothing: a reply a refresh brings in there is not read.
+    // Coming back reports again (the listener below).
+    if (document.visibilityState === 'hidden') return
     const bottom = el.scrollTop + el.clientHeight
     const atBottom = bottom >= el.scrollHeight - 8
     setBelow(!atBottom)
@@ -568,6 +572,10 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     if (seen > 0) onReached(seen)
   }, [msgs, onReached, infoOpen])
   useEffect(() => { report() }, [report])
+  useEffect(() => {
+    document.addEventListener('visibilitychange', report)
+    return () => document.removeEventListener('visibilitychange', report)
+  }, [report])
   const toBottom = () => {
     const el = pane.current
     if (el) el.scrollTop = el.scrollHeight
@@ -581,7 +589,6 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
         <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-semibold text-text-strong"><ChannelIcon c={c} /><span className="truncate">{title}</span></span>
         <span className="truncate text-[12.5px] text-muted">{c.topic ?? (c.kind === 'dm' ? t('pages.botMessaging.dm_topic') : '')}</span>
         <span className="ml-auto" />
-        {BOT_MESSAGING_MOCK && <Badge variant="warn">{t('pages.botMessaging.mock_badge')}</Badge>}
         {onToggleInfo && (
           <Btn aria-label={t('pages.botMessaging.details')} aria-pressed={!!infoOpen} onClick={onToggleInfo} className="shrink-0 px-1.5">
             <Info className="lucide-inline" aria-hidden="true" />
