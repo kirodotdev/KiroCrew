@@ -28,7 +28,11 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
         resp = ctx.client.post(ROUTE, body, session_key=ctx.caller_key)
     except DashboardError as refused:
-        return f"Error: nothing was granted: {refused.error}"
+        # Only the route's own coded refusal says nothing was written; a timeout, a
+        # fault or ``outcome_unknown`` may leave the servers on the worker.
+        if refused.code and refused.code != "outcome_unknown":
+            return f"Error: nothing was granted: {refused.error}"
+        return f"Error: outcome unknown: read the item before granting again ({refused.error})"
     added = [n for n in resp.get("servers_added") or [] if isinstance(n, str)]
     held = [n for n in resp.get("already_granted") or [] if isinstance(n, str)]
     item = resp.get("item_id") or args.get("item_id")
@@ -39,6 +43,10 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
     when = _WHEN.get(str(resp.get("delivery") or ""), "its delivery is unknown")
     if resp.get("note"):
         return f"Granted {', '.join(added)} to the worker of item `{item}`: {resp['note']}."
+    if resp.get("delivery") == "not_delivered":
+        return (
+            f"Granted {', '.join(added)} to item `{item}`: on the worker's record, it was not told."
+        )
     return (
         f"Granted {', '.join(added)} to the worker of item `{item}`; {when}, and it is told. "
         "Its conversation and item are unchanged."
