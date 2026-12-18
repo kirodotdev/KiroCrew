@@ -13,7 +13,6 @@ this module. This module never imports the facade.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 
 from kiro_crew.config.loader import KiroCrewConfig
@@ -406,12 +405,15 @@ def _learn(args: argparse.Namespace) -> None:
             # hide every other lesson. When no vector row decodes, the JSONL
             # file is listed instead, as that route does. The exit status still
             # reports the skipped rows.
+            from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
+
             readable: list = []
             unreadable = 0
             for e in vs.get_lessons():
-                try:
-                    readable.append(json.loads(e["value_json"]))
-                except (json.JSONDecodeError, TypeError):
+                decoded = decode_lesson_value(e["value_json"])
+                if decoded is not UNREADABLE:
+                    readable.append(decoded)
+                else:
                     unreadable += 1
                     print(
                         "  skipped unreadable lesson row "

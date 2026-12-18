@@ -48,6 +48,7 @@ from kiro_crew.lesson_validation import (
     split_cjk_word,
     tighter_lesson_budget,
 )
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.project_scope import (
     canonical_scope,
     project_scope_satisfied,
@@ -149,10 +150,8 @@ def _decoded_lesson_value(row: object) -> object:
         return None
     if not isinstance(value, str):
         return None
-    try:
-        return json.loads(value)
-    except (TypeError, ValueError):
-        return None
+    decoded = decode_lesson_value(value)
+    return None if decoded is UNREADABLE else decoded
 
 
 def _lesson_applies(decoded: object) -> str:
@@ -355,11 +354,8 @@ def lesson_rows_in_scope(rows: list[dict], repo_scope: str | None) -> list[dict]
     """
     in_scope = []
     for row in rows:
-        try:
-            decoded = json.loads(row["value_json"])
-        except (ValueError, TypeError):
-            continue
-        if _lesson_scope_unusable(decoded):
+        decoded = decode_lesson_value(row["value_json"])
+        if decoded is UNREADABLE or _lesson_scope_unusable(decoded):
             continue
         if _lesson_scope(decoded) == repo_scope:
             in_scope.append(row)
@@ -659,11 +655,8 @@ def find_contradiction_candidates(
         sim = similarity(existing)
         if not threshold_low <= sim < threshold_high:
             continue
-        try:
-            decoded = json.loads(existing["value_json"])
-        except (ValueError, TypeError):
-            continue
-        if _lesson_scope_unusable(decoded):
+        decoded = decode_lesson_value(existing["value_json"])
+        if decoded is UNREADABLE or _lesson_scope_unusable(decoded):
             continue
         if _lesson_scope(decoded) != repo_scope:
             continue
@@ -713,11 +706,8 @@ def has_any_lesson(store: VectorMemoryStore) -> bool:
     """
     rows = store._fetch_all_locked(_lesson_rows_sql(store, "key, value_json"))
     for row in rows:
-        try:
-            decoded = json.loads(row["value_json"])
-        except (ValueError, TypeError):
-            continue
-        if _renderable_lesson_text(decoded, row["key"]):
+        decoded = decode_lesson_value(row["value_json"])
+        if decoded is not UNREADABLE and _renderable_lesson_text(decoded, row["key"]):
             return True
     return False
 
@@ -736,12 +726,27 @@ def _lesson_rows_sql(store: VectorMemoryStore, columns: str) -> str:
     ASCII case), so the two key ranges let SQLite read only those keys and the
     ``LIKE`` keeps the match exactly as it was. ``+`` keeps ``is_deleted`` and the
     crew lineage's kind guard (empty on v1) off an index, or SQLite would still pick it.
+
+    A row holding a BLOB in a column these reads use is left out
+    (:data:`_NO_BLOB_SQL`); a BLOB key or ``is_deleted`` fails the key range or the
+    ``= 0`` already.
     """
     return (
         f"SELECT {columns} FROM {store._sem_rel} "
         f"WHERE +is_deleted = 0{store._sem_guard.replace(' kind ', ' +kind ')} "
         "AND (key >= 'L' AND key < 'M' OR key >= 'l' AND key < 'm') AND key LIKE 'lesson.%'"
+        f"{_NO_BLOB_SQL}"
     )
+
+
+#: Leaves out a lesson row edited by hand to hold a BLOB where text belongs: the
+#: journal leaves it out (``memory_record_metadata.binary_columns``), so the lesson
+#: reads, the lists, the counts and the deletes built on them do too. In SQL, so a
+#: paged read still returns whole pages.
+_NO_BLOB_SQL = "".join(
+    f" AND typeof({column}) != 'blob'"
+    for column in ("value_json", "confidence", "source", "created_at", "updated_at")
+)
 
 
 def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int = 0) -> list[dict]:
@@ -790,6 +795,7 @@ def count_lessons(store: VectorMemoryStore) -> int:
     def count() -> int:
         rows = store._fetch_all_locked(
             "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+            + _NO_BLOB_SQL
         )
         return int(rows[0]["n"]) if rows else 0
 
@@ -829,13 +835,7 @@ def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
         rows = store._fetch_all_locked(
             "SELECT value_json FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
         )
-        for row in rows:
-            try:
-                json.loads(row["value_json"])
-            except (ValueError, TypeError):
-                continue
-            return True
-        return False
+        return any(decode_lesson_value(row["value_json"]) is not UNREADABLE for row in rows)
 
     return _count_cache.cached_count(store, "decodable_lessons", check)
 
@@ -894,9 +894,8 @@ def delete_lesson(
     wanted_text = rule_substring.lower().strip()
     matched: list[tuple[dict[str, Any], str]] = []
     for e in store.get_lessons():
-        try:
-            val = json.loads(e["value_json"])
-        except (TypeError, ValueError):
+        val = decode_lesson_value(e["value_json"])
+        if val is UNREADABLE:
             # A damaged row's scope cannot be read, and keep_one must never keep it
             # over a valid copy of its text, so only a delete with neither reaches
             # it, matched on its raw stored text.
@@ -1431,9 +1430,8 @@ _LESSON_RENDER_CACHE_SIZE = 16_384
 @functools.lru_cache(maxsize=_LESSON_RENDER_CACHE_SIZE)
 def _lesson_render_fields(key: str, value_json: object) -> tuple[str, str | None] | None:
     """``(text, scope)`` for one stored lesson, or ``None`` when it does not decode."""
-    try:
-        decoded = json.loads(value_json)  # type: ignore[arg-type]
-    except (TypeError, ValueError, RecursionError):
+    decoded = decode_lesson_value(value_json)
+    if decoded is UNREADABLE:
         return None
     text = _renderable_lesson_text(decoded, key)
     if not text:
@@ -1553,10 +1551,7 @@ def lesson_trace_facts(row: dict) -> dict[str, str]:
     without one, or ``legacy`` for a row stored as a plain string. ``source`` is
     the row's writer label (``user_explicit``, ``consolidation``, ...).
     """
-    try:
-        decoded = json.loads(row.get("value_json") or "")
-    except (TypeError, ValueError, RecursionError):
-        decoded = None
+    decoded = decode_lesson_value(row.get("value_json") or "")
     if isinstance(decoded, dict):
         tier = authored_lesson_applies(decoded.get("applies")) or LESSON_APPLIES_UNSTATED
     else:
