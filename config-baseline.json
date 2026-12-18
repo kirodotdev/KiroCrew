@@ -33,6 +33,7 @@
         "acp_failover": {},
         "kas_bundle": false,
         "kas_api_key_sign_in": false,
+        "kas_api_key_first": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
         "kas_refuse_plain_http_mcp_headers": false,
@@ -146,8 +147,8 @@
         "subagent_light_tier": false,
         "subagent_light_lean_context": false,
         "subagent_memory": "full",
-        "subagent_max_turns": 1000,
-        "subagent_timeout_secs": 10800,
+        "subagent_timeout_secs": 0,
+        "subagent_max_credits": 5000.0,
         "subagent_stall_idle_secs": 120,
         "completion_keep": "head",
         "completion_keep_chars": 3000,
@@ -495,7 +496,22 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it.",
+      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "agent.kas_api_key_first",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "KAS: use KIRO_API_KEY before a stored sign-in",
+      "help": "When true, with agent.kas_api_key_sign_in on and KIRO_API_KEY set, Kiro Crew's own engine signs in with the key even when a Kiro Crew sign-in is stored. The stored sign-in is kept, and turning this off uses it again. A workload identity still wins over the key. The dashboard's 'Use a Kiro API key' form sets this with its 'Use this key instead of my sign-in' box.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -2359,20 +2375,6 @@
       "defaultValue": "full"
     },
     {
-      "path": "agent.subagent_max_turns",
-      "kind": "core",
-      "type": "integer",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "SubAgent Max Turns",
-      "help": "Default tool-call budget per subagent.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": 1000
-    },
-    {
       "path": "agent.subagent_timeout_secs",
       "kind": "core",
       "type": "integer",
@@ -2381,10 +2383,24 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent Timeout (seconds)",
-      "help": "Wall-clock timeout per subagent execution. 0 uses the same default. Clamped to 60s..86400s at load (0 is preserved). Raising it past 2 hours only helps the fire-and-forget spawn_run path: a BLOCKING spawn_sub_agents call collects for at most 2 hours whatever this is set to, so use spawn_run for work longer than that.",
+      "help": "Wall-clock deadline per subagent; 0 is none. Under 60s is raised.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 10800
+      "defaultValue": 0
+    },
+    {
+      "path": "agent.subagent_max_credits",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "SubAgent Max Credits",
+      "help": "Credit budget per subagent; 0 is off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 5000.0
     },
     {
       "path": "agent.subagent_stall_idle_secs",
@@ -13168,12 +13184,13 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "label": "All chats mode",
+      "help": "The approval mode the chat picker's All chats pill sets: plain chats you start from the dashboard open on it, and open chats with no pick of their own take it when it is set. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
         "trust_reads",
+        "approve_for_me",
         "trust"
       ],
       "defaultValue": "normal"
@@ -16042,7 +16059,7 @@
       "help": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone (the timezone setting, else the computer's). Chats that were running pick up where they stopped, and every chat keeps its settings. False only shows that an update is available.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "connections_ui",

@@ -82,7 +82,9 @@ STATUSES = frozenset(
 LIVE_STATUSES = frozenset({STATUS_RUNNING, STATUS_LAUNCHED})
 
 #: Who stopped a cancelled task. The first four are KAS's own words; the rest are
-#: Kiro Crew's own stops. There is no run-time limit, so no reason names one.
+#: Kiro Crew's own stops. A job has no run-time limit of its own; a cron run or a
+#: sub-agent that waits for its jobs stops the ones left at its deadline
+#: (``run_deadline``, ``agent_sdk.background_settle``).
 STOP_REASONS = frozenset(
     {
         "user",
@@ -92,12 +94,14 @@ STOP_REASONS = frozenset(
         "memory_watchdog",
         "trust_expired",
         "job_cap",
+        "run_deadline",
     }
 )
 STOP_MEMORY_WATCHDOG = "memory_watchdog"
-CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap"})
+CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap", "run_deadline"})
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_JOB_CAP = "job_cap"
+STOP_RUN_DEADLINE = "run_deadline"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -665,6 +669,10 @@ class BackgroundTaskStore:
         else:
             del self._interrupted[session_key]
 
+    def watched(self) -> bool:
+        """Whether a gateway-wide listener (Kiro Crew's own job limits) is installed."""
+        return bool(self._global)
+
     def add_global_listener(self, listener: Listener) -> Callable[[], None]:
         """Hear every change of every session; the returned call stops it."""
         self._global.append(listener)
@@ -704,7 +712,27 @@ class BackgroundTaskStore:
     def busy_session_keys(self) -> frozenset[str]:
         """The Kiro Crew session keys whose session has a running task: the idle hold."""
         return frozenset(
-            s.session_key for s in self._records.values() if s.session_key and s.running()
+            s.session_key for s in list(self._records.values()) if s.session_key and s.running()
+        )
+
+    def running_for_key(self, session_key: str) -> int:
+        """Running KAS jobs of the Kiro Crew session *session_key*, either dashboard spelling.
+
+        The work ledger names a session ``chat-1`` and a slot binds it as
+        ``dashboard:chat-1``, so both are folded (``session_ledger.ledger_key``). Only
+        KAS jobs count: a job's end starts the turn that reports on it.
+        """
+        from kiro_crew.session_ledger_layout import ledger_key
+
+        want = ledger_key(session_key)
+        if not want:
+            return 0
+        return sum(
+            1
+            for s in list(self._records.values())
+            if s.session_key and ledger_key(s.session_key) == want
+            for t in s.running()
+            if t.backend == BACKEND_KAS
         )
 
     def live_session_ids(self) -> frozenset[str]:
@@ -917,11 +945,89 @@ def provider_engine_has_jobs(provider: Any) -> bool | None:
     return engine_has_jobs(caps)
 
 
-def chat_gets_jobs(session_key: str, agent: str) -> bool:
-    """Whether a chat of *session_key* on *agent* is one jobs are for: a plain dashboard chat."""
-    from kiro_crew.acp.kas_background_jobs import is_plain_chat
+#: The kinds of chat :func:`chat_kind` tells apart. Each kind that gets jobs is named in
+#: :data:`JOB_CHAT_KINDS`; a kind is added there only with the wake reader and the
+#: lifetime rules its path needs.
+CHAT_PLAIN = "plain"
+CHAT_WORKER = "worker"
+CHAT_CONDUCTOR = "conductor"
+#: A Bot's thread, app turn, worker or conductor: a non-owner starts the job.
+CHAT_BOT = "bot"
+#: A messaging channel's own session (``slack:``, ``discord:``, ...): its turns do not
+#: run on a dashboard slot, so nothing reads a wake there.
+CHAT_CHANNEL = "channel"
+#: A cron run (``cron:<job>``): its session ends with the run.
+CHAT_CRON = "cron"
+#: A ``spawn_run`` sub-agent (``subagent:<id>``): its session ends with its task.
+CHAT_SUBAGENT = "subagent"
+#: Any other key shape: off, as every shape not named is.
+CHAT_OTHER = "other"
 
-    return is_plain_chat(session_key, agent)
+#: The kinds whose sessions get jobs: each runs its turns on a dashboard slot, which
+#: reads the turn a job's end starts.
+JOB_CHAT_KINDS = frozenset({CHAT_PLAIN, CHAT_WORKER, CHAT_CONDUCTOR})
+
+
+def chat_kind(session_key: str, agent: str) -> str:
+    """Which kind of chat *session_key* / *agent* is, for which sessions get jobs.
+
+    A positive test per kind: only a key the owner's gateway minted
+    (``is_owner_minted_session_key``) can be a plain chat, a worker or a conductor, and
+    every other key shape is a kind that stays off.
+    """
+    from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, is_owner_minted_session_key
+    from kiro_crew.crew_mode import conductor_agents
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+    from kiro_crew.members import is_member_app_turn_key, is_member_session_key
+    from kiro_crew.worker_guidance import WORKER_AGENT
+
+    key = session_key or ""
+    if (
+        is_member_session_key(key)
+        or is_member_app_turn_key(key)
+        or agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
+    ):
+        return CHAT_BOT
+    if not is_owner_minted_session_key(key):
+        namespace = key.split(":", 1)[0] if ":" in key else ""
+        if namespace == "cron":
+            return CHAT_CRON
+        if namespace == "subagent":
+            return CHAT_SUBAGENT
+        if namespace in CHANNEL_SESSION_NAMESPACES:
+            return CHAT_CHANNEL
+        return CHAT_OTHER
+    if agent == WORKER_AGENT:
+        return CHAT_WORKER
+    if agent in conductor_agents():
+        return CHAT_CONDUCTOR
+    return CHAT_PLAIN
+
+
+def _bound_to_another_crew(session_key: str) -> bool:
+    """Whether the work ledger binds *session_key* to another crew's item. BLOCKING read.
+
+    Such a session (any agent) was dispatched here by another crew's conductor, and that
+    crew reads its liveness as the turn only, so a running job would read there as a
+    stall. shortcut: no jobs for it until peer job liveness lands (follow-up B1d).
+    Through the mailbox's own read (``remote_dispatch_mailbox.bound_mailbox``); a read
+    that fails answers True, which keeps the session as on main.
+    """
+    from kiro_crew.remote_dispatch_mailbox import WorkLedgerError, bound_mailbox
+
+    try:
+        return bound_mailbox(session_key, strict=True) is not None
+    except (OSError, WorkLedgerError):
+        # A path the store refuses (a binding outside its directory) is unknown too.
+        return True
+
+
+def chat_gets_jobs(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a kind of chat jobs are for (:data:`JOB_CHAT_KINDS`)
+    and is not bound to another crew's item. BLOCKING: reads the session's binding."""
+    return chat_kind(session_key, agent) in JOB_CHAT_KINDS and not _bound_to_another_crew(
+        session_key
+    )
 
 
 def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
@@ -931,9 +1037,13 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     queue reads no wake; a chat that gets jobs cold-starts instead. False while the
     preview is off, so the pool is used as on main. Blocking (config reads).
     """
-    from kiro_crew.acp.kas_background_jobs import is_plain_chat, started_turns_on
+    from kiro_crew.acp.kas_background_jobs import run_reads_jobs, started_turns_on
 
-    return preview_on() and started_turns_on() and is_plain_chat(session_key, agent or "")
+    return (
+        preview_on()
+        and started_turns_on()
+        and (chat_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key))
+    )
 
 
 #: Session key -> whether its KAS session's last start or load stated jobs on
@@ -973,8 +1083,8 @@ def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
     """Whether a session's operating contract says how background jobs behave.
 
     Only a KAS chat whose session start stated jobs on, the whole gate included (the
-    preview, ``agent.agent_started_turns``, a plain chat, the engine floor and its
-    ``initialize`` answer). A session not started yet, or started with jobs off,
+    preview, ``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
+    and its ``initialize`` answer). A session not started yet, or started with jobs off,
     keeps today's contract.
     """
     from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
@@ -997,7 +1107,17 @@ __all__ = [
     "provider_job_call",
     "provider_engine_has_jobs",
     "provider_jobs_on",
+    "CHAT_BOT",
+    "CHAT_CHANNEL",
+    "CHAT_CONDUCTOR",
+    "CHAT_CRON",
+    "CHAT_OTHER",
+    "CHAT_PLAIN",
+    "CHAT_SUBAGENT",
+    "CHAT_WORKER",
+    "JOB_CHAT_KINDS",
     "chat_gets_jobs",
+    "chat_kind",
     "contract_jobs_on",
     "jobs_need_cold_start",
     "JobCallError",

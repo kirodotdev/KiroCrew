@@ -331,6 +331,17 @@ async def _handle_yolo(
 
     arg = args.strip().lower()
     so = safety_override()
+    from kiro_crew.slack import channel_yolo, slash_context  # local: see its docstring
+
+    if channel_yolo.applies():
+        # YOLO is per chat (Settings > Security): this channel's chat only.
+        reply = await channel_yolo.run(
+            arg, slash_context.room.get()[0], caller_id, f"/{orch.slack_command} yolo"
+        )
+        if orch.dashboard_state:
+            orch.dashboard_state.push_slots_update()
+        await respond(reply)
+        return
 
     # ``gateway --approval yolo``'s grant is the dashboard's only, so Slack reads it as off.
     slack_yolo = so.is_active() and so.is_cli_launch is not True

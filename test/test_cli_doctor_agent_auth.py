@@ -544,11 +544,35 @@ class TestDoctorKasBundle:
         installed = self._installed(tmp_path, "0.66.33")
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
         monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: False)
         issues: list[str] = []
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
-        assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in" in out
+        assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)" in out
+        assert "kept but unused" not in out
         assert "Kiro Crew vault" not in out
+        assert "not signed in" not in out
+        assert issues == []
+
+    def test_the_key_first_over_a_stored_sign_in_says_the_sign_in_is_kept(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_first`` with a sign-in stored: the key still signs the
+        engine in, and the row must not claim there is no Kiro Crew sign-in."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, "0.66.33")
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: True)
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert (
+            "auth owner:  KIRO_API_KEY (agent.kas_api_key_first; the stored Kiro Crew"
+            " sign-in is kept but unused)" in out
+        )
+        assert "no Kiro Crew sign-in" not in out
         assert "not signed in" not in out
         assert issues == []
 
@@ -833,6 +857,14 @@ class TestDoctorAgentAuthOnTheBundleRoute:
         assert "✅ KIRO_API_KEY (agent.kas_api_key_sign_in)" in out
         assert "not signed in" not in out
         assert "kirocrew kas login" not in out
+
+    def test_a_key_put_first_owns_the_row_over_a_stored_sign_in(self, monkeypatch, capsys):
+        """``agent.kas_api_key_first``: the engine takes the key, not the lapsed vault."""
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        detail = "social/Google, expired, refresh token rejected -> not usable"
+        out = self._run(monkeypatch, capsys, vault_holds=True, detail=detail)
+        assert "✅ KIRO_API_KEY (agent.kas_api_key_sign_in)" in out
+        assert "Kiro Crew vault" not in out
 
     def test_a_signed_in_vault_mentions_no_second_store(self, monkeypatch, capsys):
         detail = "social/Google, expires in 42m, refresh token present -> usable"

@@ -586,7 +586,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "goal_concurrency_cap_reached" in text
             assert "concurrency_cap=<N>" in text
             assert "`resource_status` decides the wave" in text
-            # Whole words, so "at most 600 characters" elsewhere is not the old bound.
+            # Whole words.
             words = [w.strip(".,;:()`*") for w in text.split()]
             triples = {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
             assert ("at", "most", "6") not in triples
@@ -677,7 +677,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         ``spawn_run`` batch, and hands a line that needs its own PR back as a
         ``question`` the conductor decides, never as a person's ask."""
         worker = " ".join(agent._WORKER_SYSTEM_PROMPT.split())
-        assert "one `spawn_run(tasks=[...])` batch: at most 3 tasks" in worker
+        assert "one `spawn_run(tasks=[...])` batch the host's memory can hold" in worker
         assert "spawned bare (no `agent`) with `model` pinned" in worker
         assert "report `question` without `needs_human`" in worker
 

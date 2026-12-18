@@ -65,6 +65,7 @@ def add_job(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
@@ -126,6 +127,7 @@ def add_job(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=new_chat_per_run,
         notify_only=notify_only,
@@ -362,6 +364,7 @@ async def add_job_async(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
@@ -418,6 +421,7 @@ async def add_job_async(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=new_chat_per_run,
         notify_only=notify_only,
@@ -715,7 +719,7 @@ def _record_continued_run_locked(
             or job.new_chat_per_run
             or job.hide_in_chat
             or job.last_status != "error"
-            or job.last_error_kind == "never_started"
+            or job.last_error_kind in ("never_started", "host_sign_in_held")
             or job.auto_paused
             or self.is_running(job_id)
         ):

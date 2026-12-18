@@ -286,7 +286,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal', 'trust_reads' or 'trust'",
+                        "error": "default_approval_mode must be 'normal', 'trust_reads', "
+                        "'approve_for_me' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,

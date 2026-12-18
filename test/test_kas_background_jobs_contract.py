@@ -4,9 +4,11 @@ Two places of ``config/prompt.md`` change for that chat: the rule that a process
 with the runtime, and the ``wait`` advice to watch a background build by its pid. The
 contract reads what the session start stated (``kas_background_jobs.kas_jobs_on``), so
 the whole gate applies: the ``kas_background_jobs`` preview, ``agent_started_turns``,
-a plain chat, the kiro-cli floor and the engine's ``initialize`` answer. Every other
-chat (preview off, another backend, a worker, a conductor, a cron run, a Bot, an engine
-without jobs, a session not started yet) keeps today's contract byte for byte.
+a kind of chat jobs are for, the kiro-cli floor and the engine's ``initialize`` answer.
+Every other chat (preview off, another backend, a cron run, a sub-agent, a messaging
+channel, a Bot, an engine without jobs, a session not started yet) keeps today's
+contract byte for byte. A worker and a conductor with jobs on:
+``test_kas_background_jobs_workers.py``.
 """
 
 from __future__ import annotations
@@ -157,7 +159,6 @@ def test_the_job_text_says_what_still_holds():
 @pytest.mark.parametrize(
     ("agent", "key"),
     [
-        ("kirocrew-worker", "dashboard:chat-1"),
         ("kirocrew-mate-worker", "dashboard:member-ada"),
         ("kirocrew", "cron:nightly"),
         ("kirocrew", "subagent:abc"),
@@ -165,19 +166,19 @@ def test_the_job_text_says_what_still_holds():
         ("kirocrew", "dashboard:member-ada"),
     ],
 )
-def test_preview_on_every_chat_that_is_not_plain_keeps_todays_contract(setting, agent, key):
+def test_preview_on_every_chat_that_gets_no_jobs_keeps_todays_contract(setting, agent, key):
     setting(True)
     assert _start(key, agent) is False
     assert _render(PROVIDER_LABEL_KAS, agent, key) == _today(agent, key)
 
 
-def test_preview_on_a_conductor_keeps_todays_contract(setting, monkeypatch):
+def test_preview_on_a_conductor_gets_the_job_text(setting, monkeypatch):
     import kiro_crew.crew_mode as crew_mode
 
     setting(True)
     monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
-    assert _start("dashboard:chat-2", "kirocrew-conductor") is False
-    assert not _has_job_text(_render(PROVIDER_LABEL_KAS, "kirocrew-conductor", "dashboard:chat-2"))
+    assert _start("dashboard:chat-2", "kirocrew-conductor") is True
+    assert _has_job_text(_render(PROVIDER_LABEL_KAS, "kirocrew-conductor", "dashboard:chat-2"))
 
 
 @pytest.mark.parametrize("label", ["claude", "codex", "kiro", None])

@@ -354,11 +354,15 @@ def _capability_denied(
     ``platform.governance_profiles``, which only an install past consent should pay for.
     """
     global _capability_denied_warned
+    from kiro_crew.decisions import audit_batch
     from kiro_crew.decisions.capability import DASHBOARD_SURFACE_KEY, is_decisions_denied
 
-    if not is_decisions_denied(
-        session_key or DASHBOARD_SURFACE_KEY, local=local, provider=provider
-    ):
+    # The send path: an all-permitted check is one SEL row (``audit_batch``).
+    with audit_batch.coalescing():
+        denied = is_decisions_denied(
+            session_key or DASHBOARD_SURFACE_KEY, local=local, provider=provider
+        )
+    if not denied:
         return False
     if not _capability_denied_warned:
         _capability_denied_warned = True
@@ -400,12 +404,16 @@ def _targets_denied(
                 endpoint = decision_models.policy_endpoint(endpoint)
             elif is_sagemaker_endpoint(endpoint):
                 endpoint = policy_endpoint(endpoint)
-        return targets_denied(
-            session_key or DASHBOARD_SURFACE_KEY,
-            point=point,
-            model=model if jev else None,
-            endpoint=endpoint,
-        )
+        from kiro_crew.decisions import audit_batch
+
+        # The send path: an all-permitted check is one SEL row (``audit_batch``).
+        with audit_batch.coalescing():
+            return targets_denied(
+                session_key or DASHBOARD_SURFACE_KEY,
+                point=point,
+                model=model if jev else None,
+                endpoint=endpoint,
+            )
     except Exception as exc:
         logger.debug("decisions: %s target check failed (%s)", point, type(exc).__name__)
         return True

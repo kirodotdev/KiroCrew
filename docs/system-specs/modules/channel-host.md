@@ -261,7 +261,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   them after the switch is turned off (`deliver._session_has_workflows`, asked
   by the key the chat's turns claim). (An MCP event's
   wake is always held under either grant: the auto events shim passes
-  `hold_under_grants`.) A session that cannot
+  `hold_under_grants`.) Under `hold_under_grants` the YOLO that holds is the
+  dashboard's gateway grant or the session's own per-chat YOLO
+  (`deliver._yolo_holds`); another chat's own YOLO holds nothing here. A session that cannot
   take it (closed, no dashboard) leaves the cursor before that event, and the shim
   retries with back-off.
 

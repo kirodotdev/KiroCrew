@@ -570,11 +570,12 @@ class TestGovernanceWithdrawsTheSeam:
         a raising probe as "no opinion"."""
         from kiro_crew.decisions import capability
 
-        monkeypatch.setattr(
-            capability,
-            "vet_and_audit",
-            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")),
-        )
+        # Both evaluators the probe reaches: ``vet_and_audit`` writes its row at once,
+        # ``governance_permits`` is what a decision's batched rows are evaluated by.
+        for name in ("vet_and_audit", "governance_permits"):
+            monkeypatch.setattr(
+                capability, name, lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
+            )
         oracle = install_impl(_ExplodingOracle())
         assert is_enabled(POINT, config=_config()) is False
         assert asyncio.run(decide(POINT, "hi", QUESTIONS, config=_config())) is None
