@@ -124,6 +124,47 @@ def _redact_pip_stderr(raw: bytes) -> str:
     return redact_log_via_context(raw.decode(errors="replace"))[:_PIP_STDERR_LOG_CHARS]
 
 
+#: How the lines pip prints about its own run start: its warnings (each retry is
+#: one) and its notice that a newer pip exists.
+_PIP_OWN_LINE_STARTS = ("WARNING:", "[notice]")
+
+
+def _pip_verdict(stderr: bytes) -> str:
+    """*stderr* through ``_redact_pip_stderr``, less pip's own lines when others are left.
+
+    The whole text is redacted before any line is set aside because a credential can
+    run across lines: a private key whose header sits on a warning line would reach
+    ``_redact_pip_stderr`` as a bare body it cannot recognise. ``_redact_pip_stderr``
+    then redacts the kept text again and keeps its first 500 characters. A quiet pip
+    that cannot reach the package index prints five ``WARNING: Retrying ...`` lines
+    (about 1,400 bytes) before the ``ERROR:`` lines that say why it stopped, so its
+    warning and notice lines are set aside before that bound. When no other line is
+    left, the text is kept whole.
+    """
+    text = redact_log_via_context(stderr.decode(errors="replace"))
+    lines = text.splitlines(keepends=True)
+    kept = [line for line in lines if not line.lstrip().startswith(_PIP_OWN_LINE_STARTS)]
+    if any(line.strip() for line in kept):
+        text = "".join(kept)
+    return _redact_pip_stderr(text.encode())
+
+
+def _pip_reason_line(verdict: str) -> str:
+    """The one line of a :func:`_pip_verdict` that says why pip failed, or ``""``.
+
+    pip's last ``ERROR:`` line when it printed one, else its last line. pip's
+    ``[notice]`` lines (a newer pip exists, printed after a failed install too) are
+    never the reason.
+    """
+    lines = [
+        line.strip()
+        for line in verdict.splitlines()
+        if line.strip() and not line.lstrip().startswith("[notice]")
+    ]
+    errors = [line for line in lines if line.startswith("ERROR:")]
+    return (errors or lines)[-1] if lines else ""
+
+
 _embedding_setup_status: dict[str, object] = {"step": "idle", "error": ""}
 _faiss_install_lock = LoopBoundLock()
 
@@ -1215,10 +1256,10 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                     if proc.returncode != 0:
                         # Same fall-through as the no-sandbox branch; the reason
                         # reaches the card via embedding-status's setup_warning.
-                        reason = _redact_pip_stderr(stderr)
+                        reason = _pip_verdict(stderr)
                         logger.warning("faiss-cpu install failed: %s", reason)
-                        tail = reason.strip().splitlines()[-1:] or ["no compatible wheel"]
-                        faiss_warning = f"faiss install failed: {tail[0][:200]}"
+                        line = _pip_reason_line(reason) or "no compatible wheel"
+                        faiss_warning = f"faiss install failed: {line[:200]}"
                     else:
                         importlib.invalidate_caches()
                         logger.info("Installed faiss-cpu for vector indexing")

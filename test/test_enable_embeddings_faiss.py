@@ -196,6 +196,56 @@ class TestFaissInstallFailure:
         assert mem_mod._embedding_setup_status["step"] == "done"
         assert mem_mod._embedding_setup_status["warning"] == warning
 
+    _NO_WHEEL = (
+        b"ERROR: Could not find a version that satisfies the requirement faiss-cpu==1.16.0"
+        b" (from versions: none)\n"
+        b"ERROR: No matching distribution found for faiss-cpu==1.16.0\n"
+    )
+    # Offline, a quiet pip prints one of these per retry (about 1,400 bytes for
+    # five) before the ERROR lines that say why it stopped.
+    _RETRIES = b"".join(
+        b"WARNING: Retrying (Retry(total=%d, connect=None, read=None, redirect=None,"
+        b" status=None)) after connection broken by 'ConnectTimeoutError(<HTTPSConnection"
+        b"(host='pypi.org', port=443) at 0xffff9364bfe0>, 'Connection to pypi.org timed"
+        b" out. (connect timeout=15)')': /simple/faiss-cpu/\n" % n
+        for n in range(4, -1, -1)
+    )
+    # An old pip prints this after a failed install too.
+    _NOTICE = (
+        b"\n[notice] A new release of pip is available: 25.0.1 -> 26.3\n"
+        b"[notice] To update, run: pip install --upgrade pip\n"
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stderr",
+        [_RETRIES + _NO_WHEEL, _NO_WHEEL + _NOTICE],
+        ids=["offline-retries-first", "upgrade-notice-last"],
+    )
+    async def test_the_card_names_pips_error_not_its_warnings_or_notice(
+        self, tmp_path: Path, stderr: bytes, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        cfg_path = tmp_path / "kirocrew.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        patches, store, proc, mgr = _common_patches(
+            cfg_path, faiss_available=False, proc_rc=1, proc_stderr=stderr
+        )
+
+        with caplog.at_level(logging.WARNING, logger=_MOD), \
+             patches["mgr"], patches["model_present"], patches["cfg_load"], \
+             patches["cfg_path"], patches["subprocess"], patches["embed_fn"], \
+             patches["faiss"], patches["store"], patches["wrap_argv"]:
+            async with TestClient(TestServer(_make_app())) as c:
+                assert (await c.post("/api/memory/enable-embeddings")).status == 200
+
+        assert mem_mod._embedding_setup_status["warning"] == (
+            "faiss install failed: ERROR: No matching distribution found for faiss-cpu==1.16.0"
+        )
+        # The gateway log line keeps pip's error too, not only its retries.
+        [logged] = [r.getMessage() for r in caplog.records if "faiss-cpu install" in r.getMessage()]
+        assert "ERROR: No matching distribution found for faiss-cpu==1.16.0" in logged
+        assert "Retrying" not in logged
+
 
 class TestFaissAlreadyInstalled:
     @pytest.mark.asyncio

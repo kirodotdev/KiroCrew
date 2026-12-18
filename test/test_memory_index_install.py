@@ -11,6 +11,7 @@ import pytest
 
 from kiro_crew import extras
 from kiro_crew.dashboard import memory_index_install as mii
+from kiro_crew.dashboard.handlers.memory import _redact_pip_stderr
 from kiro_crew.memory_index import store_index
 from kiro_crew.testing.synthetic_credentials import B64, synth
 
@@ -373,5 +374,5 @@ def test_a_key_begun_on_a_warning_line_is_still_masked(monkeypatch, newline) -> 
 
     assert body not in reason and reason == "[REDACTED: credential]"
     # The second pass, in _redact_pip_stderr, leaves main's mask as it is.
-    masked = mii._redact_pip_stderr(stderr.encode()).splitlines(keepends=True)
+    masked = _redact_pip_stderr(stderr.encode()).splitlines(keepends=True)
     assert mii._pip_verdict(stderr.encode()) == "".join(masked[1:])
