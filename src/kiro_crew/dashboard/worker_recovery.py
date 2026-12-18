@@ -50,7 +50,7 @@ from typing import Any, Callable
 
 from kiro_crew import session_ledger, work_ledger
 from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
-from kiro_crew.remote_dispatch_mailbox import bound_mailbox, is_mailbox
+from kiro_crew.remote_dispatch_mailbox import is_mailbox
 
 logger = logging.getLogger(__name__)
 
@@ -871,10 +871,7 @@ class _Recovery:
                 from kiro_crew.dashboard.setup_failure_report import record_setup_failure
 
                 filed = await record_setup_failure(self.state, turn.session_key, detail)
-                if (
-                    not filed
-                    and await asyncio.to_thread(bound_mailbox, turn.session_key) is not None
-                ):
+                if not filed:  # no item took the report: main's dead-turn bell
                     from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
                     _ring_turn_died(turn, "chat_stopped_error")  # type: ignore[arg-type]

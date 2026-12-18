@@ -537,19 +537,18 @@ def test_a_failed_start_whose_report_lands_rings_no_bell(monkeypatch) -> None:
     assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
 
 
-def test_a_failed_start_of_a_closed_items_worker_stays_quiet(monkeypatch) -> None:
+def test_a_failed_start_of_a_closed_items_worker_rings_the_bell_once(monkeypatch) -> None:
+    """No item takes the report, so the person gets main's dead-turn bell, once."""
     item_id = _bound_item()
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
     rung, landed = _start_fails(monkeypatch, real_unit=False)
-    assert rung == [] and landed == []
+    assert rung == ["chat_stopped_error"] and landed == []
 
 
 @pytest.mark.parametrize("item_state", ["report landed", "closed", "done", "reasoned"])
-def test_a_failed_start_entered_with_a_note_rings_only_for_a_hub_item(
-    monkeypatch, item_state
-) -> None:
-    """Both callers enter a failed start with no note today (``retries_start``); one
-    entered with a note still rings only when the item is a hub's."""
+def test_a_failed_start_rings_unless_its_report_landed(monkeypatch, item_state) -> None:
+    """A failed start whose report no item took rings main's dead-turn bell, on any
+    board; one whose report landed is told by that report alone."""
     from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.dashboard.handlers import work_ledger as wlh
 
@@ -576,5 +575,6 @@ def test_a_failed_start_entered_with_a_note_rings_only_for_a_hub_item(
     rec = wr._Recovery(SimpleNamespace(_slots={}))
     turn = _turn(WORKER, state=rec.state, client=None)
     asyncio.run(rec.on_dead_turn(turn, "start_failed", "MCP timeout", "chat_stopped_error"))
-    assert rung == [] and not rec.due
+    assert rung == ([] if item_state == "report landed" else ["chat_stopped_error"])
+    assert not rec.due
     assert len(landed) == (1 if item_state == "report landed" else 0)
