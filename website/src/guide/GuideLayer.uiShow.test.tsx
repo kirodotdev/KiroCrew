@@ -1144,6 +1144,24 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
   })
 
+  it('a next stop on another page opens that page at once, with no Continue card', async () => {
+    const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
+    pending = [away]
+    let current = claimed(away)
+    onWrite = (name) => {
+      if (name === 'progress') current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0 }
+      return current
+    }
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const line = await screen.findByTestId('guide-step-text')
+    // A long unbroken token in a note wraps instead of widening the card.
+    expect(line.className).toContain('break-words')
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/apps'))
+    expect(screen.queryByTestId('guide-continue')).toBeNull()
+  })
+
   it('a next stop on the page already open is entered in place, adding no history entry', async () => {
     function KeyProbe() { return <div data-testid="loc-key">{useLocation().key}</div> }
     pending = [tour()]

@@ -973,7 +973,7 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
       {factBlocked
         ? <FactBlocker step={step} verdict={verdict} />
         : looking && claimsHighlight ? null : (
-          <p className="m-0" aria-live="polite" data-testid="guide-step-text">
+          <p className={tourLine !== null ? 'm-0 break-words' : 'm-0'} aria-live="polite" data-testid="guide-step-text">
             {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : tourLine ?? t(lineKey, textVars)}
           </p>
         )}

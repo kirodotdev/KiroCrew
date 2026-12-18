@@ -686,9 +686,11 @@ export function GuideProvider({ children }: { children: ReactNode }) {
           setEntered(prev => new Set(prev).add(actionKey(next)))
         } else {
           guardedLeave(() => {
-            // Re-read at the go: a leave prompt may have held it while the
-            // person cancelled, or the guide moved on.
-            const now = viewRef.current?.guide
+            // Re-read at the go, from the cache this report just wrote (the
+            // view has not re-rendered yet when no prompt holds the leave): a
+            // prompt may have held it while the person cancelled, or the
+            // guide moved on.
+            const now = queryClient.getQueryData<Guide[]>(GUIDE_PENDING_QUERY_KEY)?.find(x => x.guide_id === next.guide_id)
             if (cancellingRef.current || !now || now.guide_id !== next.guide_id || now.action_index !== next.action_index
               || now.status !== 'active' || now.owner_tab !== TAB_ID) return
             enter(now)
@@ -702,7 +704,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       refused(err)
     })
     return true
-  }, [store, refused, guardedLeave, enter])
+  }, [store, refused, guardedLeave, enter, queryClient])
 
   // A save waits for the condition it needs, not merely for the network to go
   // quiet: this tab owns the guide, and its current step IS *actionId*'s commit
