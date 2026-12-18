@@ -465,8 +465,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * `ancestor` is present and true only when `key` names an open ANCESTOR instead of
    * the creator in `slot`, which the backend resolves when the creator itself has
    * closed: the row nests where the run is owned and keeps citing its closed
-   * creator. */
-  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string } | null
+   * creator. `via: 'nest'` marks a parent the host owner named, which nests the
+   * row but names no creator: ask `creatorParent` who opened the tab. */
+  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string; via?: 'nest' } | null
   /** Artifact companion binding: slug of the artifact this slot is a companion
    * chat for. Set at slot create and persisted in the history meta line, so the
    * binding survives a gateway restart and a History-page resume. */
@@ -518,14 +519,6 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
-  /** Epoch seconds (backend clock) the running run started. Null while no turn is
-   * in flight; absent from an older gateway. The chat's live clock reads it only on
-   * a row that has no `turn_started_ts`, an older gateway's. */
-  run_started_ts?: number | null
-  /** Epoch seconds (backend clock) the running turn started: the chat's live clock
-   * counts up from it, so a loop's wake turn counts from its own start, not its
-   * run's. Null while no turn task runs in the slot; absent from an older gateway. */
-  turn_started_ts?: number | null
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
@@ -729,6 +722,18 @@ export interface ChatSlotDetailResponse extends TurnIdentityFields {
   prompt_above?: { index: number; message: ChatMessage } | null
 }
 
+/** One finished call of a managed run, as its `subagent_tool_result` frame
+ *  carries it and `GET /api/spawn/{id}` returns it in `tool_calls` (the read
+ *  adds the call's title, `tool`). */
+export interface SubagentToolCallRecord {
+  tool_call_id?: string
+  tool?: string
+  input?: string
+  output?: string
+  status?: string
+  duration_ms?: number
+}
+
 export interface SubagentActivity {
   id: string; task: string; agent: string
   /** The caller's short display name for the run (`spawn_run`'s `label`),
@@ -779,11 +784,15 @@ export interface SubagentActivity {
   startedAtAssumed?: boolean
   toolCount?: number      // observed tool calls (incl. auto-approved) — running-card progress
   /** Recent tool calls in arrival order, newest last, capped at
-   *  `SUBAGENT_TOOL_CALLS_CAP` (#13628). Live frames only: a card restored from
-   *  disk after its run has no timeline. `toolCount` may exceed its length when
-   *  the cap dropped old calls or the scale coalescer merged frames. */
-  /** `id` is the call's `tool_call_id` when the frame carried one. */
-  toolCalls?: { tool: string; id?: string }[]
+   *  `SUBAGENT_TOOL_CALLS_CAP`. Listed from live frames; a status read adds the
+   *  finished calls it returns that the card does not list, in their order
+   *  (`fillSubagentToolCalls`). `toolCount` may exceed its length when the cap
+   *  dropped old calls or the scale coalescer merged frames. */
+  /** `id` is the call's `tool_call_id` when the frame carried one. A managed run's
+   *  finished call also carries what its `subagent_tool_result` frame, or the
+   *  run's status read, said: its redacted, bounded input and result, its
+   *  terminal status and how long it ran. */
+  toolCalls?: { tool: string; id?: string; input?: string; output?: string; status?: string; durationMs?: number }[]
   stalled?: boolean       // reaper flagged this subagent as idle/stalled
   /** Seconds of no stream activity measured when the reaper raised `stalled`
    *  (the `idle_secs` the backend already sends with `subagent_stalled`).
@@ -1054,8 +1063,8 @@ export interface CrewWorker {
    *  `closed` once the tab is gone. */
   status: 'working' | 'idle' | 'needs_approval' | 'asking' | 'closed'
   /** The side panel's group: a tool approval only the person can give, moving,
-   *  waiting on its conductor, not started, finished. */
-  group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
+   *  waiting on its conductor, a last turn that got no reply, not started, finished. */
+  group: 'approval' | 'working' | 'with_conductor' | 'interrupted' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
   /** When the session was created, in epoch milliseconds from the session tree;
@@ -1105,6 +1114,10 @@ export interface CrewWorkerRecap {
   open_approvals: number
   approvals: { tool: string; requested_at: string }[]
   open_questions: number
+  /** With no report: an excerpt of the latest message the Bot sent this session, else "". */
+  task: string
+  /** ISO time that message was sent, or "". */
+  task_at: string
   live: boolean
 }
 

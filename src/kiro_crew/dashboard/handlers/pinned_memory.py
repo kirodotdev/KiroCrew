@@ -158,6 +158,12 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
         return _bad(f"op must be one of {', '.join(_OPS)}", "op_invalid")
     if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:
         return _refusal("off")
+    if op == "remember_and_pin":
+        from kiro_crew.dashboard.handlers.cron import _agent_memory_writes_refusal
+
+        refusal = await _agent_memory_writes_refusal(state, session_key, "pinned_memory")
+        if refusal is not None:
+            return refusal
     if "chat" in body:
         answer = await _for_worker(state, session_key, op, body)
         _audit_reach(state, session_key, op, body.get("chat"), answer)

@@ -41,7 +41,7 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import is_owner_minted_session_key
-from kiro_crew.context import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES, is_steered_wake
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response, read_capped_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.handlers_instances_gate import (
@@ -651,13 +651,17 @@ def _shape_list_rows(payload: object, limit: int) -> "list[dict] | None":
 def _shape_read_messages(payload: object, max_messages: int) -> "list[dict] | None":
     """The hub's messages for a peer transcript reply, or ``None`` for a malformed reply.
 
-    Mirrors get_chat_session: keep only RECALL_ROLES (drops system/tool/thinking
-    rows the local tool excludes), THEN tail-cap to max_messages.
+    Mirrors get_chat_session: keep only REPLAY_ROLES less a steered wake (drops
+    system/tool/thinking rows the local tool excludes), THEN tail-cap to max_messages.
     """
     # api_session_detail returns a raw message ARRAY (not wrapped).
     if not isinstance(payload, list):
         return None
-    recall = [m for m in payload if isinstance(m, dict) and str(m.get("role", "")) in RECALL_ROLES]
+    recall = [
+        m
+        for m in payload
+        if isinstance(m, dict) and str(m.get("role", "")) in REPLAY_ROLES and not is_steered_wake(m)
+    ]
     out: list[dict] = []
     for message in recall[-max_messages:]:
         role = message.get("role")

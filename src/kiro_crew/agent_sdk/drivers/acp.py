@@ -92,6 +92,7 @@ __all__ = [
     "run_kiro_native_commands",
     "settings_default_model",
     "strands_model_is_foreign",
+    "strands_provider_request_shape",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -453,6 +454,45 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def strands_provider_request_shape(entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``(shape, key)`` for a Test connection on one ``agent.strands_providers`` entry.
+
+    *shape* is what the entry's preset flags change on the wire: ``bearer`` (the
+    Anthropic auth flag), ``chat_thinking`` (the Chat ``thinking`` field or ``None``)
+    and ``responses_drop`` (Responses fields left out), plus ``headers``: the entry's
+    extra headers with their values read from the vault. *key* is the entry's key read
+    from the vault, ``""`` for none. Raises :exc:`ValueError` when the key's vault
+    entry is missing, and ``StrandsHeaderUnusable`` (a :exc:`ValueError`) when a
+    header's value is missing or cannot be sent. Blocking. Delegates to the Strands harness so the route reaches
+    it through the SDK surface, function-local as :func:`strands_model_is_foreign`.
+    """
+    import json
+
+    from kiro_crew.acp.harness import strands_presets as presets
+    from kiro_crew.acp.harness.strands import _strands_entry_env, strands_entry_flags
+
+    flags = strands_entry_flags(entry)
+    thinking = flags.get(presets.CHAT_THINKING_FLAG)
+    shape = {
+        "bearer": flags.get(presets.ANTHROPIC_AUTH_FLAG) == "bearer",
+        "chat_thinking": json.loads(thinking) if thinking else None,
+        "responses_drop": [f for f in flags.get(presets.RESPONSES_DROP_FLAG, "").split(",") if f],
+    }
+    key_ref = entry.get("key", "")
+    key = _strands_entry_env({"key": key_ref}).pop("key", "") if key_ref else ""
+    # The entry's extra headers, read from the vault as a launch reads them; the
+    # caller sends them on its one request and clears them.
+    from kiro_crew.config.strands_providers import HEADER_VALUE_PREFIX
+
+    names = list(entry.get("headers") or {})
+    refs = {f"{HEADER_VALUE_PREFIX}{n}": entry["headers"][name] for n, name in enumerate(names, 1)}
+    values = _strands_entry_env(refs, names, entry.get("id", "")) if refs else {}
+    shape["headers"] = {
+        name: values.pop(f"{HEADER_VALUE_PREFIX}{n}", "") for n, name in enumerate(names, 1)
+    }
+    return shape, key
 
 
 def strands_model_is_foreign(model_id: str) -> bool:
@@ -1250,10 +1290,10 @@ def claude_adapter_honours_session_options() -> bool:
     logger.warning(
         "claude-agent-acp %r is not verified to honour session options (needs %s or "
         "newer), so Side Chat and thread replies run without tools. Upgrade with "
-        "'npm i -g %s'.",
+        "'%s'.",
         _client._scrub_observed(version),
         ".".join(str(part) for part in _client.CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION),
-        _client.CLAUDE_ACP_NPM_PKG,
+        claude_adapter_install_command(),
     )
     return False
 
@@ -1327,15 +1367,15 @@ def codex_adapter_cached_negative() -> bool:
 
 
 def codex_adapter_install_command() -> str:
-    """``npm i -g <adapter package>``, with the package name read from the repo.
+    """``npm i -g <adapter package>@<tested major>``, the tested-range notice's command.
 
     A global install of the SCOPED package puts the UNSCOPED ``codex-acp`` binary
     on PATH, which is what the resolution ladder looks for -- so this command and
     that ladder agree by construction rather than by coincidence.
     """
-    from kiro_crew.acp.client import CODEX_ACP_NPM_PKG
+    from kiro_crew.acp.client_turn_control import CODEX_ACP_TESTED_INSTALL
 
-    return f"npm i -g {CODEX_ACP_NPM_PKG}"
+    return CODEX_ACP_TESTED_INSTALL
 
 
 def self_served_resolves(backend: str) -> bool:
@@ -1643,14 +1683,14 @@ def claude_adapter_min_version() -> str:
 
 
 def claude_adapter_install_command() -> str:
-    """``npm i -g <adapter package>`` -- the adapter's remedy, from the repo.
+    """``npm i -g <adapter package>@<tested release>`` -- the adapter's remedy.
 
-    The package name is imported rather than restated so it cannot drift from
-    the constant the resolver's own docstring points at.
+    The tested-range notice's own command, imported rather than restated, so the
+    command before an install and the one after it cannot drift apart.
     """
-    from kiro_crew.acp.client import CLAUDE_ACP_NPM_PKG
+    from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 
-    return f"npm i -g {CLAUDE_ACP_NPM_PKG}"
+    return CLAUDE_ACP_TESTED_INSTALL
 
 
 def _native_command_client_factory():

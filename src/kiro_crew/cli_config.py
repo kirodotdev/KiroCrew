@@ -17,7 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import beacon
+from kiro_crew import beacon, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
@@ -57,6 +58,7 @@ from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
+from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
@@ -740,13 +742,38 @@ def _run_editor(editor: str, path: Path) -> int:
 
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
+
+    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
+    that ``CreateProcess`` cannot start prints one line here and exits 1.
     """
-    with subprocess.Popen([editor, str(path)], env=dict(os.environ)) as proc:
+    try:
+        proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
+    except OSError as e:
+        if not platform_compat.IS_WINDOWS:
+            raise
+        print(
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
+            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with proc:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return proc.wait()
         finally:
             signal.signal(signal.SIGINT, previous)
+
+
+def _read_config_for_edit() -> str:
+    """``config.json`` as the loader reads it, retrying the Windows sharing window.
+
+    A sync client or a virus scanner can hold the file open for a moment without read
+    sharing, which fails the read with ``PermissionError``; the loader retries that
+    window, so the edit's reads do too.
+    """
+    path = config_path()
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -760,11 +787,16 @@ def _edit_config_endorsed(editor: str) -> None:
     loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
     try:
         # As the loader reads it, so bytes swapped onto the file are never what is edited.
-        original_text = read_endorsed_config_text(config_path())
+        original_text = _read_config_for_edit()
     except UnicodeDecodeError as e:
         print(
             f"❌ {config_path()} is not UTF-8 text, so it cannot be edited here: {e}",
             file=sys.stderr,
+        )
+        sys.exit(1)
+    except PermissionError as e:
+        print(
+            f"❌ Could not read {config_path()}, so the editor was not opened: {e}", file=sys.stderr
         )
         sys.exit(1)
     original = original_text.encode("utf-8")
@@ -817,9 +849,13 @@ def _edit_config_endorsed(editor: str) -> None:
 
         def _mutate(_cur: dict) -> dict:
             try:
-                current: str | None = read_endorsed_config_text(config_path())
+                current: str | None = _read_config_for_edit()
             except (FileNotFoundError, UnicodeDecodeError):
                 current = None
+            except PermissionError as e:
+                raise ConfigWriteRefused(
+                    f"Could not read {config_path()}, so this edit was not saved: {e}"
+                ) from e
             if current != original_text:
                 raise ConfigWriteRefused(
                     "config.json changed while the editor was open, so this edit was not saved"
@@ -832,6 +868,16 @@ def _edit_config_endorsed(editor: str) -> None:
             update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            # A write still refused past its retry names the kept copy too. On Windows
+            # a PermissionError that gets this far is another program's hold: the
+            # harness mask refuses the staging copy before the editor runs.
+            if platform_compat.IS_WINDOWS and isinstance(e, PermissionError):
+                hint = f"❌ Could not write {config_path()} (another program may have it open): {e}"
+            else:
+                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {config_path()}: {e}"
+            print(f"{hint.removesuffix('.')}{kept}", file=sys.stderr)
             sys.exit(1)
         keep = False
         print(f"✅ Saved {config_path()}")

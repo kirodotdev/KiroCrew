@@ -38,17 +38,34 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
     shutdown has begun. A failure is logged and stops nothing else.
     """
 
+    saved: list[Any] = []
+
     def _import_in_thread() -> None:
+        # The jobs the last gateway stop interrupted, read here; the record, which
+        # the loop owns, takes them below.
+        from kiro_crew.dashboard import background_tasks
+
+        saved.append(background_tasks.read_interrupted())
         from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter  # noqa: F401
         from kiro_crew.dashboard.kas_workflow_triggers import (  # noqa: F401
             install_kas_workflow_triggers,
         )
         from kiro_crew.kas_workflows.router import install_turn_starter  # noqa: F401
 
+    # Until the saved interrupted jobs are read, a stop keeps that file as it is
+    # (``exit_path``): a snapshot taken before would hold none of them.
+    state._interrupted_restore_pending = True
     try:
         await asyncio.to_thread(_import_in_thread)
         if state.workflow_startup_stopping:
             return
+        from kiro_crew.dashboard import background_tasks as _bg_tasks
+
+        if saved and saved[0] is not None:
+            _bg_tasks.load_interrupted(saved[0])
+        state._interrupted_restore_pending = False
+        # A list read before that load ended showed none of them: read again.
+        _bg_tasks.interrupted_loaded(state)
         # Loaded by the thread above, so these imports only read sys.modules.
         from kiro_crew.dashboard.handlers.kas_workflows import (
             observe_turn_starter,
@@ -68,6 +85,14 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
         start_kas_boot_recovery(state)
     except Exception:  # noqa: BLE001 -- the gateway runs on without them
         logger.warning("KAS workflow hooks not installed", exc_info=True)
+    try:
+        # Background jobs: the idle hold, the RSS relief, the job cap and the
+        # engine-exit record (each one off while its Feature Preview is off).
+        from kiro_crew.dashboard import background_tasks
+
+        background_tasks.install(state)
+    except Exception:  # noqa: BLE001 -- the gateway runs on without them
+        logger.warning("background task hooks not installed", exc_info=True)
 
 
 async def _initialize_workflow_service(state: DashboardState) -> None:
@@ -307,6 +332,9 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
         cancel_kas_boot_recovery()
         install_turn_starter(None)
         uninstall_kas_workflow_triggers()
+        from kiro_crew.dashboard import background_tasks
+
+        background_tasks.uninstall()
         try:
             await close_router()
         except Exception:  # noqa: BLE001 -- shutdown must reach the drain below

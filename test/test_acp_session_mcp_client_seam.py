@@ -1137,6 +1137,8 @@ class TestClientSeam:
             json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}), encoding="utf-8"
         )
         monkeypatch.setenv("HOME", str(home))
+        # Windows resolves the home from USERPROFILE, so name the user tier directly.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         work = tmp_path / "work"
         work.mkdir()

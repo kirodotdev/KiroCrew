@@ -236,6 +236,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _is_restricted_session  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _read_session_key  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import next_part  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import open_multipart  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request  # noqa: F401

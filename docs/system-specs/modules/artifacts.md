@@ -348,6 +348,7 @@ in-app-browser hand-off below applies.
 | `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
 | `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
+| `source_mirror_pending_as_given` | bool | `true` beside `source_mirror_pending` when `current.html` holds the held save exactly as given; written only beside a stamp, never in a response. A save held by an earlier store has no mark: that store wrote each `\n` as the platform line separator (`\r\n` on Windows), so reads and the mirror retry undo that, and the file gets the text the user saved. Until that hold ends, every save and Snapshot of the record keeps that form and leaves the mark unset, so a write that fails part-way never leaves bytes the record misnames; a Snapshot's version is written from the text as given. When that hold ends (the file is written, the artifact demotes, or `relocate` clears the stamp), `current.html` is rewritten as given, only after the record without the stamp is written; if that rewrite fails, the copy keeps the earlier form |
 | `created_at` / `updated_at` | string | ISO 8601 UTC microseconds |
 
 ## Public API
@@ -2016,6 +2017,22 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A **pen stroke** (`canvasStrokes.ts`) is drawn with the pen tool (P): a press
+  and drag makes one stroke, drawn smoothed through the points the pointer
+  passed; a press that does not travel draws nothing, and the pen stays the tool
+  until another is picked. JSON Canvas has no object for a stroke, so strokes go
+  in an added top-level `strokes` list, back to front, each entry `{id, points,
+  swatch, weight}`: `points` is one string of `x,y` pairs in canvas units to one
+  decimal, separated by spaces; `swatch` and `weight` (unset is medium) are
+  written only when set. A canvas with no stroke has no `strokes` field, so
+  every existing board saves as before, and deleting the last stroke removes the
+  field. An entry with an id but without at least two valid pairs is kept and
+  written back unchanged, an untouched entry keeps its unknown fields, and a
+  `strokes` value that is not a list is not Kiro's and stays with the other
+  top-level fields; such a board offers no pen, so no stroke overwrites it. A
+  stroke connects to nothing and is selected on its own, as a line is: the
+  select tool picks it with a click and moves it with a drag, Delete removes it,
+  and its toolbar sets its colour and thickness. There is no eraser.
 - A line can carry a text label, written as the standard JSON Canvas edge
   `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
   read, and an untouched label is written back as the file has it. The editor
@@ -2052,7 +2069,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  the same rule, and so do `freeLines` and `strokes` entries; a deleted node also removes its
   edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written
@@ -2474,7 +2491,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   and supplies defaults for missing keys, so future schema additions don't break
   existing files. A hand-edited `tags` is read as strings: a bare string is one
   tag, a number its text, and a `null`, bool, object or list entry is dropped,
-  so a list search or a page reading `tags` never meets a non-string. An
+  so a list search or a page reading `tags` never meets a non-string. A `null`
+  `name` reads as the slug, never as `None`; `created_at`, `updated_at`, `description`
+  and `session_key` keep `str()` (the generation guards, the retention sweep and the session scope compare them). An
   `Infinity` number (which `json.loads` accepts) falls back like any other
   unreadable number: a publication or fork counter reads 0, an infinite
   publication `version_map` entry is dropped, and a `version`
@@ -2486,10 +2505,17 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   take the whole page down with it) and a sandboxed `srcdoc` frame blank-renders
   on WebKit, so a plain document URL is the only form that loads everywhere. The
   authed `POST /api/sandbox-doc` stashes the html the caller already holds and
-  returns the URL. The stash holds at most 8 MiB (`_MAX_BYTES`) across the
-  documents in flight, which is room for a dashboard page at its frame cap and a
-  4 MiB data island; a composed document over it is refused with a 413, and a data
-  island has no bound of its own. The path credential is client-bound with a
+  returns the URL. One document may be at most `_MAX_BYTES`, the artifact
+  content cap (`ARTIFACT_MAX_CONTENT_BYTES`, 25 MiB) plus 2 MiB for what the host
+  wraps around it, so every artifact the store accepted opens. The stash holds at
+  most `_MAX_TOTAL_BYTES` across the documents in flight: an in-flight budget of
+  four large dashboard documents (32 MiB) plus one maximum-size document. A
+  composed document over `_MAX_BYTES` is refused with a 413 `too_large`, as is a
+  request from a relayed pane (`X-Kirocrew-Pane-Relay`) for a document over the
+  hub doc relay's `SCAN_MAX_BYTES` (8 MiB), which the relay could only answer with
+  a bare 502 in the frame. A data island has no bound of its own. The viewer shows
+  a 413 `too_large` as a too-large notice with a Download button, never Retry,
+  because a retry sends the same document. The path credential is client-bound with a
   short TTL, and the
   response pins `Content-Security-Policy: sandbox` so the document keeps an
   opaque origin even when opened top-level. The sandbox flags match what the
@@ -2691,7 +2717,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   artifact, a chat widget and the crewmate Dashboard tab) is built with
   `buildSrcdoc({ aliveReply: true })`, and `useFrameAliveRecovery` re-mints a
   document that does not answer the host's ping after a `load`, at most three
-  times in a row. Their web links go through the host's link bridge, a report's
+  times in a row. An answer from the document that landed resets that count;
+  a late answer from the one a re-mint is replacing does not, so a document
+  that answers just past the deadline is re-minted three times and then left
+  alone. That late answer counts only if the frame loads the old URL again
+  before the new one lands, as after a failed re-mint.
+  Their web links go through the host's link bridge, a report's
   links are inert and no click reaches a thumbnail, so little else moves them:
   a `_self` or relative link, the page's own script, or a link in a
   welcome-brief widget (it has no bridge) to a site the dashboard's `frame-src`
@@ -2727,8 +2758,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 Each `create()` writes the initial content to `current.html` and snapshots
 it as `versions/v1.html`. `update(slug, content=…, snapshot=False)` updates the
 live state without adding a numbered version; `snapshot=True` also increments
-`version` and writes `versions/v{N}.html`. The MCP `artifact_update` path defaults
-to snapshots, while dashboard Save does not unless it sends `snapshot: true`.
+`version` and writes `versions/v{N}.html`. A version is a byte copy of
+`current.html`, with one exception: a Snapshot of a record that holds an older store's
+save writes the version from the text as given. A linked artifact reads clean
+(`live_dirty` false) when the file's text equals the latest version in one of three
+forms: its UTF-8 bytes as stored, so a CRLF file reads clean after a Snapshot; those
+bytes with each `os.linesep` turned back into `\n`, for a version an older Windows store
+wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
+so a version another machine's store wrote, carried in by a restored snapshot, matches
+an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
+dashboard Save does not unless it sends `snapshot: true`.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
@@ -2773,15 +2812,26 @@ out, so a tab still running a script from before the stamp existed never shows o
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
 
-**The version list on the Crew API.** `GET /v1/crew/owner/artifacts/{artifact_id}/versions`
-(`dashboard/crew_api_owner_artifacts.py`) serves the handler of
-`GET /api/artifacts/{slug}/versions`, with the path's `artifact_id` as the twin's `slug`,
-so a success body is the twin's body: every version of an artifact of any kind, in one
-answer. It serves the machine owner alone: `owner_route` refuses an app credential, and
-`_host_owner_refusal` refuses a Shared Crew teammate, each 403 `owner_only` before the
-store is read (`test_crew_api_owner_artifacts.py`). With the `crew_api_data` feature
-preview on, the dashboard's version list (`api.artifactVersions`) reads it, and falls back
-to `/api` on `owner_only`; off, it reads `/api` alone.
+**The library, the version list and the comments on the Crew API.**
+`dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
+an `/api/*` twin with the request's own query string:
+
+| Owner read | Twin |
+|---|---|
+| `GET /v1/crew/owner/artifacts` | `GET /api/artifacts` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/versions` | `GET /api/artifacts/{slug}/versions` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/comments` | `GET /api/artifacts/{slug}/comments` |
+
+The path's `artifact_id` is the twin's `slug`, so a success body is the twin's body:
+artifacts of every kind with every filter the library sends, every version, and every
+comment with the same redaction and the same fetch-on-view of a published artifact's
+provider comments, each in one answer. They serve the machine owner alone: `owner_route`
+refuses an app credential, and `_host_owner_refusal` refuses a Shared Crew teammate, each
+403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). With the
+`crew_api_data` feature preview on, the dashboard's list (`api.artifacts`: the Artifacts
+page, the command palette and a chat's Artifacts tab), version list
+(`api.artifactVersions`) and comments (`api.artifactComments`) read them, and each falls
+back to `/api` on `owner_only`; off, they read `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         _GLOBAL_INLINE_FLAGS_RE,
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         _HOST_SEARCH_BUILTIN_TOOLS,
+        _MCP_ARGS_MAX_STRING,
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
@@ -219,6 +220,13 @@ class ToolCall:
     #: ``spec-write-allowlist`` tier joins a relative write target to. ``""``
     #: leaves a relative target uncovered.
     spec_write_cwd: str = ""
+    #: ``AcpEvent.session_cwd``: the folder the host started or bound the session
+    #: in. The read-only tier auto-approves a Windows read of a share at or under it.
+    session_cwd: str = ""
+    #: ``AcpEvent.scratch_binding``: the ``KIROCREW_SCRATCH`` value the host gave the
+    #: session's process, which the self-kill floor writes into a ``$KIROCREW_SCRATCH/...``
+    #: read (``security.self_kill_scratch_var``). ``""`` leaves the read refused, as on main.
+    scratch_binding: str = ""
     #: ``AcpEvent.spec_denied_grant``: grants that hold only after the
     #: ``spec-denies`` row finds no deny naming the call. ``None`` grants nothing.
     spec_denied_grant: SpecDeniedGrant | None = None
@@ -351,6 +359,8 @@ class ToolCall:
                 getattr(event, "spec_write_allowlist", None)
             ),
             "spec_write_cwd": _plain_str(getattr(event, "spec_write_cwd", "")),
+            "session_cwd": _plain_str(getattr(event, "session_cwd", "")),
+            "scratch_binding": _plain_str(getattr(event, "scratch_binding", "")),
             "spec_denied_grant": as_spec_denied_grant(getattr(event, "spec_denied_grant", None)),
             "spec_unjudged_denies": worker_deny_records(getattr(event, "spec_unjudged_denies", ())),
             "spec_shell_readonly": getattr(event, "spec_shell_readonly", False) is True,
@@ -397,6 +407,8 @@ class ToolCall:
             "spec_shell_allowlist": self.spec_shell_allowlist,
             "spec_write_allowlist": self.spec_write_allowlist,
             "spec_write_cwd": self.spec_write_cwd,
+            "session_cwd": self.session_cwd,
+            "scratch_binding": self.scratch_binding,
             "spec_denied_grant": self.spec_denied_grant,
             "spec_unjudged_denies": self.spec_unjudged_denies,
             "spec_shell_readonly": self.spec_shell_readonly,
@@ -1261,7 +1273,10 @@ def _context_matches(matcher: str, mode: str, context: str) -> bool:
         # still inherit the matcher default. Suppressing the prefix for every
         # scoped group accidentally made the suffix case-sensitive too.
         pattern = matcher if _has_global_inline_flags(matcher) else f"(?i){matcher}"
-        result = _bounded_pattern_search(pattern, context)
+        # The context is a whole message or final answer, so it gets the
+        # per-string cap rather than the tool-argument default; the child's
+        # timeout still bounds a backtracking pattern.
+        result = _bounded_pattern_search(pattern, context, max_value_len=_MCP_ARGS_MAX_STRING)
         if result is None:
             # Timeout, oversized, or invalid pattern — fail closed (no match)
             logger.warning("Hook regex matcher timed out or invalid: %s", matcher[:80])

@@ -413,7 +413,11 @@ venv puts its executables in `.venv\Scripts\`, and the macOS-only
    package the `website/` install never reaches, and `npm test` in `website/`
    needs it.
 2. **`backend`**: creates `.venv` and runs an editable install with the `dev`
-   extra (`pip install -e ".[dev]"`).
+   extra (`pip install --only-binary :all: -e ".[dev]"`). Dependencies come
+   from prebuilt wheels only, as in `install.sh`, so an older host (Amazon
+   Linux 2) gets the newest releases that have a wheel for it instead of a
+   source build. `KIROCREW_ALLOW_SOURCE_BUILDS=1 make build` lets pip compile
+   instead, on a host with a toolchain and the `-dev` headers.
 3. **stage**: `.venv/bin/python -m kiro_crew.frontend stage .` makes
    `website/dist` the served `src/kiro_crew/static/dist`: a link to
    `website/dist`, or for an edition a link to a fresh private copy. It waits at
@@ -434,7 +438,12 @@ venv puts its executables in `.venv\Scripts\`, and the macOS-only
    download fails them at the very end, after their other steps.
 
 Both targets bootstrap their toolchain first (`ensure-node.sh`,
-`ensure-python.sh`) and fall back to whatever is on `PATH` if that fails. The
+`ensure-python.sh`) and fall back to whatever is on `PATH` if that fails.
+`ensure-node.sh` gives each probe (`node -v`, `mise which node`) 10 seconds
+(`ENSURE_NODE_PROBE_SECS` changes it). When a probe runs out, the script ends
+the probe's whole process group, says which binary did not answer, and tries
+the next node it knows. A version-manager shim that cannot find its tool can
+otherwise run itself again forever. The
 backend target refuses to build a venv from an interpreter older than 3.12,
 matching `pyproject.toml`'s `requires-python`, rather than letting dependency
 resolution backtrack or the package fail at import. `ensure-python.sh` also
@@ -466,9 +475,12 @@ The equivalent by hand:
 git clone https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
-pip install -e ".[dev]"      # contributor tooling, matching `make backend`
-kirocrew kas install         # the built-in KAS engine, matching `make build`
+pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`
+kirocrew kas install                          # the built-in KAS engine, matching `make build`
 ```
+
+Drop `--only-binary :all:` to let pip compile a dependency on a host with a
+toolchain, as `KIROCREW_ALLOW_SOURCE_BUILDS=1` does for `make backend`.
 
 ### c. Self-contained pip wheel
 

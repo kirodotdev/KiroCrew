@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ssl
+import subprocess
 import sys
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ import pytest
 from conftest import forget_env_at_teardown
 from kiro_crew import _ssl_compat
 from kiro_crew.doctor_checks import install as doctor_install
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SSL_MARKER = "KIROCREW_EXPORTED_SSL_CERT_FILE"
 
@@ -87,7 +89,7 @@ def test_a_failed_injection_is_recorded_and_named_in_the_note(monkeypatch) -> No
     ts = _truststore(ssl.SSLContext)
     ts.inject_into_ssl = MagicMock(side_effect=RuntimeError("boom"))
     monkeypatch.setattr(_ssl_compat, "truststore", ts)
-    assert _ssl_compat._inject_macos_system_trust() is False
+    assert _ssl_compat._inject_system_trust() is False
     note = _ssl_compat.system_trust_note()
     assert note is not None and "RuntimeError: boom" in note and "kirocrew doctor" in note
 
@@ -95,7 +97,7 @@ def test_a_failed_injection_is_recorded_and_named_in_the_note(monkeypatch) -> No
 def test_a_missing_truststore_is_recorded(monkeypatch) -> None:
     monkeypatch.setattr(_ssl_compat, "truststore", None)
     monkeypatch.setattr(_ssl_compat, "_TRUSTSTORE_IMPORT_ERROR", "No module named 'truststore'")
-    _ssl_compat._inject_macos_system_trust()
+    _ssl_compat._inject_system_trust()
     state, detail = _ssl_compat.macos_trust_state()
     assert state == _ssl_compat.TRUST_FALLBACK and "No module named" in detail
 
@@ -130,7 +132,7 @@ def test_a_built_context_clears_the_note_after_a_failed_startup_patch(monkeypatc
     ts = _truststore(ssl.SSLContext)
     ts.inject_into_ssl = MagicMock(side_effect=RuntimeError("boom"))
     monkeypatch.setattr(_ssl_compat, "truststore", ts)
-    _ssl_compat._inject_macos_system_trust()
+    _ssl_compat._inject_system_trust()
     _ssl_compat.system_trust_context()
     assert _ssl_compat.macos_trust_state() == (_ssl_compat.TRUST_SYSTEM, "")
     assert _ssl_compat.system_trust_note() is None
@@ -145,3 +147,25 @@ def test_a_failed_build_is_reported_even_after_a_successful_startup_patch(monkey
     _ssl_compat.system_trust_context()
     note = _ssl_compat.system_trust_note()
     assert note is not None and "no Security.framework" in note
+
+
+@pytest.mark.skipif(sys.platform in ("darwin", "win32"), reason="truststore is used there")
+def test_truststore_is_not_imported_where_it_is_not_used(tmp_path) -> None:
+    """Off macOS and Windows nothing calls truststore, so the import is skipped
+    even where another package installed it (``mcp`` -> ``httpx2`` on Linux)."""
+    probe = (
+        "import sys\n"
+        "from kiro_crew import _ssl_compat\n"
+        "print(_ssl_compat.truststore is None, 'truststore' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert done.stdout.split() == ["True", "False"]

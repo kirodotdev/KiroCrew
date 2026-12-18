@@ -799,6 +799,9 @@ KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
 
 
 def _agent_section_fields(agent_data: dict) -> AgentConfig:
+    # Local: a module-level name here would join the loader's frozen mirror list.
+    from kiro_crew.config.strands_providers import coerce_strands_providers
+
     section = _sections.SectionReader(AgentConfig, agent_data)
     return AgentConfig(
         approval_mode=section.get("approval_mode"),
@@ -856,6 +859,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         strands_project_sha256=_strands_str_or_empty(section.get("strands_project_sha256")),
         strands_provider=_strands_str_or_empty(section.get("strands_provider")),
         strands_model=_strands_str_or_empty(section.get("strands_model")),
+        # Type only: what an entry may BE is judged at save and spawn.
+        strands_providers=coerce_strands_providers(section.get("strands_providers")),
         sweep_agents_backups=section.read("sweep_agents_backups", _safe_bool),
         sandbox=section.get("sandbox"),
         # deepseek_env's type coercion (a str -> str map); the values are judged where
@@ -1429,6 +1434,11 @@ def _feature_previews(value: object, default: dict) -> dict:
     """
     if not isinstance(value, dict):
         return default
+    value = dict(value)
+    for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
+        # A renamed preview keeps the person's saved switch under its new name.
+        if new not in value and isinstance(value.get(old), bool):
+            value[new] = value[old]
     return {
         name: flag
         for name, flag in value.items()
@@ -1580,6 +1590,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
+        schedule_enabled=section.read("schedule_enabled", _safe_bool),
+        bots_enabled=section.read("bots_enabled", _safe_bool),
         folder_sort=section.read("folder_sort", _folder_sort_from),
         session_sort=section.read("session_sort", _session_sort_from),
         unfiled_sessions_above_folders=section.read("unfiled_sessions_above_folders", _safe_bool),

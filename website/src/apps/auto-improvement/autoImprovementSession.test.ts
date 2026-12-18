@@ -107,6 +107,10 @@ describe('truncate (slot titles stay readable in the folder list)', () => {
     expect(truncate('x'.repeat(60)).endsWith('…')).toBe(true)
     expect(truncate('abc def', 4)).toBe('abc…')
   })
+
+  it('does not cut an emoji in half', () => {
+    expect(truncate('a'.repeat(47) + '😀tail')).toBe('a'.repeat(47) + '…')
+  })
 })
 
 describe('seed prompts', () => {

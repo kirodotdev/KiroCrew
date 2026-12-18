@@ -53,13 +53,21 @@ While a scheduled turn streams, it notes that agent for its key
 to that agent decides the turn's `capabilities.spawn` ahead of the `cron`
 surface profile, as it decides the turn's other calls, and it may allow or
 refuse. The note is read by key alone, so every spawn under that key while the
-turn streams is judged this way. The note ends with the turn. A spawn under a
-`cron:` key with no scheduled turn streaming, such as one from a person's turn
-on the job's tab or from the turn that hands a finished child's report back to
-the job's session, is judged by the `cron` surface profile alone. So is a
-re-check that runs after the turn has ended: the one the gate makes when a
-child that waited in the queue drains, and the one at the start of a child
-that inherits its agent.
+turn streams is judged this way. The note ends with the turn. A child that
+registers while a note is held records that agent (`SubagentInfo.parent_agent`),
+and the turn that hands the child's report back to the job's session is judged
+as it and notes it while it streams, as a scheduled turn does, so the profile
+bound to that agent stands in for the `cron` surface profile for that turn too,
+and may allow or refuse. A spawn under a `cron:` key with no noted turn
+streaming, such as one from a person's turn on the job's tab, is judged by the
+`cron` surface profile alone. A re-check that runs after the turn has ended (the
+one the gate makes when a child that waited in the queue drains, and the one at
+the start of a child that inherits its agent) reads the note of whatever turn
+then streams on the key (another scheduled turn, or another child's report
+turn), usually none, so it is usually judged by the `cron` surface profile
+alone. A child that drains after its turn ended records the note held on the
+key when it is registered at its drain, usually none, so its report turn is
+usually judged by the `cron` surface profile alone too.
 
 ## The four archetypes (one composition algebra each)
 
@@ -402,7 +410,9 @@ every wheel apply checks the pin again under the update lock before downloading
   (user config sits under the enterprise ceiling): the update button shows
   even with "Remind me about updates" off. It never refuses to *boot*: bricking a fleet on a policy typo would
   remove the surface an admin needs to fix it. An unparseable floor imposes none,
-  for the same reason. For the mandatory verdict (`UpdatePins.meets_min_version`)
+  for the same reason. Below the floor, a policy provider's scheduled check that
+  does not complete logs the compliance warning with its error and publishes no
+  verdict. For the mandatory verdict (`UpdatePins.meets_min_version`)
   a prerelease, nightly or post stamp, on the floor or on the running build,
   reads as its release in either spelling (`0.12.3rc2`, `0.12.3.dev5`,
   `0.12.3.post1` and `0.12.3-insider.2` all as `0.12.3`), with no channel
@@ -483,7 +493,12 @@ every wheel apply checks the pin again under the update lock before downloading
   contact the feed, so the provider is the one lane that finds and applies
   updates. On Windows (`_shell_exec_args` returns `None`, `can_apply` false) the
   provider runs nothing and the Electron updater continues as the working update
-  path.
+  path. There every provider check, check command or not, reports
+  `check_status: deferred` with `unavailable_reason: commands_unsupported`
+  rather than a failed check, the scheduled check logs it once per gateway run
+  (below `min_version`, the compliance warning on every check), and
+  `kirocrew update` prints that reason and exits 1 without falling back to the
+  built-in updater.
 - **`platform_commands`** — per-platform overrides of those two commands, keyed
   `{sys.platform}-{machine}` (`linux-x86_64`, `darwin-arm64`, `win32-x86_64`;
   an unrecognised machine keeps its raw lowercased name). A matching entry
@@ -628,6 +643,13 @@ When `kiro_crew.edition.is_lts()` is true, neither channel above applies:
 - The central policy is required. `on_unavailable` is `fail_closed` whatever any
   document says, so a cold cache and a fetch that cannot complete abort boot. A
   last-known-good cache from the same source within its staleness bound is still served.
+- The first load of a signed-in process fetches even when a fresh cache exists
+  (`_lts_boot_fetches_first`), and serves the cache only when that fetch fails. The
+  cache is in the account-writable data home and nothing authenticates it, so on LTS it
+  is the outage fallback, not the boot answer (#52298). That fetch sends no cached
+  validators, so an "unchanged" answer cannot install the cached bytes, and a copy
+  another process writes during it is discarded rather than adopted. Later loads keep
+  the fresh-cache shortcut.
 - A cache-only child refuses a cache recorded against any other source.
 - `KIROCREW_POLICY_HEADERS` is still read but not sent: the LTS transport
   carries the sign-in's own credential.
@@ -1651,7 +1673,11 @@ engine or adapter names it its backend's own sub-agent tool, with or without a t
 table's `use_subagent` row). A request with no target cannot be checked against an
 `agents` scope, so a scope on the policy or the profile that refuses some agent (a deny list
 with entries, or an allow list without `*`) refuses it. With spawning on and no such scope,
-`allow: ["*"]` included, it is permitted as before.
+`allow: ["*"]` included, it is permitted as before. Claude Code asks about no sub-agent call
+by itself, so while the policy, or the profile the session's key and agent resolve to with or
+without the app that owns the session, would refuse such a request when it starts, a claude
+session's settings carry an `ask` rule for `Agent` and `Task` that brings the call to the gate
+(claude-code-provider.md).
 
 The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does
@@ -2215,7 +2241,8 @@ with no app or surface fallback (an unloaded store denies). A caller that alread
 resolved the active profile uses it to narrow that by a second agent's own
 profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
-(`kas_workflows/policy.py`).
+(`kas_workflows/policy.py`); the messaging, browse and memory-writes asks below also
+call it, to find the agents that have a `task` profile.
 
 `capabilities.messaging` at the gateway's send and edit routes combines the two
 differently. The first ask resolves the caller's app or surface profile as above;
@@ -2226,7 +2253,15 @@ agent's task profile can turn messaging off for that agent but cannot turn it on
 where the surface or app profile turns it off. The agent comes from the gateway:
 `_spawning_agents` for a `subagent:` or `cron:` key, else the agent of the open tab
 whose turns run on the key (`_displaying_slot`). A key with neither, such as a Slack
-thread's with no tab open, gets no second ask.
+thread's with no tab open, gets no second ask. `capabilities.browse` at the start of
+every browser op (`browser_ops.run_browser_op`) asks the same agents the same way
+(`browser_harness.governance.agents_deny_browse`, fail-closed like every gateway
+browse check); a refusal there ends that op only, and the browser goes on serving other
+chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
+`pinned_memory`'s `remember_and_pin` asks the same agents the same way
+(`cron_lesson_agent_profile._agent_memory_writes_refusal`, 403 `policy_denied`),
+degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
+`dashboard:ui` key) is not asked.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2246,6 +2281,15 @@ member; the job's `agent` is the gate name only for a capture that selected no
 member. The template the alias collapses to is used only to acquire the session
 and build the message. Cron, heartbeat and
 Slack-thread nudge turns pass `stream_and_collect(unattended=True)`. A
+sub-agent's report turn in its parent's channel or `cron:` session
+(`_inject_with_retry`) hands the gate the parent's session key, so the profile
+bound to the parent's surface judges it, the same identity the spawn gate gives
+that turn's spawns. It also hands the gate the agent the child recorded when it
+registered while a cron turn streamed on its parent key; a `task` profile bound
+to that name then judges the turn in place of the surface profile, as on the
+cron turn itself. A child that registered with no noted turn names none, and a
+wave's flush-only record names the agent a held member of its wave recorded. It
+passes the marker only under the opt-in below. A
 structured monitor wake runs its gate call under the same marker on every
 surface: `build_tool_gate(unattended=True)` for a Slack thread and for a
 messaging channel's `drive_turn` with a `MonitorWake`, and the wrapped gate call
@@ -2672,7 +2716,7 @@ read-your-writes should add it deliberately, with its own tests.
   the canonical identity a rule is written against rather than a broader form of
   it. A server-only identity never satisfies auto-approval. **Stated name.** A
   harness that sends no identity and titles an MCP call `<server>: <tool>`
-  (claude-agent-acp 0.113.0) keeps the `mcp__<server>__<tool>` name only on its
+  (claude-agent-acp 0.115.0) keeps the `mcp__<server>__<tool>` name only on its
   `tool_call` frame. For a call with no server the gate asks about
   that name (`ToolCall.stated_mcp_name`) beside the title, as one more extra
   title, so an `mcp` ceiling binds a server Crew did not place; one more title
@@ -2829,7 +2873,9 @@ read-your-writes should add it deliberately, with its own tests.
   deny must DROP that client, not just skip a start call, so nothing can reconnect
   it later);
   durable memory writes in
-  `mcp_core._vet_memory_writes_governance` (at `learn_add`); script-hook
+  `mcp_core._vet_memory_writes_governance` (at `learn_add`, `learn_update` and
+  `pinned_memory`'s `remember_and_pin`; an agent's own `task` profile at the gateway,
+  see "Profile resolution + binding"); script-hook
   execution in `hooks._script_hooks_capability_denied` (at `run_script_hook`,
   asking `events:<event>` so the row's inner `events` list can name the trigger
   events a hook may fire on; an unnamed list permits every event; then
@@ -2963,7 +3009,9 @@ through to `governance_permits` unchanged (a degraded evaluation returns a
 denying Decision instead of raising); exceptions from evaluation propagate
 to the caller so each site keeps its documented degrade posture; SEL write
 failures never raise (best-effort audit must not block or unblock the
-send). **A new governed caller MUST use this seam** — hand-rolling
+send). A decision made with an `app` records it in the row's metadata
+(`metadata.app`, as `governance_degraded` rows carry it), so an app-owned
+chat's rows name the profile that decided. **A new governed caller MUST use this seam** — hand-rolling
 `governance_permits` + SEL at a new outbound-messaging chokepoint (e.g. a
 future notification delivery-routing fanout) reissues the
 record-shape/fail-closed drift this seam exists to prevent.
@@ -3238,6 +3286,16 @@ control with the host-surface PROFILE control using the model's own
 `{version, has_policy, profile, surface, other_bound_surfaces, fallback_profiles,
 unknown_profile_scopes, distribution, unavailable}`.
 
+**A policy-only scope reads no profile.** For a scope in
+`edition_locks.POLICY_ONLY_SCOPES` (the scopes `policy_permits` answers from the
+installed ceiling alone, such as `capabilities.computer_use`, `bind_address` and
+`dashboard_origins`) the snapshot skips the host profile's control, so the row
+reports the policy control or `ungoverned`, which is what is enforced. A host
+profile row for such a scope still loads and changes nothing.
+`test_governance_policy_viewer_policy_only.py` fails when a scope passed to
+`policy_permits` in `src/` is missing from the set (`network.egress` is exempt:
+the host gate also resolves it with the profile).
+
 **A row describes ONE surface, and must say which.** The host profile governs
 in-process host actions, so it legitimately pins capabilities the host process
 never performs — `cron`, `messaging`, `spawn` — OFF, while the surfaces that do
@@ -3478,7 +3536,9 @@ the running browser. Only the routes that end something stay open under a deny
 (`input/release`, `live/close`, `browser/disconnect`). Every refusal is 403
 `policy_denied`; `GET /api/dashboard/config` reports the answer as
 `browse_enabled`, and Settings → Browser and the live card then show one policy
-line with no install or takeover control),
+line with no install or takeover control. An agent's own `task` profile is asked
+once, at an op's start, and its refusal ends that op only, with no stop; see
+"Profile resolution + binding"),
 `capabilities.publish` (artifact publish chokepoint — see below),
 `capabilities.agentcore` (opt-in agent workload identity + Gateway MCP —
 see below),
@@ -4941,6 +5001,14 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `run=` the backend SDK's `nested_repo_driver_reason` sets so every probe git runs
   sandboxed, and which the backend SDK's `nested_repo_driver_reason_unsandboxed` calls with
   no `run=`, for a git the caller runs in its own process ([app-kit-platform](app-kit-platform.md)).
+  `nested_repo_config_keys` is the same walk answering the nested repositories' own config
+  keys instead of a refusal; the dashboard Git panel runs it sandboxed and matches the keys
+  against its filter-driver rule ([learn-cron-dashboard](learn-cron-dashboard.md)). Its `env=`
+  is the caller's own git environment: the probe pins follow that env's `GIT_CONFIG_*`
+  entries instead of replacing them, so a `safe.directory` given there still trusts the
+  same repositories. It opens each nested repository the way `status`'s child git does
+  (`GIT_DIR=.git` from its folder), so a submodule that `safe.directory` does not name is
+  read as that child reads it.
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through
@@ -5078,7 +5146,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
 - chokepoints: `sandbox.py`, `mcp_cron_vet.py`, `subagent_parts/agent_policy.py`, `mcp_core.py`,
   plus the audit-only seam `computer_use/gate.py` (not a governance chokepoint:
   `require_computer_use` always proceeds and audits, and `apply_observation_ceiling`
-  passes the payload through).
+  narrows only the screenshot channel, withheld from a desktop agent session while
+  the keystone `desktop_agent_screenshots` leaf is not literally `true`; see
+  [computer-use: The desktop agent (macOS)](computer-use.md#the-desktop-agent-macos)).
 - `cli_parser_admin.py` (its arguments), `cli.py` (dispatch) / `cli_commands_security.py` — the `policy` command.
 
 ## Tests

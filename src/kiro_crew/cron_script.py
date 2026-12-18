@@ -48,6 +48,7 @@ from kiro_crew.cron_script_child_env import (
     _publish_script_session_token,
     _record_cron_scratch_owner,
     _resolve_dial_port,
+    _secret_file_dir,
 )
 from kiro_crew.cron_script_grants import (
     GRANT_REAPPROVAL_ERRORS,
@@ -67,6 +68,7 @@ from kiro_crew.cron_script_procs import (
     _kill_proc_group,
     _log_run_timings,
     _once_more_after_a_config_save,
+    _run_sandboxed_once_more_after_a_config_save,
     _spawn_cancelled,
     _unregister_proc,
 )
@@ -87,7 +89,6 @@ from kiro_crew.sandbox import (
     popen_limited,
     published_config_files,
     refused_by_config_save,
-    run_limited,
     wrap_argv,
 )
 from kiro_crew.security import redact
@@ -248,8 +249,8 @@ def run_script_sandboxed(
     script_body: bytes | None = None
     pinned_dir: str | None = None
     # Validated BEFORE the first temp file of this run: the pinned dir, the
-    # launcher and the secret file below all use ``dir=None``, which is the
-    # process-wide default -- a value cached at gateway start that can name a
+    # launcher and the secret file (on Windows its folder) below use ``dir=None``,
+    # the process-wide default -- a value cached at gateway start that can name a
     # directory reclaimed since. See ``_default_temp_dir``.
     _default_temp_dir()
     if secret_env:
@@ -456,8 +457,8 @@ def run_script_sandboxed(
     # inside a live gateway a stale KIROCREW_INTERNAL_SECRET or a stale per-port
     # .secret file would win the derivation and 403 every notify().
     internal_secret = _child_internal_secret(internal_secret_provider, dial_port)
-    # Write secret to temp file for ScriptContext (scrubbed from env)
-    secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_")
+    secret_dir = _secret_file_dir()  # secret file for ScriptContext (scrubbed from env)
+    secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_", dir=secret_dir)
     from kiro_crew.session_token_sig import retract_session_token
 
     script_session_token = ""
@@ -820,8 +821,8 @@ def run_script_sandboxed(
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
-        if pinned_dir:
-            shutil.rmtree(pinned_dir, ignore_errors=True)
+        for private_dir in filter(None, (secret_dir, pinned_dir)):
+            shutil.rmtree(private_dir, ignore_errors=True)
         if not cron_scratch_used:
             _discard_unused_cron_scratch(cron_scratch)
         if sandbox_cleanup:
@@ -1060,37 +1061,20 @@ def _note_refusal(failed_at: float) -> None:
 
 
 def _probe_one_form(shell: str, brace_off: bool) -> bool:
-    """Run the brace-expansion probe once, in the requested invocation form."""
+    """Run the brace-expansion probe once, in the requested invocation form.
 
-    sandbox_cleanup: str | None = None
+    The child runs as a cron run does, so one whose launch a config save refused under
+    its pin runs once more: a failed probe is believed for ``_POSIX_STRICT_RETRY_SECS``
+    and refuses every command cron meanwhile.
+    """
+
     try:
-        argv, sandbox_cleanup = wrap_argv(
-            _argv_for_form(shell, "echo x.{a,a}", brace_off), mode="strict"
+        proc = _run_sandboxed_once_more_after_a_config_save(
+            _argv_for_form(shell, "echo x.{a,a}", brace_off), "strict", _clean_cron_env(), 5
         )
-        # Same discipline as every other sandbox-routed spawn in this module
-        # (test_every_routed_spawn_applies_resource_limits / _cgroup_scope): the
-        # probe is a child process, so it observes the same fork-bomb / RSS
-        # ceilings as a real command cron. run_limited applies them after exec,
-        # and is a no-op on Windows where there are no POSIX rlimits.
-        argv = cgroup_scope_argv(argv)
-        proc = run_limited(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=5,
-            env=_clean_cron_env(),
-        )
-        result = proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
     except (OSError, subprocess.SubprocessError, SandboxUnavailableError):
-        result = False
-    finally:
-        if sandbox_cleanup:
-            try:
-                os.unlink(sandbox_cleanup)
-            except OSError:
-                pass
-    return result
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
 
 
 def _trim_blank_edges(text: str) -> str:
@@ -1576,6 +1560,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _AGENT_DENIED_ENV_KEYS,
         CANONICAL_TEMP_KEYS,
         refuse_unaudited_on_dead_fs,
+        run_limited,
     )
     from kiro_crew.secrets import SecretVault  # noqa: F401
     from kiro_crew.security import (  # noqa: F401

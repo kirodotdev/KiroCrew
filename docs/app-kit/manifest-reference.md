@@ -865,7 +865,9 @@ contribute nothing: the key is only added to the payload when non-empty.
 ### `contributes.sessionControls` — A Per-Chat Control in the Composer
 
 A session control is a compact chip the dashboard renders in the composer bar,
-beside the agent, model and project chips. Opening it mounts the app's own ESM
+beside the agent, model and project chips. It shows in an ordinary chat and in a
+Bot's thread on the Bots page, where it is bound to that thread's session; a
+split-view pane draws none. Opening it mounts the app's own ESM
 module and hands it **the identity of the chat the user is currently in** -- which
 is the reason the slot exists, because nothing else in the app surface reports
 that. `ui.pages` is routed and session-blind, so a per-chat setting placed there
@@ -1225,9 +1227,12 @@ icon; an unrecognised or absent name renders a generic panel glyph.
 A link preview shows the app's own card when the user hovers a link in a chat
 message (links elsewhere in the dashboard never reach an app). The host owns detection (which links, the 300 ms hover delay, leave,
 Escape, scroll and blur); the app owns the card, which runs in a sandboxed frame.
-No app code runs until a link on one of the provider's `hosts` is hovered, or a
-`textPatterns` match is hovered or tapped. On a touch screen a tap on a link stays a
-click and opens no card; a tap on a `textPatterns` match opens its card (below).
+No app code runs until a link on one of the provider's `hosts` is hovered or held, or a
+`textPatterns` match is hovered or tapped. On a touch screen a quick tap on a link stays a
+click and opens no card. A finger held on a link for the 300 ms hover delay, within
+10 px and with nothing scrolling, shows its card the way a tap on a `textPatterns` match
+does (below): every `modifiers` key false, and the lift does not end it or follow the link.
+A tap on a `textPatterns` match opens its card (below).
 
 ```json
 {
@@ -1998,6 +2003,14 @@ dependencies, since `setup.onInstall` does not run for one. A failed
 
 App backends are accessible through the Gateway's reverse proxy at
 `/apps/{name}/api/{path}`, which avoids CORS issues for dashboard UI pages.
+A response there is served on the dashboard's own origin and counts as part of
+the app's page, so the route is for the UI's own `fetch()` calls. Never return
+bytes the app did not author (a workspace file, a proxied site, an upload) there
+as `text/html`, SVG or XML. Send them as `application/octet-stream` or with
+`Content-Disposition: attachment`, add the app's own
+`Content-Security-Policy: sandbox` (the proxy keeps the backend's own value of
+each of these headers), or serve such pages on `backend.webOrigin`, which by
+design cannot script the dashboard.
 
 `backend.signedPrincipal` grants the app no new access. It passes on an identity
 the gateway already authenticated. Only a request that a dashboard session cookie
@@ -2117,8 +2130,10 @@ install (which clones the app's git source) runs `pip install .` (or
 into the Gateway's own interpreter — the one that imports your hooks (see the
 publishing guide's install flow) — but only when the app's source directory
 (the `subdirectory` when one is declared) has no `package.json`, which takes
-precedence and routes the build to npm instead. Two caveats: a failed `pip` run
-fails the install, and **the desktop app's bundled interpreter cannot be
+precedence and routes the build to npm instead. That `pip` run takes the version
+ranges the Gateway's own dependencies declare as constraints, so a dependency that
+needs a release outside them fails the build instead of replacing the copy the
+Gateway runs on. Two caveats: a failed `pip` run fails the install, and **the desktop app's bundled interpreter cannot be
 installed into at all** — it lives inside the signed application bundle, so on
 that build the step is refused with a loud error for anything that would have to
 land in the Gateway's interpreter (`pyproject.toml`, `setup.py`). A Gateway

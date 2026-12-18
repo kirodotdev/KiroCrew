@@ -56,6 +56,7 @@
 
 const { createAppWindowErrorLatch } = require("./app-window-error-latch");
 const { createIdleTicks } = require("./idle-ticks");
+const { keepHostInDock } = require("./keep-in-dock");
 const { linkTokenIsStale } = require("./link-token-age");
 const { openLocalImage, revealLocalFile } = require("./app-local-files");
 const {
@@ -817,17 +818,6 @@ function createAppWindowHost(deps) {
     spans.closeAll();
   }
 
-  /** macOS demotes an app showing a window shaped like an overlay to a Dock-less accessory. */
-  function keepHostInDock() {
-    if (platform !== "darwin" || !electron.app) return;
-    try {
-      electron.app.setActivationPolicy?.("regular");
-      electron.app.dock?.show?.();
-    } catch {
-      /* already regular */
-    }
-  }
-
   /** A user asked for a panel that is already open: bring it forward, beside its anchor. */
   function bringForward(rec, anchor) {
     if (rec.decl.kind !== "panel") return;
@@ -841,7 +831,7 @@ function createAppWindowHost(deps) {
     if (!rec.ready) return;
     rec.win.show();
     rec.win.focus();
-    keepHostInDock();
+    keepHostInDock({ app: electron.app, platform });
     if (anchor) sendTo(rec, CHANNELS.placed, rec.placement);
     announceOpen(rec.app, rec.id, true);
   }
@@ -849,7 +839,7 @@ function createAppWindowHost(deps) {
   function reveal(rec) {
     if (rec.decl.kind === "overlay") {
       if (!rec.win.isVisible()) rec.win.showInactive();
-      keepHostInDock();
+      keepHostInDock({ app: electron.app, platform });
     } else if (rec.decl.kind === "panel") {
       if (rec.focus) {
         rec.win.show();
@@ -857,7 +847,7 @@ function createAppWindowHost(deps) {
       } else {
         rec.win.showInactive();
       }
-      keepHostInDock();
+      keepHostInDock({ app: electron.app, platform });
       if (rec.placement) sendTo(rec, CHANNELS.placed, rec.placement);
     }
     // Which of the app's other windows are open, for a page that just loaded.

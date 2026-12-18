@@ -17,6 +17,7 @@ Design (see docs/request-for-change/rfc-local-notification-bus.md):
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 from dataclasses import dataclass, field
@@ -185,6 +186,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         "acked",
         "quiet",
         "replaced",
+        # Set by the delivery sink on a note from or about an Incognito or
+        # Temporary chat, so an export can leave it out; meta must not forge it.
+        "restricted",
     }
 )
 
@@ -496,6 +500,25 @@ def payload_from_legacy(
         dnd_exempt=dnd_exempt,
         meta=dict(meta) if meta else {},
     )
+
+
+def without_restricted_notes(data: bytes) -> bytes:
+    """The notifications file *data* without the lines of notes marked ``restricted``.
+
+    The delivery sink marks a note an Incognito or Temporary chat published or that
+    names one. The bell still shows it; an export or a snapshot leaves it out, as it
+    leaves out that chat's transcript. Every other line, one that does not parse
+    included, is kept byte for byte.
+    """
+    kept: list[bytes] = []
+    for line in data.splitlines(keepends=True):
+        try:
+            note = json.loads(line)
+        except (ValueError, RecursionError):
+            note = None
+        if not (isinstance(note, dict) and note.get("restricted") is True):
+            kept.append(line)
+    return b"".join(kept)
 
 
 def normalize_note(note: dict[str, Any]) -> dict[str, Any]:

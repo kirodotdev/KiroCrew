@@ -337,7 +337,9 @@ reverse-proxy origin.
 **If something's off:** no reply usually means your ID isn't allowed or
 `enabled` is `false`; a missing `Telegram channel started` line means the token
 isn't set; slow replies behind a proxy mean you should set `HTTPS_PROXY` for the
-gateway. In a group, check `allow_forum` AND that the supergroup's negative
+gateway, or a proxy in the OS proxy settings (macOS System Settings, Windows),
+which is used when no proxy variable is set (`NO_PROXY` alone still uses it, and a
+host listed in `NO_PROXY` is reached directly). In a group, check `allow_forum` AND that the supergroup's negative
 `chat_id` is allow-listed — either one missing refuses every message there. If the
 bot is in the Topic and still silent, check `forum_activation`: on `mention` it
 answers only when addressed, and on `off` it answers nothing.

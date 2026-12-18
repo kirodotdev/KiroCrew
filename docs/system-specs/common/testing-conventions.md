@@ -756,7 +756,7 @@ Both ends of a tmp-file-plus-rename handoff lose to a handle on Windows. The wri
 `os.replace` fails with `PermissionError` (WinError 5 / 32) while anything holds the
 destination, and the reader's open fails the same way for a moment after `exists()`
 turns true (PR #42005 lost a product write; PR #42007 and #42072 lost a test read).
-Two checks hold the line:
+Three checks hold the line:
 
 - **Reader (tests).** Never wait on `p.exists` and then read `p`. Make the read the
   predicate:
@@ -767,10 +767,18 @@ Two checks hold the line:
 - **Writer (product code).** Rename through `kiro_crew.atomic_write.replace_with_retry`
   (`rename_with_retry` for a move that must not overwrite). `test/test_bare_rename_ratchet.py`
   fails a change that adds a bare `os.replace` / `os.rename` / one-argument
-  `path.replace` / `path.rename` to a product file under `src/`, against that file's
-  count at the merge-base. A rename that is safe bare carries
-  `# rename-ok: <reason>` on its line. `test/test_windows_replace_retry_sweep.py`
+  `path.replace` / `path.rename` to a product file under `src/` or a test file under
+  `test/`, against that file's count at the merge-base. A rename that is safe bare
+  carries `# rename-ok: <reason>` on its line. `test/test_windows_replace_retry_sweep.py`
   lists the writers already converted; add a converted writer there.
+- **Writer (tests).** A test that rewrites a file the code under test has already
+  read renames through `replace_with_retry` as well. The read leaves the file to a
+  scanner, and the test's own `staged.replace(config)` between two builds then fails
+  with `[WinError 5]` (`test_context_one_config_memo_entry.py` on main, PR #52703,
+  PR #53701). `replace_with_retry` makes a single attempt on a thread with a running
+  event loop, so an async test calls the writer through
+  `await asyncio.to_thread(...)`. A test that stands in for a foreign writer racing the
+  code may keep the bare rename with `# rename-ok: <reason>`.
 
 ### Host tool dialects
 
@@ -1667,7 +1675,7 @@ one scope down:
   reset that cache in their own teardown.
 * `pytest_runtest_setup` also lifts a truststore injection, first
   (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
-  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS calls
+  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
   `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
   truststore's subclass for the rest of the process. Production runs the prelude at each
   entry point before it imports anything that binds the class; a worker runs it when
@@ -2442,7 +2450,7 @@ measures, never above.
   not just asked for: the **rootdir** `conftest.py` (distinct from
   `test/conftest.py`, which only applies to `test/` — `testpaths` also collects
   `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`) pins `$XDG_CONFIG_HOME` to a tmp
-  dir so `dev_fleet._dropin_path()` cannot name the operator's real
+  dir so `gateway_cutover.service._dropin_path()` cannot name the operator's real
   `~/.config/systemd/user/kirocrew.service.d/` (or `kirocrew-gateway.service.d/`
   on a host whose live unit has that name), and traps every stdlib
   spawn funnel (`subprocess.Popen.__init__`,
@@ -2720,7 +2728,12 @@ measures, never above.
   and one git call is several spawns. A test of worktree or git logic runs plain git;
   only a case that tests the sandbox composition asks for it, the way
   `test_crewmate_worktree.py`'s `sandboxed_git` fixture does. The wrapper itself is
-  tested in `test_worktree_create.py`.
+  tested in `test_worktree_create.py`. A sandboxed case still stubs the hook scan (next
+  rule) unless the scan under the sandbox is its subject: keep ONE case for that.
+  MEASURED (Nightly run 49731798209): the removal case, sandboxed and scanned, made 230
+  spawns and took 109 s, 164 s, then 177 s on `Backend Tests (macOS) (7)` over three
+  nights as the removal path grew, and ran past `--timeout=180`; with the scan stubbed it
+  makes 62.
 
 - **Scan only the cases whose subject is the hook scan.** Every git call through
   `worktree._run_git` (so every `git_ops` read) first runs `git_config_hooks`' scan: three
@@ -4939,19 +4952,12 @@ command below. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launche
 that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
 under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
 worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
-on-disk `kirocrew.exe`. Dev Fleet's `runtime._TRUSTED_BIN_CACHE` is the same leak in a
-dict: `test_every_verb_answers_an_unusable_checkout` patches `IS_WINDOWS` off, the pod
-route's checkout discovery resolves `git` with no `.exe` suffix and caches `None`, and a
-later `test_git_config_hooks.py` dev_fleet test on that Windows worker got "no trusted
-executable for 'git'". Both are cleared by one floor entry, `_forget_resolved_bins` in
+on-disk `kirocrew.exe`. It is cleared by a floor entry, `_forget_resolved_bins` in
 `test/conftest_resets_launcher.py` (#44659, #45151): a cache that keeps a resolved program path
-goes there, whether it is a scalar or a dict. The same entry unloads
-`runtime._GIT_TRUSTED_HELPERS`, the credential helpers Dev Fleet reads from `git config`
-once per process: a test whose stubbed `git config` answered with helpers would otherwise
-hand them to every later Dev Fleet git env on the worker.
+goes there, whether it is a scalar or a dict.
 
-**A dict memo is counted whatever its name.** The cache-name pattern sees a leak like
-`_TRUSTED_BIN_CACHE` only through its name, so the ratchet also counts a module-level
+**A dict memo is counted whatever its name.** The cache-name pattern sees a dict leak
+only when its name says it is a cache, so the ratchet also counts a module-level
 empty dict (`{}`, `dict()`, `OrderedDict()`, `defaultdict(...)`, annotated or not) that a
 function in the same module writes with `_NAME[key] = ...` (or `+=` and its kin) or
 `_NAME.setdefault(...)`. A dict with keys at import, one no function writes, one filled by
@@ -5412,6 +5418,17 @@ module-scoped child that prints a verdict per case, put the module in its own
 test's timeout, `kiro_crew.testing.wait.default_timeout()`. A literal equal to
 `--timeout` (it was `120` against `--timeout=120`) is never reached: pytest-timeout fires
 first, and the child's own deadline names nothing.
+
+A module-scoped child is still one child PER WORKER without the group: pytest builds a
+module- or session-scoped fixture once in every worker that runs one of its cases.
+MEASURED on Windows `Backend Tests (Windows) (1)`: `test_mirrored_owner_storage.py`'s probe
+child imports every mirroring module and its owners, its ~200 cases were spread over six
+to seven workers, and their concurrent children died of `MemoryError` near the end of the
+shard, erroring every case. On an 8-vCPU Windows box the file alone peaked at ~8.0 GiB of
+commit with eight children and ~1.8 GiB with the group. `test/test_interpreter_child_fixture_group.py`
+refuses a top-level test module whose module-, package- or session-scoped fixture starts a
+`sys.executable` child unless the module, or every case requesting that fixture, carries
+an `xdist_group` mark.
 
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly
@@ -6317,8 +6334,12 @@ file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
-outside the 800 took more than 30 s in any of them. macOS and release keep pure
-hash ownership.
+outside the 800 took more than 30 s in any of them. The macOS run has no pin
+file made for its own 16 shards: it passes `--file-shard-weights
+scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
+every measured file by the rule a targets list gets (below), with the Linux
+weights standing in until that lane measures its own. Release keeps pure hash
+ownership.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole
@@ -6377,7 +6398,8 @@ job. `test/test_ci_rewrite_prewarm.py` owns the proof that pytest reads those
 pycs; a change to the cache root in `test/conftest_floor_configure.py` must keep
 `ci_rewrite_prewarm.pycache_prefix` equal to it.
 
-macOS assigns whole files like the other platforms, in eight shards. The shard
+macOS assigns whole files like the other platforms, in sixteen shards placed from
+the Linux weights (above). The shard
 count is the knob to reach for when the suite grows, not the 60-minute cap,
 because that cap is a spend guard as much as a hang guard on a lane billed at ten
 times Linux: a higher cap bounds a runaway more loosely, while a higher count is
@@ -6430,7 +6452,8 @@ passed review.
 3. **Open the PR.**
 4. **While CI runs, verify the PR head** on the same machine with the same command. A
    flaky fix shows the forced condition green on the head and the same repeats.
-   Re-verify when a later push changes what runs.
+   Re-verify when a later push changes what runs, and move the After line to that
+   head's sha; a push of tests or docs only may keep the older one.
 5. **Clean up** (below) and record the result.
 6. **Write the section**:
 

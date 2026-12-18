@@ -501,6 +501,13 @@ export default [
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
 
+              // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
+              // and the like), matched with `startsWith`/`includes` to tell a masked text from
+              // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
+              // a translated prefix would stop matching the gateway's marks and let an unmasked
+              // text replace a masked one.
+              String.raw`^\[REDACTED$`,
+
               // The same sentinel standing in for a URL QUERY, e.g. `?token=<redacted>`
               // and `?<query>` — the two values `safePaneUrl` substitutes for a query it
               // will not journal. Deliberately a separate entry from the bare sentinel
@@ -1570,6 +1577,18 @@ export default [
   // gate. See the module's own header.
   {
     files: ['src/pages/hookEventWireValues.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
+  // SLACK APP MANIFEST ONLY: the scopes, events and settings Slack reads from the
+  // Bots page's "Create the Slack app" link, matched by value on Slack's side, so a
+  // translated one makes Slack refuse the manifest. Its lists are pinned against
+  // the Slack server by test/channel_slack/test_app_manifest_scopes.py. See the
+  // module's own header.
+  {
+    files: ['src/pages/members/slackChannelManifest.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },

@@ -19,7 +19,6 @@ the produced script passes ``validate``.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import functools
 import hashlib
@@ -55,6 +54,7 @@ from kiro_crew.workflow_memory import (
 from . import update_from_run
 from .agent_exec import build_agent_fn
 from .agent_pool import admitted_agent_fn, build_pooled_agent_fn
+from .authoring_text import _ends_mid_construct, _strip_fence
 from .events import EventStream
 from .library import (
     SOURCE_FORMAT_PYTHON,
@@ -63,7 +63,9 @@ from .library import (
     SensitiveWorkflowSourceError,
     WorkflowDefinitionLibrary,
     WorkflowRefMovedError,
+    WorkflowRevisionMovedError,
     WorkflowSlugTakenError,
+    apps_may_run,
     declared_lineage,
 )
 from .registry import (
@@ -96,18 +98,6 @@ _AUTHOR_ERRORS_PER_ATTEMPT = 5
 _AUTHOR_ERROR_CHARS = 300
 # ACP ``StopReason`` for a turn that ended on the model's output-token limit.
 _STOP_REASON_MAX_TOKENS = "max_tokens"
-# Best-effort substrings of the SyntaxError messages CPython raises when the
-# source ENDS inside an unfinished construct: an open bracket, an open
-# triple-quoted string, or bare end of input. The list is not exhaustive and
-# the wording is CPython's, so ``_ends_mid_construct`` also treats any syntax
-# error reported on the source's last line as cut off; that fallback covers
-# shapes with other messages, such as an unterminated one-line string or a
-# statement left unfinished at end of input.
-_CUT_OFF_SYNTAX_MARKERS = (
-    "was never closed",
-    "unterminated triple-quoted string",
-    "unexpected EOF",
-)
 _AUTHOR_REFERENCE_LIMIT = 3
 #: A dashboard request named the workflow by a ref that now reaches another one.
 _REF_MOVED_ERROR = "that name now reaches a different saved workflow; reload the library"
@@ -1166,7 +1156,7 @@ class WorkflowService:
             self._context_builder, session_key, author, execution_context=execution_context
         )
         if self._admission_closed():
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         run_id = await self._new_run_id()
         memory_scope = await WorkflowScope.admit(
             run_id,
@@ -1178,7 +1168,7 @@ class WorkflowService:
         )
         default_agent = await self._inherited_agent(memory_scope)
         if self._admission_closed():
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
 
         async def _author_fn(
             it: str, *, on_progress: Optional[Callable[[str], None]] = None
@@ -1216,7 +1206,7 @@ class WorkflowService:
             fallback_folder_id=fallback_folder_id,
         )
         if not started:
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         return {"run_id": run_id, "name": name or ""}
 
     @admission_errors
@@ -1254,7 +1244,7 @@ class WorkflowService:
             self._context_builder, session_key, author, execution_context=execution_context
         )
         if self._admission_closed():
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         run_id = await self._new_run_id()
         memory_scope = await WorkflowScope.admit(
             run_id,
@@ -1266,7 +1256,7 @@ class WorkflowService:
         )
         default_agent = await self._inherited_agent(memory_scope)
         if self._admission_closed():
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         started = await self._runner(
             run_id,
             timeout_secs=timeout_secs,
@@ -1294,7 +1284,7 @@ class WorkflowService:
             fallback_folder_id=fallback_folder_id,
         )
         if not started:
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         return {"run_id": run_id, "name": label}
 
     def list_definitions(self, search: str = "") -> list[dict[str, Any]]:
@@ -1586,6 +1576,43 @@ class WorkflowService:
             return {"ok": False, "error": "no such saved workflow", "not_found": True}
         return {"ok": True, "definition": definition}
 
+    def set_definition_apps_allowed(
+        self,
+        workflow_ref: str,
+        allowed: bool,
+        *,
+        expected_id: Optional[str] = None,
+        expected_revision: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Allow Crew API apps to run a saved workflow's current revision, or stop it.
+
+        The owner's tick binds the revision it saw: a later revision runs for apps only
+        after another tick (``library.apps_may_run``).
+        """
+        with self._definition_lock:
+            try:
+                definition = self._definition_library.set_apps_allowed(
+                    workflow_ref,
+                    allowed,
+                    expected_id=expected_id,
+                    expected_revision=expected_revision,
+                )
+            except WorkflowRevisionMovedError:
+                return {
+                    "ok": False,
+                    "error": "the workflow has a newer revision; review it and allow it again",
+                    "conflict": True,
+                }
+            except WorkflowRefMovedError:
+                return {"ok": False, "error": _REF_MOVED_ERROR, "conflict": True}
+            except BuiltinWorkflowError:
+                return _builtin_refusal(workflow_ref)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc), "unsupported": True}
+        if definition is None:
+            return {"ok": False, "error": "no such saved workflow", "not_found": True}
+        return {"ok": True, "definition": definition}
+
     @admission_errors
     async def start_definition(
         self,
@@ -1601,15 +1628,21 @@ class WorkflowService:
         timeout_secs: Optional[int] = None,
         fallback_title: str = "",
         fallback_folder_id: str = "",
+        apps_only: bool = False,
     ) -> dict[str, Any]:
-        """Run the exact current revision of a named saved workflow."""
+        """Run the exact current revision of a named saved workflow.
+
+        With *apps_only* (a Crew API app's start) the run starts only when the owner
+        allowed apps to run this very revision (:func:`apps_may_run`), judged on the
+        same read that supplies the source, and any other workflow is not found.
+        """
         from kiro_crew.workflow_memory import capture_admission_execution
 
         captured_execution = await capture_admission_execution(
             self._context_builder, session_key, author, execution_context=execution_context
         )
         definition = await asyncio.to_thread(self.get_definition, workflow_ref)
-        if definition is None:
+        if definition is None or (apps_only and not apps_may_run(definition)):
             return {"error": f"no such saved workflow: {workflow_ref}", "not_found": True}
         run_args = dict(args or {})
         effective_input = input_text or str(run_args.get("input", ""))
@@ -1752,7 +1785,7 @@ class WorkflowService:
             if not vr.ok:
                 return {"error": "; ".join(vr.errors), "errors": vr.errors}
         if self._admission_closed():
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         new_id = await self._new_run_id()
         origin = prior_scope.origin if prior_scope is not None else prior.session_key
         # The new run's session_key decides whose Trust its spawns borrow
@@ -1791,7 +1824,7 @@ class WorkflowService:
         )
         default_agent = await self._inherited_agent(memory_scope)
         if self._admission_closed():
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         # An edited script can't safely replay the old prefix (call indices shift), so it
         # runs fresh; an unedited rerun keeps the cache and, to match it, the prior ctx.now.
         replay_before = 0 if edited else max(0, from_index)
@@ -1840,56 +1873,13 @@ class WorkflowService:
             derived_from_revision=derived_revision,
         )
         if not started:
-            return {"error": "gateway admission is closed"}
+            return {"error": "gateway admission is closed", "admission_closed": True}
         return {
             "run_id": new_id,
             "from": run_id,
             "replayed_before": replay_before,
             "edited": edited,
         }
-
-
-def _strip_fence(text: str) -> str:
-    """Strip a leading/trailing ``` fence if the model wrapped the script."""
-    t = text.strip()
-    if t.startswith("```"):
-        # Peel ONLY the opening-fence line and the trailing fence — never split
-        # on every ```, or a literal triple-backtick inside the script body
-        # (e.g. ``return "```"``) would truncate the script mid-statement.
-        if t.endswith("```"):
-            t = t[:-3]
-        newline = t.find("\n")
-        if newline != -1:
-            t = t[newline + 1 :]  # drop ``` / ```python / ```py opening line
-        else:
-            t = t[3:]  # single-line fence: drop just the opening ```
-            if t.startswith("python"):
-                t = t[len("python") :]
-            elif t.startswith("py"):
-                t = t[len("py") :]
-    return t.strip() + "\n"
-
-
-def _ends_mid_construct(source: str, errors: list[str]) -> bool:
-    """True when ``source`` failed to parse because it stops mid-construct.
-
-    That is what a reply cut off at the output limit looks like: an open
-    bracket or string at end of input, or a syntax error on the last line.
-    Only consulted after ``validate`` reported a syntax error, so the re-parse
-    runs on the failure path and never on a size-rejected script.
-    """
-    if not any(error.startswith("syntax error:") for error in errors):
-        return False
-    try:
-        ast.parse(source)
-    except SyntaxError as exc:
-        if any(marker in (exc.msg or "") for marker in _CUT_OFF_SYNTAX_MARKERS):
-            return True
-        last_line = len(source.rstrip().splitlines())
-        return exc.lineno is not None and exc.lineno >= last_line
-    except (RecursionError, MemoryError, ValueError):
-        return False
-    return False
 
 
 def _authoring_references(matches: list[dict[str, Any]]) -> str:

@@ -12,8 +12,9 @@ below because there is nothing Crew-side to describe.
 To check a spec before a session reads it, run `kirocrew agent validate [path]`.
 It needs no gateway or kiro-cli and prints one line per problem
 (`<file>: <field>: <message>`), exiting 1 when there is any: an unlisted top-level
-field, a field of the wrong shape, and a malformed `tools` or `allowedTools` entry.
-Whether an `@server` ref names a server a session can reach depends on the backend,
+field, a field of the wrong shape, a malformed `tools` or `allowedTools` entry, and
+a JSON spec that sets both `includeMcpJson` and `useLegacyMcpJson`, which kiro-cli
+drops. Whether an `@server` ref names a server a session can reach depends on the backend,
 so `kirocrew doctor` checks that per backend instead. `path` is a spec file or a
 directory of specs; with no
 path it checks the user-level agents directory. `--allow-unknown-fields` skips the
@@ -1422,6 +1423,18 @@ whose `tools` is empty also gets it there. To keep it out, exclude it
 unless your own `allowedTools` names the server (and, on KAS, no wildcard does). On KAS its tools follow the rule for
 your own servers, not the deferral of Crew's. Claude Code and Codex add none, for
 the reason they add no app server.
+
+On KAS with Tool Search on, a dashboard chat whose agent does not grant
+`tool_search` may defer its MCP tools too: KAS gives every session its own loader
+(`load_resource`, `tool_load`, `tool_call`), so the model can still load and call each
+one. What stays in every request: each tool you name one by one (`@server/tool`),
+`mcp_server_wait` and the agent's job tools. Every tool stays loaded instead, as before,
+when your `excludedTools` takes the loader away (such as `read`, `@builtin` or
+`tool_*`), your `permissions` deny `mcp` or `all`, the agent can start sub-agents, a
+server is a Connection Crew signs in to for you (or one you could sign in to through Crew), an app owns the agent, the operator set
+`ASBX_KIRO_MANDATORY_MCPS`, or Crew cannot tell the engine's version
+(`acp/kas_engine_loader.py`). An edit made mid-chat applies when the chat's process
+next starts: a new chat, a restart, or an hour idle.
 
 On KAS the tools of `kirocrew-core` and `kirocrew-cron` are deferred: the model
 sees them in the loader's

@@ -79,6 +79,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _MANIFEST_READ_LIMIT,
     _MAX_ARCHIVE_BYTES,
     _MAX_ARCHIVE_MEMBERS,
+    _WINDOWS_UNWRITABLE_CHARS,
     DB_COPIED,
     DB_NOT_A_DATABASE,
     DB_UNSAFE_SOURCE,
@@ -106,6 +107,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _make_staging_copy_writable,
     _manifest_components,
     _most,
+    _ntfs_case_key,
     _print_manifest,
     _rebuildable_root,
     _recorded_skips,
@@ -122,6 +124,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _staging_ignore,
     _staging_is_pinned,
     _terminal_safe,
+    _windows_cannot_write,
     archive_byte_bound,
 )
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
@@ -359,6 +362,19 @@ def _warn_if_transcripts_left_behind(mc: Path, components: list[str] | None) -> 
         "⚠️  WARNING: chat history is not included in this restore. No component carries "
         f"sessions/ (the dashboard's chats), so {mc / 'sessions'} is left as it is and chats "
         "from the source machine will not appear."
+    )
+
+
+def _report_chats_left_out(selected: list[str]) -> None:
+    """Say at creation what the restore warning above says too late: chats do not ride.
+
+    Printed while the source machine still exists, for any bundle carrying ``config``.
+    """
+    if "config" not in selected:
+        return
+    print(
+        "ℹ️  Chat history is not in this bundle: no component carries sessions/ (the "
+        "dashboard's chats), so a restore leaves the destination's chats as they are."
     )
 
 
@@ -971,6 +987,7 @@ def snapshot_main(
     # The bundle on local disk is not redacted either, so it gets the same notice as
     # the copy that leaves the host: which components carry credential material.
     _report_unresolved_payload(selected, uploading=False)
+    _report_chats_left_out(selected)
     _report_named_workspaces_left_out(mc, selected)
 
     _audit("snapshot_created", f"{outfile} ({human})")
@@ -1112,7 +1129,7 @@ def _hold_back_executables(
     Uses the dashboard import's own helpers, so both ways in apply one rule: a
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
-    skill-only hooks run nothing and are left as they are. Returns the names, for
+    skill-only hooks run nothing and stay on. Returns the names, for
     :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
     ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
@@ -1131,7 +1148,7 @@ def _hold_back_executables(
     }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
-        # replace validates it), so only the vet and the pause are applied here.
+        # replace validates it), so only the per-job rules apply here, not the shape drops.
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
             snap / CRONS_HOME_FILE, drop_malformed=False
         )

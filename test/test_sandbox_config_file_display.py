@@ -2,7 +2,8 @@
 
 Each tells the operator to edit, read or create ``config.json``. That file is the one in
 the data home, which ``KIROCREW_HOME`` moves; with the variable unset the text names
-``~/.kiro/crew/config.json``, the default install's file.
+``~/.kiro/crew/config.json``, the default install's file. The namespace launcher's own
+refusals get that name from the gateway, through the launch plan.
 """
 
 from __future__ import annotations
@@ -12,11 +13,16 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from test_sandbox_launcher_program import RecordingLibc, refusal
 
 import kiro_crew.sandbox as sb
-from kiro_crew import cli_doctor
+from kiro_crew import cli_doctor, sandbox_launcher_program, sandbox_plan, security_posture
 
 _PROBE = "unshare(CLONE_NEWNS) failed with errno 1 (EPERM)"
+
+_LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the namespace launcher is Linux-only"
+)
 
 
 @pytest.fixture(
@@ -28,7 +34,12 @@ _PROBE = "unshare(CLONE_NEWNS) failed with errno 1 (EPERM)"
     ids=["unset", "under-home", "elsewhere"],
 )
 def shown(request, monkeypatch, tmp_path) -> str:
-    """Point the data home as the param says; return how the text must name its config.json."""
+    """Create the data home the param names and point at it.
+
+    Returns how the text must name its config.json. The data home is created here, not
+    left to ``config_dir()``: that call memoizes on the ``KIROCREW_HOME`` string, so a
+    later test with the same string would get a path whose directory pytest removed.
+    """
     data_home, shown = request.param
     root = tmp_path.resolve()
     home = root / "home"
@@ -36,8 +47,10 @@ def shown(request, monkeypatch, tmp_path) -> str:
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     if data_home is None:
         monkeypatch.delenv("KIROCREW_HOME")
+        (home / ".kiro" / "crew").mkdir(parents=True, mode=0o700)
     else:
         monkeypatch.setenv("KIROCREW_HOME", str(root / data_home))
+        (root / data_home).mkdir(parents=True, mode=0o700)
     if shown.startswith("<tmp>/"):
         shown = str(root.joinpath(*shown.split("/")[1:]))
     return shown
@@ -76,6 +89,24 @@ def _refusal(monkeypatch, *, container: bool = False, config_state: str = "") ->
         with pytest.raises(sb.SandboxUnavailableError) as caught:
             sb.wrap_argv(["kirocrew-test-binary"], mode="standard")
     return str(caught.value)
+
+
+def _launcher(monkeypatch, stage: str) -> str:
+    """Plan a namespace spawn on this host, then run one launcher stage that refuses."""
+    program = sandbox_launcher_program
+    monkeypatch.setattr(sb, "_ssh_supports_accept_new", lambda: False)
+    plan = sb._spawn_plan(sandbox_plan.BACKEND_NAMESPACE, "standard")
+    libc = RecordingLibc()
+    if stage == "no-prctl":
+        libc.prctl = None  # type: ignore[assignment]
+        step = program.drop_privileges
+    else:
+        monkeypatch.setattr(program._plat, "machine", lambda: "riscv64")
+        step = program.install_seccomp
+    run = program.Launch(
+        sandbox_plan.namespace_payload(plan), libc, environ={}, execvp=lambda *_a: None
+    )
+    return refusal(step, run) or ""
 
 
 def _doctor(monkeypatch, capsys, config_state: str) -> str:
@@ -137,6 +168,16 @@ def _doctor(monkeypatch, capsys, config_state: str) -> str:
             lambda mp, c, _l: _doctor(mp, c, sb.CONFIG_MISSING),
             "There is no {}, so Kiro Crew cannot tell",
         ),
+        pytest.param(
+            lambda mp, _c, _l: _launcher(mp, "no-prctl"),
+            "agent.sandbox='off' in {}.",
+            marks=_LINUX_ONLY,
+        ),
+        pytest.param(
+            lambda mp, _c, _l: _launcher(mp, "no-seccomp-table"),
+            "agent.sandbox='off' in {}.",
+            marks=_LINUX_ONLY,
+        ),
     ],
     ids=[
         "platform-default-warning",
@@ -149,9 +190,21 @@ def _doctor(monkeypatch, capsys, config_state: str) -> str:
         "missing-refusal",
         "doctor-unreadable",
         "doctor-missing",
+        "launcher-no-prctl",
+        "launcher-no-seccomp-table",
     ],
 )
 def test_the_text_names_the_config_json_the_gateway_reads(
     site, says, shown, monkeypatch, capsys, caplog
 ) -> None:
     assert says.format(shown) in site(monkeypatch, capsys, caplog)
+
+
+def test_the_ui_prefs_posture_row_names_no_fixed_data_home() -> None:
+    """The row describes the file wherever the data home is, so it names no home path."""
+    (detail,) = [
+        detail
+        for label, _module, detail in security_posture._REDACTION_SINKS
+        if label == "Host-side UI preference backup"
+    ]
+    assert "`ui-prefs.json`" in detail and "~/.kiro/crew" not in detail

@@ -75,7 +75,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
 ├── task_review_verdict.py (how a self-review reply's verdict is read)
-├── task_test_program.py (how the test command's program is found)
+├── task_test_program.py (the test command's pre-spawn check)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
 ```
 
@@ -87,7 +87,8 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
 | `task_review_verdict.py` | `read_review_verdict()` | Reads the verdict of a self-review reply (see Self-Review) |
-| `task_test_program.py` | `_test_command_start_problem()`, `windows_batch_argv()` | The test command's pre-spawn check (the work directory; on POSIX also the program) and its Windows batch-file lookup (see Test verification) |
+| `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
+| `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
 | `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
 
@@ -1105,7 +1106,7 @@ program is exec'd in the child, by the spawn shim or by a sandbox wrapper, so a
 missing one would otherwise be only an exit status (the shim's 127) and read
 `failed`. On Windows the parent's `CreateProcess` resolves the program and raises
 `FileNotFoundError`, which maps to `None` too. It appends only `.exe` to a bare
-name, so after that error `task_test_program.windows_batch_argv` looks the name
+name, so after that error `windows_programs.windows_batch_argv` looks the name
 up with PATHEXT on the gateway's `PATH` and, when it finds an absolute `.cmd` or
 `.bat` file (npm's `npm.cmd`, for example), `run_tests` runs again with that
 path in place of the name, through the same sandboxed spawn. Windows runs a
@@ -1133,7 +1134,7 @@ returns it in `task_details`, and `format_completion_summary` counts only
 
 ## Notifications
 
-Notifications with a run are prefixed with `[run.name]`, falling back to the spec path stem, via `_notify(title, body, run=run)`. The table lists the main events; it is not exhaustive (approval, denial and context-compression notices also exist).
+Notifications with a run are prefixed with `[run.name]`, falling back to the spec path stem, via `_notify(title, body, run=run)`. The table lists the main events; it is not exhaustive (approval, denial and context-compression notices also exist). `kirocrew run` (`cli_server._run_task`) prints each line of a notice's title and body, and of a failed or paused run's error, through `terminal_safe.safe_terminal_line`, so text a model wrote there (a step title, question or error) cannot drive the terminal.
 
 | Event | Title | Body |
 |-------|-------|------|
@@ -1234,7 +1235,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 - **State summary**: `git log --oneline` + `git diff --stat` is injected when git coordination is active.
 - **Review diff**: the step's diff (`git_coord.get_step_diff`, capped at 8000 characters) feeds the independent review session; for a step that committed it is that step's own commit (`Task.commit_sha`, in memory only), so a sibling of its parallel group that committed on top meanwhile is not shown; only a non-git run or a step whose commit failed uses the generic review prompt.
 - **Known limits (parallel groups)**: on the still-`HEAD` path the reset is still `git reset --hard HEAD~1`, so a running sibling's uncommitted edits to tracked files go with it. A step with no commit of its own (a sibling's `git add -A` took its files) is still reviewed on the `HEAD~1` diff. The revert first unstages the shared index, so a running sibling's own staging is lost (its edits stay in the worktree). A revert that fails is aborted and logged and the ledger stays as it was, as with a failed reset, so the retry runs on top of the rejected attempt; the revert has no Windows sharing-violation retry, and its commit does not run the repository's pre-commit hook.
-- **Finalize**: an owned worktree is cleaned up when the run exits, a retried run included (`retry_from_task` finalizes and asks for history consolidation as `execute_plan` does, once its worktree is vouched for), except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume. A worktree that holds a passed step's uncommitted work is kept too (`git_coord.keeps_worktree`, which the completion notice asks as well): a step whose commit failed (a `pre-commit` hook that exits non-zero, for one) while `git status --porcelain --untracked-files=all` in the worktree listed a change (a new file counts whatever the repository's `status.showUntrackedFiles` says) carries `Task.uncommitted_work` (set by `commit_step`; a status that cannot be read counts as a change), and that step passed. The run's next commit that succeeds or finds nothing to commit clears the mark on every step, since `git add -A` stages every change git does not ignore; a run's commits are made one at a time (a lock per worktree), so that commit staged after every marked step's files existed. Nothing else keeps a worktree: a step that is not passed when the run ends (failed, or paused on an ask, also after one of its own commits failed) leaves its edits to go with it, and so does a file git ignores.
+- **Finalize**: an owned worktree is cleaned up when the run exits, a retried run included (`retry_from_task` finalizes and asks for history consolidation as `execute_plan` does, once its worktree is vouched for), except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume. A worktree that holds a passed step's uncommitted work is kept too (`git_coord.keeps_worktree`, which the completion notice asks as well): a step whose commit failed (a `pre-commit` hook that exits non-zero, for one) while `git status --porcelain --untracked-files=all` in the worktree listed a change (a new file counts whatever the repository's `status.showUntrackedFiles` says) carries `Task.uncommitted_work` (set by `commit_step`; a status that cannot be read counts as a change), and that step passed. The run's next commit that succeeds or finds nothing to commit clears the mark on every step, since `git add -A` stages every change git does not ignore; a run's commits are made one at a time (a lock per worktree), so that commit staged after every marked step's files existed. Nothing else keeps a worktree: a step that is not passed when the run ends (failed, or paused on an ask, also after one of its own commits failed) leaves its edits to go with it, and so does a file git ignores. A removal git refuses (on Windows, a file another process holds open in the worktree; a locked worktree anywhere) leaves the folder on disk and logs one warning with the run id and git's first error line; the run ends as it would have.
 - **Review chat**: once the worktree is gone (`git_coord.workspace_is_valid` fails), the review `POST /api/taskrunner/{task_id}/to-chat` opens names the repository and the run's branch instead, says the branch is not checked out there, and tells the agent to work in a separate worktree of it and remove that worktree when done, so a retry can add the run's own again. A worktree still in place (one kept by `git_coord.keeps_worktree`, or by a gateway stop) is named as before.
 - **Resume recovery**: a retry — and a restart of a run that already had a
   worktree — validates the saved worktree's path, repository,

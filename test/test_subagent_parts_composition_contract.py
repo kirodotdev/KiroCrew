@@ -445,7 +445,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_container_cgroup_available_gb",
             "function",
-            "(*, measured_only: 'bool' = False) -> 'float'",
+            "(*, measured_only: 'bool' = False, excluding: 'Path | None' = None) -> 'float'",
         ),
         ("_agents_slice_available_gb", "function", "() -> 'float'"),
         ("_auto_ceiling", "function", "(cfg: 'KiroCrewConfig') -> 'int'"),
@@ -787,7 +787,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_settle_digest_holds": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_sharing_plan": (
         "method",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None, effort_dropped: 'bool' = False) -> '_SharingPlan'",
     ),
     "_should_stagger_queue": (
         "method",

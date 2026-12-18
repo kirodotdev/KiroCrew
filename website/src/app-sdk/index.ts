@@ -105,7 +105,7 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'approval', 'approval_resolved', 'question_card', 'elicitation_resolved',
   // Subagent lifecycle
   'subagent_spawn', 'subagent_done', 'subagent_tool', 'subagent_chunk',
-  'subagent_thinking',
+  'subagent_thinking', 'subagent_tool_result',
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
@@ -114,6 +114,9 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'autonudge_state', 'batch_finished', 'spawn_batch_started',
   // Workflows / misc
   'workflow_result_injected', 'refine',
+  // A chat's background tasks
+  'background_task_update', 'background_tasks_reset', 'background_wake_state',
+  'background_wake_turn', 'background_wake_turn_end',
 ])
 
 /**
@@ -122,7 +125,7 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
  */
 const WS_SUBAGENT_EVENTS = new Set([
   'subagent_spawn', 'subagent_done', 'subagent_tool', 'subagent_chunk',
-  'subagent_thinking',
+  'subagent_thinking', 'subagent_tool_result',
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',

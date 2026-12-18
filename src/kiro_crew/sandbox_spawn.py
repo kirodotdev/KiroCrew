@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, supervised_tree
 from kiro_crew.constants import (
     KIROCREW_SANDBOX_TOOL_ENV,
     KIROCREW_SANDBOX_TOOL_VALUE,
@@ -384,7 +384,11 @@ def remember_namespace_launcher(
             _SANDBOX_ARTIFACT_PREFIX
         ):
             return
-        expected = [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, launcher_script]
+        expected = [
+            supervised_tree.running_interpreter_path(),
+            *_LAUNCHER_INTERPRETER_FLAGS,
+            launcher_script,
+        ]
         if list(wrapped_argv[: len(expected)]) != expected or len(wrapped_argv) <= len(expected):
             return
         start = platform_compat.get_process_start_id(pid)

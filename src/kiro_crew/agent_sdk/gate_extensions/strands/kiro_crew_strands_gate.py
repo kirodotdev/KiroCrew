@@ -39,6 +39,7 @@ import inspect
 import ipaddress
 import json
 import os
+import re
 import runpy
 import stat
 import sys
@@ -210,6 +211,12 @@ _RESPONSES_DROP_FLAG = "KIROCREW_STRANDS_RESPONSES_DROP"
 _CHAT_THINKING_FLAG = "KIROCREW_STRANDS_CHAT_THINKING"
 _ANTHROPIC_THINKING_FLAG = "KIROCREW_STRANDS_ANTHROPIC_THINKING"
 _ANTHROPIC_AUTH_FLAG = "KIROCREW_STRANDS_ANTHROPIC_AUTH"
+#: A JSON list of the entry's extra header names. Their values are vault values
+#: under ``KIROCREW_STRANDS_HEADER_<n>``: they stay in this process's environment,
+#: withheld from its children like the provider keys, and are read where a client
+#: is built.
+_HEADER_NAMES_FLAG = "KIROCREW_STRANDS_HEADER_NAMES"
+_HEADER_VALUE_PREFIX = "KIROCREW_STRANDS_HEADER_"
 # Only from the key file: a flag the launch environment carries is not Crew's.
 _PRESET_FLAGS = {
     name: _PROVIDER_KEYS.get(name, "")
@@ -219,10 +226,85 @@ _PRESET_FLAGS = {
         _CHAT_THINKING_FLAG,
         _ANTHROPIC_THINKING_FLAG,
         _ANTHROPIC_AUTH_FLAG,
+        _HEADER_NAMES_FLAG,
     )
 }
 for _flag in _PRESET_FLAGS:
     os.environ.pop(_flag, None)
+
+#: A copy of ``kiro_crew.config.strands_providers.strands_header_name_issue``'s
+#: rule: this module imports nothing of Kiro Crew. A test runs the same cases on both.
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+_RESERVED_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "cookie",
+        "host",
+        "content-type",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "upgrade",
+    }
+)
+_RESERVED_HEADER_PREFIXES = ("anthropic-", "openai-", "x-stainless-", "proxy-", "sec-")
+_MAX_HEADERS = 8
+
+
+def _header_name_issue(name: str) -> str:
+    """Why *name* may not be an extra header, or ``""``."""
+    if not _HEADER_NAME_RE.fullmatch(name):
+        return "is not letters, digits and dashes (up to 64)"
+    lowered = name.lower()
+    if lowered in _RESERVED_HEADER_NAMES or lowered.startswith(_RESERVED_HEADER_PREFIXES):
+        return "is a header the provider key or the SDK sets"
+    return ""
+
+
+def _header_names(raw: str, keys: dict[str, str]) -> list[str]:
+    """The extra header names the key file carries; refuses the start on any mismatch.
+
+    Every name must pass the rule, and the file must hold exactly one value per
+    name, ``KIROCREW_STRANDS_HEADER_1`` onward, so no value goes out under a name
+    nobody checked. Never quotes a name or a value.
+    """
+    names: object = []
+    if raw:
+        try:
+            names = json.loads(raw)
+        except ValueError:
+            names = None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise RuntimeError("Kiro Crew's provider settings carry header names that are not a list.")
+    values = {k for k in keys if k.startswith(_HEADER_VALUE_PREFIX) and k != _HEADER_NAMES_FLAG}
+    expected = {f"{_HEADER_VALUE_PREFIX}{n}" for n in range(1, len(names) + 1)}
+    if len(names) > _MAX_HEADERS or values != expected:
+        raise RuntimeError(
+            "Kiro Crew's provider settings carry header values that do not match its header names."
+        )
+    lowered = [n.lower() for n in names]
+    if len(set(lowered)) != len(names) or any(_header_name_issue(n) for n in names):
+        raise RuntimeError("Kiro Crew's provider settings carry a header name the gate refuses.")
+    return list(names)
+
+
+_HEADER_NAMES = _header_names(_PRESET_FLAGS[_HEADER_NAMES_FLAG], _PROVIDER_KEYS)
+
+
+def _extra_headers() -> dict[str, str]:
+    """The entry's extra headers, values read from this process's environment now."""
+    return {
+        name: os.environ.get(f"{_HEADER_VALUE_PREFIX}{n}", "")
+        for n, name in enumerate(_HEADER_NAMES, start=1)
+    }
+
+
 # Read BEFORE the worker locks itself: once non-dumpable, even this process cannot
 # open its own ``/proc/self/environ``.
 _LAUNCH_ENV_HOLDS = _launch_env_holds(os.getpid(), sorted(_PROVIDER_KEYS))
@@ -500,6 +582,9 @@ def _openai_client_args(model: Any) -> dict[str, Any]:
     args["base_url"] = base_url
     args["api_key"] = os.environ.get(_OPENAI_KEY_ENV, "")
     args["http_client"] = _guarded_http_client(openai, _OPENAI_BASE_URL_ENV, base_url)
+    headers = _extra_headers()
+    if headers:
+        args["default_headers"] = {**(args.get("default_headers") or {}), **headers}
     return args
 
 
@@ -628,6 +713,8 @@ def _anthropic_build(model_id: str, effort: str | None, web_search: bool, cachin
     if root.endswith("/v1"):
         root = root[: -len("/v1")]
     http_client = _guarded_http_client(anthropic, _ANTHROPIC_BASE_URL_ENV, base_url)
+    headers = _extra_headers()
+    extra: dict[str, Any] = {"default_headers": headers} if headers else {}
     # Bearer when the preset says so, or when only a token is mapped.
     bearer = _PRESET_FLAGS[_ANTHROPIC_AUTH_FLAG] == "bearer" or (
         not os.environ.get(_ANTHROPIC_KEY_ENV) and bool(os.environ.get(_ANTHROPIC_TOKEN_ENV))
@@ -637,12 +724,16 @@ def _anthropic_build(model_id: str, effort: str | None, web_search: bool, cachin
             auth_token=os.environ.get(_ANTHROPIC_TOKEN_ENV, ""),
             base_url=root,
             http_client=http_client,
+            **extra,
         )
         # Bearer only: no x-api-key, whatever else the environment holds.
         client.api_key = None
     else:
         client = anthropic.AsyncAnthropic(
-            api_key=os.environ.get(_ANTHROPIC_KEY_ENV, ""), base_url=root, http_client=http_client
+            api_key=os.environ.get(_ANTHROPIC_KEY_ENV, ""),
+            base_url=root,
+            http_client=http_client,
+            **extra,
         )
     model.client = client
     return model

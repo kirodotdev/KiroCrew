@@ -37,7 +37,7 @@ opens the Bot as clicking its roster row does.
 | Workspace | The folder it reads and writes | the folder your `default_workspace` names — as does a name no workspace matches |
 | Memory store | The database its learned facts, rules and briefing live in | allocated for it at creation |
 | Model | Default model for its sessions | the template's pinned model, then the global default |
-| Reasoning effort | How long its sessions think before answering | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
+| Reasoning effort | How long its sessions think before answering. In the Bot's own chat it covers the messages you type; a turn nobody sent (a worker report, a work-ledger wake, a heartbeat), and a card you click there, runs at `agent.role_efforts.bot_background` when that is set | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
 | Description | One line about what it is for | no description shown |
 | Triggers (`triggers`) | Free text saying when work should go to it | never auto-selected; naming it still delegates to it |
 | Avatar | A ghost face with chosen traits, or an uploaded picture | a face derived from its name |
@@ -447,6 +447,10 @@ check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
   characters, and the tool's answer names each control character, joiner or
   bidi control taken out of it. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
+
+A goal or milestone saved on the tab names each control character, joiner or
+bidi control the save took out, by its code point, and the answer to the Bot's
+`set_goal` or `set_key_results` card names the ones its card's text left out.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
   artifact. With none yet, a link to **Schedules** shows where to turn them on;
   the Check-ins card there links back here.

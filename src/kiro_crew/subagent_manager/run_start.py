@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ..subagent import (
         _DEDICATED_TOPUP_POLL_SECS,
         _DEDICATED_TOPUP_WAIT_SECS,
+        _EFFORT_PIN_REASON,
         DEFAULT_MODEL,
         MEMORY_CAUSE_READ_UNANSWERED,
         AcpRuntime,
@@ -212,6 +213,7 @@ def _sharing_plan_impl(
     cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
     start_backend: str | None = None,
+    effort_dropped: bool = False,
 ) -> _SharingPlan:
     """Decide how *info* will start: the ONE decision behind both callers.
 
@@ -222,7 +224,10 @@ def _sharing_plan_impl(
     process), :meth:`_should_use_session_sharing_impl`, and no per-spawn or
     per-role reasoning-effort pin: an effort cannot be applied to the
     parent's already-started runtime, so it forces the dedicated process
-    where the override reaches the provider factory. A model (per-spawn,
+    where the override reaches the provider factory. With *effort_dropped*
+    (``_dedicated_start_drops_effort``, which reads files, so the caller
+    resolves it off the loop) that process would drop the level, so the
+    effort pins nothing; ``eff_effort`` stays as requested. A model (per-spawn,
     per-role or routed) shares only where :func:`_pinned_model_shares` says
     the parent's runtime can put one session on it; the shared session is
     then put on it by ``_bind_shared_handle_impl``. An unpinned KAS start
@@ -253,21 +258,22 @@ def _sharing_plan_impl(
         kind_model = ""
     eff_model = info.model or kind_model or _subagent_default_model(cfg) or info.routed_model
     eff_effort = info.reasoning_effort or kind_effort or _subagent_default_effort(cfg)
+    effort_pin = bool(eff_effort) and not effort_dropped
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
     shared = (
         kind == "template"
         and not info.keep
-        and not eff_effort
+        and not effort_pin
         and self._manager._should_use_session_sharing(info)
     )
     if kind != "template":
         reason = f"a {kind} run"
     elif info.keep:
         reason = "a kept or continued run"
-    elif eff_effort:
-        reason = "a reasoning-effort pin"
+    elif effort_pin:
+        reason = _EFFORT_PIN_REASON
     elif not shared:
         reason = getattr(info, "_placement_reason", "") or "not eligible"
     else:

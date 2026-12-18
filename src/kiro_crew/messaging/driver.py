@@ -62,6 +62,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hooks import approver_present
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
@@ -707,9 +708,8 @@ class TurnDriver:
         # post-turn bookkeeping (e.g. COMPACTION_FAILED -> session reset).
         self.last_stop_reason: str = ""
         # Whether run() saw an EVENT_COMPLETE or settled a pre-stream user cancel.
-        # ``last_stop_reason`` is
-        # "" both before any completion and for a completion that carries no
-        # reason, and the two mean opposite things to the post-compaction
+        # ``last_stop_reason`` is "" both before any completion and for a completion
+        # that carries no reason, and the two mean opposite things to the post-compaction
         # re-injection bookkeeping (no completion: the prompt never landed; an
         # empty reason: a normal end of turn), so the presence is kept apart.
         self.completion_observed: bool = False
@@ -1394,9 +1394,11 @@ class TurnDriver:
                     # ``mc-toolgate`` pool. Same verdict, and the gate's
                     # ``last_deny_reason`` is read only after it returns. A call
                     # no gate worker ran answers ``_GATE_UNJUDGED``: refused.
-                    _gate = await run_in_tool_gate_pool(
-                        self.tool_gate, event, on_queue_timeout=_gate_unjudged
-                    )
+                    _asks = self.approval_mode == APPROVAL_INTERACTIVE and self.decider is not None
+                    with approver_present(_asks):  # only the buttons below can answer
+                        _gate = await run_in_tool_gate_pool(
+                            self.tool_gate, event, on_queue_timeout=_gate_unjudged
+                        )
                     if _gate in ("deny", _GATE_UNJUDGED):
                         _audit_reason = (
                             "reason=gate_unjudged"
@@ -1669,6 +1671,7 @@ class TurnDriver:
                 # perform itself (it holds no session key).
                 self.last_stop_reason = event.stop_reason or ""
                 self.completion_observed = True
+                self.completion_usage = getattr(event, "usage", None)
                 if self.monitor_completion is not None and is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,

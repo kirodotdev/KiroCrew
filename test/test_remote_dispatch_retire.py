@@ -1007,7 +1007,7 @@ def test_a_closed_item_s_retired_slot_is_closed_by_the_boot_sweep(recorded, peer
         remote_ingest._CLOSE_RETRY.clear()
         peer.state = "disconnected"
 
-        async def revive(registry, manager, st) -> None:
+        async def revive(registry, manager, st, **_budget) -> None:
             assert all(c["method"] != "DELETE" for c in peer.calls)
             peer.state = "connected"
 

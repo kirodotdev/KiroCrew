@@ -249,8 +249,9 @@ FOLDER_SORT_MODES: tuple[str, ...] = ("custom", "name", "created")
 FOLDER_SORT_DEFAULT = "custom"
 # The sidebar's session sort keys: last activity, creation time or title, each
 # both ways, ``manual``, the person's own drag order (kept by
-# ``dashboard.pinned_session_order``), and ``active-then-date``, the running
-# sessions first and then the rest, each part newest activity first. The loader
+# ``dashboard.pinned_session_order``), ``active-then-date``, the running
+# sessions first and then the rest, and ``unread-then-date``, the unread sessions
+# first and then the rest, each part newest activity first. The loader
 # normalizes to this set and the PATCH allowlist accepts exactly it; the
 # frontend's ``SortKey`` mirrors this list. A build without a key reads it as
 # the default, ``date-desc``.
@@ -263,6 +264,7 @@ SESSION_SORT_MODES: tuple[str, ...] = (
     "name-desc",
     "manual",
     "active-then-date",
+    "unread-then-date",
 )
 # The "Translucent panels" (Liquid Glass) switch as the workspace stores it: a
 # string like ``theme_mode``, with ``""`` for "never chosen here" so the browser's
@@ -569,6 +571,8 @@ class ResourceLimitsConfig:
             "range uses the module default. Emitted only when the cpu "
             "controller is delegated to the user manager.",
             nullable=True,
+            min=1,
+            max=10000,
         ),
     )
     max_cpu_percent: int | None = field(
@@ -620,6 +624,7 @@ class ResourceLimitsConfig:
             "slice ceiling slows every runtime. Unset or out of range (1-100) "
             "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
             nullable=True,
+            max=100,
         ),
     )
     slice_reclaim_trigger_pct: int | None = field(
@@ -634,6 +639,7 @@ class ResourceLimitsConfig:
             "by every gateway of the user), 50-99 is accepted and anything else "
             "uses 95. Never runs inside a pod. Linux with cgroup v2 only.",
             nullable=True,
+            max=99,
         ),
     )
     xdist_auto_cap: int | None = field(

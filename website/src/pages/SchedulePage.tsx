@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { safeSetItem } from '../utils/safeStorage'
 import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type RefObject } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -16,7 +17,7 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import CrewAvatar from '../components/CrewAvatar'
@@ -72,6 +73,7 @@ import { compareText, fmtDateTimeNumeric } from '../i18n/format'
 import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
+import { useHeldReadError } from '../utils/queryReadFailed'
 const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
 
 /**
@@ -150,7 +152,7 @@ const queryErrorMessage = (e: unknown) =>
 export function CollapsibleMessage({ message }: { message: string }) {
   const [open, setOpen] = useState(false)
   const safe = useMemo(() => sanitizeLlmOutput(message), [message])
-  const preview = safe.length > 80 ? safe.slice(0, 80).replace(/\s+/g, ' ') + '…' : safe.replace(/\s+/g, ' ')
+  const preview = safe.length > 80 ? sliceCodePoints(safe, 0, 80).replace(/\s+/g, ' ') + '…' : safe.replace(/\s+/g, ' ')
   return (
     <div className="text-sm">
       <Btn
@@ -308,7 +310,11 @@ export default function SchedulePage() {
   // comes from the shared, WS-invalidated + focus-refetched query rather than
   // useAgents' one-shot value, so the agent-column label's freshness matches
   // the agents rail's — one source of truth (issue #6495).
-  const { data: defaultAgentData, isError: defaultAgentFailed, error: defaultAgentError } = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentRead = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentData = defaultAgentRead.data
+  // Held through the 30s re-read (`refetchWhileFailed`), which clears `error`
+  // while it runs: keyed on `isError`, the notice would blink out for each re-read.
+  const { failed: defaultAgentFailed, error: defaultAgentError } = useHeldReadError(defaultAgentRead)
   const defaultAgent = defaultAgentData ?? ''
   const [cronFilter, setCronFilter] = useState('')
   // "By crewmate": '' lists every job, a crewmate name lists only that
@@ -798,7 +804,7 @@ export default function SchedulePage() {
           {loadError ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <ErrorNotice message={loadError} askAgent className="mb-3" />
-              <Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn>
+              <HiddenWhileWaiting message={loadError}><Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>
@@ -1721,7 +1727,7 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean }
 
-function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
+export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
   job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -1827,7 +1833,7 @@ function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, 
       )}
       <DialogFooter className="justify-between">
         {job ? (
-          <Btn danger onClick={() => setConfirmDelete(true)} {...uiLocation('schedule.delete')}>
+          <Btn danger disabled={saving} onClick={() => setConfirmDelete(true)} {...uiLocation('schedule.delete')}>
             <span className="flex items-center gap-1.5">
               <Trash2 size={14} aria-hidden="true" />
               {i18nT('pages.schedulePage.delete')}

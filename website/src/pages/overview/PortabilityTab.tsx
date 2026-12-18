@@ -5,6 +5,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import InfoTip from '../../components/InfoTip'
+import { escapeInvisibleChars } from '../../components/redactionPrimitives'
 
 import { i18nT } from '../../i18n/t'
 import { fmtBytes, fmtDateTime, fmtList, fmtNumber } from '../../i18n/format'
@@ -156,6 +157,10 @@ export interface BundledTemplate {
   name: string
   /** A template by that name is already installed here, so an import skips it. */
   exists: boolean
+  /** The MCP servers, hooks and pre-approvals it sets, each spec key whole; absent when none. */
+  declares?: Record<string, unknown>
+  /** True when the preview did not send its settings because they are too large or not plain JSON; the row stays tickable. */
+  declares_omitted?: boolean
 }
 
 /** The preview's `agent_templates` list; anything malformed is dropped. */
@@ -163,8 +168,14 @@ export function bundledTemplateRows(raw: unknown): BundledTemplate[] {
   if (!Array.isArray(raw)) return []
   return raw.flatMap(row => {
     if (!row || typeof row !== 'object') return []
-    const { name, exists } = row as { name?: unknown; exists?: unknown }
-    return typeof name === 'string' && name ? [{ name, exists: exists === true }] : []
+    const { name, exists, declares, declares_omitted: omitted } = row as {
+      name?: unknown; exists?: unknown; declares?: unknown; declares_omitted?: unknown
+    }
+    if (typeof name !== 'string' || !name) return []
+    const kept = declares && typeof declares === 'object' && !Array.isArray(declares)
+      && Object.keys(declares).length ? declares as Record<string, unknown> : undefined
+    const shown = kept ? { declares: kept } : omitted === true ? { declares_omitted: true } : {}
+    return [{ name, exists: exists === true, ...shown }]
   })
 }
 
@@ -530,6 +541,11 @@ export default function PortabilityTab() {
         if (keptFiles.length) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_settings_kept', { files: fmtList(keptFiles.map(settingsFileLabel)) }))
         }
+        // An install whose home is unknown (Windows) moves no saved folder.
+        const unmoved = summaryCount(summary.home_paths_unmoved)
+        if (unmoved) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
+        }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
         setImportWarnings(warnings)
@@ -788,10 +804,12 @@ export default function PortabilityTab() {
               <fieldset data-testid="portability-preview-templates" className="pt-1">
                 <legend className="text-text">{i18nT('pages.overview.portabilityTab.archive_agent_templates')}</legend>
                 {bundledTemplates.map(row => (
-                  <label key={row.name} className={`flex min-h-11 items-center gap-2 ${row.exists ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+                  <div key={row.name}>
+                  <label className={`flex min-h-11 items-center gap-2 ${row.exists ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
                     <input
                       type="checkbox"
                       aria-label={row.name}
+                      aria-describedby={row.declares || row.declares_omitted || !row.exists ? `portability-template-declares-${row.name}` : undefined}
                       className="h-4 w-4 shrink-0 accent-accent"
                       checked={!row.exists && pickedTemplates.includes(row.name)}
                       disabled={row.exists || importStatus.type === 'loading'}
@@ -802,6 +820,31 @@ export default function PortabilityTab() {
                     {row.name}
                     {row.exists && <span className="text-muted">({i18nT('pages.overview.portabilityTab.archive_agent_template_exists')})</span>}
                   </label>
+                  {/* Whole and unboxed: what the tick lets run is read before it is ticked. */}
+                  {row.declares && (
+                    <div data-testid={`portability-preview-template-declares-${row.name}`} className="pl-6 pb-2">
+                      <div id={`portability-template-declares-${row.name}`} className="text-muted">
+                        {i18nT('pages.overview.portabilityTab.archive_agent_template_declares')}
+                      </div>
+                      {/* Per line: JSON.stringify already escaped C0 inside strings, so each newline is layout. */}
+                      <pre className="whitespace-pre-wrap break-all text-text">{JSON.stringify(row.declares, null, 2).split('\n').map(escapeInvisibleChars).join('\n')}</pre>
+                    </div>
+                  )}
+                  {row.declares_omitted && (
+                    <div data-testid={`portability-preview-template-declares-omitted-${row.name}`} className="pl-6 pb-2">
+                      <div id={`portability-template-declares-${row.name}`} className="text-muted">
+                        {i18nT('pages.overview.portabilityTab.archive_agent_template_declares_omitted', { name: row.name })}
+                      </div>
+                    </div>
+                  )}
+                  {!row.exists && !row.declares && !row.declares_omitted && (
+                    <div data-testid={`portability-preview-template-declares-none-${row.name}`} className="pl-6 pb-2">
+                      <div id={`portability-template-declares-${row.name}`} className="text-muted">
+                        {i18nT('pages.overview.portabilityTab.archive_agent_template_declares_none')}
+                      </div>
+                    </div>
+                  )}
+                  </div>
                 ))}
                 {bundledTemplatesMore > 0 && (
                   <div data-testid="portability-preview-templates-more" className="text-muted">

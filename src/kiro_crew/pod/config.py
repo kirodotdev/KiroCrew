@@ -121,9 +121,9 @@ def _env_int(key: str, default: int, high: int = _MAX_PORT) -> int:
     deriving ports no socket can bind. *high* is 65535 for a port and
     :data:`_MAX_BASE_PORT` for the derivation base. Blank reads as unset.
 
-    ``pod-e2e.sh`` evaluates this same predicate, conversion and range to find
-    the live plane, and ``test_pod_e2e_harness_paths`` pins the shared
-    expressions, so a change here is carried there in the same commit.
+    ``pod-e2e.sh``, which ships in Dev Fleet's own repository, evaluates this
+    same predicate, conversion and range to find the live plane, so a change
+    here is carried there as well.
     """
     val = os.environ.get(key)
     if not val:

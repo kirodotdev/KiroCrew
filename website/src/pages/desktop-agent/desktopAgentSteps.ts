@@ -1,0 +1,248 @@
+/**
+ * The desktop agent panel's feed, read from the desktop chat's own rows: one
+ * step per Computer Use tool call of the current request, and the reply text.
+ * The current request is everything after the last row the person sent.
+ *
+ * A step names the verb, the app and, for a key press, the key. It never shows
+ * the text a step types or sets: that stays in the chat's History. Steps in a
+ * row that read the same show as one row with a count (`stepRows`). A step whose
+ * call did not do what it asked (its approval denied, the gateway refused it, or
+ * it answered with an error) says so, whatever `meta.done` says: a returned
+ * call is not a done one. The reply is the words the chat shows for its row:
+ * the chat's own markup (choice chips, a discussion card, steering
+ * acknowledgments) is the chat's to draw, so the panel shows none of it.
+ */
+import type { ChatMessage, ToolActivity } from '../../types'
+import { isToolCallRow, isToolRefusedRow, stripToolCallLead } from '../../lib/toolRowContract'
+import { isRejectedDecision } from '../../utils/approvalDecision'
+import { parseToolArgs } from '../../utils/toolCallTitle'
+import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
+import { parseOptions } from '../../app-sdk/protocol/options'
+import { stripPartialOptionMarker } from '../../app-sdk/protocol/optionMarker'
+import { parseGrill, stripPartialGrillMarker } from '../../app-sdk/protocol/grillMarker'
+import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
+import { i18nT } from '../../i18n/t'
+import backendPhrases from '../../lib/backendPhrases.json'
+
+/** The Computer Use tools a step can name (`computer_use/types_tools.py`).
+ *  `computer_end_turn` is the control plane and never shows. */
+export const COMPUTER_TOOLS = [
+  'computer_list_apps',
+  'computer_launch_app',
+  'computer_get_state',
+  'computer_click',
+  'computer_drag',
+  'computer_type_text',
+  'computer_press_key',
+  'computer_set_value',
+  'computer_scroll',
+  'computer_perform_action',
+  'computer_end_turn',
+] as const
+
+export type ComputerTool = (typeof COMPUTER_TOOLS)[number]
+
+const TOOL_SET: ReadonlySet<string> = new Set(COMPUTER_TOOLS)
+const PREFIX = 'computer_'
+/** Characters a tool name is spelled with. */
+const NAME_CHARS = 'abcdefghijklmnopqrstuvwxyz_'
+/** What may stand before the name in a title or a qualified name
+ *  (`@server/computer_click`, `mcp__server__computer_click`, `server.computer_click`). */
+const NAME_BOUNDARY = ' /._:@'
+/** Longest app or key text a step shows. */
+const MAX_FIELD = 40
+/** What a Computer Use tool's error answer starts with (`ERROR_PREFIX` in
+ *  `computer_use/types.py`): the hold's refusals and every failed call. A wire
+ *  value matched byte for byte, not copy, so it lives with the backend prose
+ *  the UI matches (`lib/backendPhrases.json`), which a backend test pins. */
+export const TOOL_ERROR_LEAD: string = backendPhrases.computerUseErrorPrefix
+/** The approval decision a timeout writes: a denial nobody chose. */
+const EXPIRED = 'expired'
+
+export interface DesktopAgentStep {
+  /** Stable for the row it came from. */
+  id: string
+  tool: ComputerTool
+  app: string
+  key: string
+  /** The call returned: the gateway marked its row done (`meta.done`). */
+  done: boolean
+  /** The call did not do what it asked: its approval was denied, the gateway
+   *  refused it, or it answered with an error. */
+  failed: boolean
+}
+
+export interface DesktopAgentFeed {
+  steps: DesktopAgentStep[]
+  /** The reply text so far, '' before it starts. */
+  reply: string
+  /** The reply is still streaming. */
+  streaming: boolean
+  /** The request row this feed follows, as one comparable value ('' before
+   *  the first): a feed that follows another request is another turn's. */
+  request?: string
+}
+
+/** The Computer Use tool *text* names, or null. Plain string reads: the name is
+ *  the last `computer_` word, standing alone or after a separator, and must be a
+ *  tool the gateway ships. */
+export function computerToolIn(text: string): ComputerTool | null {
+  let at = text.lastIndexOf(PREFIX)
+  while (at >= 0) {
+    const before = at === 0 ? '' : text.charAt(at - 1)
+    if (at === 0 || NAME_BOUNDARY.includes(before)) {
+      let end = at + PREFIX.length
+      while (end < text.length && NAME_CHARS.includes(text.charAt(end))) end += 1
+      const name = text.slice(at, end)
+      if (TOOL_SET.has(name)) return name as ComputerTool
+    }
+    at = at === 0 ? -1 : text.lastIndexOf(PREFIX, at - 1)
+  }
+  return null
+}
+
+/** Whether a tool's answer is an error answer. */
+export function isToolErrorOutput(output: unknown): boolean {
+  return typeof output === 'string' && output.trimStart().startsWith(TOOL_ERROR_LEAD)
+}
+
+function shortField(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  return text.length > MAX_FIELD ? text.slice(0, MAX_FIELD - 1) + '…' : text
+}
+
+/** The step one tool row is, or null for any other row. A row that names its
+ *  tool (`meta.tool_name`) is that tool only, so a shell call whose title
+ *  mentions `computer_click` is no step; a row without the name is read from
+ *  its title. */
+export function stepFromRow(row: ChatMessage, index: number): DesktopAgentStep | null {
+  if (row.role !== 'tool' || !isToolCallRow(row.content)) return null
+  const meta = row.meta ?? {}
+  const named = typeof meta.tool_name === 'string' && meta.tool_name !== ''
+  const tool = computerToolIn(named ? meta.tool_name as string : stripToolCallLead(row.content))
+  if (!tool || tool === 'computer_end_turn') return null
+  const args = parseToolArgs(meta.input) ?? {}
+  const callId = typeof meta.tool_call_id === 'string' && meta.tool_call_id ? meta.tool_call_id : ''
+  return {
+    id: callId || String(index),
+    tool,
+    app: shortField(args.app),
+    key: tool === 'computer_press_key' ? shortField(args.key) : '',
+    done: meta.done === true,
+    failed: isToolErrorOutput(meta.output),
+  }
+}
+
+/** The calls of *rows* and *log* that did not do what they asked, by
+ *  `tool_call_id`: a `Refused:` row (a denial or a refusal, which never ran), a
+ *  permission card denied or expired, a log entry marked rejected, or an error
+ *  answer in the log (the live copy of a row's output). */
+function notDoneCalls(rows: readonly ChatMessage[], log: readonly ToolActivity[]): Set<string> {
+  const ids = new Set<string>()
+  for (const row of rows) {
+    const id = row.meta?.tool_call_id
+    if (typeof id !== 'string' || !id) continue
+    if (row.role === 'tool' && isToolRefusedRow(row.content)) ids.add(id)
+    const decision = row.meta?.resolved
+    if (row.role === 'permission' && (isRejectedDecision(decision) || decision === EXPIRED)) ids.add(id)
+  }
+  for (const entry of log) {
+    if (entry.type !== 'tool' || !entry.tool_call_id) continue
+    if (entry.rejected === true || isToolErrorOutput(entry.output)) ids.add(entry.tool_call_id)
+  }
+  return ids
+}
+
+/** The words of an assistant row as the chat's transcript shows them
+ *  (`AssistantMessage`, the same parsers in the same order), with no markup. */
+function replyWords(content: string, streaming: boolean): string {
+  const prose = extractInlineThinking(content, { hidePartial: true }).cleaned
+  const { text } = parseOptions(parseGrill(prose).text)
+  const shown = streaming ? stripPartialOptionMarker(stripPartialGrillMarker(text)) : text
+  return extractSteeringAcks(shown).cleaned.trim()
+}
+
+/** Whether *row* starts a request: the person's words, apart from a steer,
+ *  which guides the turn already running and starts none. */
+function isRequestRow(row: ChatMessage): boolean {
+  return row.role === 'user' && row.meta?.steer !== true
+}
+
+/** The feed of the request the person sent last. *log*: the chat's tool log,
+ *  which carries each call's answer while the turn is live. */
+export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly ToolActivity[] = []): DesktopAgentFeed {
+  let start = 0
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (isRequestRow(messages[i])) { start = i + 1; break }
+  }
+  const notDone = notDoneCalls(messages.slice(start), log)
+  const steps: DesktopAgentStep[] = []
+  let reply = ''
+  let streaming = false
+  for (let i = start; i < messages.length; i += 1) {
+    const row = messages[i]
+    const step = stepFromRow(row, i)
+    if (step) {
+      const callId = row.meta?.tool_call_id
+      steps.push(typeof callId === 'string' && notDone.has(callId) ? { ...step, failed: true } : step)
+      continue
+    }
+    if (row.role === 'assistant' || row.role === 'streaming') {
+      const text = replyWords(row.content ?? '', row.role === 'streaming')
+      if (text) { reply = text; streaming = row.role === 'streaming' }
+    }
+  }
+  const asked = start > 0 ? messages[start - 1] : undefined
+  const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
+  return { steps, reply, streaming, request }
+}
+
+/** One row of the step list: a run of consecutive steps that read the same
+ *  (the same tool, app and key, and the same mark: returned or not, done or
+ *  not done), shown once with how many it stands for. It keeps the first
+ *  step's id, so the row stays put while the run grows. */
+export interface DesktopAgentStepRow extends DesktopAgentStep {
+  /** How many steps the row stands for, at least 1. */
+  count: number
+}
+
+function sameRow(row: DesktopAgentStepRow, step: DesktopAgentStep): boolean {
+  return row.tool === step.tool && row.app === step.app && row.key === step.key
+    && row.done === step.done && row.failed === step.failed
+}
+
+/** *steps* as the list shows them: each run of steps that read the same folds
+ *  into one row with its count. */
+export function stepRows(steps: readonly DesktopAgentStep[]): DesktopAgentStepRow[] {
+  const rows: DesktopAgentStepRow[] = []
+  for (const step of steps) {
+    const last = rows[rows.length - 1]
+    if (last && sameRow(last, step)) {
+      rows[rows.length - 1] = { ...last, count: last.count + 1 }
+    } else {
+      rows.push({ ...step, count: 1 })
+    }
+  }
+  return rows
+}
+
+/** The words a step shows, in the reader's language. */
+export function stepLabel(step: DesktopAgentStep): string {
+  const app = step.app || i18nT('desktopAgent.step.an_app')
+  switch (step.tool) {
+    case 'computer_list_apps': return i18nT('desktopAgent.step.list_apps')
+    case 'computer_launch_app': return i18nT('desktopAgent.step.launch_app', { app })
+    case 'computer_get_state': return i18nT('desktopAgent.step.get_state', { app })
+    case 'computer_click': return i18nT('desktopAgent.step.click', { app })
+    case 'computer_drag': return i18nT('desktopAgent.step.drag', { app })
+    case 'computer_type_text': return i18nT('desktopAgent.step.type_text', { app })
+    case 'computer_press_key': return step.key
+      ? i18nT('desktopAgent.step.press_key', { key: step.key, app })
+      : i18nT('desktopAgent.step.press_a_key', { app })
+    case 'computer_set_value': return i18nT('desktopAgent.step.set_value', { app })
+    case 'computer_scroll': return i18nT('desktopAgent.step.scroll', { app })
+    case 'computer_perform_action': return i18nT('desktopAgent.step.perform_action', { app })
+    case 'computer_end_turn': return ''
+  }
+}

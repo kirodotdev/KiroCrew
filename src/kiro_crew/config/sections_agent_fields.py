@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import resolve_selected_backend
 from kiro_crew.appearance_packs import safe_pack_id as _safe_pack_id
-from kiro_crew.config.fields import _safe_color
+from kiro_crew.config.fields import _meta, _safe_color
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.effort import is_valid_effort
 from kiro_crew.terminal_safe import _is_invisible
@@ -104,6 +104,27 @@ CODEX_EXTERNAL_SANDBOX_HELP = (
     "Kiro Crew's gate first. Either way, a command that runs can read every "
     "file Codex reads, including ~/.codex/auth.json. Applies to sessions "
     "started after the change."
+)
+
+
+#: ``agent.strands_providers``'s field metadata; the list's rules live in
+#: ``config.strands_providers``.
+PROVIDER_LIST_META = _meta(
+    "Strands providers",
+    (
+        "Your own model providers for the Strands harness ('strands' backend), each a "
+        "vendor with its own key, base URL and models, set up under Settings > Agent "
+        "Harness > Strands > Your providers. Each entry has 'id' (a lowercase slug, not a "
+        "built-in provider name), 'preset', 'wire' (openai-responses, openai-chat, "
+        "anthropic, bedrock, bedrock-mantle or google), 'base_url' (https, or http to this "
+        "machine; only for the first three wires), 'key' (a 'secret://<vault name>' "
+        "reference; empty only for a server on this machine), 'models' (model ids), "
+        "'region' (the two Bedrock wires only) and 'headers' (up to 8 extra request "
+        "headers, name to 'secret://<vault name>', for the first three wires). A chat picks '<id>/<model>' in its model "
+        "picker; that launch hands the harness only this entry's settings, never "
+        "agent.strands_env. A chat on a removed entry is refused at its next start. "
+        "Ignored by every other backend."
+    ),
 )
 
 
@@ -223,6 +244,13 @@ ROLE_MODEL_KEYS: tuple[str, ...] = (
 )
 
 
+# The effort a turn in a Bot's own chat runs at when no person sent it (a worker
+# report, a work-ledger wake, a heartbeat), as ``agent.role_efforts.bot_background``.
+# Effort-only and its own key, not ``background``: a level set for the background
+# worker agents must not reach a Bot's chat, so unset leaves every Bot as on main.
+BOT_BACKGROUND_ROLE = "bot_background"
+
+
 def task_kind_role(task_kind: object) -> str:
     """The role a spawn naming *task_kind* takes (``subagent_<kind>``), or ``""``."""
     return f"subagent_{task_kind}" if task_kind in TASK_KINDS else ""
@@ -258,7 +286,9 @@ def coerce_role_models(raw: object) -> dict[str, str]:
 def coerce_role_efforts(raw: object) -> dict[str, str]:
     """Normalize the per-role reasoning-effort map (agent.role_efforts).
 
-    Same role keys as :data:`ROLE_MODEL_KEYS`. Each value must be a concrete,
+    The role keys of :data:`ROLE_MODEL_KEYS`, plus :data:`BOT_BACKGROUND_ROLE`,
+    which has no model row: a Bot's chat runs on the Bot's model, and only its
+    effort changes by turn. Each value must be a concrete,
     valid effort level; ``""`` / an invalid / non-string entry is dropped so the
     stored map carries only real pins — an absent role and an empty one both
     mean "inherit the chat default effort, then the provider/model default".
@@ -266,7 +296,7 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
-    for role in ROLE_MODEL_KEYS:
+    for role in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE):
         val = raw.get(role)
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
             out[role] = val.strip()

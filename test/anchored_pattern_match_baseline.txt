@@ -13,7 +13,6 @@
  1 appearance_packs/transfer.py
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
- 2 apps/builtins/dev_fleet/fleet_state.py
  1 apps/manager_builtins.py
  2 apps/manifest.py
  1 apps/official_catalog.py
@@ -68,7 +67,6 @@
  3 dashboard/handlers/updates_check.py
  2 dashboard/handlers/updates_verdict.py
  1 dashboard/handlers/usage_spend.py
- 3 dashboard/handlers/webapp_preview.py
  1 dashboard/handlers/worktree.py
  1 dashboard/handlers_instances_peer.py
  1 dashboard/messaging_api/discord_settings.py
@@ -101,7 +99,6 @@
  1 knowledge/readers.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
- 1 member_memory_auth.py
  1 memory_kind_routing.py
  2 messaging/driver.py
  4 messaging/link.py

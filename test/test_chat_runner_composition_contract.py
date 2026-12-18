@@ -514,6 +514,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "monitor_completion",
         "_current_message",
         "_queued_entries",
+        "_router_marker",
     ]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(sig.parameters.values())[4:])
     assert inspect.iscoroutinefunction(cr._run_chat)
@@ -1321,6 +1322,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"create_task\(": (
         "dashboard/chat_turn/account_identity.py",
+        "dashboard/chat_turn/decisions_hooks.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",

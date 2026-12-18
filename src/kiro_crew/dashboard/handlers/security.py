@@ -722,10 +722,19 @@ def _user_pattern_problem(pattern: object) -> tuple[str, str] | None:
     from kiro_crew.security import (
         _DANGEROUS_AWS_FLAG_RUN,
         _LINEARIZED_AWS_FLAG_RUN,
+        _has_top_level_alternation,
+        _redos_prone,
         is_safe_user_regex,
     )
 
     if not is_safe_user_regex(pattern):
+        # ``is_safe_user_regex`` also refuses a top-level alternation, which has no
+        # backtracking risk: name that cause and the remedy its docstring gives.
+        if _has_top_level_alternation(pattern) and not _redos_prone(pattern):
+            return "top_level_alternation", (
+                "pattern rejected: a top-level alternation such as a|b is not"
+                " accepted; add each alternative as its own rule"
+            )
         error = "pattern rejected: unsafe (catastrophic-backtracking) regex"
         # A user who copies a built-in pattern and tweaks it embeds the dangerous
         # flag-run fragment verbatim and hits a dead end: the fragment is exempt
@@ -1125,6 +1134,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_config_text,
         read_endorsed_config_text,
         update_config_locked,
+    )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        POLICY_ONLY_SCOPES,
     )
     from kiro_crew.executors import (  # noqa: F401
         governance_executor,

@@ -820,7 +820,12 @@ async def _run_turn(
             note_turn_landed(self.sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone, on the
             # provider this turn ran on (a retry may have swapped it).
-            record_interaction_event(_turn_provider, session_key, "telegram")
+            record_interaction_event(
+                _turn_provider,
+                session_key,
+                "telegram",
+                usage=getattr(driver, "completion_usage", None),
+            )
         if _unfinished:
             facade.Stats().inc_message_failed()
         else:

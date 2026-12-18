@@ -310,7 +310,9 @@ class OwnerClaim:
             # differs from its .env line, or a CLI save between the two reads.
             if saved_values != _token_digest(bot, app):
                 raise ClaimRefused("credentials_mismatch", 400)
-            web = self._web_client(bot)
+            from kiro_crew.slack.web_api import system_proxy_off_loop
+
+            web = self._web_client(bot, await system_proxy_off_loop())
             auth = await self._auth_test(web)
             team = auth.get("team_id")
             if not isinstance(team, str) or not team.startswith("T"):
@@ -348,10 +350,10 @@ class OwnerClaim:
         _audit("claim_window_opened")
         return self.snapshot()
 
-    def _web_client(self, bot: str) -> Any:
+    def _web_client(self, bot: str, proxy: str) -> Any:
         from kiro_crew.slack.web_api import async_web_client
 
-        return async_web_client(bot, timeout=int(_SLACK_TIMEOUT_SECS))
+        return async_web_client(bot, timeout=int(_SLACK_TIMEOUT_SECS), proxy=proxy)
 
     def _socket_client(self, app: str, web: Any) -> Any:
         from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient

@@ -46,6 +46,14 @@ browser navigation; the remote-address check runs only for a name this lookup
 could not answer, because behind a proxy the system settings do not name (a PAC
 script) that address is the proxy's and would refuse every page.
 
+shortcut: a request sent through a proxy, Chrome's or ``http_get``'s, is looked up
+again by the proxy, so this rule binds it only as far as the proxy's own destination
+rules: a proxy that forwards to an address :func:`_answer_is_inward` refuses is reached
+by a name this lookup found public or could not answer. The rule holds there only when
+the proxy refuses those destinations itself: loopback, ``0.0.0.0/8``, ``::``,
+``169.254.0.0/16`` and :data:`_METADATA`, the IPv4 ones in IPv4-mapped and NAT64
+form too.
+
 Gateway-side only: the shim keeps importing ``url_gate`` alone.
 """
 

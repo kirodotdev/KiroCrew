@@ -1104,9 +1104,13 @@ def remove_run_worktree(
     both git checks skip) is still in the folder; only then ``git worktree
     remove`` runs, never with ``--force``. An empty *base* (recorded before an add that
     never returned) is removed forced, only while git locks it with its own add reason.
+    What a removal leaves unregistered is cleared or kept as
+    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says.
     *remove* false only reports the commits ``base..HEAD``.
     Never raises; blocks, so callers run it off the loop.
     """
+    from kiro_crew import crewmate_worktree_leftover as leftover
+
     wt = _wt()
 
     def kept(why: str, commits: tuple[str, ...] = (), count: int = -1) -> RunWorktreeReport:
@@ -1166,12 +1170,17 @@ def remove_run_worktree(
                 return kept(why, commits, count)
             # Forced twice: git removes a locked tree only so; its own add lock marks it partial.
             force = [] if base else ["--force", "--force"]
+            identity = leftover.folder_identity(expected)
             proc = wt._run_git(["worktree", "remove", *force, expected], repo)
+            left: str | None = None
+            if proc.returncode != 0:
+                left = leftover.clear_half_removed(wt, repo, expected, identity)
     except Exception:  # noqa: BLE001 - no sandbox, no git: keep it
         logger.warning("Run worktree %s could not be checked; kept", path, exc_info=True)
         return RunWorktreeReport(path, False, "it could not be checked", (), -1)
-    if proc.returncode != 0:
-        return kept(wt._git_error(proc), commits, count)
+    if proc.returncode != 0 and left != "":
+        partly = f"{left}: " if left else ""
+        return kept(partly + wt._git_error(proc), commits, count)
     logger.info("Run worktree %s removed", expected)
     return RunWorktreeReport(path, True, "", commits, count)
 
@@ -1241,8 +1250,10 @@ def remove_crewmate_worktrees(
     ``None`` means that cannot be told (a process with no slot map), and keeps
     every worker's own folder that way. A shared worktree in *keep_shared* (real
     paths) stays too: a session may still resume into it. Every kept one is listed
-    in ``kept``. Branches stay, and the repository's own checkout is never touched. A link
-    where the folder should be is not followed.
+    in ``kept``, and one git left half-removed is cleared as
+    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says. Branches
+    stay, and the repository's own checkout is never touched. A link where the folder
+    should be is not followed.
     """
     wt = _wt()
     root = _root(workspace_dir, slug)
@@ -1450,6 +1461,8 @@ def _remove_one(
 def _remove_one_locked(
     wt, dest: str, removed: list[str], kept: list[str], keep_reason: _KeepReason
 ) -> None:
+    from kiro_crew import crewmate_worktree_leftover as leftover
+
     force: list[str] = []
     try:
         repo = repo_root(dest) or ""
@@ -1466,15 +1479,19 @@ def _remove_one_locked(
             logger.warning("Bot worktree %s kept: %s", dest, why)
             kept.append(dest)
             return
+        identity = leftover.folder_identity(dest)
         proc = wt._run_git(["worktree", "remove", *force, dest], repo)
     except Exception:  # noqa: BLE001 - no sandbox, no git: keep it
         logger.warning("Bot worktree %s could not be removed", dest, exc_info=True)
         kept.append(dest)
         return
     if proc.returncode != 0:
-        logger.warning("Bot worktree %s kept: %s", dest, wt._git_error(proc))
-        kept.append(dest)
-        return
+        left = leftover.clear_half_removed(wt, repo, dest, identity)
+        if left != "":
+            partly = f"{left}: " if left else ""
+            logger.warning("Bot worktree %s kept: %s%s", dest, partly, wt._git_error(proc))
+            kept.append(dest)
+            return
     removed.append(dest)
     _release(repo, dest)
 

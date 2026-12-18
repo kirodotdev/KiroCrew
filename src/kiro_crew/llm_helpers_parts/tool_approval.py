@@ -36,6 +36,7 @@ from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     _EDIT_TOOL_KIND,
     _normalize_tool_name,
+    approver_present,
     effective_denied_regexes_from_config,
     hook_gate_kwargs,
     proven_fetch_url,
@@ -694,9 +695,16 @@ def tool_input_screen(
         # Every path check of this one call shares one resolver wait budget. An
         # off-loop thread has no wait allowance, so without it a call naming many slow
         # mounts holds this worker for a budget plus grace per path. A spent budget
-        # refuses the next path as unverifiable, which denies the call.
+        # refuses the next path as unverifiable, which denies the call. The host-stamped
+        # ``$KIROCREW_SCRATCH`` is bound here as ``HookManager.judge`` binds it.
+        binding = getattr(event, "scratch_binding", "") or ""
         with bounded_judgment():
-            return _scan_off_loop()
+            if not binding:
+                return _scan_off_loop()
+            from kiro_crew.security.self_kill_scratch_var import bound_scratch
+
+            with bound_scratch(binding):
+                return _scan_off_loop()
 
     return _bounded_scan_off_loop()
 
@@ -1165,43 +1173,47 @@ async def _resolve_permission(
     _held = list(_bot_held) + _web_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
-        tool_result = await run_in_tool_gate_pool(
-            hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            app_run=app_run,
-            # The agent that serves the session, so a bound grant's launch is checked.
-            served_agent=effective_agent(provider),
-            **hook_gate_kwargs(event),
-            **_waiver_kwargs,
-            # READ_ONLY asks for the classifier's verdict alone: the gate skips
-            # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
-            # for the caller rather than for the call's effect, so a grant that
-            # shadows a read still lets the classifier approve the read and a
-            # grant that shadows a write approves nothing. Under READ_ONLY the
-            # provenance flag above is also what lets a host-known built-in
-            # (``fs_read``) count as proven read-only. HOOK_BASED keeps the
-            # grants — its approver is the card they skip.
-            classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
-        )
-        if also_agent and also_agent != agent and tool_result.action != TOOL_DENY:
-            # The call's second name, judged the same way; the stricter verdict holds.
-            also_result = await run_in_tool_gate_pool(
+        # A person can answer this request only when the caller passed an approver;
+        # with none, the gate judges a Windows share read as before (approver_present).
+        with approver_present(on_tool_approval is not None):
+            tool_result = await run_in_tool_gate_pool(
                 hooks.on_tool_call,
                 event.title,
                 on_queue_timeout=hook_gate_busy,
                 session_key=session_key,
-                agent=also_agent,
+                agent=agent,
                 app=app,
                 app_run=app_run,
+                # The agent that serves the session, so a bound grant's launch is checked.
                 served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
                 **_waiver_kwargs,
+                # READ_ONLY asks for the classifier's verdict alone: the gate skips
+                # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
+                # for the caller rather than for the call's effect, so a grant that
+                # shadows a read still lets the classifier approve the read and a
+                # grant that shadows a write approves nothing. Under READ_ONLY the
+                # provenance flag above is also what lets a host-known built-in
+                # (``fs_read``) count as proven read-only. HOOK_BASED keeps the
+                # grants — its approver is the card they skip.
                 classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
             )
+        if also_agent and also_agent != agent and tool_result.action != TOOL_DENY:
+            # The call's second name, judged the same way; the stricter verdict holds.
+            with approver_present(on_tool_approval is not None):
+                also_result = await run_in_tool_gate_pool(
+                    hooks.on_tool_call,
+                    event.title,
+                    on_queue_timeout=hook_gate_busy,
+                    session_key=session_key,
+                    agent=also_agent,
+                    app=app,
+                    app_run=app_run,
+                    served_agent=effective_agent(provider),
+                    **hook_gate_kwargs(event),
+                    **_waiver_kwargs,
+                    classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
+                )
             if also_result.action == TOOL_DENY or tool_result.action == TOOL_AUTO_APPROVE:
                 tool_result = also_result
         if tool_result.action == TOOL_DENY:

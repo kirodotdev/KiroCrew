@@ -93,6 +93,13 @@ class TestVendoredClaudeAcp:
 
 
 class TestResolveClaudeAcpBin:
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, _floor_monkeypatch):
+        # These tests fake the home; a host MISE_DATA_DIR (a gateway child gets
+        # one from env.activate_mise) would point the lookup at the real installs.
+        _floor_monkeypatch.delenv("MISE_DATA_DIR", raising=False)
+        _floor_monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
     def test_env_override_wins(self, tmp_path, monkeypatch):
         from kiro_crew.acp import client as client_mod
         from kiro_crew.acp.client import _resolve_claude_acp_bin

@@ -136,6 +136,14 @@ describe('SteeringTab', () => {
     expect(screen.getAllByText('Global').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Workspace').length).toBeGreaterThan(0)
     expect(screen.getByText('Steering (2)')).toBeInTheDocument()
+    expect(screen.queryByTestId('steering-cloud-truncated')).not.toBeInTheDocument()
+  })
+
+  it('shows when the cloud listing is incomplete alongside the retained rows', async () => {
+    mockApi.steeringFiles.mockResolvedValue({ ...FILES, cloud_truncated: true })
+    renderTab()
+    expect(await screen.findByTestId('steering-cloud-truncated')).toHaveTextContent('Kiro syncs more files than this list shows.')
+    expect(screen.getByRole('button', { name: 'Select personal.md' })).toBeInTheDocument()
   })
 
   it('badges a linked entry and disables Edit and Delete on it', async () => {
@@ -206,6 +214,42 @@ describe('SteeringTab', () => {
     await waitFor(() => expect(screen.getByTestId('md')).toBeInTheDocument())
     expect(mockApi.steeringFile).toHaveBeenCalledTimes(1)
     expect(mockApi.steeringFile.mock.calls[0][0]).toBe('workspace/api.md')
+  })
+
+  it('lists the documents Kiro cloud syncs as read-only, with their mode, and never fetches them', async () => {
+    // KAS loads these from its replica; the server lists them by name and
+    // declaration only and refuses every write, so the tab shows no body and no
+    // live Edit or Delete.
+    const READ_ONLY = 'Synced from Kiro — listed only. Its contents are not shown here. Change it in Kiro.'
+    const cloud = (source: string, rel: string, inclusion: string) => ({
+      ...FILES.files[0],
+      key: `${source}/${rel}`, name: rel, rel, source,
+      path: `~/.kiro/cloud-cache/resolved/config/x/steering/${rel}`,
+      description: `Doc ${rel}`, inclusion, inclusion_declared: inclusion,
+      linked: false, editable: false, readable: false, target: '',
+    })
+    mockApi.steeringFiles.mockResolvedValue({
+      ...FILES,
+      files: [cloud('kiro-org', 'org.md', 'manual'), cloud('kiro-cloud', 'mine.md', 'always'), FILES.files[1]],
+    })
+    renderTab()
+    await waitFor(() => expect(screen.getByText('Steering (3)')).toBeInTheDocument())
+    const list = screen.getByRole('group', { name: 'Steering files' })
+    expect(within(list).getByText('Organization')).toBeInTheDocument()
+    expect(within(list).getByText('Your account')).toBeInTheDocument()
+    expect(within(list).getByText('manual')).toBeInTheDocument()
+    expect(screen.queryByTestId('steering-linked-chip')).not.toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByText(READ_ONLY)).toBeInTheDocument())
+    expect(screen.getByText('Edit')).toBeDisabled()
+    expect(screen.getByText('Delete')).toBeDisabled()
+    expect(screen.getByText('Delete')).toHaveAttribute('title', READ_ONLY)
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('md')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Select mine.md' }))
+    await waitFor(() => expect(screen.getByText('mine.md', { selector: '.text-sm.font-bold' })).toBeInTheDocument())
+    expect(screen.getByText(READ_ONLY)).toBeInTheDocument()
+    expect(mockApi.steeringFile).not.toHaveBeenCalled()
   })
 
   it('shows a refused read instead of loading forever', async () => {

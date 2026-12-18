@@ -3,8 +3,10 @@
 X1 the report was written by the CALLER, after ``build_bundle`` had renamed the previous
    bundle aside and deleted it. So a report write that failed left a non-zero exit code, no
    report, and the operator's previous bundle gone -- a failure that had already replaced what
-   it was going to replace. Everything the report says is known before the swap, so it is
-   written there, inside the transaction that restores the previous bundle.
+   it was going to replace. Everything the report says is known before the swap, so its
+   run-id temp is written there, inside the transaction that restores the previous bundle.
+   The report is published from that temp by exclusive hard link after promotion, and before
+   the previous bundle is deleted.
 
 X2 the carried plan was read OUTSIDE the cleanup transaction, so an unreadable plan raised a
    bare ``OSError`` past every handler and stranded the staging tree AND its marker. The marker

@@ -35,6 +35,7 @@ from kiro_crew.kiro_prerequisite_identity_store import _prepare_auth_workspace
 from kiro_crew.kiro_prerequisite_process import _UNVERIFIED_SANDBOX_MODE, ProcessResult
 from kiro_crew.kiro_prerequisite_status import (
     BUNDLED_CLI_UPDATE_REFUSAL,
+    KAS_BUNDLE_CLI_UPDATE_REFUSAL,
     KIRO_CLI_UPDATE_COMMAND,
     PrerequisiteStatus,
     _platform_label,
@@ -353,6 +354,13 @@ def _relay_route_configured() -> bool:
     return agent.acp_backend == ACP_BACKEND_KAS and not agent.kas_bundle
 
 
+def _kiro_cli_outside_installation() -> bool:
+    """``crewmate_harness.kiro_cli_outside_installation`` on a fresh config. Blocking."""
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation
+
+    return kiro_cli_outside_installation()
+
+
 def _whoami_skip_allowed() -> bool:
     """Whether a status or boot read may skip ``whoami``: nothing here signs in via kiro-cli.
 
@@ -477,6 +485,17 @@ async def _probe(
             self._home,
             self._environ,
         )
+        # An established install where nothing runs kiro-cli (the KAS bundle route)
+        # reports an installed copy as a host without one, and spawns nothing. First
+        # run keeps the probe: its harness chooser offers Kiro CLI and shows the real
+        # install and sign-in state of that choice.
+        unused: bool = (
+            bool(candidates)
+            and self._initial_setup_complete
+            and await asyncio.to_thread(_kiro_cli_outside_installation)
+        )
+        if unused:
+            candidates = []
         # ACP resolves the first executable candidate. Probe that exact
         # candidate instead of skipping a broken entry and approving a
         # different binary than the session launcher will use.
@@ -864,6 +883,9 @@ async def update_cli(self: KiroPrerequisiteService, caller: str = "") -> dict[st
     error = ""
     if not executable:
         error = "Kiro CLI could not be found to update."
+    elif await asyncio.to_thread(_kiro_cli_outside_installation):
+        # The engine moves with the release's pin, and nothing here runs kiro-cli.
+        error = KAS_BUNDLE_CLI_UPDATE_REFUSAL
     elif is_bundled_kiro_cli(executable, self._environ):
         # The bundled copy lives inside the signed app bundle: writing there
         # breaks the codesign seal (Gatekeeper then calls the app "damaged"),

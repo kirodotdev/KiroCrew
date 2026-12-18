@@ -26,6 +26,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import memory_writes_off_key
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers.cron_caller_session import _recognize_session
+from kiro_crew.dashboard.handlers.cron_lesson_agent_profile import _agent_memory_writes_refusal
 from kiro_crew.dashboard.handlers.cron_lesson_supersede import (
     _candidate_sweepable_source,
     _resolve_and_supersede,
@@ -76,6 +77,7 @@ from ._shared import (
     _get_memory,
     _is_restricted_session,
     _redact_memory_field,
+    closed_dashboard_session_blocks_reads,
     guard_owner_surface_routes,
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -355,6 +357,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    refusal = await _agent_memory_writes_refusal(state, sk, "learn_add")
+    if refusal is not None:
+        return refusal
     # Validate body fields against the SAME schema the learn_add MCP tool uses
     # (LEARN_ADD_SCHEMA), so REST and tool paths share one source of truth:
     # rule must be a string (bounded to MAX_SHORT_STRING), category/scope are
@@ -1231,6 +1236,9 @@ async def api_lessons_update(request: web.Request) -> web.Response:
             else f"Persistent memory writes are disabled ({writes_off} is false)."
         )
         return web.json_response({"error": reason, "code": code}, status=403)
+    refusal = await _agent_memory_writes_refusal(state, sk, "learn_update")
+    if refusal is not None:
+        return refusal
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err
@@ -1553,7 +1561,9 @@ async def api_lessons(request: web.Request) -> web.Response:
     # Block lesson reads only for temporary sessions (blocks_reads=True).
     # Incognito sessions can read lessons (memory context is already injected).
     # The empty page is marked so a reader can tell "withheld" from "none saved".
-    if _blocks_reads_session(state, request):
+    if _blocks_reads_session(state, request) or await closed_dashboard_session_blocks_reads(
+        state, request
+    ):
         sk = request.headers.get("X-Session-Key", "")
         _sel().log_api_access(
             caller=sk,
@@ -1696,6 +1706,7 @@ async def api_lessons(request: web.Request) -> web.Response:
         # Deferred import: ``vector_memory`` pulls snowballstemmer plus the
         # optional numpy/faiss imports, and this helper is the handler's only
         # use of it, on one dashboard read path.
+        from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
         from kiro_crew.vector_memory import _lesson_display_text, _lesson_fields_for_row
 
     data: list[dict] = []
@@ -1704,9 +1715,8 @@ async def api_lessons(request: web.Request) -> web.Response:
     # the TAIL of this list, so a newest-first response would show the oldest
     # of the capped window there.
     for e in reversed(vs_lessons):
-        try:
-            decoded = json.loads(e["value_json"])
-        except (json.JSONDecodeError, TypeError):
+        decoded = decode_lesson_value(e["value_json"])
+        if decoded is UNREADABLE:
             continue
         # Rendered text for either storage shape: mapping-shaped rows
         # (write_lesson's format and the onboarding import's) would otherwise
