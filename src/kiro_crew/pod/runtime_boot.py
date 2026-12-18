@@ -249,7 +249,7 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
 #                    `KIROCREW_PORT`, so it lands on the LIVE gateway; `chat --tui`
 #                    branches into `_tui`. Other client verbs use
 #                    `port_resolution.resolve_client_port`, which honours it.
-#   logs           — `cli_server._logs_cmd` reads the HOST unit's journal while looking
+#   logs           — `cli_server_service._logs_cmd` reads the HOST unit's journal while looking
 #                    like the pod's; `kirocrew pod logs NAME` reads the pod's own unit
 #   mcp-*          — stdio server entrypoints, not user-facing commands
 #

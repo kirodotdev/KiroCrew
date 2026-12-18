@@ -687,7 +687,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # 5s-capped, read-only query. Reads only stdout (the ageing config) to
         # decide whether a tmpfiles rule ages the temp dir.
         "doctor_checks/resources.py::_tmpfiles_ages",
-        "cli_server.py::_logs_cmd",
+        "cli_server_service.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
         # Foreground last-resort restart (a cutover on a host with no drivable
         # service manager): a detached `kirocrew restart --port <marker port>`,
