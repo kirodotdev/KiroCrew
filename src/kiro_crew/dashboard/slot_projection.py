@@ -758,8 +758,9 @@ class SlotProjection:
             # ``assistant`` or ``""`` before either did. The Crew API chat list reads it.
             "last_conv_role": last_conv_role,
             "needs_input": needs_input,
-            # The chat's own question only, without a run's wait: what Pause all, the
-            # workers panel and the terminal chat read, since only it blocks the turn.
+            # The chat's own question only, without a run's wait: what Pause all and the
+            # workers panel read, since only it blocks the turn. The terminal chat reads
+            # ``needs_input``, so a run's wait ends it as asked.
             "own_needs_input": own_needs_input,
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),
