@@ -388,9 +388,24 @@ def _main(argv: list[str] | None = None) -> int:
     provider_id = make_id(app, provider) if provider else ""
     if not provider_id:
         from kiro_crew.apps.manager import get_app_manifest
+        from kiro_crew.apps.manifest_names import is_app_dir_name
 
-        manifest = get_app_manifest(app)
-        declared = manifest.contributes.memoryProviders.usable() if manifest else []
+        # ``app_dir`` raises on an id that is not one plain folder name; no app has one.
+        try:
+            manifest = get_app_manifest(app) if is_app_dir_name(app) else None
+        except OSError:
+            # An app folder this account cannot open: its app.json cannot be read.
+            manifest = None
+        if manifest is None:
+            print(f"app {app!r} is not installed, or its app.json cannot be read", file=sys.stderr)
+            return 2
+        declared = manifest.contributes.memoryProviders.usable()
+        if not declared:
+            print(
+                f"app {app!r} declares no usable memory provider (contributes.memoryProviders)",
+                file=sys.stderr,
+            )
+            return 2
         if len(declared) != 1:
             print(f"name the provider: --app {app}/<provider id>", file=sys.stderr)
             return 2

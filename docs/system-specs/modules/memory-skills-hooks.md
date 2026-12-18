@@ -8197,7 +8197,10 @@ a `put` answered as inserted whichever check fails (after a first `put` that rai
 `unavailable` or `invalid`, the same idempotency key is sent once more to learn the id of
 a write that may have landed); a run whose `put` passed with no new probe fails `delete`,
 since no delete was checked. `python -m kiro_crew.memory_provider.conformance --app
-<app>[/<provider>]` runs the read-only checks through the gateway. The route refuses
+<app>[/<provider>]` runs the read-only checks through the gateway. Without `/<provider>`
+it checks the app's one usable provider; it exits 2 without asking the gateway, naming
+the reason, when no installed app has that id (or its `app.json` cannot be read), when
+the app declares no usable provider, or when it declares two or more. The route refuses
 Crew's own memory (400 `not_an_app_provider`): the kit's fixed `conformance` store is
 not one Crew declares. With `write` and a
 `bench` section it also checks that `reset` refuses a live scope, empties a bench store,
