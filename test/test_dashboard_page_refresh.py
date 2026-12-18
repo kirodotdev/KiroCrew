@@ -450,3 +450,23 @@ def test_a_spec_outside_crons_is_never_read(monkeypatch, tmp_path) -> None:
     elsewhere = tmp_path / ("ci_" + __import__("hashlib").sha256(body).hexdigest() + ".py")
     elsewhere.write_bytes(body)
     assert page_refresh.script_intact(f"{elsewhere}:refresh") is False
+
+
+def test_a_data_home_that_is_itself_a_link_still_gets_its_scripts(monkeypatch, tmp_path) -> None:
+    real = tmp_path / "other-disk"
+    (real / "crons").mkdir(parents=True)
+    home = tmp_path / "home-link"
+    home.symlink_to(real)  # the owner's own layout, not an agent's plant
+    monkeypatch.setattr(
+        page_refresh,
+        "applied_refresh",
+        lambda _slug: (3, [{"type": "ci", "every_min": 10, "script": _SRC}]),
+    )
+    monkeypatch.setattr(
+        page_refresh, "scripts_dir", lambda slug: home / "crons" / "dashboard-refresh" / slug
+    )
+    store = _Store()
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))["added"] == 1
+    assert [p.name[:3] for p in (real / "crons" / "dashboard-refresh" / "ada-bot").iterdir()] == [
+        "ci_"
+    ]

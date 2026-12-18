@@ -80,7 +80,7 @@ describe('DashboardRefreshBar', () => {
     expect(await screen.findByTestId('dashboard-refresh-button')).toBeDisabled()
   })
 
-  it('a press that started nothing because a script changed says it once, by the notice', async () => {
+  it('a press that starts nothing beside a changed script still says so', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci'), source('deploys', { changed: true })], wait_s: 0 })
     const press = vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
       new ApiError(409, 'refresh_not_started', JSON.stringify({ error: 'x', code: 'refresh_not_started' })),
@@ -90,7 +90,7 @@ describe('DashboardRefreshBar', () => {
     await waitFor(() => expect(press).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled())
     expect(screen.getByTestId('dashboard-refresh-script-changed')).toBeInTheDocument()
-    expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
+    expect(screen.getByTestId('dashboard-refresh-press-failed')).toHaveTextContent('No refresh script could start')
   })
 
   it('a script changed after it was written shows an error notice', async () => {

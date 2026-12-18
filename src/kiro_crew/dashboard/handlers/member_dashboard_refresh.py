@@ -115,10 +115,15 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
             row.pop("failed_at", None)
             row.pop("last_error", None)
         failure = failed_by_type.get(entry["type"])
+        # Only a later record from the failing job itself clears its failure: another
+        # writer's record of the same type gives the data its age, not the job's health.
+        same_writer = failure is not None and str(row.get("writer") or "") == str(
+            failure.get("writer") or ""
+        )
         if (
             failure
             and not row.get("failed_at")
-            and str(failure.get("at") or "") > str(row.get("at") or "")
+            and (not same_writer or str(failure.get("at") or "") > str(row.get("at") or ""))
         ):
             row["failed_at"] = failure.get("at")
             row["last_error"] = failure.get("error")

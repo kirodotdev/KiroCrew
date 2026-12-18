@@ -209,6 +209,8 @@ def _pinned_scripts_dir(slug: str, *, create: bool = False, parent: bool = False
     ``crons/`` is writable by agents, and this runs in the gateway, outside their
     sandbox: a link planted at any folder on the way would point its writes and
     deletes at a folder the agent cannot touch itself. A link raises ``OSError``.
+    The walk starts at the data home's real path: the data home itself may be a link
+    the owner made (to another disk), and only the folders below it are agent-written.
     *parent* stops one folder short, for removing the Bot's folder itself.
     """
     from kiro_crew import platform_compat
@@ -216,7 +218,7 @@ def _pinned_scripts_dir(slug: str, *, create: bool = False, parent: bool = False
     folder = scripts_dir(slug)
     with contextlib.ExitStack() as stack:
         current = stack.enter_context(
-            platform_compat.pinned_directory(folder.parents[2], links_only=True)
+            platform_compat.pinned_directory(os.path.realpath(folder.parents[2]), links_only=True)
         )
         for name in folder.parts[-3:-1] if parent else folder.parts[-3:]:
             if create and not current.is_dir(name) and not current.is_link(name):

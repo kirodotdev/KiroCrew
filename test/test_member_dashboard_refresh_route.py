@@ -103,6 +103,28 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     assert rows["boom"]["last_error"] == "upstream 503"
 
 
+def test_another_writers_record_does_not_hide_the_jobs_failure(monkeypatch) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    value = {
+        # A user's own cron wrote ``ci`` after the page's job failed.
+        "latest": {"ci": {"data": {}, "at": "2026-12-17T18:05:00+00:00", "writer": "cron:mine"}},
+        "failures": [
+            {"writer": "cron:j1", "at": "2026-12-17T18:01:00+00:00", "error": "upstream 503"}
+        ],
+    }
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    (row,) = route._sources("ada-bot", {"j1": "ci"})
+    assert row["at"] == "2026-12-17T18:05:00+00:00"
+    assert row["failed_at"] == "2026-12-17T18:01:00+00:00" and row["last_error"] == "upstream 503"
+
+
 def test_a_press_that_starts_nothing_says_so_and_keeps_the_window(monkeypatch) -> None:
     _wire(monkeypatch)
 

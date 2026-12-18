@@ -125,7 +125,8 @@ case-insensitive disk keeps a file a job runs under another spelling, and a sync
 fails part-way leaves each remaining job its file. Only names this module writes
 (`<type>_<sha256>.py`) are ever deleted, so a helper kept in the folder stays, and every
 write, listing and delete goes through the folder pinned from the data home down with no
-link on the way (`platform_compat.pinned_directory`): `crons/` is writable by agents and
+link on the way (`platform_compat.pinned_directory`, from the data home's real path, since the owner may
+make the data home itself a link): `crons/` is writable by agents and
 the sync runs outside their sandbox, so a planted link refuses the sync instead of
 pointing it elsewhere; Keep's reply names such a failure
 under `refresh`. The state read is gated like the page read (owner or relay teammate),
