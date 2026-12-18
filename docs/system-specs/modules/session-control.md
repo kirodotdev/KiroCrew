@@ -1286,7 +1286,11 @@ one the worker's own spec gives, narrowed by the conductor's own selection witho
 its grants (`starter_scope`, the list dispatch and `[WORKER MCP]` read), so a grant
 never passes on (`unknown_mcp_server`, the dispatch check); the
 backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`). Names already held
-answer `already_granted` and write nothing. It then appends the names to the
+answer `already_granted` and write nothing. An open ask (`item_asked`), and each
+refusal the `decide` meets before its write (`crew_log_off`, `crew_log_unit_unknown`,
+the size refusals, `cache_dirty`), answer before the record is touched: the route
+first runs the `decide` through the same path with a `before_write` that stops it
+unwritten. It then appends the names to the
 record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
 `decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
 decision, decision time or ask changed, it closed, its worker or instance changed,
@@ -1336,6 +1340,12 @@ agent change, a Bot's memory, and the like) each land inside one of its three
 read-to-write windows, or the record cannot be written. The close or bind still lands,
 the grant stays on the record, and an `error` audit row names `grants_not_dropped` and
 the record's key; the next bind or a revive clears it.
+Limit: a grant refused after its record write (a ledger write that lands between the
+dry run and the board lock, or a write that fails) puts its names back, but a worker
+start that read the record in that window composed its servers from it. Those names
+had passed the fence (`_grant_record` refuses a name the worker's spec and the
+conductor's selection do not give). That session keeps them until its servers are
+next composed from the record: its next start, or a later grant's delivery.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
