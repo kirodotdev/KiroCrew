@@ -501,6 +501,20 @@ class RuntimeOwnership:
             logger.info("runtime_ownership outcome=closed_to_joins pid=%s", pid)
         return closed
 
+    def close_runtimes_to_joins(self, match: Callable[[object], bool]) -> int:
+        """:meth:`close_to_joins` for each live runtime OBJECT *match* accepts; how many closed.
+
+        By object, not pid, for the reason :meth:`leases_on_runtime` gives.
+        """
+        closed = 0
+        for entry in self._entries:
+            if entry.closed or not match(entry.runtime) or not self._alive(entry):
+                continue
+            entry.closed = True
+            closed += 1
+            logger.info("runtime_ownership outcome=closed_to_joins pid=%s", _pid_of(entry.runtime))
+        return closed
+
     def lease_keys_on_pid(self, pid: int) -> frozenset[str]:
         """WHICH sessions hold a live lease on *pid*, for the auth boundary.
 
