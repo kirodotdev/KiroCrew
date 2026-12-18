@@ -1083,7 +1083,7 @@ class _ParkingLock:
         if parks:
             self._watched.note(parked=1)
         try:
-            await self._lock.acquire()
+            await asyncio.wait_for(self._lock.acquire(), timeout=30)
         finally:
             if parks:
                 self._watched.note(parked=-1)
@@ -1243,13 +1243,13 @@ async def test_a_grant_cancelled_while_it_holds_the_locks_frees_them(records, mo
         told.append(notice)
         if len(told) == 1:
             entered.set()
-            await asyncio.Event().wait()  # held here until cancelled
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=30)  # until cancelled
         return grant.NOW
 
     monkeypatch.setattr(grant, "deliver", deliver)
     item_id = _open_item()
     first = asyncio.create_task(_call({"item_id": item_id, "servers": ["slack"]}))
-    await entered.wait()
+    await asyncio.wait_for(entered.wait(), timeout=30)
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first
