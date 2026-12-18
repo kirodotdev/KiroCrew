@@ -15,6 +15,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -767,11 +768,19 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         run_pin = job.secret_env_pin
         run_dest = (job.channel_type, job.target_id)
         run_channel = (job.channel or "", job.thread_ts or "")
+        # A page's refresh script runs only the bytes its approved file name hashes.
+        from kiro_crew.dashboard import page_refresh
+
+        expected = page_refresh.expected_digest(job)
         result = await run_in_cron_pool(
             _vet_at_claim_then,
             handoff,
             job,
-            run_script_sandboxed,
+            (
+                functools.partial(run_script_sandboxed, expected_sha256=expected)
+                if expected
+                else run_script_sandboxed
+            ),
             job.script,
             job.id,
             job.message,

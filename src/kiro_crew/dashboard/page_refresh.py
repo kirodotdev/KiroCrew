@@ -17,7 +17,8 @@ script runs on the gateway host, so a person approves it, as ``cron_add`` asks. 
 ``crons/`` folder stays writable by agents, so that yes holds only for the bytes the
 name hashes: :func:`tamper_reason` refuses a run whose file no longer matches its
 name, at fire time and again at claim time (``mcp_cron_vet.vet_job_at_fire_time``),
-for a scheduled run, a Heartbeat and a Refresh press alike. Apply, rollback and a template adopt
+for a scheduled run, a Heartbeat and a Refresh press alike, and the launcher runs only
+the bytes it checked against :func:`expected_digest` (``cron_script_verified``). Apply, rollback and a template adopt
 call it, so a saved draft runs nothing, a rollback runs the older version's script,
 and a page that leaves the Bot leaves no job behind.
 
@@ -128,9 +129,9 @@ def script_intact(spec: str) -> bool:
     """Whether the file a job spec (``<path>:refresh``) names holds the bytes its name
     hashes. ``False`` for a missing, unreadable or oversized file. Blocking IO.
 
-    shortcut: the launcher re-reads the file after this check (claim time), so a
-    write inside that gap still runs; executing the verified bytes, as a granted
-    script does (``cron_script``), would close it.
+    This is the early refusal; the launcher checks the digest again on the bytes it
+    reads and runs only those (``cron_script_verified``), so a swap after this check
+    runs nothing it did not verify.
     """
     from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
 
@@ -149,6 +150,15 @@ TAMPERED_ERROR: Final[str] = (
     "Error: this Dashboard refresh script changed on disk after it was written, so it "
     "will not run. Apply the page again to restore it."
 )
+
+
+def expected_digest(job: Any) -> str:
+    """The sha256 a refresh job's script must hash to (its file name's), else ``""``
+    for every other job. The launcher runs only bytes that match it."""
+    managed = getattr(job, "managed_by", "")
+    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+        return ""
+    return Path(str(getattr(job, "script", "")).rsplit(":", 1)[0]).stem.rpartition("_")[2]
 
 
 def tamper_reason(job: Any) -> str | None:

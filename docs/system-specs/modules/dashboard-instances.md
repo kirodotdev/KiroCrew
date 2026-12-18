@@ -111,7 +111,10 @@ run whose file no longer matches its name, inside `mcp_cron_vet.vet_job_at_fire_
 (fire time and claim time, so a scheduled run, a Heartbeat and a press alike), and the
 run fails with that reason. Applying the page again writes the approved bytes back.
 The state read marks such a source `changed` and the bar shows an error notice. The
-launcher still re-reads the file after the claim-time check, a gap left open. A run of a retired job is stopped
+launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
+`run_script_sandboxed` reads the file once, checks the digest on those bytes and runs a
+private `0600` copy of them (`cron_script_verified`), so a swap after the check runs
+nothing it did not verify. A run of a retired job is stopped
 (`end_removed_runs`). Files no entry names are deleted last, compared by file identity so a
 case-insensitive disk keeps a file a job runs under another spelling, and a sync that
 fails part-way leaves each remaining job its file; Keep's reply names such a failure

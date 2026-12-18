@@ -79,6 +79,7 @@ from kiro_crew.cron_script_redaction import (
     _output_tail,
     _safe_tail_redaction_window,
 )
+from kiro_crew.cron_script_verified import stage_verified_body
 from kiro_crew.github_runner import prevalidated_gh_env
 from kiro_crew.mcp_gateway.backend_tmp import tmp_env
 from kiro_crew.sandbox import (
@@ -210,8 +211,12 @@ def run_script_sandboxed(
     delivery: str = "",
     internal_secret_provider: Callable[[], str] | None = None,
     job_env: dict[str, str] | None = None,
+    expected_sha256: str = "",
 ) -> dict:
     """Run a cron script in a sandboxed subprocess via wrap_argv().
+
+    ``expected_sha256`` names the bytes the job was approved for: they are read
+    once, checked and run from a private copy (``cron_script_verified``).
 
     Returns: {"status": "ok"|"skip"|"done"|"error", "message": "...", "error": "..."}
 
@@ -282,6 +287,11 @@ def run_script_sandboxed(
         pinned_dir = tempfile.mkdtemp(prefix="kirocrew_cron_pin_")
         import_dir_str = pinned_dir
 
+    verified_copy, verify_err = stage_verified_body(file_path_str, expected_sha256, script_body)
+    if verify_err:
+        if pinned_dir:
+            shutil.rmtree(pinned_dir, ignore_errors=True)
+        return {"status": "error", "error": verify_err}
     stdin_payload: str | None = None
     if resolved_secret_env:
 
@@ -385,7 +395,7 @@ def run_script_sandboxed(
         "if _payload:\n"
         f"    _src = base64.b64decode(_payload['body_b64'])\n"
         "else:\n"
-        f"    with open({file_path_str!r}, 'rb') as f:\n"
+        f"    with open({verified_copy or file_path_str!r}, 'rb') as f:\n"
         "        _src = f.read()\n"
         # The stream and writer the status envelope goes out on, bound before
         # the script body runs so a body that rebinds ``sys.stdout`` cannot
@@ -821,6 +831,8 @@ def run_script_sandboxed(
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
+        if verified_copy:
+            Path(verified_copy).unlink(missing_ok=True)
         for private_dir in filter(None, (secret_dir, pinned_dir)):
             shutil.rmtree(private_dir, ignore_errors=True)
         if not cron_scratch_used:
@@ -1410,6 +1422,7 @@ _OWNERS = (
     "kiro_crew.cron_script_redaction",
     "kiro_crew.cron_script_paths",
     "kiro_crew.cron_script_grants",
+    "kiro_crew.cron_script_verified",
     "kiro_crew.cron_script_procs",
     "kiro_crew.cron_script_mcp",
     "kiro_crew.cron_script_context",
@@ -1548,6 +1561,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pem_open_label,
         _pem_state_before,
     )
+    from kiro_crew.cron_script_verified import CHANGED_ERROR  # noqa: F401
     from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows  # noqa: F401
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401

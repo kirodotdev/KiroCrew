@@ -405,3 +405,14 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
 def test_only_a_refresh_job_is_checked_against_its_name() -> None:
     other = _Job("user", managed_by="", script="crons/anything.py:poll")
     assert page_refresh.tamper_reason(other) is None
+
+
+def test_the_launcher_is_given_the_digest_a_refresh_file_name_holds(tmp_path) -> None:
+    digest = "ab" * 32
+    job = _Job(
+        "j",
+        managed_by=page_refresh.managed_key("ada-bot", "ci"),
+        script=f"/x/ci_{digest}.py:refresh",
+    )
+    assert page_refresh.expected_digest(job) == digest
+    assert page_refresh.expected_digest(_Job("user", script="crons/poll.py:run")) == ""
