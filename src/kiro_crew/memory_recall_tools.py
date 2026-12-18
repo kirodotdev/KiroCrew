@@ -818,9 +818,9 @@ def _fact_id_tokens(query: str) -> list[tuple[int, int, Identifier]]:
 #: The ``@<version>`` recall prints after a memory's id (``memory_verdicts.version``),
 #: on a bracketed reference, a ``key:`` id or an episode's uuid. It names no memory.
 _VERSION_SUFFIX = re.compile(
-    r"(\[memory:[^\]\s@]+|\bkey:[A-Za-z0-9_.]+"
-    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
-    r"@[0-9a-fA-F]{4}(?![0-9A-Za-z])"
+    r"(\[memory:[^\]\s@]+|(?<![0-9A-Za-z_.:-])key:[A-Za-z0-9_.]+"
+    r"|(?<![0-9A-Za-z_.:-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"@[0-9a-fA-F]{4}(?![0-9A-Za-z_@]|[.:/\\-][0-9A-Za-z])"
 )
 
 

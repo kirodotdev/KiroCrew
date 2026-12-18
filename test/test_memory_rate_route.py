@@ -478,8 +478,24 @@ def test_exact_finds_a_reference_as_a_reply_prints_it(store, reference):
     assert result["ids"] == ["key:project.db"], result["context"]
 
 
-def test_exact_keeps_an_address_that_is_not_a_reference():
-    from kiro_crew.memory_recall_tools import exact_identifiers
+@pytest.mark.parametrize(
+    ("query", "kept"),
+    [
+        ("mail key:bob@beef.io now", "beef.io"),
+        ("see [memory:foo@cafe.com]", "cafe.com"),
+        ("foo-key:x@ab12 here", "foo-key:x@ab12"),
+    ],
+)
+def test_exact_keeps_text_that_is_not_a_reference(query, kept):
+    from kiro_crew.memory_recall_tools import _VERSION_SUFFIX
 
-    texts = [ident.text for ident in exact_identifiers("mail bob@cafe now")[0]]
-    assert any("bob@cafe" in text for text in texts), texts
+    assert kept in _VERSION_SUFFIX.sub(r"\1", query)
+
+
+def test_exact_strips_the_version_of_an_episode_reference():
+    from kiro_crew.memory_recall_tools import _VERSION_SUFFIX
+
+    uuid = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+    assert _VERSION_SUFFIX.sub(r"\1", f"[memory:{uuid}@ab12] and {uuid}@CD34.") == (
+        f"[memory:{uuid}] and {uuid}."
+    )
