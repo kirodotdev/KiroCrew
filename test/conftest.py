@@ -439,6 +439,7 @@ from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_chat_workflow_launch import _fresh_workflow_launch_picks  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )

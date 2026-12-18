@@ -109,6 +109,7 @@ from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_sess
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
+from kiro_crew.kas_workflows.launch_setting import apply_pick as kas_apply_launch_pick
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -1077,6 +1078,7 @@ async def create_session(
                 if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT
                 else ""
             ),
+            kas_workflows_on=kas_workflows_on,
         )
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
@@ -1354,6 +1356,7 @@ async def _finish_create_session(
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
     phases: dict[str, float] | None = None,
     mcp_fingerprint: str = "",
+    kas_workflows_on: bool = False,
 ) -> AcpSessionHandle:
     """Everything after a successful ``session/new``: queue, handle, mode, drain.
 
@@ -1364,7 +1367,8 @@ async def _finish_create_session(
     (``SessionExtras.mcp_prereg_clients``) go to the engine before the session
     is claimed (``kas_client_secret.deliver_prereg_clients``). *phases* takes the
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
-    adoption passes none.
+    adoption passes none. *kas_workflows_on* is the direct path's ``session/new``
+    stating workflows on; an adoption passes none, so a late start takes no pick.
     """
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
@@ -1726,6 +1730,11 @@ async def _finish_create_session(
         # reach this session's report, and before the claim below, so a failure or a
         # cancellation in the wait still tears the session down.
         await kas_client_secret.deliver_prereg_clients(self, session_id, prereg_clients)
+    # A dashboard chat's new session started with workflows on takes the person's
+    # "Use workflows" pick here, while still unclaimed, so its first prompt waits
+    # for it (kas_workflows.launch_setting).
+    if kas_workflows_on:
+        await kas_apply_launch_pick(handle, session_key)
 
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)
