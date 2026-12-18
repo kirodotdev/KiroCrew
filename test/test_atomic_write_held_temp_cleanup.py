@@ -148,3 +148,41 @@ def test_a_cleanup_thread_that_cannot_start_is_logged(monkeypatch, caplog):
         held._unlink_held_temp("held.tmp")
     assert any("left in place" in r.getMessage() for r in caplog.records)
     assert "held.tmp" not in held._HELD_TEMP_CLEANUPS
+
+
+class _Joined:
+    def __init__(self, joined: list[float]):
+        self._joined = joined
+
+    def join(self, timeout: float) -> None:
+        self._joined.append(timeout)
+
+
+def test_a_normal_exit_waits_for_each_running_cleanup(monkeypatch):
+    """Daemon retries stop at interpreter exit, so the exit drain joins each one."""
+    joined: list[float] = []
+    running = {"a.tmp": _Joined(joined), "b.tmp": _Joined(joined)}
+    monkeypatch.setattr(held, "_HELD_TEMP_THREADS", running)
+    monkeypatch.setattr(held, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+    held._drain_held_temp_cleanups()
+    assert joined == [held._DRAIN_SECONDS, held._DRAIN_SECONDS]
+
+
+def test_the_exit_drain_stops_once_its_budget_is_spent(monkeypatch):
+    joined: list[float] = []
+    clock = iter([0.0, 1.0, held._DRAIN_SECONDS + 1])
+    running = {"a.tmp": _Joined(joined), "b.tmp": _Joined(joined)}
+    monkeypatch.setattr(held, "_HELD_TEMP_THREADS", running)
+    monkeypatch.setattr(held, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+    held._drain_held_temp_cleanups()
+    assert joined == [held._DRAIN_SECONDS - 1]
+
+
+def test_a_finished_cleanup_is_no_longer_waited_for(tmp_path, monkeypatch, started):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    _held_tmp_unlink(monkeypatch, times=1, root=tmp_path)
+    tmp = tmp_path / "x.tmp"
+    tmp.write_text("payload")
+    held._unlink_held_temp(str(tmp))
+    assert started and not tmp.exists()
+    assert str(tmp) not in held._HELD_TEMP_THREADS

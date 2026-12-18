@@ -8,8 +8,10 @@ trying on a daemon thread and logs the file before it starts and when it gives u
 
 from __future__ import annotations
 
+import atexit
 import logging
 import threading
+import time
 
 logger = logging.getLogger("kiro_crew.atomic_write")
 
@@ -18,6 +20,10 @@ logger = logging.getLogger("kiro_crew.atomic_write")
 # on a daemon thread, so no caller waits for it.
 _HELD_TEMP_CLEANUPS: set[str] = set()
 _HELD_TEMP_CLEANUPS_LOCK = threading.Lock()
+# The running retry threads by temp path, so a normal exit can wait for them.
+_HELD_TEMP_THREADS: dict[str, threading.Thread] = {}
+#: Longest a normal exit waits, in total, for running retries: about their own window.
+_DRAIN_SECONDS = 3.5
 
 #: Characters a temp path may contribute to a log line. CodeQL's
 #: ``py/clear-text-logging-sensitive-data`` follows a caller's sensitive value into
@@ -57,16 +63,20 @@ def _unlink_held_temp(tmp: str) -> None:
         "staged temp file %s is held open; removing it in the background", _log_path(tmp)
     )
     try:
-        threading.Thread(
+        thread = threading.Thread(
             target=_retry_unlink_held_temp,
             args=(tmp,),
             name="atomic-write-temp-cleanup",
             daemon=True,
-        ).start()
+        )
+        with _HELD_TEMP_CLEANUPS_LOCK:
+            _HELD_TEMP_THREADS[tmp] = thread
+        thread.start()
     except RuntimeError:
         # No new thread at interpreter shutdown; never mask the caller's error.
         with _HELD_TEMP_CLEANUPS_LOCK:
             _HELD_TEMP_CLEANUPS.discard(tmp)
+            _HELD_TEMP_THREADS.pop(tmp, None)
         logger.warning("could not remove staged temp file %s; it was left in place", _log_path(tmp))
 
 
@@ -87,3 +97,24 @@ def _retry_unlink_held_temp(tmp: str) -> None:
     finally:
         with _HELD_TEMP_CLEANUPS_LOCK:
             _HELD_TEMP_CLEANUPS.discard(tmp)
+            _HELD_TEMP_THREADS.pop(tmp, None)
+
+
+def _drain_held_temp_cleanups(timeout: float = _DRAIN_SECONDS) -> None:
+    """Wait at normal exit, at most *timeout* seconds in all, for running cleanup retries.
+
+    The retries run on daemon threads, which interpreter shutdown stops mid-window, so
+    a short command that exits right after a failed write would leave the payload copy
+    a holder lets go of a moment later. The write path itself never waits.
+    """
+    with _HELD_TEMP_CLEANUPS_LOCK:
+        threads = list(_HELD_TEMP_THREADS.values())
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(remaining)
+
+
+atexit.register(_drain_held_temp_cleanups)
