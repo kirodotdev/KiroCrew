@@ -56,7 +56,7 @@ Option A with A1. On the same build, the user-stop mark decides whether the firs
 
 | Stop | Mark | Next start, same build, today | With this change |
 |---|---|---|---|
-| `kirocrew stop`, desktop Quit, Ctrl+C, `POST /api/shutdown` with `user_stop` | yes | resumes nothing | resumes nothing |
+| `kirocrew stop` run with the stopped gateway's data home selected (`KIROCREW_HOME`; `--port` alone leaves the mark in the caller's), desktop Quit, Ctrl+C, `POST /api/shutdown` with `user_stop` | yes | resumes nothing | resumes nothing |
 | a service manager's stop or restart, a host reboot, a bare SIGTERM | no | resumes nothing | resumes the chats the stop cut |
 | `kirocrew restart` (service restart, or stop and spawn) | no | resumes nothing | resumes the chats the stop cut |
 
@@ -69,7 +69,7 @@ Why A: the reason #40021 gave still holds for every stop an operator chooses. `k
 
 ## What an operator does to keep turns ended
 
-No setting restores today's default. To end turns so that they stay ended, stop with `kirocrew stop`, the desktop Quit or Ctrl+C, then start the same build. A start on another build within 30 minutes of that stop still resumes the cut turns once, as today, so an update installed between the stop and the start brings them back. After `kirocrew restart`, a service manager's stop or restart, or a plain `kill`, a start on the same build within 30 minutes resumes the cut turns once; after the in-place `kirocrew restart` of a gateway a supervisor runs, a start on any build does, as today. `kirocrew resume` and the Resume buttons work as today.
+No setting restores today's default. To end turns so that they stay ended, stop with `kirocrew stop` run with the gateway's data home selected (`KIROCREW_HOME`; `--port` alone writes the mark in the caller's data home, not the gateway's), the desktop Quit or Ctrl+C, then start the same build. A start on another build within 30 minutes of that stop still resumes the cut turns once, as today, so an update installed between the stop and the start brings them back. After `kirocrew restart`, a service manager's stop or restart, or a plain `kill`, a start on the same build within 30 minutes resumes the cut turns once; after the in-place `kirocrew restart` of a gateway a supervisor runs, a start on any build does, as today. `kirocrew resume` and the Resume buttons work as today.
 
 ## Docs that teach a stop as the way to end turns
 
