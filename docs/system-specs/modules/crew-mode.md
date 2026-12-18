@@ -1846,7 +1846,9 @@ work with it (talk to it here any time; it takes a whole area and keeps at it,
 handing hands-on parts to helpers and reporting back) and shows the user around with
 one `guide_start` whose three `ui.show` steps the kickoff names by id: the profile
 card's Profile (`members.profile-tab`), Schedules (`members.schedule-tab`) and Goals
-(`members.goals-tab`) tabs. The Dashboard, the side panel's first tab, it still names
+(`members.goals-tab`) tabs, each with a note that is one whole first-person sentence
+(the kickoff gives one per tab to echo), because a tour stop's card shows that note
+as its only line. The Dashboard, the side panel's first tab, it still names
 in words (changing the kickoff's wording is separate work); the tab itself is guidable
 as `members.dashboard-tab`, through the panel's opener `members.details`. That reply ends by asking whether to look at the user's recent work.
 When the user agrees, the Bot reads its memory, the user's recent sessions and chat
