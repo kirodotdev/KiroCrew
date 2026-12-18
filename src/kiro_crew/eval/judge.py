@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -125,7 +126,10 @@ class LLMJudge:
             # Always text: the caller redacts the reason after recording the
             # verdict, and a null or non-string reason would fail that step.
             reason = "" if reason is None else str(reason)
-            return JudgeVerdict(score=float(data["score"]), reason=reason)
-        except (ValueError, KeyError):
+            score = float(data["score"])
+            if not math.isfinite(score):
+                raise ValueError("non-finite score")
+            return JudgeVerdict(score=score, reason=reason)
+        except (ValueError, KeyError, TypeError, OverflowError):
             logger.warning("Judge returned unparseable response: %s", raw[:200])
             return JudgeVerdict(score=0, reason=f"parse_error: {raw[:100]}")
