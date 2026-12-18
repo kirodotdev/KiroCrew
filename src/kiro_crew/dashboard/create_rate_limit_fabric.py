@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
+from contextvars import ContextVar
 from typing import Awaitable, Callable
 
 from kiro_crew.dashboard.create_rate_limit import (
@@ -73,6 +75,8 @@ class _Fifo:
 #: to the loop that first waits on it. An entry is dropped when its count is zero,
 #: not when its lock is free: ``release`` frees it before the woken waiter takes it.
 _waiters: dict[tuple[int, str, str], _Fifo] = {}
+#: The window time the last :func:`wait_for_create` in this context appended, else None.
+TOOK: "ContextVar[float | None]" = ContextVar("kiro_crew_create_took", default=None)
 
 
 async def wait_for_create(
@@ -100,10 +104,19 @@ async def wait_for_create(
     fifo.count += 1
     try:
         async with fifo.lock:
-            while not allow_create(verb, caller_key, now=clock()):
+            TOOK.set(None)
+            while True:
+                now = clock()
+                with _lock:  # places at *now*; a window pass never drops one that new
+                    held = _buckets.get((verb, caller_key), deque()).count(now)
+                if allow_create(verb, caller_key, now=now):
+                    break
                 # The window counts a create made exactly WINDOW_SECS ago, so the
                 # place frees just after that instant.
                 await sleep(max(_WAIT_STEP_SECS, _next_free_at(verb, caller_key) - clock()))
+            with _lock:  # the window off appends nothing: then this call took no place
+                took = _buckets.get((verb, caller_key), deque()).count(now) > held
+                TOOK.set(now if took else None)
             return True
     finally:
         fifo.count -= 1

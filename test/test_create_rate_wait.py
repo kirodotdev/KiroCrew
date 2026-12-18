@@ -388,3 +388,85 @@ def test_a_refused_create_of_another_item_leaves_this_items_exemption_used(tmp_p
 
     asyncio.run(run())
     assert counted == [lead.key]
+
+
+def test_a_create_refused_before_mains_spend_point_gives_its_window_back(tmp_path, monkeypatch):
+    """A create the request's own checks refuse (a bad ``mcp_servers``) used no place
+    in the window: main spends it only after those checks, at the rate guard. The
+    route and a batch start give it back on the refusal (``release_ledger_exempt``)."""
+    _set_rate(tmp_path, 1)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+
+    async def run() -> dict:
+        with pytest.raises(sc.SessionControlError):
+            await sc.create_session(state, caller_session_key=_key(lead), mcp_servers="bad")
+        session_create_fabric.release_ledger_exempt(state, _key(lead), "")
+        assert rl.has_create_budget(rl.SESSION_CREATE, lead.key)
+        created = await sc.create_session(state, caller_session_key=_key(lead))
+        # Past main's spend point the place stays spent, as on main.
+        session_create_fabric.release_ledger_exempt(state, _key(lead), "")
+        assert not rl.has_create_budget(rl.SESSION_CREATE, lead.key)
+        return created
+
+    assert asyncio.run(run()).get("target")
+
+
+def _bucket(key: str) -> int:
+    return len(rl._buckets.get((rl.SESSION_CREATE, key), ()))
+
+
+def _refused_then_released(state, caller) -> None:
+    """A create with a bad ``mcp_servers``, refused, then the route's release."""
+
+    async def run() -> None:
+        with pytest.raises(sc.SessionControlError):
+            await sc.create_session(state, caller_session_key=_key(caller), mcp_servers="bad")
+        session_create_fabric.release_ledger_exempt(state, _key(caller), "")
+
+    asyncio.run(run())
+
+
+def test_with_the_window_off_a_refused_create_gives_back_no_earlier_place(tmp_path, monkeypatch):
+    """The window off appends no place, so there is none of this call's to give back;
+    the places of the two creates that made sessions stay spent."""
+    _set_rate(tmp_path, 2)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+    for _ in range(2):
+        assert asyncio.run(sc.create_session(state, caller_session_key=_key(lead)))["target"]
+    _set_rate(tmp_path, 0)
+    for _ in range(2):
+        _refused_then_released(state, lead)
+    _set_rate(tmp_path, 2)
+    assert _bucket(lead.key) == 2
+    assert not rl.has_create_budget(rl.SESSION_CREATE, lead.key)
+
+
+def test_a_rate_changed_between_the_spend_and_the_release_gives_back_only_its_own(
+    tmp_path, monkeypatch
+):
+    _set_rate(tmp_path, 3)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+    assert asyncio.run(sc.create_session(state, caller_session_key=_key(lead)))["target"]
+
+    async def run() -> None:
+        with pytest.raises(sc.SessionControlError):
+            await sc.create_session(state, caller_session_key=_key(lead), mcp_servers="bad")
+        _set_rate(tmp_path, 0)
+        session_create_fabric.release_ledger_exempt(state, _key(lead), "")
+
+    asyncio.run(run())
+    assert _bucket(lead.key) == 1
+
+
+def test_two_callers_in_one_window_give_back_only_their_own_place(tmp_path, monkeypatch):
+    _set_rate(tmp_path, 2)
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+    other = _slot(state, "chat-other")
+    other.agent = "researcher"
+    assert asyncio.run(sc.create_session(state, caller_session_key=_key(other)))["target"]
+    _refused_then_released(state, lead)
+    assert (_bucket(lead.key), _bucket(other.key)) == (0, 1)
