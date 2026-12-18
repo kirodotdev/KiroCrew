@@ -262,3 +262,14 @@ def test_a_mention_right_after_cjk_text_names_the_bot() -> None:
     assert not mentions("mail a@momo", "momo")
     assert not mentions("@momox", "momo")
     assert not mentions("@@momo", "momo")
+
+
+def test_a_stop_poll_gets_no_events_and_no_error(store: Store) -> None:
+    # The host's shim asks for Stop presses while a message is held; an unknown
+    # name would be a tool error that ends its connection.
+    from kirocrew_channel_bot_messaging.feed import names_for
+
+    assert names_for("message.stop") == (frozenset(), False)
+    _post(store, "zezhen", "hi")
+    evs, _ = Feed(store, "a").visible("momo", 0, names_for("message.stop")[0], False)
+    assert evs == []

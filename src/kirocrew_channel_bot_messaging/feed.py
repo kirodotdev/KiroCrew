@@ -54,8 +54,16 @@ PREVIEW_MAX = 500
 TICK_S = 0.25
 
 
+#: The Stop presses the host's shim asks for while a message is held. Bot
+#: messaging has no Stop button, so the poll answers none rather than an error
+#: that would end the shim's connection.
+STOP_NAME = "message.stop"
+
+
 def names_for(name: str) -> tuple[frozenset[str], bool] | None:
     """(typed names wanted, legacy?) for a poll's *name*, or None when unknown."""
+    if name == STOP_NAME:
+        return frozenset(), False
     if name == LEGACY_NAME:
         return TYPED_NAMES, True
     if name == ALL:
