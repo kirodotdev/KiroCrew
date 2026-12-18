@@ -361,10 +361,23 @@ def workflow_cancel(name: str, args: dict[str, Any]) -> str:
     d = mcp_core._post(f"/api/workflows/runs/{run_id}/cancel", {}, session_key=session_key)
     if d.get("error"):
         return _wf_return("workflow_cancel", f"workflow_cancel: {d['error']}", outcome="error")
+    if not d.get("cancelled") and _no_such_run(run_id, session_key):
+        # The route answers ``cancelled: false`` for an id it does not hold too.
+        return _wf_return("workflow_cancel", f"workflow_cancel: {_NO_SUCH_RUN}", outcome="error")
     return _wf_return(
         "workflow_cancel",
         f"Run `{run_id}`: {'cancelled' if d.get('cancelled') else 'not cancellable (already done?)'}",
     )
+
+
+#: What ``GET /api/workflows/runs/{id}`` answers, with a 404, for a run it does not hold.
+_NO_SUCH_RUN = "no such run"
+
+
+def _no_such_run(run_id: str, session_key: str) -> bool:
+    """True only when the run read says the gateway holds no run *run_id*."""
+    d = mcp_core._get(f"/api/workflows/runs/{run_id}", session_key=session_key)
+    return "run_id" not in d and d.get("error") == _NO_SUCH_RUN
 
 
 def workflow_rerun_subtree(name: str, args: dict[str, Any]) -> str:
