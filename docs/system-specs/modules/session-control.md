@@ -1292,7 +1292,9 @@ fixed automation notice built from the names is queued and an idle worker is
 drained (on those three the holder keeps one callback per slot, so `deliver` keeps the
 notices still owed per slot on the state, `_work_grant_owed_notices`, told once by
 whichever callback survives; a withdrawal drops them unsaid, a `gone` answer drops only that call's own
-notice, and a slot that is gone or replaced keeps none), so it holds without the conductor sending anything. A delivery that raises
+notice, or the key's whole list when the slot under the key is no longer this one; a slot that
+leaves with no `gone` answer keeps its list until the next `deliver` call, and a new slot
+that takes the same key first is told what is still owed under it), so it holds without the conductor sending anything. A delivery that raises
 after both writes answers 200 with `delivery: not_delivered` and a `note` that the grant
 stands and the notice was not delivered, never a 500. No `allowedTools` or
 `autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does
