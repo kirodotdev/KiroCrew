@@ -430,42 +430,26 @@ async def test_a_deny_override_answered_by_a_grant_steers_the_note() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "case",
-    [
-        {"run_kwargs": {"_turn_actor": "cron"}},
-        {"run_kwargs": {"_directive_channel_origin": True}},
-        {
-            "event": LLMEvent(
-                kind=EVENT_PERMISSION_REQUEST,
-                title="fs_write",
-                tool_kind="edit",
-                request_id="req-1",
-                sub_session_id="child-1",
-                raw_tool_params={"path": "a.txt", "content": "x"},
-                raw_params_trusted=True,
-                shell_classified=True,
-            ),
-            "prepare": _set("_trust", True),
-            "auto": False,
-        },
-        {"run_kwargs": {"_heartbeat_prompt": True}},
-        {"run_kwargs": {"_mirror_reply_only": True}},
-    ],
-    ids=[
-        "cron_turn",
-        "channel_origin_turn",
-        "sub_agent_call",
-        "heartbeat_prompt_turn",
-        "bot_heartbeat_wake",
-    ],
-)
-async def test_no_note_is_steered_where_it_cannot_reach_the_asker(tmp_path, case) -> None:
-    """The hook still runs and the call is approved; only the note is skipped."""
-    case = dict(case)
-    patched = case.pop("patched", contextlib.nullcontext)
-    with patched():
-        state, client, _ = await _run(tmp_path, _result("size-check", 0, _note_stdout()), **case)
+async def test_no_note_is_steered_on_a_sub_agent_call(tmp_path) -> None:
+    """The steer would reach this turn's own session, not the child that asked: the
+    hook still runs and the call is approved; only the note is skipped."""
+    child_call = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title="fs_write",
+        tool_kind="edit",
+        request_id="req-1",
+        sub_session_id="child-1",
+        raw_tool_params={"path": "a.txt", "content": "x"},
+        raw_params_trusted=True,
+        shell_classified=True,
+    )
+    state, client, _ = await _run(
+        tmp_path,
+        _result("size-check", 0, _note_stdout()),
+        auto=False,
+        event=child_call,
+        prepare=_set("_trust", True),
+    )
     state._hook_store.fire.assert_awaited()
     client.approve_tool.assert_called_once()
     client.reject_tool.assert_not_called()
@@ -473,48 +457,21 @@ async def test_no_note_is_steered_where_it_cannot_reach_the_asker(tmp_path, case
 
 
 @pytest.mark.asyncio
-async def test_a_queued_heartbeat_prompt_runs_as_a_heartbeat_turn(tmp_path, monkeypatch) -> None:
-    """The gateway's heartbeat prompt queued behind a busy turn keeps its marker."""
-    from chat_test_helpers import _make_state as _make_chat_state
-
-    from kiro_crew.dashboard.chat_utils_injected_rows import HEARTBEAT_PROMPT_KIND
-
-    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    state = _make_chat_state(tmp_path)
-    state.broadcast_ws = MagicMock()
-    state.subagents = None
-    slot = state.get_or_create_slot("beat-chat")
-    slot.queue_append("heartbeat", kind=HEARTBEAT_PROMPT_KIND)
-    run = MagicMock()
-    with (
-        patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
-        patch.object(chat_runner, "_run_chat", run),
-    ):
-        assert await chat_runner._start_next_queued_turn(state, slot) is True
-    assert run.call_args.kwargs.get("_heartbeat_prompt") is True
-
-
-@pytest.mark.parametrize("heartbeat", [False, True])
-@pytest.mark.asyncio
-async def test_a_retried_heartbeat_prompt_is_still_a_heartbeat_turn(heartbeat: bool) -> None:
-    """An empty reply requeues the turn (``_queue_recovery``): the retry of a heartbeat
-    prompt keeps ``_heartbeat_prompt``, so it gets no hook note either."""
-    from turn_harness import TurnScript, run_turn
-
-    from kiro_crew.acp.types import EVENT_COMPLETE, STOP_REASON_END_TURN, AcpEvent
-
-    record = await run_turn(
-        TurnScript(
-            events=[AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)],
-            message="[Heartbeat]\ncheck in",
-            user_row=False,
-            run_kwargs={
-                "_synthetic_payload": True,
-                "_text_injected": True,
-                "_heartbeat_prompt": heartbeat,
-            },
-        )
+@pytest.mark.parametrize(
+    "run_kwargs",
+    [
+        {"_turn_actor": "cron"},
+        {"_directive_channel_origin": True},
+        {"_mirror_reply_only": True},
+    ],
+    ids=["cron_turn", "linked_slack_reply", "bot_heartbeat_wake"],
+)
+async def test_cron_heartbeat_and_linked_slack_turns_get_the_note(tmp_path, run_kwargs) -> None:
+    """A dashboard turn a cron, a heartbeat or a linked Slack reply started is a turn
+    like any other: its approved call's note reaches the model."""
+    _, client, _ = await _run(
+        tmp_path, _result("size-check", 0, _note_stdout()), run_kwargs=run_kwargs
     )
-    [retry] = record.successors
-    assert retry.kwargs["_synthetic_recovery_turn"] is True
-    assert retry.kwargs.get("_heartbeat_prompt", False) is heartbeat
+    client.approve_tool.assert_called_once()
+    (steer,) = _hook_notes_steered(client)
+    assert _NOTE in steer.args[0]

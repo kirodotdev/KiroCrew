@@ -453,12 +453,7 @@ async def _deliver_result(
                 ids_before = {item["id"] for item in slot._queue}
                 ran = slot.enqueue_or_run_prompt(
                     prompt,
-                    functools.partial(
-                        _run_chat,
-                        _synthetic_payload=True,
-                        _text_injected=True,
-                        _heartbeat_prompt=True,
-                    ),
+                    functools.partial(_run_chat, _synthetic_payload=True, _text_injected=True),
                     self.dashboard_state,
                     gateway_prompt_kind=HEARTBEAT_PROMPT_KIND,
                     behind_waiting=True,

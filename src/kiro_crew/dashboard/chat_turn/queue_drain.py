@@ -46,8 +46,6 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
-    HEARTBEAT_PROMPT_KIND,
-    HEARTBEAT_PROMPT_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
@@ -1533,7 +1531,6 @@ async def _start_next_queued_turn(
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
-    _drained_meta.pop(HEARTBEAT_PROMPT_META_KEY, None)
     if "quote" in _drained_meta:
         # The row's quote record follows the row's text: as typed only when
         # every consumed entry is the human's own (`deliver_as_typed`), else
@@ -1782,15 +1779,6 @@ async def _start_next_queued_turn(
         (item.get("meta") or {}).get(START_BACKGROUND_META_KEY) is True for item in consumed
     ):
         _run_kwargs["_turn_start_background"] = True
-    # The gateway's heartbeat prompt, queued behind a busy turn, is still one when
-    # it runs, and so is its retry (``HEARTBEAT_PROMPT_META_KEY``): its turn gets no
-    # PreToolUse hook note.
-    if any(
-        item.get("kind") == HEARTBEAT_PROMPT_KIND
-        or (item.get("meta") or {}).get(HEARTBEAT_PROMPT_META_KEY) is True
-        for item in consumed
-    ):
-        _run_kwargs["_heartbeat_prompt"] = True
     # Likewise a Heartbeat wake's retry mirrors only its reply, as the wake did.
     if consumed and all(
         (item.get("meta") or {}).get(MIRROR_REPLY_ONLY_META_KEY) is True for item in consumed
