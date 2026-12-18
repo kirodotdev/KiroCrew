@@ -1140,6 +1140,9 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         "memory.lesson_fold",
         "memory.rule_authority_order",
         "memory.relevance_rule",
+        # A stored false may be the owner's choice to read app UI scripts from the
+        # app's folder; adopting would override it.
+        "agent.apps_ui_protected_copy",
     }
 
 
