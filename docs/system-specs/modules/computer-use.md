@@ -597,8 +597,9 @@ app that is open; the note names no hidden app and counts none.
 
 `computer_list_windows(app)` lists the resolved app's on-screen windows, one line
 each with its `window_id`, title and screen rect (`render.render_windows`), front to
-back where the driver reads the stacking order; the tool description names the
-drivers that do not. The agent otherwise sees one window per app:
+back where the driver reads the stacking order: macOS, Windows and Linux route `x`.
+On Linux routes `wa` and `wx` the order is the frame listing's and there is no rect,
+and the open-source driver keeps its own order; the tool description says so. The agent otherwise sees one window per app:
 `apps_macos.list_apps` collapses a process to its frontmost TITLED window, so a
 66x20 helper titled "Window" in front of a document window wins, and nothing tells
 the agent the document window exists. The `window_id` only identifies a window in
@@ -631,6 +632,20 @@ by `test_windows_a_short_title_can_resolve_to_another_application` and
   pid AND published identity (`_same_app`), because `ApplicationFrameHost.exe`
   fronts unrelated packaged apps under one pid. Each rect is read inside the DPI
   scope.
+- **Linux, native driver** (`LinuxBackend.list_windows`): every window of the pid in
+  the list `list_apps` groups by pid, read on the same route. On route `x` that is the
+  X11 window list, topmost first, each with its xid and its client rect in root
+  coordinates; on routes `wa` and `wx` the windows read as AT-SPI frames are listed
+  with their issued ids and no rect. When that frame listing could not read the
+  process in full (its pid is in `Listing.cut_pids`), the reply carries
+  `_NOTE_WINDOWS_CUT` as a note, as `computer_list_apps` does, so a short listing
+  never reads as every window the app has.
+- **The open-source driver** (`CuaBackend.list_windows`): the driver's on-screen
+  `list_windows` records `list_apps` reads, in the order the driver returns them,
+  narrowed to the windows `list_apps` would group into the app: every window of the
+  pid on Linux, and on Windows, where each window is its own target, the windows of
+  the pid with the same name and bundle id. Each rect is the one that same read
+  reported, or none.
 - **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
   resolved app before anything is listed; on macOS that resolution already surfaces
   a denied window of the process (the `list_apps` collapse rule), so a process
@@ -665,18 +680,15 @@ by `test_windows_a_short_title_can_resolve_to_another_application` and
   never names its app to `desktop_agent.note_target`, so listing another app does not
   move the takeover poll off the app the run drives. Pinned by
   `test_a_desktop_sessions_window_listing_is_a_read_for_the_hold`.
-- `ComputerUseBackend.list_windows` is not abstract: its default refuses with
-  `backend.LIST_WINDOWS_UNSUPPORTED`, which names the tool and the platform, so a
-  driver that does not enumerate windows refuses by inheritance, as `live_frame`
-  does for one that does not stream. `UnsupportedBackend` refuses it like its
-  other methods.
+- `list_windows` is abstract on `ComputerUseBackend`, so every backend states how
+  it enumerates windows; `UnsupportedBackend` refuses it like its other methods.
 - **Where it is listed.** `mcp_computer._list_tools` offers the tool only where
   `backend.driver_lists_windows()` is true: the platform and the keystone's `driver`
   choice are one of `backend.WINDOW_LISTING_DRIVERS`, the drivers that override
   `list_windows`, read without building a driver as `platform_could_be_supported`
-  is. Elsewhere every call would cost an approval and then refuse. The built-in
-  macOS and Windows drivers override it, so the tool is listed there; a call that
-  still arrives elsewhere is refused in band. Pinned by
+  is. Elsewhere every call would cost an approval and then refuse. Every shipped
+  driver overrides it, so the tool is listed everywhere but macOS with the
+  open-source driver choice, where every Computer Use call refuses. Pinned by
   `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
   `test_the_window_listing_drivers_are_the_ones_that_override_list_windows`.
 
