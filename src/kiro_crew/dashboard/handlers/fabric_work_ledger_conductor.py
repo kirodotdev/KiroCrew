@@ -283,21 +283,21 @@ def batch_item_unstarted(key: str, item_id: str) -> bool:
     )
 
 
-def batch_item_bound_to(key: str, item_id: str, worker: str) -> bool:
-    """Whether *item_id* is bound to *worker*; ``False`` when it cannot be read. BLOCKING."""
+def batch_item_bound_to(key: str, item_id: str, worker: str) -> bool | None:
+    """Whether *item_id* is bound to *worker*; ``None`` when it cannot be read. BLOCKING."""
     try:
         item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id)
     except (WorkLedgerError, OSError):
-        return False
+        return None
     return item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
 
 
-def _landed(key: str, item_id: str) -> bool:
-    """Whether a create of *item_id* landed; ``False`` when it cannot be read. BLOCKING."""
+def _landed(key: str, item_id: str) -> bool | None:
+    """Whether a create of *item_id* landed; ``None`` when it cannot be read. BLOCKING."""
     try:
         return batch_item_unstarted(key, item_id)
     except (WorkLedgerError, OSError):
-        return False
+        return None
 
 
 def batch_note_start(key: str, item_id: str) -> bool:
@@ -382,6 +382,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     if grefusal is not None:
         return grefusal
     created: dict[str, dict[str, Any]] = {}
+    unknown: dict[str, dict[str, Any]] = {}
     not_created: list[dict[str, Any]] = []
     # Each spec is stored under an id minted here BEFORE its item is created with that id,
     # so an item never exists without its spec; a spec whose create never ran names no
@@ -411,9 +412,11 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         finally:
             PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "") if status == 200 else ""
-        if not item_id and await asyncio.to_thread(_landed, key, minted[index]):
-            item_id = minted[index]  # answered as refused, but the create landed
-        if not item_id:
+        landed = item_id or await asyncio.to_thread(_landed, key, minted[index])
+        if landed is None:  # not known: its spec stays stored, as when nothing was read
+            unknown[minted[index]] = spec
+            payload["error"] = f"{payload.get('error') or status}; its create could not be read"
+        if not landed:
             not_created.append(
                 {
                     "index": index,
@@ -422,10 +425,12 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
                 }
             )
             continue
+        item_id = item_id or minted[index]  # answered as refused, but the create landed
         created[item_id] = spec
     if len(created) < len(minted):  # the stored file keeps only the items that exist
         try:
-            await asyncio.to_thread(batch.store_specs, board, batch_id, template, created)
+            kept = created | unknown
+            await asyncio.to_thread(batch.store_specs, board, batch_id, template, kept)
         except OSError:  # the untrimmed plan holds no item that does not exist: harmless
             logger.warning("batch dispatch: the stored plan was not trimmed", exc_info=True)
     if created:

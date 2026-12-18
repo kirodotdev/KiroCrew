@@ -355,3 +355,47 @@ def test_a_bound_item_left_without_its_seed_names_the_steps_that_work() -> None:
         assert "retry_unbound does not start a bound item" in text
     assert "session_send" in wr.UNSEEDED_SUMMARY  # its session is open: send it the seed
     assert "session_send" not in wr.ORPHAN_SUMMARY  # no session to send to
+
+
+def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> None:
+    """Landed, then raised, and the read-back fails too: not known, so not trimmed."""
+    real = fabric._batch_record
+
+    async def landed_then_raised(state, key, body, **kw):
+        await real(state, key, body, **kw)
+        raise OSError("the answer was lost")
+
+    def unreadable(key: str, item_id: str) -> bool:
+        raise OSError("the board cannot be read")
+
+    monkeypatch.setattr(fabric, "batch_item_unstarted", unreadable)
+    reply, _spawned = _dispatch(monkeypatch, _create_of_w2(landed_then_raised))
+    items = {i.item_id for i in wl.list_work_items(CONDUCTOR)}
+    assert len(items) == 3 and items <= _stored_ids(), reply  # no item without its spec
+    assert "could not be read" in reply["not_created"][0]["error"]
+
+
+def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    (item,) = _items(1)
+    _stored_batch([item])
+    bind, real_read = board.bind, wl.read_work_item
+    after_bind = {"on": False}
+
+    async def landed_then_raised(item_id: str, worker: str) -> str:
+        await bind(item_id, worker)
+        after_bind["on"] = True
+        raise OSError("the answer was lost")
+
+    def read(*a: Any, **k: Any):
+        if after_bind["on"]:  # the read-back alone fails, once
+            after_bind["on"] = False
+            raise OSError("the board cannot be read")
+        return real_read(*a, **k)
+
+    board.bind = landed_then_raised
+    monkeypatch.setattr(fabric.work_ledger, "read_work_item", read)
+    _start(gateway, board, [item])
+    assert gateway.closed == [] and gateway.sent == []
+    decision = _item(item).decision or batch.STARTS.failed[CONDUCTOR][item]
+    assert "could not be read" in decision and "chat-100-w" in decision
