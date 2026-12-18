@@ -111,8 +111,8 @@ CLAUDE_CODE_BIN = "claude"
 #: nothing.
 CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
-# with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
-# project dependency); resolution also accepts a copy under a project-local
+# with ``CLAUDE_ACP_TESTED_INSTALL`` (``acp/client_claude_session.py``) or add it as a
+# project dependency; resolution also accepts a copy under a project-local
 # ``node_modules`` so no global install is strictly required.
 CLAUDE_ACP_NPM_PKG = ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]
 # Entry script relative to the installed package directory (its package.json

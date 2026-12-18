@@ -19259,7 +19259,7 @@
         "ptt_key_desc_other": "এমন একটি কী বেছে নিন যা নিজে থেকে কিছু টাইপ করে না, যাতে আপনি যা লিখছেন তাতে বাধা না দেয়। ডান দিকের Alt বাদ রাখা হয়েছে, কারণ অধিকাংশ লেআউটে এটি যুক্তবর্ণ তৈরিতে ব্যবহৃত হয়।",
         "provider_local": "লোকাল (এই মেশিনেই চলে)",
         "provider_codex": "Codex (OpenAI, পরীক্ষামূলক)",
-        "unavailable_codex_missing": "টার্মিনালে npm i -g @agentclientprotocol/codex-acp চালাও বা CODEX_PATH সেট করো। তারপর ChatGPT দিয়ে সাইন ইন করতে codex login চালাও।",
+        "unavailable_codex_missing": "টার্মিনালে npm i -g @agentclientprotocol/codex-acp@2 চালাও বা CODEX_PATH সেট করো। তারপর ChatGPT দিয়ে সাইন ইন করতে codex login চালাও।",
         "unavailable_codex_extra": "ঐচ্ছিক voice-codex প্যাকেজটি gateway-এর Python এনভায়রনমেন্টে ইনস্টল করা নেই। সেটিংসে কোনো pip কমান্ড দেখালে সেটি টার্মিনালে চালাও এবং {{productName}} রিস্টার্ট করো। না হলে অন্য কোনো প্রোভাইডার বেছে নাও।",
         "unavailable_codex_login": "টার্মিনালে codex login চালাও এবং ChatGPT দিয়ে সাইন ইন করো। এখানে API কী দিয়ে লগইন সমর্থিত নয়।",
         "unavailable_codex_voice": "এই Codex সংস্করণ বা অ্যাকাউন্ট ভয়েস চালু করতে পারছে না। Codex আপডেট করো এবং ভয়েসের প্রাপ্যতা যাচাই করো।",

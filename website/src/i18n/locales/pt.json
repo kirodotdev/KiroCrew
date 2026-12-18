@@ -19723,7 +19723,7 @@
         "ptt_key_desc_other": "Escolha uma tecla que não digite nada por si só, para não interferir no que você está escrevendo. O Alt direito ficou de fora porque a maioria dos layouts o usa para compor caracteres.",
         "provider_local": "Local (é executado nesta máquina)",
         "provider_codex": "Codex (OpenAI, experimental)",
-        "unavailable_codex_missing": "Em um terminal, execute npm i -g @agentclientprotocol/codex-acp ou defina CODEX_PATH. Depois execute codex login para entrar com ChatGPT.",
+        "unavailable_codex_missing": "Em um terminal, execute npm i -g @agentclientprotocol/codex-acp@2 ou defina CODEX_PATH. Depois execute codex login para entrar com ChatGPT.",
         "unavailable_codex_extra": "O pacote opcional voice-codex não está instalado no ambiente Python do gateway. Se as Configurações mostrarem um comando pip, execute-o em um terminal e reinicie o {{productName}}. Caso contrário, escolha outro provedor.",
         "unavailable_codex_login": "Execute codex login em um terminal e entre com ChatGPT. O login com chave de API não é compatível aqui.",
         "unavailable_codex_voice": "Esta versão do Codex ou conta não pode iniciar a voz. Atualize o Codex e confira a disponibilidade.",

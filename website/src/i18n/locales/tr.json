@@ -21290,7 +21290,7 @@
         "unavailable_codex_extra": "İsteğe bağlı voice-codex paketi ağ geçidinin Python ortamında yüklü değil. Ayarlar'da bir pip komutu listeleniyorsa bunu bir terminalde çalıştırın ve {{productName}} uygulamasını yeniden başlatın. Aksi halde başka bir sağlayıcı seçin.",
         "unavailable_codex_failed": "Codex diktesi tamamlanamadan durdu. Taslağınız korundu; yeniden kaydetmeyi deneyin.",
         "unavailable_codex_login": "Bir terminalde codex login komutunu çalıştırın ve ChatGPT ile oturum açın. API anahtarıyla oturum açma burada desteklenmez.",
-        "unavailable_codex_missing": "Bir terminalde npm i -g @agentclientprotocol/codex-acp komutunu çalıştırın veya CODEX_PATH değerini ayarlayın. Ardından ChatGPT ile oturum açmak için codex login komutunu çalıştırın.",
+        "unavailable_codex_missing": "Bir terminalde npm i -g @agentclientprotocol/codex-acp@2 komutunu çalıştırın veya CODEX_PATH değerini ayarlayın. Ardından ChatGPT ile oturum açmak için codex login komutunu çalıştırın.",
         "unavailable_codex_sandbox": "Codex diktesi ajan korumalı alanının içinde çalışır; bu ana makinede korumalı alan yok. Başka bir sağlayıcı seçin.",
         "unavailable_codex_voice": "Bu Codex sürümü veya hesabı sesi başlatamıyor. Codex'i güncelleyin ve ses kullanılabilirliğini denetleyin.",
         "unavailable_disabled": "Konuşmadan metne özelliği kapalı. Yukarıdan açın.",

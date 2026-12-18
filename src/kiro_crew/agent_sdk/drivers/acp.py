@@ -1290,10 +1290,10 @@ def claude_adapter_honours_session_options() -> bool:
     logger.warning(
         "claude-agent-acp %r is not verified to honour session options (needs %s or "
         "newer), so Side Chat and thread replies run without tools. Upgrade with "
-        "'npm i -g %s'.",
+        "'%s'.",
         _client._scrub_observed(version),
         ".".join(str(part) for part in _client.CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION),
-        _client.CLAUDE_ACP_NPM_PKG,
+        claude_adapter_install_command(),
     )
     return False
 
