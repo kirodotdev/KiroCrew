@@ -286,7 +286,14 @@ function harness({
   const globalShortcut = fakeGlobalShortcut({ taken, throws });
   const reservations = createShortcutReservations({ platform: "darwin" });
   const store = fakeStore(storeValues);
-  const app = { on: (name, fn) => appListeners.push({ name, fn }) };
+  // Electron's `app`: the real-input watch listens on it, and the panel keeps
+  // the app in the Dock through it. `dock` lists those calls in order.
+  const dock = [];
+  const app = {
+    on: (name, fn) => appListeners.push({ name, fn }),
+    setActivationPolicy: (policy) => dock.push(["setActivationPolicy", policy]),
+    dock: { show: () => { dock.push(["dock.show"]); } },
+  };
   const inputWatch = watchRealInput({ app, now: () => clock });
   const created = (wc) => {
     allContents.push(wc);
@@ -301,6 +308,7 @@ function harness({
   }
   const agent = init({
     electron: {
+      app,
       ipcMain: {
         handle: (channel, fn) => handlers.set(channel, fn),
         on: (channel, fn) => listeners.set(channel, fn),
@@ -373,6 +381,7 @@ function harness({
     gated,
     made,
     panel,
+    dock,
     screen,
     store,
     globalShortcut,
