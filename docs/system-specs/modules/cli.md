@@ -3731,8 +3731,10 @@ pins the contract.
     agents slice limits (`slack/gateway_runtime/process_entry.py`). This applies
     the 2026-11-11 decision to older installs; it extends that decision. A record in
     the account's own home from the password database
-    (`~/.local/state/kiro-crew/service-linger-step.json`, not the data home, so a
-    unit pointed at a new data folder still finds it) says the step ran: `service install`
+    (`~/.local/state/kiro-crew/service-linger-step-<host>.json`, not the data home, so
+    a unit pointed at a new data folder still finds it; `<host>` is the host's
+    `/etc/machine-id`, else its host name, so a home that several hosts share keeps
+    one record per host) says the step ran: `service install`
     writes it after its linger step (`linger_keep.note_install_step`), and the
     catch-up writes it whatever its outcome, so the step never runs twice and
     linger turned off by hand afterwards stays off. With no record the catch-up

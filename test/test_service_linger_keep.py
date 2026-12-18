@@ -22,6 +22,7 @@ _SYSTEM = "0::/system.slice/kirocrew.service\n"
 _SESSION = "0::/user.slice/user-1001.slice/session-4.scope\n"
 _BEFORE = linger_keep.STEP_SHIPPED_AT.timestamp() - 86400
 _AFTER = linger_keep.STEP_SHIPPED_AT.timestamp() + 60
+_REAL_RECORD_PATH = linger_keep.record_path
 _POSIX_ACCOUNTS = pytest.mark.skipif(
     sys.platform == "win32", reason="the password database is POSIX"
 )
@@ -165,6 +166,7 @@ def test_the_record_follows_the_account_not_the_data_home(
     account_home = tmp_path / "account"
     monkeypatch.setattr(linger_keep, "_home_for_tests", None)
     monkeypatch.setattr(linger_keep, "effective_uid", lambda: 1001)
+    monkeypatch.setattr(linger_keep, "_host_key", lambda: "host-a")
     monkeypatch.setattr(
         pwd, "getpwuid", lambda uid: type("Pw", (), {"pw_dir": str(account_home)})()
     )
@@ -174,7 +176,39 @@ def test_the_record_follows_the_account_not_the_data_home(
         monkeypatch.setenv("HOME", str(tmp_path / data_home))
         seen.add(linger_keep.record_path())
 
-    assert seen == {account_home / ".local" / "state" / "kiro-crew" / "service-linger-step.json"}
+    state = account_home / ".local" / "state" / "kiro-crew"
+    assert seen == {state / "service-linger-step-host-a.json"}
+
+
+def test_a_home_two_hosts_share_keeps_one_record_per_host(
+    host: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    machine_id = tmp_path / "machine-id"
+    monkeypatch.setattr(linger_keep, "record_path", _REAL_RECORD_PATH)
+    monkeypatch.setattr(linger_keep, "_MACHINE_ID_PATH", str(machine_id), raising=False)
+    machine_id.write_text("aaaa1111\n")
+    assert linger_keep.catch_up_once() == linger_keep.TURNED_ON
+
+    # The second host: same home, its own machine id, an old install, linger off.
+    machine_id.write_text("bbbb2222\n")
+    host["linger"] = False
+    assert linger_keep.catch_up_once() == linger_keep.TURNED_ON, "host a's record must not count"
+    assert len(host["runs"]) == 2
+
+
+@pytest.mark.parametrize("text", ["", "\n"])
+def test_a_host_with_no_machine_id_uses_its_host_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str
+) -> None:
+    import socket
+
+    machine_id = tmp_path / "machine-id"
+    machine_id.write_text(text)
+    monkeypatch.setattr(linger_keep, "_MACHINE_ID_PATH", str(machine_id))
+    monkeypatch.setattr(socket, "gethostname", lambda: "box 1/x")
+    assert linger_keep._host_key() == "box_1_x"
+    monkeypatch.setattr(linger_keep, "_MACHINE_ID_PATH", str(tmp_path / "absent"))
+    assert linger_keep._host_key() == "box_1_x"
 
 
 def test_an_install_a_test_drives_writes_the_test_data_home(

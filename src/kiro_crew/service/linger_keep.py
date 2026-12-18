@@ -51,7 +51,10 @@ STEP_SHIPPED_AT = datetime.datetime(2026, 11, 20, 2, 6, 47, tzinfo=datetime.time
 #: Bound on the one ``loginctl enable-linger`` call; logind answers at once.
 _LOGINCTL_TIMEOUT_SECS = 10
 
-_RECORD_NAME = "service-linger-step.json"
+_RECORD_STEM = "service-linger-step"
+
+#: Where systemd keeps the host's own id; the record is named after it.
+_MACHINE_ID_PATH = "/etc/machine-id"
 
 #: The home the record lives under instead of the account's real one. The test
 #: suite's floor sets it for every test, so an install a test drives never writes
@@ -65,10 +68,13 @@ def record_path() -> Path:
     Kept in the account's own home from the password database
     (``~/.local/state/kiro-crew/``), not in the data home: linger belongs to the
     account on this host, so a unit pointed at a new data folder, or a ``HOME`` the
-    unit sets, still finds the record and leaves linger as the person set it.
+    unit sets, still finds the record and leaves linger as the person set it. The
+    file is named after the host (:func:`_host_key`), so a home that several hosts
+    share holds one record for each host.
     """
+    name = f"{_RECORD_STEM}-{_host_key()}.json"
     if _home_for_tests is not None:
-        return _home_for_tests / ".local" / "state" / "kiro-crew" / _RECORD_NAME
+        return _home_for_tests / ".local" / "state" / "kiro-crew" / name
     import pwd
 
     uid = effective_uid()
@@ -78,7 +84,28 @@ def record_path() -> Path:
         home = Path(pwd.getpwuid(uid).pw_dir)
     except KeyError as exc:
         raise OSError(f"uid {uid} has no password entry") from exc
-    return home / ".local" / "state" / "kiro-crew" / _RECORD_NAME
+    return home / ".local" / "state" / "kiro-crew" / name
+
+
+def _host_key() -> str:
+    """This host's name for the record: its machine id, else its host name.
+
+    A home can be shared by several hosts (an NFS home), and linger is set per host,
+    so each host keeps its own record there.
+    """
+    try:
+        with open(_MACHINE_ID_PATH, encoding="ascii") as fh:
+            key = fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        key = ""
+    if not key:
+        import socket
+
+        key = socket.gethostname()
+    return (
+        "".join(ch if (ch.isascii() and ch.isalnum()) or ch in "._-" else "_" for ch in key)
+        or "host"
+    )
 
 
 def _write_record(outcome: str, by: str) -> bool:
