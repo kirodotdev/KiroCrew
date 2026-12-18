@@ -23575,6 +23575,8 @@
   },
   "desktopAgent": {
     "ask": "Demander à {{productName}}",
+    "open_ask_app": "Ouvrir",
+    "open_ask_app_failed": "Impossible d’ouvrir « Demander à {{productName}} »",
     "turn_on": "Activer",
     "panel": {
       "steps": "Étapes",

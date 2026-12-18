@@ -24102,6 +24102,8 @@
   },
   "desktopAgent": {
     "ask": "Спросить {{productName}}",
+    "open_ask_app": "Открыть",
+    "open_ask_app_failed": "Не удалось открыть «Спросить {{productName}}»",
     "turn_on": "Включить",
     "panel": {
       "steps": "Шаги",

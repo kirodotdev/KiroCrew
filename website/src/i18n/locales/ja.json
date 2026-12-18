@@ -22521,6 +22521,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} に質問",
+    "open_ask_app": "開く",
+    "open_ask_app_failed": "「{{productName}} に質問」を開けませんでした",
     "turn_on": "オンにする",
     "panel": {
       "steps": "手順",

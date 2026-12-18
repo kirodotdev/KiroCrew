@@ -10304,6 +10304,8 @@
   },
   "desktopAgent": {
     "ask": "Ask {{productName}}",
+    "open_ask_app": "Open",
+    "open_ask_app_failed": "Could not open Ask {{productName}}",
     "turn_on": "Turn on",
     "panel": {
       "steps": "Steps",

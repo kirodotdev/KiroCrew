@@ -23048,6 +23048,8 @@
   },
   "desktopAgent": {
     "ask": "{{productName}}-কে জিজ্ঞাসা করো",
+    "open_ask_app": "খোলো",
+    "open_ask_app_failed": "“{{productName}}-কে জিজ্ঞাসা করো” খোলা যায়নি",
     "turn_on": "চালু করো",
     "panel": {
       "steps": "ধাপ",
