@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ _SYSTEM = "0::/system.slice/kirocrew.service\n"
 _SESSION = "0::/user.slice/user-1001.slice/session-4.scope\n"
 _BEFORE = linger_keep.STEP_SHIPPED_AT.timestamp() - 86400
 _AFTER = linger_keep.STEP_SHIPPED_AT.timestamp() + 60
+_POSIX_ACCOUNTS = pytest.mark.skipif(sys.platform == "win32", reason="the password database is POSIX")
 
 
 @pytest.fixture
@@ -152,6 +154,7 @@ def test_root_leaves_linger_alone(host: dict[str, Any], monkeypatch: pytest.Monk
     assert host["runs"] == []
 
 
+@_POSIX_ACCOUNTS
 def test_the_record_follows_the_account_not_the_data_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -171,6 +174,7 @@ def test_the_record_follows_the_account_not_the_data_home(
     assert seen == {account_home / ".local" / "state" / "kiro-crew" / "service-linger-step.json"}
 
 
+@_POSIX_ACCOUNTS
 def test_an_account_with_no_password_entry_records_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
