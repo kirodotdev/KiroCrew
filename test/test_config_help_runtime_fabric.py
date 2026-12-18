@@ -64,29 +64,59 @@ def test_a_key_main_has_shows_mains_help_and_the_fabric_table_names_the_preview(
         assert text != _HELP[key], key
 
 
-def _code_outside_config() -> str:
+def _names_read(source: str) -> set[str]:
+    """Attribute names *source* reads: ``x.<name>`` or ``getattr(x, "<name>", ...)``.
+    Comments, docstrings and other strings do not count."""
+    import ast
+
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            names.add(node.args[1].value)
+    return names
+
+
+def _names_read_outside_config() -> set[str]:
     from pathlib import Path
 
     import kiro_crew
 
     root = Path(kiro_crew.__file__).parent
-    return "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in sorted(root.rglob("*.py"))
-        if "config" not in p.relative_to(root).parts[:1]
-    )
+    names: set[str] = set()
+    for p in sorted(root.rglob("*.py")):
+        if "config" not in p.relative_to(root).parts[:1]:
+            names |= _names_read(p.read_text(encoding="utf-8"))
+    return names
 
 
 def test_every_key_only_the_fabric_adds_has_a_reader_outside_config():
     """A key the fabric adds that nothing reads is a setting that does nothing."""
-    import re
-
     from kiro_crew.config.resolution import _FABRIC_FIELDS
 
-    code = _code_outside_config()
-    unread = [
-        f"{section}.{key}"
-        for section, key in _FABRIC_FIELDS
-        if not re.search(rf"\.{key}\b|[\"']{key}[\"']", code)
-    ]
+    read = _names_read_outside_config()
+    unread = [f"{section}.{key}" for section, key in _FABRIC_FIELDS if key not in read]
     assert unread == [], f"fabric keys with no reader outside config/: {unread}"
+
+
+@pytest.mark.parametrize(
+    ("source", "is_read"),
+    [
+        ("# memory.planted_key is read here\nx = 1\n", False),
+        ('def f():\n    """Reads ``memory.planted_key``."""\n', False),
+        ('KEY = "planted_key"\n', False),
+        ("def f(cfg):\n    return cfg.memory.planted_key\n", True),
+        ('def f(cfg):\n    return getattr(cfg.memory, "planted_key", None)\n', True),
+    ],
+    ids=["comment", "docstring", "bare-string", "attribute", "getattr"],
+)
+def test_only_a_real_read_counts_as_a_reader(source: str, is_read: bool) -> None:
+    assert ("planted_key" in _names_read(source)) is is_read
