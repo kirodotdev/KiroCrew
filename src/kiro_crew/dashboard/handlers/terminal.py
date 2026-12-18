@@ -666,6 +666,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
     # Reserve a placeholder so concurrent requests see the slot as taken
     placeholder = not existing and not at_cap
     reserved = placeholder
+    # A DELETE's close request for this id belongs to the reservation below: each
+    # step that releases it unpublished drops the request in the same step, before
+    # any await, so a same-id open that reserves next never inherits it.
     close_requests = _get_close_requests(request)
     if placeholder:
         registry[session_id] = None
@@ -709,6 +712,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     cwd = _resolve_cwd(cfg, None)
             except (OSError, ValueError, asyncio.TimeoutError, _PathProbeBusy):
                 registry.pop(session_id, None)
+                close_requests.discard(session_id)
                 placeholder = False
                 # The placeholder held the displaced shell's slot, so the shell
                 # goes back in this same step: during the refusal's awaits below
@@ -832,6 +836,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 raise
             except Exception as exc:
                 registry.pop(session_id, None)
+                close_requests.discard(session_id)
                 placeholder = False
                 _sel().log_api_access(
                     caller=caller, operation="terminal.ws.open",
@@ -994,6 +999,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     if not isinstance(exc, Exception):
                         raise exc
                 registry.pop(session_id, None)
+                close_requests.discard(session_id)
                 placeholder = False
                 # WS already prepared — send error over WS then close. A timed-out
                 # descriptor close carries no text of its own.
@@ -1040,9 +1046,6 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         # release retires that ownership before another handler can reserve it.
         if placeholder:
             registry.pop(session_id, None)
-        # An open that ended without publishing its shell has nothing left for
-        # a DELETE's close request to end.
-        if reserved and session_id not in registry:
             close_requests.discard(session_id)
         # An open refused, failed or cancelled before going ahead leaves the
         # displaced shell untouched: it goes back unless its id was opened afresh.
