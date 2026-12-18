@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     CARRIED_USER_SEGMENT_META_KEY,
     DRAINS_ALONE_META,
+    HEARTBEAT_PROMPT_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
@@ -285,6 +286,9 @@ def _queue_recovery(
         # A steered channel turn's retry owes a reply and the normal mirror.
         # A Heartbeat retry still mirrors only its reply.
         _recovery_meta[MIRROR_REPLY_ONLY_META_KEY] = True
+    if turn._heartbeat_prompt:
+        # A heartbeat prompt's retry is still a heartbeat turn: no hook note.
+        _recovery_meta[HEARTBEAT_PROMPT_META_KEY] = True
     if turn._card_origin:
         # A recovery is a second turn of the SAME card reply: it stays untrusted,
         # or a retry would run the page's words with the thread's auto-approval.

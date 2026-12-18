@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import time
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
@@ -95,6 +94,10 @@ if TYPE_CHECKING:
         _note_deny_kind,
         _note_held_kinds,
         _override_waivers,
+    )
+    from kiro_crew.dashboard.chat_turn.own_child_lineage import (
+        _conductor_own_child_verbs_enabled,
+        _vouched_creator_of,
     )
     from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
         _lesson_triggers_advise,
@@ -333,29 +336,6 @@ _CONDUCTOR_OWN_CHILD_VERBS = frozenset({"session_send", "session_close"})
 _CONDUCTOR_OWN_CHILD_AGENTS = frozenset({"kirocrew-conductor", "kirocrew-team-lead"})
 
 
-def _vouched_creator_of(target: str, slots: Mapping[str, Any]) -> str:
-    """The slot that created live slot *target*, by gateway-vouched lineage only, or ``""``.
-
-    The settled session tree's parent edge first (the crew log's own record, which
-    an adoption moves and a ``session_release`` clears); with no settled tree, the
-    birth stamp ``_created_by`` ONLY when ``_lineage_minted`` says THIS process
-    stamped it at ``session_create`` time. Never the saved ``created_by`` a restore
-    reads back from transcript metadata: that file is editable by an agent's file
-    tools, and the slot list's display stamp (``crew_mode.live_stamps``) falls back
-    to it, so a display rule cannot be the proof an approval exemption rests on.
-    """
-    from kiro_crew import crew_mode
-
-    if crew_mode.lineage_is_settled():
-        tracked = crew_mode.persisted_tree_slots()
-        if tracked is not None and target in tracked:
-            return crew_mode.persisted_parents().get(target, "")
-    child = slots.get(target)
-    if child is None or not bool(getattr(child, "_lineage_minted", False)):
-        return ""
-    return str(getattr(child, "_created_by", "") or "")
-
-
 def _crew_root_own_worker_call(state: Any, slot: Any, event: Any) -> bool:
     """A Crew Mode conductor's OWN read of one of ITS crew members.
 
@@ -404,23 +384,6 @@ def _targets_own_child(state: Any, slot: Any, event: Any, verbs: frozenset[str])
     if not isinstance(target, str) or target == slot.key or target not in slots:
         return False
     return _vouched_creator_of(target, slots) == slot.key
-
-
-def _conductor_own_child_verbs_enabled() -> bool:
-    """``agent.conductor_own_child_verbs``, failing CLOSED (prompt) when config
-    cannot be read or the ``agent`` section was discarded, as
-    ``member_dispatch_enabled`` does for its own default-on switch."""
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-
-    try:
-        cfg = KiroCrewConfig.load()
-    except Exception:
-        logger.warning("conductor_own_child_verbs: config read failed — prompting", exc_info=True)
-        return False
-    if cfg.degraded_sections & {DEGRADED_WHOLE_CONFIG, "agent"}:
-        return False
-    return bool(cfg.agent.conductor_own_child_verbs)
 
 
 def _conductor_own_child_call(state: Any, slot: Any, event: Any) -> bool:
