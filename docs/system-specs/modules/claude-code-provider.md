@@ -2026,6 +2026,18 @@ compacted.`. Saved rows that lead with U+2705 still draw the card. The messaging
 `test/fixtures/acp_frames/claude/compaction-summary.jsonl`; contract tests:
 `test/test_claude_compaction_summary.py`.
 
+### A call reported in one frame
+
+claude-agent-acp 0.101.0, 0.113.0 and 0.115.0 report a sub-agent launch that fails (an
+unknown agent type, or a launch the permission mode refused) and a `SendMessage`
+they do not deliver to a child as one `tool_call` that already carries its final
+status, with no `tool_call_update` after it (`unexposedControlFallback` in their
+`native-subagents.js`). On a backend in `ACP_BACKENDS_SETTLED_TOOL_CALL` (claude),
+that frame is the call's result as well as its start (`settles_on_arrival`), on
+`AcpClient` and on the shared runtime alike: the call leaves the turn's open calls,
+a steer held behind it goes out, its PostToolUse hooks run, and the tool-call count
+takes it with no duration sample.
+
 ### Claude Code's background tasks, Workflow agents and retries
 
 The claude session envelope (`session/new`, `session/load`) carries

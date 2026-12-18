@@ -358,7 +358,7 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ managed_env_available: true } as never)
     // The Shared Crew card draws only for the owner; a 404 leaves it out of the census.
     vi.spyOn(api, 'sharedCrewPreview').mockResolvedValue(null)
-    // The channel-servers row reads the gateway status the same way (its restart baseline).
+    // The Slack v2 row reads the gateway status the same way (its restart baseline).
     vi.spyOn(api, 'status').mockResolvedValue({} as never)
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,

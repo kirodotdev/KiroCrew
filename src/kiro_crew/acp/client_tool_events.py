@@ -42,6 +42,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp._dispatch import select_tool_title as _select_tool_title
 from kiro_crew.acp._dispatch import (
+    settles_on_arrival,
     stated_harness_tool_name,
     tool_call_content_text,
 )
@@ -65,6 +66,7 @@ from kiro_crew.acp.types import (
     UPDATE_AGENT_MESSAGE_CHUNK,
     UPDATE_AGENT_THOUGHT_CHUNK,
     UPDATE_TOOL_CALL,
+    UPDATE_TOOL_CALL_UPDATE,
     AcpEvent,
     JsonRpcMessage,
 )
@@ -898,7 +900,7 @@ def _recover_copilot_mcp_identity(self: AcpClient, tool_call_id: str, update: di
 
 
 def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
-    """Extract a real-time tool result from a `tool_call_update` session update.
+    """Extract a real-time tool result from a `tool_call_update` or a settled `tool_call`.
 
     kiro-cli streams tool completion via ACP `session/update` notifications
     (not just the JSONL session file). Two updates fire per tool:
@@ -912,15 +914,23 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     no output. Hooking these gives the inline pill its real output the moment
     the tool finishes, instead of waiting for the kiro-cli JSONL flush at the
     next tool_call boundary or message end.
+
+    A ``tool_call`` that :func:`settles_on_arrival` is the call's result as well
+    as its start, because no update follows it.
     """
     params = msg.params or {}
     update = params.get("update", {})
-    if not isinstance(update, dict) or update.get("sessionUpdate") != "tool_call_update":
+    if not isinstance(update, dict):
+        return None
+    status = update.get("status")
+    tool_status = status if isinstance(status, str) else ""
+    settled_on_arrival = settles_on_arrival(update, self.backend)
+    if update.get("sessionUpdate") != UPDATE_TOOL_CALL_UPDATE and not settled_on_arrival:
         return None
     tool_use_id = update.get("toolCallId", "")
     if not tool_use_id:
         return None
-    if self._is_copilot and update.get("status") in ("completed", "failed"):
+    if self._is_copilot and tool_status in ("completed", "failed"):
         # A finished call asks nothing more, so its identity records are released;
         # this is what keeps them bounded by the calls still in flight.
         getattr(self, "_copilot_unmatched_titles", {}).pop(tool_use_id, None)
@@ -930,8 +940,9 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     # non-terminal status leaves the clock running for the real completion.
     record_tool_call_finished(
         tool_use_id,
-        status=update.get("status"),
+        status=tool_status,
         scope=getattr(self, "_session_id", "") or "",
+        duration_known=not settled_on_arrival,
     )
     # The result may come in an update before an outputless terminal one: it is
     # learned from every update, and only a terminal status ends the call.
@@ -939,7 +950,7 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
         # A call the adapter first sent here with no stamp is a native child's from
         # the frame that names it so (``client_native_children._late_child_mark``).
         batch_guard.note_child_call(getattr(self, "_batch_window", None), tool_use_id)
-    elif update.get("status") in TERMINAL_TOOL_STATUSES:
+    elif tool_status in TERMINAL_TOOL_STATUSES:
         batch_guard.note_settled(
             getattr(self, "_batch_window", None), tool_use_id, batch_guard.update_text(update)
         )
@@ -996,7 +1007,6 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             if raw_output and "items" not in raw_output:
                 output_parts.append(_dumps_degraded(raw_output, default=str))
 
-    tool_status = str(update.get("status") or "")
     if not output_parts:
         if tool_status not in TERMINAL_TOOL_STATUSES:
             log_unrenderable_content(logger, tool_use_id, content)
@@ -1033,8 +1043,8 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
         tool_output_credentials=(
             tool_output_fingerprints(final_joined) if _redacted != final_joined else ()
         ),
-        tool_final=update.get("status") == "completed",
-        tool_status=str(update.get("status") or ""),
+        tool_final=tool_status == "completed",
+        tool_status=tool_status,
     )
 
 

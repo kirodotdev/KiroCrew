@@ -281,6 +281,10 @@ with no row here.
      - driver-internal (whether ``AcpClient`` carries a native compaction's
        summary, streamed or on its ``completed`` update, on the compaction event
        the dashboard's compaction card folds)
+   * - ``ACP_BACKENDS_SETTLED_TOOL_CALL``
+     - driver-internal (whether ``AcpClient`` and the shared ``parse_session_update``
+       read a ``tool_call`` that already carries a terminal status as the call's
+       result)
    * - ``ACP_BACKENDS_TOOL_TITLE_REFINEMENT``
      - semantic question (``SessionCapabilities.refines_tool_call_titles``: whether
        a Crew-spawned subagent's card, or a channel turn's task card, takes a
@@ -1661,6 +1665,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_REPORT_USAGE,
     ACP_BACKENDS_REQUEST_STARTED_TURNS,
     ACP_BACKENDS_SENT_IMAGE_RECORD,
+    ACP_BACKENDS_SETTLED_TOOL_CALL,
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,
     ACP_BACKENDS_STEER_RETRACT,

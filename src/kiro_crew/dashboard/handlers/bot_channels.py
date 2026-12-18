@@ -1,7 +1,7 @@
 """A Bot's channel connections: ``/api/members/{slug}/channels``.
 
 The Bots page's Channels section reads and writes these while the
-``channel_servers`` Feature Preview is on. One writer for what it shows: the PUT and
+``slack_v2`` Feature Preview is on (with ``mcp_events``, which it requires). One writer for what it shows: the PUT and
 DELETE here are the only code that writes a Bots-page entry under
 ``channel_servers.servers`` (:mod:`kiro_crew.bot_channels` builds it) and its tokens
 in the vault.
@@ -249,7 +249,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     if not _preview_on(cfg):
-        return _refuse("preview_off", "turn on Channel servers in Feature previews first", 409)
+        return _refuse(
+            "preview_off", "turn on MCP events and Slack v2 in Feature previews first", 409
+        )
     creating = body.get("create") is True
     kind = request.match_info["kind"]
     try:
