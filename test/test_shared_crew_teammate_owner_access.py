@@ -283,6 +283,13 @@ def test_the_portability_export_and_import_stay_the_owners(
     assert is_owner_dashboard_request(_request("owner", path, method))
 
 
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_the_portability_preview_stays_open_to_a_teammate(who: str) -> None:
+    """The preview reads only the uploaded archive; it hands out and overwrites nothing."""
+    request = _request(who, "/api/portability/preview", "POST")
+    assert not is_owner_only_for_teammates(request)
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [("GET", "/api/slack/config"), ("GET", "/api/channels"), ("POST", "/api/channels/c1/messages")],
