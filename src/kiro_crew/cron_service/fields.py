@@ -1003,10 +1003,12 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
     still = holds if holds is not None else cron_job_auto_permitted
 
     async def _approve(event: Any) -> bool:
-        from kiro_crew.mate_held_rules import call_is_held
+        from kiro_crew.mate_held_rules import current_held
+        from kiro_crew.person_ask import held_past_trust
 
-        # A call under a Bot limit held for a person always reaches the card.
-        if still() and not call_is_held():
+        # A call under a Bot limit held for a person always goes to the person; a
+        # plan approval held for nothing else is approved as any other call.
+        if still() and not held_past_trust(current_held()):
             return True
         return bool(await fallback(event))
 

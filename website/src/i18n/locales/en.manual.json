@@ -11566,8 +11566,6 @@
       "failed_to_load_app": "Failed to load app"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "Slack messages won't reach this Bot while its chat trusts all tools. Turn off {{trust}} in Settings to let them through.",
-      "bot_channels_open_settings": "Open Settings",
       "bot_channels_create_app": "Create the {{channel}} app",
       "bot_channels_create_app_body": "No {{channel}} app for this Bot yet? Create one with the settings it needs already filled in, install it to your workspace, then copy its two tokens below.",
       "bot_channels_title": "Channels",

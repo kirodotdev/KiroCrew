@@ -3793,6 +3793,7 @@
       "office_preview_truncated": "L'anteprima mostra solo l'inizio di questo documento. Scarica l'originale per vedere il contenuto completo.",
       "open_in_new_tab": "Apri in una nuova scheda",
       "pdf_preview": "Anteprima PDF",
+      "pdf_no_inline_viewer": "Questo browser non può mostrare i PDF qui.",
       "pptx_outline_notice": "Solo schema testuale. Layout delle diapositive, immagini e grafici non vengono visualizzati in questo pannello; apri la presentazione nella tua app di presentazione per vedere le diapositive.",
       "pptx_slide_label": "Diapositiva {{n}}",
       "scroll_for_more_count": "Scorri per altro… ({{count}} rimanenti)",
@@ -20896,8 +20897,6 @@
       "unassigned": "Non assegnata"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "I messaggi di Slack non arriveranno a questo Bot finché la sua chat si fida di tutti gli strumenti. Disattiva {{trust}} nelle impostazioni per farli arrivare.",
-      "bot_channels_open_settings": "Apri impostazioni",
       "bot_channels_create_app": "Crea l'app {{channel}}",
       "bot_channels_create_app_body": "Questo Bot non ha ancora un'app {{channel}}? Creane una con le impostazioni necessarie già compilate, installala nel tuo workspace, poi copia qui sotto i suoi due token.",
       "bot_channels_title": "Canali",

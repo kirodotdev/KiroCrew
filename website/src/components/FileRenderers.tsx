@@ -60,7 +60,7 @@ const SHEET_EXTS = new Set(['.xlsx', '.xlsm'])
 // /api/file-read (which decodes as UTF-8 with errors='replace'). OfficeViewer
 // surfaces a download link instead. .pdf is intentionally excluded — it has
 // its own PdfViewer that iframes /api/file-raw using the browser's built-in
-// PDF renderer.
+// PDF renderer, or offers Open in new tab where the browser has none.
 const OFFICE_EXTS = new Set([
   '.docx', '.doc',
   '.xls',
@@ -581,6 +581,21 @@ function HtmlDocumentFrame({ content }: { content: string }) {
 export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const url = '/api/file-raw?path=' + encodeURIComponent(filePath)
+  // false where the browser cannot draw a PDF in a frame (Chrome on Android, a
+  // browser set to download PDFs): a frame there stays blank or "blocked", so the
+  // panel offers the new tab instead. A browser older than the flag leaves it
+  // undefined and keeps the frame.
+  if (navigator.pdfViewerEnabled === false) {
+    return (
+      <div className="h-full border border-border rounded-md bg-bg-elevated flex flex-col items-center justify-center gap-3 p-4 text-center">
+        <p className="m-0 text-[12px] text-muted">{i18nT('components.fileRenderers.pdf_no_inline_viewer')}</p>
+        <Btn primary onClick={() => window.open(url, '_blank')}>
+          <ExternalLink size={14} aria-hidden="true" />
+          {i18nT('components.fileRenderers.open_in_new_tab')}
+        </Btn>
+      </div>
+    )
+  }
   return (
     <div className="h-full border border-border rounded-md overflow-hidden bg-white flex flex-col">
       <iframe src={url} className="flex-1 w-full border-none" title={i18nT('components.fileRenderers.pdf_preview')} />

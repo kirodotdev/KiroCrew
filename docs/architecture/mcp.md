@@ -733,7 +733,9 @@ prompt, and everything behaves exactly as with the key unset (a trailing comma
 in a `config.json` without the key changes nothing). The loader keeps a
 degradation flagged for the life of the process; once every file reads as
 written again the flag is stale and the loaded values are used, so the next
-rebuild or dashboard enable writes the grants back.
+rebuild or dashboard enable writes the grants back, and the next config reload
+that loads and reads both files clears the gate's `confirm_tools_unknown` (one
+that carries a `.env` change and leaves `hooks` unchanged does not).
 
 A grant ref is a pattern too. A ref with a wildcard in its server segment, such
 as `*`, `@*` or `@ser*`, covers servers the writer cannot list. While any

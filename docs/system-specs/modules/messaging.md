@@ -64,6 +64,7 @@ legacy metadata do not override a canonical execution.
 | `messaging/attachments.py` | Channel-neutral attachment classification, bounded streaming download, extraction/redaction, opaque-file preservation, temp ownership, and SEL audit |
 | `messaging/driver.py` | **Layer 2** — `TurnDriver` (channel-neutral turn loop), approval-mode constants, `_redact` helper |
 | `messaging/driver_quoted_markers.py` | `QuotedDirectiveFilter`: the stream filter that drops a line holding only a session-directive marker the reply quotes, used by `TurnDriver`, the native Slack thread turn (`_AnswerStream`) and `kirocrew chat`. See "Redaction and protocol framing" under Layer 2 |
+| `messaging/person_holds.py` | Which rungs of `TurnDriver`'s approval ladder pass a call held for a person: `held_for_person`, `asks_person`, `hook_approves`. See "A held request skips the ladder" under Layer 2 |
 | `messaging/script_hooks.py` | `ScriptHookTurn` and the `AgentSpawn` / `UserPromptSubmit` / `Stop` fire for a channel turn, the Hooks page's and the agent spec's. See "Script hooks" under Layer 2 |
 | `messaging/tool_hooks.py` | `ChannelTurnHooks`: a channel turn's spec hooks, read once per `run()`, its PreToolUse gate on each permission request and its `PostToolUse` fire. See "Script hooks" under Layer 2 |
 | `slack/script_hooks.py` | Which Slack messages run the Hooks page's hooks, and the native Slack path's fire of them. See "Script hooks" under Layer 2 |
@@ -464,6 +465,8 @@ Four modes (constants, mirroring the native Slack + dashboard ladder):
 | `APPROVAL_TRUST` | `"trust"` | approve |
 | `APPROVAL_TRUST_READS` | `"trust-reads"` | approve iff `event.tool_kind == "read"` |
 | `APPROVAL_INTERACTIVE` | `"interactive"` | **deny-by-default** unless the injected `decider` approves |
+
+**A held request skips the ladder.** A call under a moved Bot's limit (`mate_held_rules.held_for`) or a call only a person may approve (`person_ask.held_phrases`: an organisation's `ask` on a KAS web call, the AWS access tool's first use, a Kiro Agent workflow plan handoff) passes no mode, neither predicate below and no `tool_gate` auto-approve. The prompt is drawn in any mode and the decider is asked inside `mate_held_rules.held_call`; with no decider the request is refused unasked. Teams builds its decider in every mode; every other channel builds one only for `interactive`, or never where it cannot draw buttons, so under `auto`, `trust` or `trust-reads` a held request is refused there. A plan handoff held for nothing else is the exception for the approval modes: `auto`, a permitted `trust`, `auto_approve_session` (session Trust or YOLO) and `auto_approve_sender` (a sender's own Trust) approve it unasked as they approve any other request (`person_ask.held_past_trust`); `trust-reads`, `auto_approve_tool` and a `tool_gate` auto-approve still hold it. A plan handoff reaches the driver only from a dashboard chat resumed in a channel, since no channel session has KAS's workflow tools.
 
 Two injected predicates take precedence over the ladder (both checked per permission request, and both auto-approve immediately — no buttons, no decider wait):
 

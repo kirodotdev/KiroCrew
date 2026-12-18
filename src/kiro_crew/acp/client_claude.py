@@ -58,6 +58,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
 
     #: This backend seeds (and must re-seed) a per-session settings file.
     _seeds_local_settings = True
+    #: A start Claude Code refuses for settings over stdin starts again in the flag
+    #: (``client_claude_mode_seams``), so this client may send them over stdin.
+    _claude_restarts_on_stdin_refusal = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -117,12 +120,21 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
         self._claude_project_tier_by_hold = False
         self._claude_inline_settings: dict[str, Any] | None = None
+        # The project file's own ask rules among them, which the envelope never drops
+        # to fit the command line (client_claude_session._inline_settings_for_delivery).
+        self._claude_inline_project_asks: frozenset[str] = frozenset()
         # Whether the last exclusion's project rules were past the argv budget even
         # without Crew's own file asks, and whether a start was refused for sending
         # such settings over stdin beside the launcher's own ``--settings``. The
         # refusal is kept for the client's life: the launcher does not change.
         self._claude_rules_past_budget = False
         self._claude_stdin_settings_refused = False
+        # Whether the last envelope sent its settings over stdin (_claude_session_meta).
+        self._claude_sent_settings_over_stdin = False
+        # Whether Claude Code refused this session's settings over stdin, so its later
+        # starts pass them in --settings; kept for the client's life
+        # (client_claude_mode_seams._start_again_with_settings_in_flag).
+        self._claude_settings_in_flag = False
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False
@@ -509,6 +521,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _read_message = _client_claude_mode_seams._read_message
     _push_model_config_option = _client_claude_mode_seams._push_model_config_option
     ensure_ready = _client_claude_mode_seams.ensure_ready
+    _initialize_session = _client_claude_mode_seams._initialize_session
     _unasked_call_attribution = _client_claude_mode._unasked_call_attribution
     _session_excludes_local_settings = _client_claude_session._session_excludes_local_settings
     _write_settings_seed = _client_claude_seed._write_settings_seed

@@ -4497,6 +4497,7 @@
       "office_structure_unavailable": "Düz metin gösteriliyor — başlıklar, listeler ve tablolar düzenini yitirdi. Biçimlendirilmiş hâlini görmek için özgün dosyayı indirin.",
       "open_in_new_tab": "Yeni sekmede aç",
       "pdf_preview": "PDF önizlemesi",
+      "pdf_no_inline_viewer": "Bu tarayıcı PDF'leri burada gösteremiyor.",
       "pptx_outline_notice": "Yalnızca metin ana hattı. Slayt düzenleri, görseller ve grafikler bu panelde işlenmez; slaytları görmek için sunuyu sunu uygulamanızda açın.",
       "pptx_slide_label": "Slayt {{n}}",
       "scroll_for_more_count": "Devamı için kaydırın… ({{count}} tane kaldı)",
@@ -15239,8 +15240,6 @@
       "view_sharing": "Paylaşım"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "Bu Bot'un sohbeti tüm araçlara güvendiği sürece Slack mesajları ona ulaşmaz. Ulaşmaları için Ayarlar'da {{trust}} ayarını kapat.",
-      "bot_channels_open_settings": "Ayarları aç",
       "bot_channels_create_app": "{{channel}} uygulamasını oluştur",
       "bot_channels_create_app_body": "Bu Bot'un henüz bir {{channel}} uygulaması yok mu? Gereken ayarları önceden doldurulmuş bir uygulama oluştur, çalışma alanına yükle, sonra iki belirtecini aşağıya kopyala.",
       "bot_channels_title": "Kanallar",

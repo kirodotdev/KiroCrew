@@ -918,6 +918,9 @@ class DashboardState:
         # on save (`sidebar_stores._boards_to_persist`).
         self._hidden_board_tag_ids: dict[str, list[list[str]]] = {}
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
+        # Chats the boot's resume after restart took from the records and has not
+        # handed to a resume run yet; a restart or stop records them as cut.
+        self._boot_resume_held: list[str] = []
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart
