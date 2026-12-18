@@ -444,7 +444,14 @@ class TestServerProcess:
         server = channel_host.server(spec.name)
         assert server is not None
         server.ready.set()
+        # Listening, but this process has not taken the bot's posting yet: its
+        # tools would be refused, so the turn waits.
+        assert await hand("momo", "dashboard:s", {"data": {}}) is False and sent == []
+        server.posted["momo"] = server.starts
         assert await hand("momo", "dashboard:s", {"data": {}}) is True and sent == ["dashboard:s"]
+        # A respawn (a later start) needs its own posting pushed again.
+        server.starts += 1
+        assert await hand("momo", "dashboard:s", {"data": {}}) is False
 
     @pytest.mark.asyncio
     async def test_a_membership_event_is_taken_without_opening_a_session(

@@ -191,6 +191,9 @@ class ServerProcess:
         self.last_error: str | None = None
         #: Counts the starts that reached listening, so a caller can wait for the next.
         self.starts = 0
+        #: Per bot, the start number whose process took its ``set_posting``: until
+        #: the running one has (``posted_now``), the bot's tools are refused there.
+        self.posted: dict[str, int] = {}
         #: Bumped by :meth:`add_bot`; a child started from an older count lacks a
         #: Bot's keys and is restarted before anyone is told it is ready.
         self.keys_version = 0
@@ -453,6 +456,7 @@ class ServerProcess:
         its ``channels`` member. The server refuses a bot's tool calls until told
         yes, so a bot that calls it without the facade is held to the same answer.
         """
+        start = self.starts
         for b in self.spec.bots:
             allowed = self.bot_permitted is None or await self.bot_permitted(
                 b.session, self.spec.policy_member
@@ -460,10 +464,15 @@ class ServerProcess:
             try:
                 async with McpHttpClient(self.url, self.event_keys[b.name]) as client:
                     await client.call_tool("set_posting", {"allowed": allowed}, timeout=30)
+                self.posted[b.name] = start
             except (ChannelServerError, OSError) as exc:
                 logger.warning(
                     "channel host: %s/%s posting not set (%s)", self.spec.name, b.name, exc
                 )
+
+    def posted_now(self, bot: str) -> bool:
+        """Whether the running process has taken *bot*'s posting decision."""
+        return self.ready.is_set() and self.posted.get(bot) == self.starts
 
     async def _wait_or_denied(self, proc: asyncio.subprocess.Process) -> int | None:
         """Wait for *proc* to exit; stop it first if the policy denies its app meanwhile.
@@ -578,6 +587,10 @@ class ChannelHost:
             # could not answer through it, and the queue would drop the event.
             running = self.server(server)
             if running is None or not running.ready.is_set():
+                return False
+            if server in self.routed and not running.posted_now(bot):
+                # A respawned server refuses the bot's tools until its posting is
+                # pushed; a turn started now would fail and be taken all the same.
                 return False
             return await self.deliver(server, bot, session_key, event)
 
