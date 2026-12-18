@@ -7,6 +7,7 @@ tool's reply are in ``test_memory_rate_route.py``.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import textwrap
@@ -35,6 +36,7 @@ def v2(tmp_path):
         assert store.set_semantic("project.db", "postgres 13", 0.9, "user_explicit") is None
         assert store.set_semantic("project.db2", "postgres 14", 0.9, "user_explicit") is None
         assert store.write_episodic("Moved the nightly postgres build to a new runner.")
+        mv.ensure_key(store)
         yield store
     finally:
         store.close()
@@ -47,6 +49,7 @@ def v1(tmp_path):
     try:
         assert store.set_semantic("project.db", "postgres 13", 0.9, "user_explicit") is None
         assert store.write_episodic("Moved the nightly postgres build to a new runner.")
+        mv.ensure_key(store)
         yield store
     finally:
         store.close()
@@ -236,9 +239,10 @@ def test_the_version_follows_the_value_and_reaches_the_recall_line(v2):
     assert v2.set_semantic("project.db", "postgres 16", 0.9, "user_explicit") is None
     after = _shown(v2, "key:project.db")
     # Fixed values, so this cannot differ by chance between runs.
+    secret = mv.key(v2)
     assert (before, after) == (
-        mv.version({"value_json": '"postgres 13"'}),
-        mv.version({"value_json": '"postgres 16"'}),
+        mv.version({"value_json": '"postgres 13"'}, secret),
+        mv.version({"value_json": '"postgres 16"'}, secret),
     )
     assert before != after and len(after) == mv.VERSION_CHARS
     row = {"id": "key:project.db", "version": after}
@@ -250,6 +254,35 @@ def test_the_version_follows_the_value_and_reaches_the_recall_line(v2):
     assert mv.rate(v2, f"key:project.db@{after.upper()}", "helped", now=DAY) == {
         "outcome": mv.RATED
     }
+
+
+def test_the_version_is_keyed_and_carries_no_bits_of_the_value(v2, tmp_path):
+    import hashlib
+    import hmac
+
+    # Two values that differ only inside a span a reply would redact.
+    shown = {"value_json": '"token sk-AAAA1111"'}
+    other = {"value_json": '"token sk-BBBB2222"'}
+    secret = mv.key(v2)
+    assert secret and len(secret) == 32
+    for row in (shown, other):
+        expected = hmac.new(
+            secret, ("f\0" + row["value_json"]).encode("utf-8"), hashlib.sha256
+        ).hexdigest()[: mv.VERSION_CHARS]
+        assert mv.version(row, secret) == expected
+    # Without the store's key the version cannot be computed, so it confirms no guess:
+    # a second store holding the same value shows a version made with its own key.
+    twin = _open_v2(tmp_path / "member-bob" / "memory.db")
+    try:
+        mv.ensure_key(twin)
+        assert mv.key(twin) != secret
+    finally:
+        twin.close()
+    # A store with no key shows no version at all.
+    assert mv.version(shown, None) == ""
+    # The key never reaches a reply.
+    result = v2.recall("project db postgres", cap=3000)
+    assert secret.hex() not in json.dumps(result)
 
 
 def test_recall_shows_the_version_of_the_row_it_returns(v2):

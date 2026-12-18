@@ -7,6 +7,7 @@ refused the same way, stores nothing and moves no recall score.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -47,6 +48,7 @@ def store(tmp_path):
     try:
         assert tier.set_semantic("project.db", "postgres 13", 0.9, "user_explicit") is None
         assert tier.set_semantic("project.db2", "postgres 14", 0.9, "user_explicit") is None
+        mv.ensure_key(tier)
         yield tier
     finally:
         tier.close()
@@ -499,3 +501,28 @@ def test_exact_strips_the_version_of_an_episode_reference():
     assert _VERSION_SUFFIX.sub(r"\1", f"[memory:{uuid}@ab12] and {uuid}@CD34.") == (
         f"[memory:{uuid}] and {uuid}."
     )
+
+
+@pytest.mark.asyncio
+async def test_the_first_recall_gives_a_store_its_version_key(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.handlers import memory_member as mm
+
+    path = tmp_path / "member-carol" / "memory.db"
+    create_member_database(path, member_id="carol", store_id="member-carol")
+    fresh = open_member_database(path, member_id="carol", store_id="member-carol")
+    try:
+        assert fresh.set_semantic("project.db", "postgres 13", 0.9, "user_explicit") is None
+        assert mv.key(fresh) is None
+        monkeypatch.setattr(mm, "_recognize_session", AsyncMock(return_value=None))
+        monkeypatch.setattr(mm, "_blocks_reads_session", lambda *_a, **_kw: False)
+        monkeypatch.setattr(mm, "resolve_lesson_memory_store", AsyncMock(return_value=("", None)))
+        monkeypatch.setattr(mm, "vector_memory_for_store", AsyncMock(return_value=fresh))
+        monkeypatch.setattr(mm, "markdown_memory_for_store", AsyncMock(return_value=None))
+        monkeypatch.setattr(mm, "requesting_slot_project", lambda *_a, **_kw: None)
+        monkeypatch.setattr(mm, "resolve_session_memory_mode", AsyncMock(return_value="persistent"))
+        response = await mm.api_memory_recall(_recall_request())
+        assert response.status == 200, response.text
+        assert mv.key(fresh) is not None
+        assert "@" in json.loads(response.text)["semantic_context"]
+    finally:
+        fresh.close()

@@ -150,16 +150,17 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
             "SELECT source_ref FROM memory_record_meta WHERE record_id=?", (record_id,)
         ).fetchone()
         position = record_position.read(db, record_id)
+        from kiro_crew import memory_verdicts
+
+        shown_version = memory_verdicts.version(shown, memory_verdicts.key(store, db))
     # Outside the hold: the eligibility read takes the store lock itself.
     if record_id in store._ineligible_ids([record_id]):
         return None
     changed = position is not None and written_at is not None and position.predates(written_at)
-    from kiro_crew.memory_verdicts import version
-
     return {
         "id": record_id,
         # The version of the value read here, which the reference shows and memory_rate checks.
-        "version": version(shown),
+        "version": shown_version,
         "kind": kind,
         "text": text,
         "quote": _quote(meta[0] if meta else None),

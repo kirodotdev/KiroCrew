@@ -423,6 +423,22 @@ async def _answer_tool_mode(
     )
 
 
+async def _ensure_version_key(state: Any, name: str) -> None:
+    """Give the store its ``memory_rate`` version key before a recall shows versions.
+
+    One write, the first time a store is recalled; a store that cannot take it shows
+    ids without a version, which ``memory_rate`` still rates. Never raises.
+    """
+    from kiro_crew import memory_verdicts
+
+    try:
+        tier = await vector_memory_for_store(state, name)
+        if tier is not None:
+            await asyncio.to_thread(memory_verdicts.ensure_key, tier)
+    except Exception:  # noqa: BLE001 -- a recall must not fail for want of a version
+        logger.debug("memory_rate version key not set for %r", name, exc_info=True)
+
+
 @memory_recall_deadline
 async def api_memory_recall(request: web.Request) -> web.Response:
     """GET /api/memory/recall: explicit recall from the caller's V1 or V2 store."""
@@ -466,6 +482,8 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
+    if not memory_route.replaces:
+        await _ensure_version_key(state, name)
     if mode != "auto":
         if memory_route.replaces or memory_route.augments:
             # A mode reads Crew's store only, so it answers where that store is all

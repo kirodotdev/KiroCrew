@@ -16,6 +16,7 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers import memory_member
 from kiro_crew.dashboard.handlers.memory_recall_open_route import redacted_and_bounded
 from kiro_crew.history_derivation import TranscriptWithheld
+from kiro_crew.memory_recall import version_suffix
 from kiro_crew.memory_recall_open import (
     NOTICE_CHANGED_SINCE,
     NOTICE_MEMBER_ONLY,
@@ -159,7 +160,7 @@ def test_a_rewritten_span_says_so_and_still_shows_the_memory(store, gone) -> Non
     assert "quote" not in answer["memory"]
     assert render_open(answer).splitlines() == [
         MEMORY_OPEN,
-        MEMORY_REF.format(_ID + f"@{answer['memory']['version']}") + 'project.choice: "use sqlite"',
+        MEMORY_REF.format(_ID + version_suffix(answer["memory"])) + 'project.choice: "use sqlite"',
         MEMORY_CLOSE,
         NOTICE_SPAN_REWRITTEN,
     ]
@@ -412,7 +413,7 @@ async def test_a_global_memory_shows_only_its_text(env, _floor_monkeypatch, sour
     assert "quote" not in answer["memory"]
     assert render_open(answer).splitlines() == [
         MEMORY_OPEN,
-        MEMORY_REF.format(f"key:pref.weekend@{answer['memory']['version']}")
+        MEMORY_REF.format("key:pref.weekend" + version_suffix(answer["memory"]))
         + 'pref.weekend: "plan on Thursdays"',
         MEMORY_CLOSE,
         NOTICE_MEMBER_ONLY,

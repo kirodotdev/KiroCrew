@@ -1316,8 +1316,11 @@ def run(
 
     # Each listed row's head shows the version of the value it shows, which
     # memory_rate checks; read from the row itself, so the two cannot differ.
+    secret = memory_verdicts.key(store)
     for row in rows:
-        row["version"] = memory_verdicts.version(row)
+        shown = memory_verdicts.version(row, secret)
+        if shown:
+            row["version"] = shown
     return render(
         mode,
         rows,

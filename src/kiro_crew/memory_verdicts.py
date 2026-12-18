@@ -24,6 +24,8 @@ it reads as one with no verdicts.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Final
@@ -182,18 +184,76 @@ def _rev(store: Any, ident: str, row: dict) -> str:
     return f"{content_hash(row)}:{found[0] if found else 0}"
 
 
-def version(row: Any) -> str:
-    """The short version recall shows for *row*: four hex characters of its value.
+#: The store's own random key for versions. It never leaves the store's database: a
+#: reply carries only the keyed hash, so a version says nothing about the value, the
+#: parts of it a reply redacts included.
+_KEY_SQL: Final = (
+    "CREATE TABLE IF NOT EXISTS memory_verdict_key (id INTEGER PRIMARY KEY CHECK (id = 1), "
+    "key BLOB NOT NULL)"
+)
+#: The attribute a store object keeps its key under once read; it never changes.
+_KEY_ATTR: Final = "_memory_verdict_key"
+
+
+def ensure_key(store: Any) -> None:
+    """Give *store* its version key if it has none. Blocking; one write, once."""
+    if getattr(store, _KEY_ATTR, None) is not None:
+        return
+    with store._db_lock:
+        db = store.db
+        db.execute(_KEY_SQL)
+        db.execute(
+            "INSERT OR IGNORE INTO memory_verdict_key (id, key) VALUES (1, ?)",
+            (secrets.token_bytes(32),),
+        )
+        db.commit()
+        key(store, db)
+
+
+def key(store: Any, db: Any = None) -> bytes | None:
+    """*store*'s version key, or None while it has none. Read once per store object.
+
+    *db* is a connection the caller already reads on (a recall's snapshot, or the
+    store's own under ``_db_lock``); without one the store's is used under its lock.
+    """
+    found = getattr(store, _KEY_ATTR, None)
+    if isinstance(found, bytes):
+        return found
+    from kiro_crew._sqlite_compat import sqlite3
+
+    def read(conn: Any) -> Any:
+        try:
+            return conn.execute("SELECT key FROM memory_verdict_key WHERE id = 1").fetchone()
+        except sqlite3.OperationalError:
+            return None
+
+    if db is not None:
+        row = read(db)
+    else:
+        with store._db_lock:
+            row = read(store.db)
+    if row is None:
+        return None
+    secret = bytes(row[0])
+    setattr(store, _KEY_ATTR, secret)
+    return secret
+
+
+def version(row: Any, secret: bytes | None) -> str:
+    """The short version recall shows for *row*: a keyed hash of its value, or ``""``.
 
     Read from the same row recall shows, a fact's ``value_json`` or an episode's
     ``text``, so the line an agent reads and its version cannot come from two
-    reads. An edit of the value changes it, except once in 65,536 edits.
+    reads. Keyed with the store's own *secret*, so it carries no bits of the value.
+    An edit of the value changes it, except once in 65,536 edits. ``""`` (no
+    version shown) while the store has no key.
     """
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or not secret:
         return ""
     value = row.get("value_json")
     text = f"f\0{value}" if isinstance(value, str) else f"e\0{row.get('text') or ''}"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:VERSION_CHARS]
+    digest = hmac.new(secret, text.encode("utf-8"), hashlib.sha256).hexdigest()
+    return digest[:VERSION_CHARS]
 
 
 def split_version(raw: str) -> tuple[str, str | None]:
@@ -217,7 +277,9 @@ def find(store: Any, raw: Any) -> Target | None:
             continue
         found = _live_row(store, kind, record)
         if found is not None:
-            return Target(found[0], _rev(store, found[0], found[1]), version(found[1]))
+            return Target(
+                found[0], _rev(store, found[0], found[1]), version(found[1], key(store, store.db))
+            )
     return None
 
 
