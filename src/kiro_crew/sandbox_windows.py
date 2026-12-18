@@ -58,9 +58,16 @@ _FILE_PERSISTENT_ACLS = 0x00000008
 _TOKEN_QUERY = 0x0008
 
 
+@functools.lru_cache(maxsize=1)
 def _launcher_path() -> str:
-    """The launcher program, as the file the package holds."""
+    """The launcher program, as the file the package holds. Cached: it does not move."""
     return str(Path(launcher.__file__).resolve())
+
+
+def launches_mask(argv: Sequence[str]) -> bool:
+    """Whether *argv* is one :func:`mask_argv` returned: the launcher runs first."""
+    at = 1 + len(_LAUNCHER_INTERPRETER_FLAGS)
+    return len(argv) > at and argv[at] == _launcher_path()
 
 
 # pragma: no cover: Win32 calls. The Windows CI shards run with --no-cov, so this is

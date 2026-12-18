@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
         INITIALIZE_TIMEOUT_SECS,
         SESSION_START_TIMEOUT_MIN,
+        WINDOWS_MASK_PREPARE_TIMEOUT_SECS,
         AbstractSet,
         AgentConfig,
         AnnounceCallback,
@@ -72,6 +73,7 @@ if TYPE_CHECKING:
         data_home,
         live,
         logger,
+        platform_compat,
         threading,
     )
 
@@ -764,8 +766,11 @@ class SubagentManager:
         # pauses in a queue but runs through the spawn's own handshakes, so a
         # retried start that spends its whole ``initialize`` and ``session/new``
         # budgets twice must still be inside the window -- or the watchdog reaps
-        # a start whose own budgets have not expired.
-        handshakes = _STARTUP_HANDSHAKES * (budget + INITIALIZE_TIMEOUT_SECS)
+        # a start whose own budgets have not expired. On native Windows a round
+        # can first spend the mask launcher's labelling, which has its own bound
+        # outside ``initialize`` (``acp.mask_start``).
+        mask = WINDOWS_MASK_PREPARE_TIMEOUT_SECS if platform_compat.IS_WINDOWS else 0.0
+        handshakes = _STARTUP_HANDSHAKES * (budget + INITIALIZE_TIMEOUT_SECS + mask)
         derived = int(handshakes + collect + _STARTUP_LAUNCH_MARGIN_SECS)
         return max(_STARTUP_TIMEOUT_SECS, derived)
 

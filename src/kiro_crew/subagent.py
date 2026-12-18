@@ -105,6 +105,7 @@ from kiro_crew.constants import (  # noqa: F401 - DENY_CAUSE_* resolved by admis
     INITIALIZE_TIMEOUT_SECS,
     SUBAGENT_COMPLETION_PREFIX,
     SUBAGENT_TIMEOUT_SECS,
+    WINDOWS_MASK_PREPARE_TIMEOUT_SECS,
 )
 from kiro_crew.context import (
     CONTEXT_GROUP_LESSONS,

@@ -1307,6 +1307,9 @@ class LaunchedProcess:
 
     process: asyncio.subprocess.Process
     scope_unit: str = ""
+    #: The process is the Windows harness mask's launcher, which starts the harness
+    #: only once it has labelled the mask (``acp.mask_start``).
+    masked: bool = False
 
 
 #: Harnesses this process has already named in the ssh-agent consent notice. The
@@ -1760,7 +1763,18 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
     host._launched_before = True  # type: ignore[attr-defined]
-    return LaunchedProcess(process=process, scope_unit=scope_unit)
+    return LaunchedProcess(
+        process=process, scope_unit=scope_unit, masked=_runs_the_windows_mask(sandbox_wrapped_argv)
+    )
+
+
+def _runs_the_windows_mask(argv: Sequence[str]) -> bool:
+    """Whether the wrap returned the Windows harness mask's launcher argv."""
+    if not platform_compat.IS_WINDOWS:
+        return False
+    from kiro_crew import sandbox_windows
+
+    return sandbox_windows.launches_mask(argv)
 
 
 #: The child-stop names ``launch_child_stop`` owns, served by NAME through the mirror

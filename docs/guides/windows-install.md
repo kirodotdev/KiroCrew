@@ -532,6 +532,10 @@ What to know before you rely on it:
   you or for any program you start normally. It does refuse other Low-integrity
   programs of your account, such as a browser's sandboxed helper. A Low label on a
   project folder means any Low-integrity program you run can write there.
+- Every start reads the label of every file under those paths before the harness
+  runs, and Kiro Crew's own data folder grows with use, so a start can take
+  minutes. The harness's 90 s start-up time begins only once it runs; the labelling
+  may take up to 10 minutes before the start fails with an error that names it.
 - To take a label off by hand, as yourself:
   `icacls "<path>" /setintegritylevel M /T` returns a folder and everything below
   it to the default; leave out `/T` for a single file.

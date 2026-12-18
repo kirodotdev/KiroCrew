@@ -616,6 +616,9 @@ class AcpRuntime:
         # log time would announce a scope that does not exist. Set from the argv
         # the wrap returned, and cleared with the process.
         self._scope_unit: str = ""
+        # Set when the Windows mask's launcher says it started the harness
+        # (``acp.mask_start``); ``None`` for a spawn that is not masked.
+        self._mask_started: asyncio.Event | None = None
 
         # Single reader task — the ONLY coroutine that reads stdout
         self._reader_task: asyncio.Task | None = None  # type: ignore[type-arg]

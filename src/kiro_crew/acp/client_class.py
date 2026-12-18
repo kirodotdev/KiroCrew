@@ -480,6 +480,9 @@ class AcpClient:
         # The scope unit systemd received for this spawn (``kirocrew-cl-<instance>``),
         # empty when no scope was created. Cleared with the process.
         self._scope_unit: str = ""
+        # Set when the Windows mask's launcher says it started the harness
+        # (``acp.mask_start``); ``None`` for a spawn that is not masked.
+        self._mask_started: asyncio.Event | None = None
         self._session_id: str | None = None
         self._next_id = 1
         self._buffer: deque[JsonRpcMessage] = deque(maxlen=100)

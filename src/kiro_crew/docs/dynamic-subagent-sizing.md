@@ -287,9 +287,11 @@ subagents a watchdog would reap.
 The startup watchdog's deadline does not change with how many agents are in
 startup. Its size comes from the start budgets: two handshake rounds (a
 retried start runs two) of the spawn's `initialize` budget (90s) plus
-`agent.session_start_timeout_secs`, plus the late-start collector's wait
+`agent.session_start_timeout_secs` (on native Windows also the 600s the
+Windows harness mask's launcher may spend labelling before the harness
+starts), plus the late-start collector's wait
 (`agent.start_collect_timeout_secs` plus 5s) plus a 30s margin, never below
-120s (695s at the defaults), read from the live config and fixed
+120s (695s at the defaults, 1895s on native Windows), read from the live config and fixed
 per start clock (`SubagentManager._startup_deadline`;
 `SubagentManager(startup_timeout=...)` pins it). It
 is deliberately not pressure-aware -- no term per other agent in startup --

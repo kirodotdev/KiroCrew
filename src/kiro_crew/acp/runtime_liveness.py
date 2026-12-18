@@ -17,7 +17,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``.
 
-Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_last_activity``, ``_max_age_secs``,
+Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_last_activity``, ``_mask_started``, ``_max_age_secs``,
 ``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
 ``_session_queues``, ``_spawn_monotonic``, ``_spawn_start_token``, ``_start_collectors``,
 ``_stderr_task``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
@@ -33,7 +33,7 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat, runtime_death
-from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, runtime_process_tree
+from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, mask_start, runtime_process_tree
 from kiro_crew.acp.kas_engine_refusal import is_kas_engine_refusal_output
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.transport_errors import (
@@ -970,6 +970,11 @@ async def _drain_stderr(self: AcpRuntime) -> None:
             if not line:
                 break
             text = line.decode(errors="replace").strip()
+            if self._mask_started is not None and mask_start.is_started_line(text):
+                # The mask launcher's own line, not the harness's: it starts the
+                # ``initialize`` clock (``_admit_scope``) and is not kept.
+                self._mask_started.set()
+                continue
             if text:
                 if self.recording_allowed:
                     self._stderr_lines.append(text)

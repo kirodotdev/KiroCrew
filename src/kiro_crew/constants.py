@@ -345,6 +345,14 @@ SUBAGENT_TIMEOUT_SECS = 10800
 # outside the ACP layer, and may not import it.
 INITIALIZE_TIMEOUT_SECS = 90.0
 
+# How long the Windows harness mask's launcher may label its hidden paths before it
+# starts the harness, in seconds. The launcher walks every entry below every hidden
+# folder first, and on a data home in daily use that takes minutes, so the
+# ``initialize`` budget starts only once the launcher says the harness started
+# (``acp.mask_start``). Read by the subagent startup watchdog on native Windows too,
+# once per handshake round, for the reason ``INITIALIZE_TIMEOUT_SECS`` is.
+WINDOWS_MASK_PREPARE_TIMEOUT_SECS = 600.0
+
 # Tool-call budget for long subagent work. Shared by the config default, loader,
 # manager fallback and tool description; the wall-clock deadline still bounds a
 # run that makes little progress or spends a long time inside one tool.

@@ -7936,6 +7936,25 @@ or at WARNING when it took more than 5 s. A timeout and an exit log at WARNING.
 Pinned by `test/test_acp_scope_admission.py` and, for `AcpClient`,
 `test/test_acp_client_scope_admission.py`.
 
+<a id="mask-prepare"></a>**The Windows harness mask's labelling comes before the
+window.** A spawn the [Windows harness mask](security.md#windows-harness-mask)
+covers runs its launcher first, and the launcher labels every entry below every
+hidden path before it starts the harness: minutes on a data home in daily use.
+The launch records that it started the launcher (`LaunchedProcess.masked`, read
+off the wrap's argv by `sandbox_windows.launches_mask`), the spawn arms
+`_mask_started`, and the stderr drain sets it on the launcher's
+`kirocrew-sandbox(windows): the harness started` line, which it does not keep.
+Both drivers' `_admit_scope` wait for it first (`src/kiro_crew/acp/mask_start.py`),
+under `WINDOWS_MASK_PREPARE_TIMEOUT_SECS` (600 s), so `initialize` keeps its whole
+budget from the harness's own start. A bound that passes first ends the start with
+an error that names the mask: `AcpRuntimeError` on the runtime, a non-transient
+`AcpError` on the client. An exit goes on to `initialize`, whose death names the
+launcher's refusal as before. Each wait logs one `acp_startup_stage
+stage=mask_prepare outcome=started|exited|timeout duration_ms=... budget_s=...
+pid=...` line, at WARNING for a timeout. The startup watchdog adds the bound to
+each handshake round on native Windows ([subagent.md](subagent.md)). Pinned by
+`test/test_acp_mask_start.py`.
+
 **Death-log severity is a contract: expected teardowns are INFO, genuine deaths
 are WARNING.** `_mark_dead(reason, *, expected=False)` logs the single
 `AcpRuntime dead (PID …) [returncode=…] stderr_tail: …` line at INFO when the
