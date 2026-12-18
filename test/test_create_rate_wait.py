@@ -470,3 +470,28 @@ def test_two_callers_in_one_window_give_back_only_their_own_place(tmp_path, monk
     assert asyncio.run(sc.create_session(state, caller_session_key=_key(other)))["target"]
     _refused_then_released(state, lead)
     assert (_bucket(lead.key), _bucket(other.key)) == (0, 1)
+
+
+def test_a_waiter_takes_a_place_given_back_without_sleeping_out_the_window():
+    """A create queued behind a full window takes a place a refused create gives back
+    within one re-check, never the whole window: the fake sleep frees one place on the
+    first nap, as ``release_ledger_exempt`` does."""
+    fake = _FakeTime()
+    naps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 1:
+            with rl._lock:
+                rl._buckets[(rl.SESSION_CREATE, "chat-lead")].pop()
+        await fake.sleep(seconds)
+
+    async def run() -> bool:
+        for _ in range(rlf.session_create_budget()):
+            assert rl.allow_create(rl.SESSION_CREATE, "chat-lead", now=fake.now)
+        return await rl.wait_for_create(
+            rl.SESSION_CREATE, "chat-lead", clock=fake.clock, sleep=sleep
+        )
+
+    assert asyncio.run(run())
+    assert len(naps) == 1 and naps[0] <= rlf._RECHECK_SECS < rl.WINDOW_SECS, naps

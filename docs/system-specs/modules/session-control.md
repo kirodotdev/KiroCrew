@@ -845,7 +845,8 @@ it is main's, 20 creates per caller per 300 s (`dashboard.session_create_rate` i
 read): a create past it, and a dry run that finds it full, is refused
 `create_rate_limited` at the rate guard, and a create for the caller's own ledger item
 counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
-fabric on, a create past the window waits for room instead and an own-ledger dispatch
+fabric on, a create past the window waits for room instead (it looks again at least
+every second, so it takes a place given back within that) and an own-ledger dispatch
 is not counted, once per item. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
 route's and a batch start's refusal path (`release_ledger_exempt`); a workflow's

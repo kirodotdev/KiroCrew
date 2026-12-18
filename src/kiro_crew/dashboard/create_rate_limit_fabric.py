@@ -58,6 +58,8 @@ def _next_free_at(verb: str, caller_key: str) -> float:
 
 #: The shortest wait between two looks at a full window.
 _WAIT_STEP_SECS = 0.01
+#: The longest one: a place a refused create gives back is taken within it.
+_RECHECK_SECS = 1.0
 
 
 class _Fifo:
@@ -113,7 +115,8 @@ async def wait_for_create(
                     break
                 # The window counts a create made exactly WINDOW_SECS ago, so the
                 # place frees just after that instant.
-                await sleep(max(_WAIT_STEP_SECS, _next_free_at(verb, caller_key) - clock()))
+                free_in = _next_free_at(verb, caller_key) - clock()
+                await sleep(min(_RECHECK_SECS, max(_WAIT_STEP_SECS, free_in)))
             with _lock:  # the window off appends nothing: then this call took no place
                 took = _buckets.get((verb, caller_key), deque()).count(now) > held
                 TOOK.set(now if took else None)
