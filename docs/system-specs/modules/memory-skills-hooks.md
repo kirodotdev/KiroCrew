@@ -8236,11 +8236,10 @@ scratch store and whether its reset read back empty; `stores_to_reset` ignores a
 outside the run's own `bench/<run>/` prefix. Results (`<run>.results.jsonl`) hold ids
 and scores only, and are read once per provider, unit and query, so a unit a restart
 ran again is counted once. The provider's `usage` blocks are drained after each unit into
-that unit's row, and what no finished unit drained (a unit that raised, a pause, the
-isolation probe) into a row of its own as the run stops; the report's `provider_usage`
+that unit's row (a unit the call budget cut under a key of its own, so it never replaces the row an earlier, uncut run of that unit wrote), and what no unit drained (a unit that raised otherwise, a pause, the isolation probe) into a row of its own as the run stops; the report's `provider_usage`
 adds them up. A unit still indexing when the 600 s settle wait ends is
 not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
-`budget_exhausted`. The report (`kirocrew-bench-report/1`) gives each provider M1 to
+`budget_exhausted`; the queries the unit in hand already scored are written to the results before its store is reset (a pause or shutdown that lands meanwhile lets that write finish, then stops the run), and the run's warnings name that unit as cut by the call budget; a unit whose results already hold an earlier attempt's rows (a resume redoing it) keeps that attempt whole, so its cut redo writes no rows and no second warning. The report (`kirocrew-bench-report/1`) gives each provider M1 to
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
 measured (never zero), a text-overlap proxy labelled `proxy` for a provider that keeps
 no origin, and paired sign tests on the same per-dimension metric as the provider's own section.
