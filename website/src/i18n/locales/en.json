@@ -10435,6 +10435,7 @@
     "step": {
       "an_app": "an app",
       "list_apps": "Look at open apps",
+      "list_windows": "Look at the windows of {{app}}",
       "launch_app": "Open {{app}}",
       "get_state": "Look at {{app}}",
       "click": "Click in {{app}}",

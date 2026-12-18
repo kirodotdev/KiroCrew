@@ -23430,6 +23430,7 @@
     "step": {
       "an_app": "einer App",
       "list_apps": "Offene Apps ansehen",
+      "list_windows": "Fenster von {{app}} ansehen",
       "launch_app": "{{app}} öffnen",
       "get_state": "{{app}} ansehen",
       "click": "In {{app}} klicken",

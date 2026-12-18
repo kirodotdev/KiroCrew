@@ -23430,6 +23430,7 @@
     "step": {
       "an_app": "bir uygulama",
       "list_apps": "Açık uygulamalara bak",
+      "list_windows": "{{app}}: pencerelere bak",
       "launch_app": "Aç: {{app}}",
       "get_state": "{{app}}: bak",
       "click": "{{app}}: tıkla",

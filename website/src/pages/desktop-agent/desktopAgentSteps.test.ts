@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
+import { TOOL_ERROR_LEAD, computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
@@ -65,6 +65,11 @@ describe('stepFromRow', () => {
   it('names the tool, the app and, for a key press, the key', () => {
     const row = tool('computer_press_key', { tool_name: 'computer_press_key', tool_call_id: 'c1', input: { app: 'Calculator', key: '3' } })
     expect(stepFromRow(row, 4)).toEqual({ id: 'c1', tool: 'computer_press_key', app: 'Calculator', key: '3', done: false, failed: false })
+  })
+
+  it('is a step for a window listing, and a refused one is not done', () => {
+    const row = tool('computer_list_windows', { tool_name: 'computer_list_windows', tool_call_id: 'w1', input: { app: 'Notes' }, done: true, output: `${TOOL_ERROR_LEAD}refused` })
+    expect(stepFromRow(row, 0)).toEqual({ id: 'w1', tool: 'computer_list_windows', app: 'Notes', key: '', done: true, failed: true })
   })
 
   it('trusts meta.tool_name over the title', () => {
@@ -221,6 +226,7 @@ describe('stepLabel', () => {
     expect(stepLabel({ id: '1', tool: 'computer_press_key', app: 'Calculator', key: '3' })).toBe('Press 3 in Calculator')
     expect(stepLabel({ id: '1', tool: 'computer_launch_app', app: 'Notes', key: '' })).toBe('Open Notes')
     expect(stepLabel({ id: '1', tool: 'computer_list_apps', app: '', key: '' })).toBe('Look at open apps')
+    expect(stepLabel({ id: '1', tool: 'computer_list_windows', app: 'Notes', key: '' })).toBe('Look at the windows of Notes')
   })
 
   it('falls back when the step named no app or key', () => {

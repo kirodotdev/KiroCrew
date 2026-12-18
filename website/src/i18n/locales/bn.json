@@ -23430,6 +23430,7 @@
     "step": {
       "an_app": "একটি অ্যাপ",
       "list_apps": "খোলা অ্যাপগুলো দেখো",
+      "list_windows": "{{app}}-এর উইন্ডোগুলো দেখো",
       "launch_app": "{{app}} খোলো",
       "get_state": "{{app}} দেখো",
       "click": "{{app}}-এ ক্লিক করো",

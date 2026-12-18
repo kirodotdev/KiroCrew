@@ -28,6 +28,7 @@ import backendPhrases from '../../lib/backendPhrases.json'
  *  `computer_end_turn` is the control plane and never shows. */
 export const COMPUTER_TOOLS = [
   'computer_list_apps',
+  'computer_list_windows',
   'computer_launch_app',
   'computer_get_state',
   'computer_click',
@@ -236,6 +237,7 @@ export function stepLabel(step: DesktopAgentStep): string {
   const app = step.app || i18nT('desktopAgent.step.an_app')
   switch (step.tool) {
     case 'computer_list_apps': return i18nT('desktopAgent.step.list_apps')
+    case 'computer_list_windows': return i18nT('desktopAgent.step.list_windows', { app })
     case 'computer_launch_app': return i18nT('desktopAgent.step.launch_app', { app })
     case 'computer_get_state': return i18nT('desktopAgent.step.get_state', { app })
     case 'computer_click': return i18nT('desktopAgent.step.click', { app })

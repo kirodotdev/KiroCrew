@@ -41,6 +41,7 @@ from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
     DRIVER_AUTO,
+    DRIVER_NATIVE,
     DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
@@ -1240,7 +1241,9 @@ def platform_id_for_current_os() -> str:
 #: MCP server lists its tools before any call and runs no driver of its own.
 #: ``test_the_window_listing_drivers_are_the_ones_that_override_list_windows`` pins
 #: it to the driver classes.
-WINDOW_LISTING_DRIVERS: "frozenset[tuple[str, str]]" = frozenset()
+WINDOW_LISTING_DRIVERS: "frozenset[tuple[str, str]]" = frozenset(
+    {(PLATFORM_MACOS, DRIVER_AUTO), (PLATFORM_MACOS, DRIVER_NATIVE)}
+)
 
 
 def driver_lists_windows(choice: "str | None" = None) -> bool:
