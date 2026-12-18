@@ -23,7 +23,6 @@
  2 apps/registry_pipeline/store_art.py
  4 apps/routes_art.py
  3 apps/routes_registry.py
- 2 artifacts_disk.py
  1 auth/company_sign_in.py
  1 browser_harness/frames.py
  1 browser_harness/ops.py
@@ -58,12 +57,10 @@
  2 dashboard/chat_utils_turn_recovery.py
  1 dashboard/file_api/git_panel.py
  1 dashboard/file_api/grep.py
- 1 dashboard/guide_observe.py
  1 dashboard/handlers/agent_templates.py
  3 dashboard/handlers/updates_check.py
  2 dashboard/handlers/updates_verdict.py
  1 dashboard/handlers/worktree.py
- 1 dashboard/handlers_instances_peer.py
  1 dashboard/messaging_api/discord_settings.py
  1 dashboard/messaging_api/proactive_send.py
  1 dashboard/messaging_api/slack_workspace.py
@@ -116,11 +113,9 @@
  3 publish/personal_drive.py
  1 publish/personal_drive_parts.py
  1 quick_prompts.py
- 2 sandbox_mount_sweep.py
  1 secrets/migrate.py
  1 service/apparmor.py
  1 session_parts/policy.py
- 3 session_work_dir.py
  2 skill_runtime/authoring.py
  3 skill_runtime/versions.py
  1 skills_review.py
