@@ -802,6 +802,8 @@ def _redos_prone(pattern: str) -> bool:
                 return None, idx + 1
             k += 1  # consume ``}``
             spec = "".join(body)
+            if not spec.isascii():  # ``re`` reads only ASCII digits: a literal brace
+                return None, idx + 1
             if "," in spec:
                 _, _, hi = spec.partition(",")
                 hi = hi.strip()
@@ -955,7 +957,7 @@ def _polynomial_backtracking_prone(pattern: str) -> bool:
             close = pattern.find("}", idx)
             if close != -1:
                 body = pattern[idx + 1 : close]
-                if body and all(c.isdigit() or c == "," for c in body):
+                if body and all(c in "0123456789," for c in body):
                     hi = body.split(",")[-1] or "inf"
                     if hi == "inf" or (hi.isdigit() and int(hi) > 1):
                         return close + 1
