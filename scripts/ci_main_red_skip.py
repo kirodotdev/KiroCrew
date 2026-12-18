@@ -51,7 +51,9 @@ Guards (each is pinned by `test/test_ci_main_red_skip.py`):
    sees the break and closes it.
 4. A PR labelled `main-red-fix` or `ci-full-run`, or whose body names the
    issue, runs everything: the fix must prove itself. A node id whose test
-   file the PR changes is kept too.
+   file the PR changes is kept too. The PR's changes are read against the
+   run's tested base, and against the event's ``base.sha`` only when no merge
+   commit is checked out.
 5. Any failure to read or parse the issue runs everything, with a ::warning.
    This module fails open to running tests, never to skipping them. A read
    the API refuses for a rate limit is tried once without the token, then
@@ -538,15 +540,14 @@ def tested_base() -> str | None:
     return parents[0]
 
 
-def read_closed(repo: str, token: str) -> list[dict[str, Any]]:
+def read_closed(repo: str, token: str, base: str | None) -> list[dict[str, Any]]:
     """`closed_rows` for the main commit this run tests, whether or not another issue is open now.
 
-    That commit is `tested_base`, never the event's ``base.sha``. With no
-    merge commit checked out this adds nothing. A rate limit on this read is
-    not waited for: the open read may already have spent the wait budget. A
-    failed read adds nothing, so those tests run.
+    ``base`` is that commit, `tested_base`, never the event's ``base.sha``.
+    With no merge commit checked out it is None and this adds nothing. A rate
+    limit on this read is not waited for: the open read may already have spent
+    the wait budget. A failed read adds nothing, so those tests run.
     """
-    base = tested_base()
     if base is None:
         return []
     base_time = commit_time(base)
@@ -582,12 +583,18 @@ def cmd_decide(env: dict[str, str]) -> int:
             raise ValueError("LABELS is not a JSON list")
         labels = [str(name) for name in labels]
         closed: list[dict[str, Any]] = []
+        base: str | None = None
         if event != "pull_request" or base_ref != "main" or FULL_RUN_LABEL in labels:
             issues: list[Any] = []
         else:
             issues = fetch_open_issues(repo, env.get("GH_TOKEN", ""))
-            closed = read_closed(repo, env.get("GH_TOKEN", ""))
-        changed = changed_paths(env.get("BASE_SHA", "")) if issues or closed else set()
+            base = tested_base()
+            closed = read_closed(repo, env.get("GH_TOKEN", ""), base)
+        # The PR's files are diffed from the main commit this run tests. A stale
+        # event base.sha would miss a file the PR restored to that older content.
+        # With no merge commit checked out, the event's base is the only one.
+        diff_base = base or env.get("BASE_SHA", "")
+        changed = changed_paths(diff_base) if issues or closed else set()
         plan, reason = decide(
             event=event,
             base_ref=base_ref,

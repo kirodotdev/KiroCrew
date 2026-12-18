@@ -382,7 +382,8 @@ Three structural facts explain most of the rest:
   closed read is never waited for on a rate limit, and a failed one adds
   nothing. A node id that is not a plain
   `test/...py::name` or `src/...py::name` id, or that sits in a test file the
-  pull request changes, still runs. More than 50 ids deselects nothing. A push,
+  pull request changes against that merge commit's first parent, still runs.
+  More than 50 ids deselects nothing. A push,
   merge group or `release/**` run, a `main-red-fix` or `ci-full-run` label, a
   pull request body that names the issue (`#N` or its URL), and any failure to
   read or parse the issue all run every test. The read uses the job's token,

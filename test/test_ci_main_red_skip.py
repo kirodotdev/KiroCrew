@@ -468,7 +468,7 @@ def test_commit_time_and_ancestry_refuse_odd_input_and_failed_git(
     monkeypatch.setattr(SKIP, "_git", fake_git(one_parent, set()))
     assert SKIP.tested_base() is None
     monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a, **_k: pytest.fail("read"))
-    assert SKIP.read_closed(REPO, TOKEN) == []
+    assert SKIP.read_closed(REPO, TOKEN, SKIP.tested_base()) == []
 
 
 def test_commit_time_and_ancestry_read_this_checkout() -> None:
@@ -501,6 +501,79 @@ def test_the_tested_base_is_the_first_parent_of_a_real_merge_commit(
     assert SKIP.tested_base() == moved
     git("update-ref", "HEAD", head)
     assert SKIP.tested_base() is None
+
+
+def repo_git(cwd: Path) -> Any:
+    """``git`` in ``cwd``; ``commit`` writes one commit of ``files`` on ``parents``."""
+
+    def git(*args: str, stdin: str | None = None) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            input=stdin,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        ).stdout.strip()
+
+    def commit(files: dict[str, str], *parents: str) -> str:
+        git("read-tree", "--empty")
+        for path, text in files.items():
+            blob = git("hash-object", "-w", "--stdin", stdin=text)
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+        tree = git("write-tree")
+        return git("commit-tree", tree, *[arg for sha in parents for arg in ("-p", sha)], "-m", "c")
+
+    git("init", "-q")
+    git.commit = commit  # type: ignore[attr-defined]
+    return git
+
+
+@pytest.mark.parametrize("source", ["open", "closed"])
+def test_the_changed_files_are_read_against_the_tested_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    # The event's base.sha OLD is stale. Main moved on to TESTED, changing both
+    # test files, and the pull request puts test_alpha.py back as OLD had it.
+    # Against OLD the merge commit leaves test_alpha.py alone and changes
+    # test_beta.py; against TESTED, the main this run tests, it is the reverse.
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "1800000000 +0000")
+    git = repo_git(tmp_path)
+    alpha, beta = (nodeid.split("::")[0] for nodeid in THREE[:2])
+    old = git.commit({alpha: "old\n", beta: "old\n"})
+    tested = git.commit({alpha: "main\n", beta: "main\n"}, old)
+    pr_files = {alpha: "old\n", beta: "main\n", "src/kiro_crew/feature.py": "pr\n"}
+    head = git.commit(pr_files, tested)
+    git("update-ref", "HEAD", git.commit(pr_files, tested, head))
+    monkeypatch.chdir(tmp_path)
+    url = "https://github.com/kirodotdev/KiroCrew/actions/runs/1"
+    failures = {nodeid: "AssertionError: boom" for nodeid in THREE[:2]}
+    body = WATCH.render_body(WATCH.next_state(None, failures, tested, 1, url), [], 900)
+    reads = {"open": [issue(THREE[:2])], "closed": [closed_issue(THREE[:2], body=body)]}
+
+    def fetch(_repo: str, _token: str, **kwargs: Any) -> list[Any]:
+        if not kwargs:
+            return reads["open"] if source == "open" else []
+        return reads["closed"] if source == "closed" else []
+
+    monkeypatch.setattr(SKIP, "fetch_open_issues", fetch)
+    SKIP.cmd_decide(decide_env(tmp_path, BASE_SHA=old))
+    value = (tmp_path / "out").read_text()[len("main_red_skip=") :].strip()
+    assert json.loads(value) == {"issue": 900, "nodeids": [THREE[1]]}
+    assert "1 id(s) are in files this PR changes and run." in (tmp_path / "summary").read_text()
+
+
+def test_with_no_merge_commit_the_changed_files_are_read_against_the_event_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bases: list[str] = []
+    monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a: [issue(THREE)])
+    monkeypatch.setattr(SKIP, "changed_paths", lambda sha: bases.append(sha) or set())
+    monkeypatch.setattr(SKIP, "tested_base", lambda: None)
+    SKIP.cmd_decide(decide_env(tmp_path, BASE_SHA=BASE_SHA))
+    assert bases == [BASE_SHA]
 
 
 def test_the_closed_read_asks_for_closed_issues_and_never_waits() -> None:
