@@ -420,7 +420,8 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
             : <InfoRow label={t('pages.botMessaging.last_error')}>{t('pages.botMessaging.none')}</InfoRow>}
           <div className={`mt-1.5 flex items-center gap-1.5 text-[11.5px] ${status.connected ? 'text-ok-text' : 'text-danger-text'}`}>
             <span className={`h-2 w-2 rounded-full ${status.connected ? 'bg-ok' : 'bg-danger'}`} aria-hidden="true" />
-            {status.connected ? t('pages.botMessaging.connected', { ms: status.lastDeliveryMs ?? 0 }) : t('pages.botMessaging.disconnected')}
+            {/* No delay to show until a first delivery: never a made-up 0 ms. */}
+            {!status.connected ? t('pages.botMessaging.disconnected') : status.lastDeliveryMs == null ? t('pages.botMessaging.connected_idle') : t('pages.botMessaging.connected', { ms: status.lastDeliveryMs })}
           </div>
         </div>
         </details>
@@ -501,7 +502,9 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
   const report = useCallback(() => {
     const el = pane.current
     const real = msgs.filter(m => !m.system)
-    if (!el || !onReached || real.length === 0) return
+    // The details drawer lies over the pane (all of it on a phone): nothing under
+    // it counts as shown. Closing it reports again.
+    if (!el || !onReached || real.length === 0 || infoOpen) return
     const bottom = el.scrollTop + el.clientHeight
     if (bottom >= el.scrollHeight - 8) {
       onReached(real[real.length - 1].id)
@@ -512,7 +515,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
       if (row.offsetTop + row.offsetHeight <= bottom) seen = Math.max(seen, Number(row.dataset.msgId))
     })
     if (seen > 0) onReached(seen)
-  }, [msgs, onReached])
+  }, [msgs, onReached, infoOpen])
   useEffect(() => { report() }, [report])
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">

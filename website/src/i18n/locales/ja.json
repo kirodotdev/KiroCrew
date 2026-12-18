@@ -20913,6 +20913,7 @@
       "none": "なし",
       "connected": "接続中 · 前回の配信 {{ms}} ms",
       "disconnected": "未接続",
+      "connected_idle": "接続中 · まだ配信なし",
       "details": "チャンネルの詳細",
       "new_name": "名前",
       "new_name_placeholder": "例: review",

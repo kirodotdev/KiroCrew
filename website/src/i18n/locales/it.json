@@ -21937,6 +21937,7 @@
       "none": "Nessuno",
       "connected": "Connesso · ultima consegna {{ms}} ms",
       "disconnected": "Non connesso",
+      "connected_idle": "Connesso · ancora nessuna consegna",
       "details": "Dettagli del canale",
       "new_name": "Nome",
       "new_name_placeholder": "es. review",

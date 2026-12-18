@@ -21425,6 +21425,7 @@
       "none": "Keiner",
       "connected": "Verbunden · letzte Zustellung {{ms}} ms",
       "disconnected": "Nicht verbunden",
+      "connected_idle": "Verbunden · noch nichts zugestellt",
       "details": "Kanaldetails",
       "new_name": "Name",
       "new_name_placeholder": "z. B. review",

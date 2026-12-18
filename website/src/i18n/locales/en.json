@@ -3839,6 +3839,7 @@
       "none": "None",
       "connected": "Connected · last delivery {{ms}} ms",
       "disconnected": "Not connected",
+      "connected_idle": "Connected · nothing delivered yet",
       "details": "Channel details",
       "new_name": "Name",
       "new_name_placeholder": "e.g. review",

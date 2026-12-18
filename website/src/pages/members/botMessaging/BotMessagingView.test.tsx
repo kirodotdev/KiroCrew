@@ -278,6 +278,30 @@ describe('Bot messaging channel pane', () => {
     await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 2))
   })
 
+  it('a reply that lands while the details drawer covers the pane is not marked read', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    let land: (m: Msg[]) => void = () => {}
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(() => new Promise<Msg[]>(r => { land = r }))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    renderPane()
+    await act(async () => { (await screen.findByRole('button', { name: 'Channel details' })).click() })
+    await screen.findByTestId('bot-messaging-info')
+    await act(async () => { land([msg({})]) })
+    await screen.findByText('hi')
+    expect(mark).not.toHaveBeenCalled()
+    await act(async () => { screen.getByTestId('bot-messaging-info-close').click() })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 7))
+  })
+
+  it('a connected server with no delivery yet shows no delay', async () => {
+    vi.spyOn(botMessagingApi, 'getStatus').mockResolvedValue({ server: 'bot-messaging', connected: true, seq: 1, lastDeliveryMs: null, lastError: null })
+    renderPane()
+    await act(async () => { (await screen.findByRole('button', { name: 'Channel details' })).click() })
+    const status = await screen.findByTestId('bot-messaging-status')
+    expect(status).toHaveTextContent('Connected · nothing delivered yet')
+    expect(status).not.toHaveTextContent('0 ms')
+  })
+
   it('a membership line is worded on the page from what happened', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 3, by: 'system', ts: 1, text: '', reacts: {}, system: true, event: { type: 'member.added', member: 'momo', by: 'owner' } },

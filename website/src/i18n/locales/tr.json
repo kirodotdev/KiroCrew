@@ -22147,6 +22147,7 @@
       "none": "Yok",
       "connected": "Bağlı · son teslimat {{ms}} ms",
       "disconnected": "Bağlı değil",
+      "connected_idle": "Bağlı · henüz teslimat yok",
       "details": "Kanal ayrıntıları",
       "new_name": "Ad",
       "new_name_placeholder": "örn. review",

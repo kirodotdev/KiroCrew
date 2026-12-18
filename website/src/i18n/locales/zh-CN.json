@@ -20913,6 +20913,7 @@
       "none": "无",
       "connected": "已连接 · 上次投递 {{ms}} 毫秒",
       "disconnected": "未连接",
+      "connected_idle": "已连接 · 尚未投递",
       "details": "频道详情",
       "new_name": "名称",
       "new_name_placeholder": "例如 review",

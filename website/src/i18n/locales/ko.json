@@ -20913,6 +20913,7 @@
       "none": "없음",
       "connected": "연결됨 · 마지막 전달 {{ms}}ms",
       "disconnected": "연결 안 됨",
+      "connected_idle": "연결됨 · 아직 전달 없음",
       "details": "채널 정보",
       "new_name": "이름",
       "new_name_placeholder": "예: review",

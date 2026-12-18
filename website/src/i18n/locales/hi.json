@@ -21425,6 +21425,7 @@
       "none": "कोई नहीं",
       "connected": "जुड़ा है · आख़िरी डिलीवरी {{ms}} ms",
       "disconnected": "जुड़ा नहीं",
+      "connected_idle": "जुड़ा है · अभी तक कुछ डिलीवर नहीं हुआ",
       "details": "चैनल का विवरण",
       "new_name": "नाम",
       "new_name_placeholder": "जैसे review",

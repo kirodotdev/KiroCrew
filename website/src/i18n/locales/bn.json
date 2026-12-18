@@ -21425,6 +21425,7 @@
       "none": "নেই",
       "connected": "যুক্ত · শেষ ডেলিভারি {{ms}} ms",
       "disconnected": "যুক্ত নয়",
+      "connected_idle": "যুক্ত · এখনও কিছু ডেলিভারি হয়নি",
       "details": "চ্যানেলের বিবরণ",
       "new_name": "নাম",
       "new_name_placeholder": "যেমন review",
