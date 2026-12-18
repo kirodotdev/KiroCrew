@@ -1534,7 +1534,10 @@ def _pre_approval_sentences(agent: str, keys: list[str], worker: bool) -> list[s
             sentences.append(
                 f"Commands in {' and '.join(named)} go through {approvals}, like any other "
                 "command. To refuse commands outside that list, set "
-                f"toolsSettings.{tool}.denyByDefault to true in {where}."
+                # A shell grant in allowedTools lifts denyByDefault while the
+                # kas_subagents preview is off, so the step names both halves.
+                f"toolsSettings.{tool}.denyByDefault to true in {where} and keep the "
+                "shell tool out of its allowedTools."
             )
     return sentences
 

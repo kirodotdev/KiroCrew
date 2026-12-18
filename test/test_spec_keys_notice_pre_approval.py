@@ -49,7 +49,8 @@ _B_BOT = (
 _C_BOT = (
     "Commands in toolsSettings.shell.allowedCommands go through this bot's approvals, like "
     "any other command. To refuse commands outside that list, set "
-    "toolsSettings.shell.denyByDefault to true in this bot's file."
+    "toolsSettings.shell.denyByDefault to true in this bot's file and keep the shell tool "
+    "out of its allowedTools."
 )
 _E_OTHER = (
     "Agent ops sets toolAliases, which this backend does not receive, so they have no "
@@ -89,7 +90,8 @@ def _notice_text(notice: str) -> str:
             'toolsSettings.write.fallbackAction to "deny" in agent ops\'s file. '
             "Commands in toolsSettings.execute_bash.allowedCommands go through this "
             "session's approvals, like any other command. To refuse commands outside that "
-            "list, set toolsSettings.execute_bash.denyByDefault to true in agent ops's file.",
+            "list, set toolsSettings.execute_bash.denyByDefault to true in agent ops's file "
+            "and keep the shell tool out of its allowedTools.",
             id="B+C-user-agent",
         ),
         pytest.param(MATE_WORKER_AGENT, [WRITE + GATE_READ_MARK], "", id="D-write"),
@@ -122,6 +124,23 @@ def test_every_spelling_of_a_tool_gets_its_case(key: str, step: str | None) -> N
         assert notice == ""
     else:
         assert f"set {step}" in notice and f" {key} go through" in notice
+
+
+def test_a_shell_grant_that_lifts_deny_by_default_is_named_in_the_step(monkeypatch) -> None:
+    """With the kas_subagents preview off, a shell grant in allowedTools lifts an
+    already-set denyByDefault, so the list is named; the step must name the grant."""
+    from kiro_crew.acp import kas_agents, kas_shell_grant_lift
+
+    monkeypatch.setattr(kas_shell_grant_lift, "shell_grant_lifts_deny_by_default", lambda: True)
+    spec = {
+        "name": "ops",
+        "allowedTools": ["execute_bash"],
+        "toolsSettings": {"execute_bash": {"denyByDefault": True, "allowedCommands": ["git .*"]}},
+        "permissions": {"rules": [{"capability": "shell", "effect": "ask"}]},
+    }
+    lost = kas_agents.spec_keys_without_carrier(spec, translates_tools_settings=True)
+    assert BASH in lost
+    assert "keep the shell tool out of its allowedTools" in spec_keys_notice("ops", lost)
 
 
 def test_no_line_says_a_list_was_dropped_or_has_no_effect() -> None:
