@@ -189,12 +189,10 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
-def _refused(sk: str, operation: str, resources: str, body: dict, status: int) -> web.Response:
-    """The audited refusal every branch of :func:`_private_session_refusal` answers."""
+def _denied(sk: str, operation: str, resources: str) -> None:
     sel().log_api_access(
         caller=sk, operation=operation, outcome="denied", source="dashboard", resources=resources
     )
-    return web.json_response(body, status=status)
 
 
 def _allowed(sk: str, operation: str, resources: str) -> None:
@@ -203,10 +201,15 @@ def _allowed(sk: str, operation: str, resources: str) -> None:
     )
 
 
-_RESTRICTED_BODY = {
-    "error": "Adding documents to the knowledge library is not allowed in this session mode.",
-    "code": "restricted_session",
-}
+def _restricted() -> web.Response:
+    return web.json_response(
+        {
+            "error": "Adding documents to the knowledge library is not allowed in this "
+            "session mode.",
+            "code": "restricted_session",
+        },
+        status=403,
+    )
 
 
 async def _private_session_refusal(request: web.Request) -> web.Response | None:
@@ -226,12 +229,10 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         # An internal-secret TCP caller whose declared key no transport attests is
         # refused in either ``dashboard.unattested_session_keys`` mode, as the
         # session ledger does: the key it names is the whole privacy decision.
-        return _refused(
-            sk,
-            operation,
-            "unattested_session_block",
+        _denied(sk, operation, "unattested_session_block")
+        return web.json_response(
             {"error": "caller session is not attested", "code": "session_unattested"},
-            403,
+            status=403,
         )
     if sk == CLI_SESSION_KEY:
         # shortcut: a plain terminal chat has no slot, transcript or binding to be
@@ -244,15 +245,13 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         # names only a chat whose slot is ``ui``, and that chat's own mode decides.
         slot = getattr(state, "_slots", {}).get("ui")
         if slot is None:
-            return _refused(
-                sk,
-                operation,
-                "unknown_session",
-                {"error": "unknown session", "code": "unknown_session"},
-                400,
+            _denied(sk, operation, "unknown_session")
+            return web.json_response(
+                {"error": "unknown session", "code": "unknown_session"}, status=400
             )
         if slot.is_restricted:
-            return _refused(sk, operation, "restricted_session_block", _RESTRICTED_BODY, 403)
+            _denied(sk, operation, "restricted_session_block")
+            return _restricted()
         _allowed(sk, operation, "dashboard_slot_ui")
         return None
     sessions = getattr(state, "sessions", None)
@@ -293,7 +292,7 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         resources="restricted_session_block",
         app=claim if isinstance(claim, str) else "",
     )
-    return web.json_response(_RESTRICTED_BODY, status=403)
+    return _restricted()
 
 
 async def add_agent_document_route(request: web.Request) -> web.Response:
