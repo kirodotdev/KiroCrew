@@ -9473,7 +9473,8 @@ highlighted control ends EVERY stop as Next does, not only the last; a finished
 stop leads straight into the next one with no Continue card between them (the
 Next or the press was the go-ahead): on the page already open it is entered in
 place, with no navigation and so no extra history entry, and a Cancel pressed
-while the stop's report is in flight stops it; and a `ui.show` stop's
+while the stop's report is in flight stops it, as does the person going to
+another page meanwhile (that stop then waits for its Continue); and a `ui.show` stop's
 acknowledged step is titled by the place alone ("Schedules", not
 "Show “Schedules”") and shows the agent's note as its only line in place of
 "…is highlighted. Press it…, or Done…", which read wrong beside Next. A stop

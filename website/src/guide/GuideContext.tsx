@@ -659,6 +659,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     // looking for it stops now rather than when the gateway answers.
     if (outcome === 'observed') abortProbes()
     const g = v.guide
+    // The route entry the report left from: a tour moves on by itself only
+    // while the person is still there (see below).
+    const sentKey = locationRef.current.key
     inflightRef.current += 1
     guideApi.progress(g, outcome, resumeStepIndex, detail, v.action?.id === 'ui.find' ? findReportFor(v.step) : undefined).finally(() => {
       inflightRef.current -= 1
@@ -672,10 +675,11 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
       // A tour stop the person just finished (Next, or the place pressed)
       // leads straight into the next stop: that press was the go-ahead. Not
-      // once they pressed Cancel while this report was in flight.
+      // once they pressed Cancel, or went somewhere else, while this report
+      // was in flight: then the next stop waits for its Continue.
       if (outcome === 'observed' && next && next.status === 'active' && next.owner_tab === TAB_ID
         && next.guide_id === g.guide_id && next.action_index > g.action_index && isGuideTour(v)
-        && !cancellingRef.current) {
+        && !cancellingRef.current && locationRef.current.key === sentKey) {
         const resolved = resolveGuideActions(next.actions, next.guide_id)
         const action = resolved.ok ? resolved.actions[next.action_index] : null
         const here = locationRef.current
@@ -691,7 +695,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
             // prompt may have held it while the person cancelled, or the
             // guide moved on.
             const now = queryClient.getQueryData<Guide[]>(GUIDE_PENDING_QUERY_KEY)?.find(x => x.guide_id === next.guide_id)
-            if (cancellingRef.current || !now || now.guide_id !== next.guide_id || now.action_index !== next.action_index
+            if (cancellingRef.current || locationRef.current.key !== sentKey || !now || now.guide_id !== next.guide_id || now.action_index !== next.action_index
               || now.status !== 'active' || now.owner_tab !== TAB_ID) return
             enter(now)
           })

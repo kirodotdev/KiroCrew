@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { useState, type ReactNode } from 'react'
 import { server } from '../../integration/mocks/server'
@@ -1160,6 +1160,32 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     fireEvent.click(screen.getByTestId('guide-next'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/apps'))
     expect(screen.queryByTestId('guide-continue')).toBeNull()
+  })
+
+  it('a stop\'s report landing after the person went elsewhere leaves them there, with Continue', async () => {
+    function GoSettings() { const nav = useNavigate(); return <button type="button" data-testid="go-settings" onClick={() => nav('/settings')}>go</button> }
+    const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
+    pending = [away]
+    let current = claimed(away)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    onWrite = () => current
+    server.use(http.post('/api/guide/progress', async ({ request }) => {
+      calls.push({ path: '/api/guide/progress', body: (await request.json()) as Record<string, unknown>, headers: request.headers })
+      await held
+      current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0 }
+      return HttpResponse.json({ guide: current })
+    }))
+    renderGuide('/chat/slot-A', <>{stops}<GoSettings /></>)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    await screen.findByTestId('guide-step-text')
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('go-settings'))
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/settings'))
+    release()
+    expect(await screen.findByTestId('guide-continue')).toBeTruthy()
+    expect(screen.getByTestId('loc').textContent).toBe('/settings')
   })
 
   it('a next stop on the page already open is entered in place, adding no history entry', async () => {
