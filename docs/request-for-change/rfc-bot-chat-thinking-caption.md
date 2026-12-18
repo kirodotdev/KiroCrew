@@ -19,7 +19,7 @@ superseded-by: []
 parked) waits for it, as its triage says, and
 [#53044](https://github.com/kirodotdev/KiroCrew/pull/53044) builds all of it. A
 maintainer's approval of this document's pull request is the sign-off. Code read
-at main `a4b6154a81` and at #53044's head `4de86939f4`. Where this document and
+at main `a4b6154a81` and at #53044's head `560a0cdccf`. Where this document and
 the code differ, the code wins.
 
 ## Summary
@@ -31,10 +31,11 @@ step. This document changes three things about it, and nothing else in the chat:
    stays on screen for at least 2 s, whatever step replaces it. Only a stop or
    a compaction cuts it short.
 2. When the call returns and the Bot thinks, the step stays on the caption's
-   first row, marked done, and a second row opens under it: `Thinking… 12s`.
-3. With Settings → Chat → Show Thinking Inline on (it is off by default), that
-   row also shows the newest paragraph of the Bot's reasoning, masked and cut to
-   one line: `Thinking… 12s · <paragraph>`.
+   one row, marked done, and the thinking line follows it on the same row:
+   `✓ <step> · Thinking… 12s`.
+3. With Settings → Chat → Show Thinking Inline on (it is off by default), the
+   row also shows the newest paragraph of the Bot's reasoning, masked, in the
+   room left on the line: `✓ <step> · Thinking… 12s · <paragraph>`.
 
 The transcript does not change: it still draws no thinking row and no tool row.
 
@@ -112,7 +113,7 @@ showing the sub-agent's thinking
 
 ## Design
 
-As built in #53044 at `4de86939f4`.
+As built in #53044 at `560a0cdccf`.
 
 ### The hold
 
@@ -128,17 +129,22 @@ As built in #53044 at `4de86939f4`.
   finished inside a hold still gets its turn. `stopping` and `compacting` still
   swap at once, and the line is still keyed by slot.
 
-### Two rows
+### One row
 
-- **Row 1** is main's row: mounted for the whole live turn, one line, never
-  taller. It shows the running step. While the Bot thinks after a step, it
-  keeps that step, dimmed, after a check mark.
-- **Row 2** holds the thinking line, `Thinking… 12s`, and only under a done
-  step. Everywhere else it is folded to no height: while a step runs, while the
-  Bot writes, and while it thinks with no step above, before any step or after
-  it wrote text. Then the thinking line is row 1 itself. Row 2 opens and closes
-  by height over 0.2 s, as the typing bubble does, and at once under reduced
-  motion.
+- The caption stays main's one row: mounted for the whole live turn, one line
+  (`h-5`, truncating), never taller. It shows the running step.
+- While the Bot thinks after a step, the row keeps that step, dimmed, after a
+  check mark, and the thinking line follows it: `✓ <step> · Thinking… 12s`.
+  With no step before it (before the turn's first step, or after the Bot
+  wrote text), the thinking line is the whole row.
+- `Thinking…` and the count never shrink. While Show Thinking Inline is on,
+  the done step keeps at most 45% of the row, so a long step label cannot push
+  the count or the reasoning off the line, and the reasoning takes the rest.
+  The share holds from the moment the step is done, before any reasoning
+  arrives, so nothing on the row slides when a paragraph arrives or streams.
+  With the setting off there is no text to make room for, and the step takes
+  the room `Thinking…` and the count leave. Each part that is cut shows its
+  full text as its tooltip.
 - The count appears after the first second (`ThinkingElapsed`, its own
   component, so only it repaints each second).
 
@@ -154,13 +160,13 @@ As built in #53044 at `4de86939f4`.
   first word does not flash. It masks credential values with
   `sanitizeLlmOutput`, the mask a tool's purpose already gets before the
   caption shows it (`website/src/hooks/websocket/chatStream.ts`), then cuts the
-  line to 200 characters. CSS cuts it to one line, and the full
-  text is its tooltip. It is plain text, never a link.
+  line to 200 characters. CSS cuts it to the room left on the row, and the
+  full text is its tooltip. It is plain text, never a link.
 - `ChatPane` passes the text only while Show Thinking Inline is on
   (`!useChatSetting('collapseAllSteps')`, read live). That setting is off by
   default (`collapseAllSteps: true` in the defaults of
-  `website/src/pages/chat/ChatSettings.tsx`). With it off, row 2 reads only
-  `Thinking… 12s`.
+  `website/src/pages/chat/ChatSettings.tsx`). With it off, the thinking line
+  reads only `Thinking… 12s`.
 - Screen readers: the live region is still the stable wrapper. The count and
   the text are `aria-live="off"`, so "Thinking" is announced once per phase,
   not every second.
@@ -168,20 +174,16 @@ As built in #53044 at `4de86939f4`.
 ### How the line stays calm
 
 The triage on #52977 says the chat draws no thinking rows "so the line stays
-calm while steps come and go". This design keeps that, with one cost:
+calm while steps come and go". This design keeps that:
 
-- Row 1 never changes height, and its text swaps in place with main's fade.
+- The caption is still one row that never changes height, and its text swaps
+  in place with main's fade, so nothing above or below it moves.
 - The transcript gains no row.
 - By default no model text reaches the caption, only the step the Bot named and
   a count.
-- With the setting on, the text is one line, the newest paragraph only, and it
-  moves on as the paragraph streams.
-- **The cost:** row 2 is one more 20 px row. It opens when thinking follows a
-  step and closes when the next step replaces it, so it slides once each way
-  per tool round trip. In ten user turns of the same Bot, the median turn had
-  five thinking phases of 5 s or longer. With the transcript held at its end,
-  the rows above move up and back by that row each time. That is the one place
-  this design moves something main keeps still. See the open questions.
+- With the setting on, the text is the newest paragraph only, cut to the room
+  left on the row, and it moves on as the paragraph streams. The done step
+  keeps its share of the row, so the step and `Thinking…` stay where they are.
 
 ## Recorded decisions this touches
 
@@ -198,7 +200,7 @@ calm while steps come and go". This design keeps that, with one cost:
   chat, against the 2026-10-09 entry's "and nothing else". So an entry that
   narrows it for this one line, the way the 2026-12-07 entry narrowed the
   2026-10-17 entry for one row, has to land before #53044 merges. Open
-  question 3 holds its proposed text.
+  question 2 holds its proposed text.
 
 ## Exit criteria
 
@@ -207,11 +209,15 @@ calm while steps come and go". This design keeps that, with one cost:
 1. No tool step is replaced before its 2 s hold ends, and a call that started
    and returned inside a hold still gets its turn
    (`CrewmateLiveActivity.test.tsx`).
-2. When a call returns, its step stays on row 1 marked done and row 2 shows the
-   thinking line at once. The next step takes row 1 back and empties row 2
-   (same file).
-3. Row 2 is folded to no height and empty everywhere but under a done step, and
-   closes from its own height (same file).
+2. When a call returns, its step stays on the row marked done and the thinking
+   line follows it on the same row at once. The next step takes the row back
+   and the thinking line leaves it (same file).
+3. The caption is one `h-5` row for the whole live turn: the same row holds a
+   running step, a done step with its thinking line, and the reply's phase.
+   While Show Thinking Inline is on, the done step keeps at most 45% of the
+   row, before and after the reasoning arrives; with it off, the step takes
+   the room `Thinking…` and the count leave, and those two never shrink (same
+   file and `ChatPane.crewmate.test.tsx`).
 4. With Show Thinking Inline on, reasoning chunks reach the caption as they
    stream and are never drawn as transcript rows. With it off, the default, no
    reasoning text reaches the caption, and turning it on shows the text at once
@@ -254,13 +260,18 @@ the mask no longer recognises. It is drawn as plain text.
 
 ## Risks
 
-- **Movement.** See "How the line stays calm".
+- **Less room for a long step once it is done.** With Show Thinking Inline
+  on, the done step keeps at most 45% of the row, so a long preamble is cut
+  sooner than while its call ran. It stood in full for at least 2 s while the
+  call ran, and its full text is its tooltip. With the setting off, a step too
+  long for the row gives up a little room when the count first shows and when
+  the count gains a character, so `Thinking…` moves left by that much.
 - **Model text on a calm surface.** With the setting on, the line shows the
   model's own words mid-thought, which can read as half a sentence. It shows
   only the newest paragraph, and only to people who chose to see reasoning
   inline.
 - **Known limits, each marked `shortcut:` in `useHeldActivity.ts`.** While a
-  newer call waits out an older step's hold, the thinking line under the older
+  newer call waits out an older step's hold, the thinking line after the older
   step can already show reasoning about the newer call's result, for under
   2 s. A reading carries no call id, so a call with the same label as the step
   on screen counts as that step, and its count starts from the earlier call's
@@ -278,10 +289,20 @@ the mask no longer recognises. It is drawn as plain text.
   ([#39866](https://github.com/kirodotdev/KiroCrew/issues/39866), parked). The
   transcript would gain rows the decisions above keep out, and the indicator
   would hop with every step, which is the reason the caption exists.
-- **One row**, `✓ <step> · Thinking… 12s · <text>`. It never changes height,
-  but a long step label pushes the count and the text off the end of the line.
-  Dropping the step instead loses what the Bot last said it was doing, which
-  #52977 asks to keep.
+- **A second row under the done step**, folded to no height while it is
+  empty, as #53044 built it through `1b84dbef1d`. A long step label never
+  crowds the count, but the row opens and folds on every tool round trip, so
+  the rows above it move up and back each time, against the crew-mode spec's
+  rule that the caption is one fixed-height row. The First Principles review
+  of #53044 blocked it on that rule.
+- **One row with the step and the text sharing the room by length.** As the
+  text streams, the step would give up room with each word and `Thinking…`
+  would slide along the row. A fixed share for the step keeps both still.
+- **The same 45% share with the setting off.** Nothing would move as the count
+  grows, but a long done step would be cut at 45% with the rest of the row
+  empty, room kept for text the setting never shows.
+- **Dropping the done step from the row.** It loses what the Bot last said it
+  was doing, which #52977 asks to keep.
 - **Two rows held for the whole turn.** Nothing moves within a turn, but an
   empty row sits under every running step. iamwhatever asked in
   [the review of #53044](https://github.com/kirodotdev/KiroCrew/pull/53044#issuecomment-7739488637)
@@ -295,12 +316,9 @@ the mask no longer recognises. It is drawn as plain text.
 
 For the maintainer who signs off:
 
-1. **Movement.** Keep the second row folding when it is empty (as built), hold
-   two rows for the whole turn, or keep one row? Either alternative is a small
-   change to `CrewmateLiveActivity`, in one push to #53044.
-2. **The gate.** Should the reasoning text follow Show Thinking Inline (as
+1. **The gate.** Should the reasoning text follow Show Thinking Inline (as
    built), or never show in a Bot chat, leaving the done step and the count?
-3. **The record.** This RFC reads reasoning text in the caption as drawing
+2. **The record.** This RFC reads reasoning text in the caption as drawing
    thinking in the Bot chat, which the 2026-10-09 entry's "and nothing else"
    rules out. An entry that narrows it for the caption's thinking line has to
    land on main before #53044 merges. Under rules 3 and 4 of
