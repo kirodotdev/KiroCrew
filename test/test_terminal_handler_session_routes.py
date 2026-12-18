@@ -295,6 +295,49 @@ class TestTerminalReservationOwnership:
         o.spawn.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_close_for_a_failed_open_is_not_inherited_by_a_same_id_retry(
+        self, opening, monkeypatch
+    ):
+        """A DELETE lands while the directory probe runs, and the probe then fails.
+        The failed open drops the close request in the step that releases the id,
+        so a retry that reserves the id while the refusal is still being sent
+        keeps its shell."""
+        o = opening
+        valid_cwd = o.request.query["cwd"]
+        probing, fail_probe = asyncio.Event(), asyncio.Event()
+        refusing, release = asyncio.Event(), asyncio.Event()
+
+        async def probe(*_args, **_kwargs):
+            probing.set()
+            await await_until(fail_probe, what="the test failing the probe")
+            raise OSError("no such directory")
+
+        async def pause(*_args, **_kwargs):
+            refusing.set()
+            await await_until(release, what="the test releasing the refusal")
+
+        monkeypatch.setattr(terminal, "_run_path_probe", probe)
+        o.ws.prepare.side_effect = pause
+        task = o.start(terminal.api_terminal_ws(o.request))
+        try:
+            await await_until(probing, what="the directory probe starting")
+            assert (await terminal.api_terminal_delete(o.request)).status == 200
+            fail_probe.set()
+            await await_until(refusing, what="the refusal being sent")
+            assert o.request.app["state"]._terminal_close_requested == set()
+            monkeypatch.setattr(terminal, "_run_path_probe", AsyncMock(return_value=valid_cwd))
+            replacement_ws = o.make_ws()
+            o.constructor.return_value = replacement_ws
+            assert await terminal.api_terminal_ws(o.request) is replacement_ws
+            successor = o.registry["abc123"]
+        finally:
+            release.set()
+            await await_until(task, what="the failed open finishing")
+        assert o.registry == {"abc123": successor}
+        assert successor.proc is o.spawn.return_value
+        terminal._kill_session.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_unrequested_starting_directory_does_not_need_probe_capacity(
         self, opening, monkeypatch
     ):
