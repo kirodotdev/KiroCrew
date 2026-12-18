@@ -60,6 +60,11 @@ _WITHDRAWN_PREFIX = ".withdrawn-"
 
 #: The UI route refuses larger files (``routes_static._UI_MAX_BYTES``), so none is kept.
 _MAX_BYTES = 8 * 1024 * 1024
+# A walk that follows directory links can reach one directory by many paths, so
+# the whole copy is bounded too; past either cap the copy fails and the previous
+# copy stays.
+_MAX_TOTAL_BYTES = 256 * 1024 * 1024
+_MAX_DIRS = 20_000
 _INSTALLED_META = "installed.json"
 
 
@@ -102,9 +107,12 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     """Copy every regular script file under *src_root* into *dest_root*.
 
     A file link is never followed. A directory link is followed only when it
-    resolves inside the tree and to a directory not yet walked, so a link that
-    escapes the tree or loops back is skipped and nothing outside is read. A script
-    reached through a followed directory link is copied at the path it is asked for.
+    resolves inside the tree, to no directory an install leaves out, and to no
+    directory already on the path being walked, so a link that escapes the tree or
+    loops back is skipped and nothing outside is read. A script reached through a
+    followed link is copied at the path it is asked for. The walk is bounded by
+    ``_MAX_DIRS`` directories and ``_MAX_TOTAL_BYTES`` copied; past either it raises
+    ``ValueError``.
     *allow_hardlinks* is for the source an owner installs from, which the install
     copies whatever its link count; an app's own folder never gets it, since a hard
     link there could stand for a file outside the tree.
@@ -119,33 +127,39 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     # The facade, not the owner: only the manager family imports its owners.
     from kiro_crew.apps.manager import _COPY_IGNORE, _DEPS_STAGING_SWEEP_RE
 
+    def _excluded(name: str) -> bool:
+        return name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
+
+    # The real directories on the path from the root to each walked directory.
+    on_path: dict[str, frozenset[str]] = {
+        str(src_root): frozenset({os.path.realpath(src_root)})
+    }
+    walked = 0
+    copied = 0
+
     def _skipped_dir(dir_path: str, name: str) -> bool:
         # The same names an install leaves out of the app tree (build inputs,
         # dependency trees, VCS data).
         if _excluded(name):
             return True
         path = Path(dir_path) / name
-        if not is_link_or_junction(path):
-            return False
-        # A link or junction is followed only to a directory inside the tree whose
-        # resolved path holds no excluded name and is not a directory already being
-        # walked above it, which would loop.
         real = os.path.realpath(path)
-        if not _inside(real, kernel_root):
-            return True
-        if any(_excluded(part) for part in Path(real).relative_to(kernel_root).parts):
-            return True
-        here = Path(os.path.realpath(dir_path))
-        return here == Path(real) or here.is_relative_to(real)
-
-    def _excluded(name: str) -> bool:
-        return name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
+        if is_link_or_junction(path):
+            if not _inside(real, kernel_root):
+                return True
+            rel = Path(real).relative_to(kernel_root).parts
+            if any(_excluded(part) for part in rel) or real in on_path[dir_path]:
+                return True
+        on_path[os.path.join(dir_path, name)] = on_path[dir_path] | {real}
+        return False
 
     for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=True):
-        # shortcut: links that fan out to one another are walked once per path, so a
-        # hostile tree of many cross links costs time; cap the walk if one shows up.
+        walked += 1
+        if walked > _MAX_DIRS:
+            raise ValueError(f"more than {_MAX_DIRS} script directories under {src_root}")
         # A Windows junction is not a symlink to os.walk, so it is pruned by name.
         dirs[:] = [d for d in dirs if not _skipped_dir(dir_path, d)]
+        on_path.pop(dir_path, None)
         rel_dir = Path(dir_path).relative_to(src_root)
         for file_name in files:
             if Path(file_name).suffix.lower() not in SCRIPT_EXTENSIONS:
@@ -176,6 +190,9 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
                 data = bounded_read(src, _MAX_BYTES + 1)
             if len(data) > _MAX_BYTES:
                 continue
+            copied += len(data)
+            if copied > _MAX_TOTAL_BYTES:
+                raise ValueError(f"more than {_MAX_TOTAL_BYTES} script bytes under {src_root}")
             out_dir = dest_root / rel_dir
             mkdirs_owner_only(out_dir)
             (out_dir / file_name).write_bytes(data)
