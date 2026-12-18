@@ -286,6 +286,7 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
                 stat.add_done_callback(self._hook_tasks.discard)
                 await asyncio.wait({stat})
                 held = not stat.cancelled() and stat.result()
+            held = held and not self._cancelled  # a Stop since: in the step after the stat too
             future = AGENT_BUDGET.takes_return(key) if held else None
             if future is not None:
                 task = asyncio.create_task(AGENT_BUDGET.await_return(key, future))

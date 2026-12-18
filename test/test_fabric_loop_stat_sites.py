@@ -23,6 +23,7 @@ from kiro_crew import work_ledger
 from kiro_crew.acp.fabric_runtime_session_setup import ensure_joined_folder
 from kiro_crew.config import loader_locations
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -191,7 +192,7 @@ async def _gated_to_thread(monkeypatch: pytest.MonkeyPatch, module: Any) -> Any:
 
     async def _to_thread(_fn: Any, *_a: Any, **_k: Any) -> bool:
         entered.set()
-        await gate.wait()
+        await await_until(gate, what="the test opening the gate")
         return True
 
     monkeypatch.setattr(module.asyncio, "to_thread", _to_thread)
@@ -223,11 +224,60 @@ def test_a_stop_in_the_kas_list_s_stat_hop_answers_the_list_and_holds_nothing(
             id=5, method="_kiro/hooks/list", params={"trigger": "postToolUse", "sessionId": "x"}
         )
         answer = asyncio.create_task(handle._answer_kas_hooks_request(msg))
-        await entered.wait()
+        await await_until(entered, what="the binding stat's hop")
         handle._cancel_hook_tasks()  # what Stop, close and shutdown call
         gate.set()
-        await answer
+        await await_until(answer, what="the hooks list answer")
         assert not handle._hook_tasks
+
+    asyncio.run(main())
+    assert taken == [] and sent == [(5, {"hooks": []})]
+
+
+def test_a_stop_in_the_loop_step_after_the_stat_ends_holds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Stop that runs after the stat's task is done, before the list resumes, finds a
+    finished task to cancel: the stop read before the hold still says no."""
+    from kiro_crew import agent_budget as budget_mod
+    from kiro_crew.acp import session_handle_kas
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import JsonRpcMessage
+
+    taken: list[str] = []
+    budget = SimpleNamespace(could_take=lambda key: True, takes_return=taken.append)
+    monkeypatch.setattr(budget_mod, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(session_handle_kas, "_held_kind", lambda handle, key: False)
+    sent: list[tuple[Any, dict]] = []
+
+    async def _send(request_id: Any, result: dict) -> None:
+        sent.append((request_id, result))
+
+    async def _notify(method: str, params: dict) -> None:
+        return None
+
+    runtime = SimpleNamespace(send_response=_send, send_notification=_notify)
+    handle = AcpSessionHandle("sid", asyncio.Queue(), runtime)
+    handle._session_key = "chat-1-1"
+    stops: list[asyncio.Future[Any]] = []
+
+    async def _to_thread(_fn: Any, *_a: Any, **_k: Any) -> bool:
+        # Queued before the task's done callbacks, so it runs once the stat is done
+        # and before the list's wait wakes it: Stop's first step lands in that gap.
+        asyncio.get_running_loop().call_soon(
+            lambda: stops.append(asyncio.ensure_future(handle.cancel()))
+        )
+        return True
+
+    monkeypatch.setattr(session_handle_kas.asyncio, "to_thread", _to_thread)
+
+    async def main() -> None:
+        msg = JsonRpcMessage(
+            id=5, method="_kiro/hooks/list", params={"trigger": "postToolUse", "sessionId": "x"}
+        )
+        answer = asyncio.ensure_future(handle._answer_kas_hooks_request(msg))
+        await await_until(answer, what="the hooks list answer")
+        await await_until(stops[0], what="the Stop")
 
     asyncio.run(main())
     assert taken == [] and sent == [(5, {"hooks": []})]
@@ -252,10 +302,10 @@ def test_a_stop_in_the_throttle_hold_s_stat_hop_installs_no_hold(
         hold = asyncio.create_task(
             wr.hold_instead_of_sleep(turn, 1.0, on_stop=lambda now: asked.append(now) or True)
         )
-        await entered.wait()
+        await await_until(entered, what="the binding stat's hop")
         stopped.append(True)  # the turn's Stop lands while the stat runs
         gate.set()
-        return await hold
+        return await await_until(hold, what="hold_instead_of_sleep")
 
     assert asyncio.run(main()) is True  # the turn ends now; it does not sleep the backoff
     rec = wr.recovery(turn.state)
