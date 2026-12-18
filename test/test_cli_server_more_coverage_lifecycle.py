@@ -118,24 +118,34 @@ class TestStopViaService:
         assert cli_server._manual_stop_command(4242) in out
         assert "✅" not in out
 
-    def test_a_launchd_stop_does_not_read_the_lock(self, monkeypatch, sel_rec, capsys) -> None:
-        """``bootout`` returns before the agent's gateway exits, so its lock may still
-        be held by that same gateway: the stop reports as before."""
+    @pytest.mark.parametrize("holder_pid", [None, 4242])
+    def test_a_launchd_stop_reads_the_lock_after_the_waited_bootout(
+        self, monkeypatch, sel_rec, capsys, holder_pid
+    ) -> None:
+        """The launchd stop waits for the label to leave each domain, so a live
+        ``gateway.lock`` holder after it is a gateway the bootout did not end (a
+        foreground one beside a crash-looping, pid-less agent)."""
+        from kiro_crew.gateway_lock import LockHolder
+
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: True)
         monkeypatch.setattr(
             cli_server.service_controller, "current_platform", lambda: Platform.LAUNCHD
         )
-
-        def unreachable(home):  # pragma: no cover - asserts the launchd path
-            raise AssertionError("the lock is not read after a launchd stop")
-
+        holder = LockHolder(pid=holder_pid, alive=holder_pid is not None, source="flock_owner")
         stopped: list[bool] = []
-        monkeypatch.setattr(cli_server, "lock_holder", unreachable)
+        monkeypatch.setattr(cli_server, "lock_holder", lambda home: holder)
         monkeypatch.setattr(cli_server, "_stop_mcp_gateway_daemon", lambda: stopped.append(True))
-        cli_server._stop(None)
-        assert "✅ Stopped kirocrew service" in capsys.readouterr().out
-        assert stopped == [True]
+        if holder_pid is None:
+            cli_server._stop(None)
+            assert "✅ Stopped kirocrew service" in capsys.readouterr().out
+            assert stopped == [True]
+            return
+        with pytest.raises(SystemExit) as exc:
+            cli_server._stop(None)
+        assert exc.value.code == 1
+        assert "pid 4242 still holds" in capsys.readouterr().out
+        assert stopped == []
 
     def test_explicit_port_bypasses_the_service(self, monkeypatch, sel_rec, capsys) -> None:
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 8123)

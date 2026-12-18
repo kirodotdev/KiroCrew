@@ -677,7 +677,6 @@ def stop() -> bool:
     """
     if not PLIST_PATH.exists():
         return False
-    running = _running_domains()
     accepted, refused = _bootout_each(wait=True)
     for domain in refused:
         print(
@@ -685,9 +684,7 @@ def stop() -> bool:
             f"Run: launchctl bootout {domain}/{LAUNCHD_LABEL}",
             file=sys.stderr,
         )
-    # Only a bootout of a domain that ran a pid ended a gateway: a pid-less copy
-    # (crash-looping behind a foreground gateway) accepting it stopped nothing.
-    return bool(running & set(accepted))
+    return bool(accepted)
 
 
 def disable(on_stop: Callable[[], None] | None = None) -> tuple[bool, list[str], bool] | None:
@@ -732,10 +729,8 @@ def disable(on_stop: Callable[[], None] | None = None) -> tuple[bool, list[str],
         # counts as a begun stop. shortcut: also fires for a job that is not
         # loaded, keeping the mark only if that bootout is interrupted.
         on_stop()
-    running = _running_domains()
     accepted_out, _refused = _bootout_each(wait=True)
-    # As in stop(): a pid-less job accepting the bootout ended no gateway.
-    return not is_loaded(), skipped, bool(running & set(accepted_out))
+    return not is_loaded(), skipped, bool(accepted_out)
 
 
 def enable() -> tuple[bool, list[str]] | None:
@@ -856,21 +851,15 @@ def is_running() -> bool:
     print or a definite absence counts as running, so the data-home proof
     ``service disable`` asks for fails closed.
     """
-    return bool(_running_domains())
-
-
-def _running_domains() -> set[str]:
-    """The domains where launchd runs the agent with a pid; see :func:`is_running`."""
-    found: set[str] = set()
     if not PLIST_PATH.exists():
-        return found
+        return False
     for domain in _legacy_domains():
         res = _launchctl("print", f"{domain}/{LAUNCHD_LABEL}")
         if _pod_launchd._service_absent(res) or _domain_unavailable(res):
             continue
         if res.returncode != 0 or _launchctl_print_value(res.stdout, "pid") is not None:
-            found.add(domain)
-    return found
+            return True
+    return False
 
 
 def restart() -> bool:

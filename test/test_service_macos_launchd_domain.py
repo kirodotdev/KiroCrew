@@ -801,34 +801,6 @@ def test_status_reads_both_print_disabled_spellings(mac, spelling, expected):
     assert expected in status
 
 
-def test_a_pidless_job_accepting_bootout_is_not_a_stop_that_ran(mac):
-    """A crash-looping job (a foreground gateway holds the lock) has no pid, so
-    its bootout ended no gateway and the user-stop mark must not be kept."""
-    fake = FakeLaunchctl()
-    _with_plist(mac)
-    fake.loaded = {GUI}
-    fake.crashing = True
-    with _run(fake):
-        assert mac.disable() == (True, [], False)
-    fake.loaded = {GUI}
-    with _run(fake):
-        assert mac.stop() is False
-
-
-def test_a_pidless_copy_accepting_bootout_beside_a_refusing_running_job(mac):
-    """gui/<uid> is pid-less and accepts; user/<uid> runs the gateway and refuses."""
-    fake = FakeLaunchctl()
-    _with_plist(mac)
-    fake.loaded = {GUI, USER}
-    fake.pidless = {GUI}
-    fake.refuse_bootout_in = {USER}
-    with _run(fake):
-        assert mac.disable() == (False, [], False)
-    fake.loaded = {GUI, USER}
-    with _run(fake):
-        assert mac.stop() is False
-
-
 def test_service_enable_without_a_desktop_does_not_promise_a_login_start(mac, capsys):
     fake = FakeLaunchctl(session=USER, desktop=False)
     with (

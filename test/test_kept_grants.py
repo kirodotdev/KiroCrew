@@ -331,10 +331,16 @@ class TestTheUserStopMark:
         disable.assert_not_called()
         assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()
 
+    @pytest.mark.parametrize("plat", ["SYSTEMD", "LAUNCHD"])
     @pytest.mark.parametrize("holder_pid", [None, 4242])
     @pytest.mark.parametrize("earlier", [False, True])
     def test_service_disable_withdraws_its_mark_when_a_hand_started_gateway_holds_the_lock(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, holder_pid: int | None, earlier: bool
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        holder_pid: int | None,
+        earlier: bool,
+        plat: str,
     ) -> None:
         # The unit sits in ``activating (auto-restart)``: the stop "ran", but a
         # gateway started by hand holds gateway.lock and runs on. It must not
@@ -348,7 +354,7 @@ class TestTheUserStopMark:
             assert kept_grants.mark_user_stop("cli")
         holder = LockHolder(pid=holder_pid, alive=holder_pid is not None, source="flock_owner")
         monkeypatch.setattr(cli_server, "lock_holder", lambda _home: holder)
-        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.SYSTEMD)
+        monkeypatch.setattr(controller, "current_platform", lambda: getattr(controller.Platform, plat))
         monkeypatch.setattr(cli_server.service_controller, "disable_service", lambda cb: (0, True))
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
         monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda h: None)
