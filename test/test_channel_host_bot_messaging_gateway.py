@@ -10,7 +10,6 @@ events shim, the routing seam and the per-session queues.
 
 from __future__ import annotations
 
-import asyncio
 import os
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +20,7 @@ from kiro_crew.channel_host import boot, bot_messaging
 from kiro_crew.channel_host import deliver as deliver_mod
 from kiro_crew.channel_host.host import runtime_file
 from kiro_crew.config.loader_config import KiroCrewConfig
+from kiro_crew.testing.wait import async_wait_until
 
 
 def _has_the_sdk() -> bool:
@@ -39,11 +39,7 @@ pytestmark = pytest.mark.skipif(
 
 
 async def _until(pred: Any, timeout: float = 30.0) -> None:
-    end = asyncio.get_running_loop().time() + timeout
-    while not pred():
-        if asyncio.get_running_loop().time() > end:
-            raise AssertionError("timed out")
-        await asyncio.sleep(0.1)
+    await async_wait_until(pred, timeout=timeout)
 
 
 @pytest.mark.asyncio

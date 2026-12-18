@@ -20,6 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.channel_host import boot, bot_messaging, bot_messaging_boot
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.config.loader_config import KiroCrewConfig
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 OWNER_ID = "U_OWNER"
 #: Bot messaging's switch and ``mcp_events``, which it requires; ``slack_v2`` is not needed.
@@ -133,8 +134,8 @@ class TestSetting:
         assert cfg.channel_servers.servers == {}
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
         # Returns at once: the server starts in the task, never in the gateway's start.
-        await asyncio.wait_for(boot.start_channel_host(orch, lambda name: True), 5)
-        await asyncio.wait_for(started.wait(), 5)
+        await finished(boot.start_channel_host(orch, lambda name: True), "the channel host's start")
+        await await_until(started, what="bot messaging's start")
         chat = bot_messaging.running()
         assert chat is not None and chat.status()["connected"] is False
         await boot.stop_channel_host(orch)
@@ -252,10 +253,7 @@ class TestRouting:
         delivery = Delivery(tmp_path / "q.json", deliver)
         await delivery.put("dashboard:alpha", "momo", _event("alpha", 1))
         await delivery.put("dashboard:beta", "momo", _event("beta", 2))
-        for _ in range(50):
-            if got:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: got)
         assert got == [("dashboard:beta", "bot-messaging:default:2")]
         # alpha's event waits on disk, and a restart keeps it.
         saved = json.loads((tmp_path / "q.json").read_text())
@@ -265,10 +263,7 @@ class TestRouting:
         assert delivery.status["dashboard:alpha"]["last_error"]
         busy.clear()
         await delivery.put("dashboard:alpha", "momo", _event("alpha", 3))  # wakes alpha's retry
-        for _ in range(100):
-            if len(got) == 3:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 3)
         assert got[1:] == [
             ("dashboard:alpha", "bot-messaging:default:1"),
             ("dashboard:alpha", "bot-messaging:default:3"),
@@ -364,19 +359,15 @@ class TestRouting:
         delivery.deliver = deliver_then_fail
         assert await delivery.put("dashboard:a", "momo", _event("a", 1)) is True
         held.set()
-        await asyncio.wait_for(written.wait(), 5)
+        await await_until(written, what="the failed write")
 
-        async def written_again() -> None:
-            while gate["failed"] < 2:
-                await asyncio.sleep(0.01)
-
-        await asyncio.wait_for(written_again(), 5)
+        await async_wait_until(lambda: gate["failed"] >= 2)
         row = delivery.status["dashboard:a"]
         assert row["last_error"] == routing.SAVE_TEXT and row["pending"] == 1
         # A restart now would find it on disk; it is delivered once all the same.
         gate["fail"] = False
         task = delivery._running["dashboard:a"]
-        await asyncio.wait_for(task, 5)
+        await await_until(task, what="the drain")
         assert delivered == ["bot-messaging:default:1"]
         assert json.loads(path.read_text())["dashboard:a"] == []
         assert row["last_error"] is None and row["pending"] == 0
@@ -444,10 +435,7 @@ class TestRouting:
         await routes._publish("momo", "a", "dashboard:old")
         await delivery.put("dashboard:old", "momo", _event("a", 1))
         await delivery.put("dashboard:old", "momo", _event("a", 2))
-        for _ in range(200):
-            if len(got) == 3:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 3)
         assert [e for _s, e in got] == [
             "bot-messaging:default:1",
             "bot-messaging:default:2",
@@ -500,18 +488,12 @@ class TestRouting:
 
         delivery = Delivery(tmp_path / "q.json", deliver)
         await delivery.put("dashboard:old", "momo", _event("a", 1))
-        for _ in range(100):
-            if delivery.status.get("dashboard:old", {}).get("last_error"):
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: delivery.status.get("dashboard:old", {}).get("last_error"))
         # The route write failed before anything moved: the new session heard
         # nothing, and the old queue's drain retries the replacement by itself.
         assert got == [] and routes.all() == {"momo": {"a": "dashboard:old"}}
         await delivery.put("dashboard:old", "momo", _event("a", 2))
-        for _ in range(200):
-            if len(got) == 2:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 2)
         assert got == [
             ("dashboard:new", "bot-messaging:default:1"),
             ("dashboard:new", "bot-messaging:default:2"),
@@ -559,15 +541,9 @@ class TestRouting:
         delivery = Delivery(tmp_path / "q.json", deliver)
         await routes._publish("momo", "a", "dashboard:old")
         await delivery.put("dashboard:old", "momo", _event("a", 1))
-        for _ in range(200):
-            if admitted and admitted[0].done():
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: admitted and admitted[0].done())
         assert await admit(3)
-        for _ in range(200):
-            if len(got) == 3:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 3)
         assert got == [f"bot-messaging:default:{n}" for n in (1, 2, 3)]
         await delivery.stop()
 
@@ -650,10 +626,7 @@ class TestRouting:
         # session opened ahead of it.
         assert await admit("b", 3) is True
         assert await admit("a", 2) is True  # the other channel is not held
-        for _ in range(300):
-            if len(got) == 3:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 3)
         assert [e for s_, e in got if s_ == "dashboard:b"] == [
             "bot-messaging:default:1",
             "bot-messaging:default:3",
@@ -688,17 +661,14 @@ class TestRouting:
         await again.resume()
         from kiro_crew.channel_host.routing import MOVING_TEXT
 
-        for _ in range(200):  # the new session's drain reached the hold and stopped there
-            if again.status.get("dashboard:new", {}).get("last_error") == MOVING_TEXT:
-                break
-            await asyncio.sleep(0.02)
+        # the new session's drain reached the hold and stopped there
+        await async_wait_until(
+            lambda: again.status.get("dashboard:new", {}).get("last_error") == MOVING_TEXT
+        )
         assert again.status["dashboard:new"]["last_error"] == MOVING_TEXT
         assert got == [] and again.moving == {"dashboard:new": "dashboard:old"}
         await again.move("dashboard:old", "dashboard:new")
-        for _ in range(200):
-            if len(got) == 2:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 2)
         assert got == ["bot-messaging:default:1", "bot-messaging:default:2"]
         assert again.moving == {}
         await again.stop()
@@ -759,10 +729,7 @@ class TestRouting:
         assert await delivery.put("dashboard:a", "momo", _event("a", 3)) is True  # skipped
         assert await delivery.put("dashboard:b", "momo", _event("b", 4)) is True  # flows
         held.set()
-        for _ in range(200):
-            if len(got) == 4:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: len(got) == 4)
         to_a = [t for s, t in got if s == "dashboard:a"]
         assert len(to_a) == 3 and "1 messages arrived while this session was busy" in to_a[2]
         assert [s for s, _t in got].count("dashboard:b") == 1
@@ -797,7 +764,7 @@ class TestRouting:
 
         again = Delivery(path, deliver)
         await again.resume()
-        await asyncio.wait_for(again._running["dashboard:a"], 5)
+        await await_until(again._running["dashboard:a"], what="the drain")
         assert got[0] == "bot-messaging:default:1"
         assert "1 messages arrived while this session was busy" in got[1]
         assert routing.SKIPPED_KEY not in json.loads(path.read_text())
@@ -812,7 +779,7 @@ class TestRouting:
 
         delivery = Delivery(tmp_path / "q.json", drop)
         assert await delivery.put("dashboard:a", "momo", _event("a", 1)) is True
-        await asyncio.wait_for(delivery._running["dashboard:a"], 5)
+        await await_until(delivery._running["dashboard:a"], what="the drain")
         row = delivery.status["dashboard:a"]
         assert delivery.queues["dashboard:a"] == [] and row["pending"] == 0
         assert row["last_delivery"] is None and "latency_ms" not in row
@@ -848,7 +815,7 @@ class TestRouting:
 
         delivery = Delivery(path, deliver)
         await delivery.resume()
-        await asyncio.wait_for(delivery._running["dashboard:a"], 5)
+        await await_until(delivery._running["dashboard:a"], what="the drain")
         assert fail["left"] == 0 and len(got) == 1
         assert "3 messages arrived while this session was busy" in got[0]
         await delivery.stop()
@@ -1018,10 +985,7 @@ class TestNeverOpenedBot:
         session = await routes.route("momo", _event("launch", 1))
         assert session == "dashboard:chat-7-1"
         await delivery.put(session, "momo", _event("launch", 1))
-        for _ in range(50):
-            if got:
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: got)
         # One try: the Bot's chat was opened by the gateway, then the channel's
         # session from it, and the first message was taken at once.
         assert opened == ["momo"] and created == ["dashboard:member-momo"]

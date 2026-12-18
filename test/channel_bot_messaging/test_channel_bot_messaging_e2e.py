@@ -26,7 +26,7 @@ import httpx
 import pytest
 from spawn_test_helpers import unblocked_signals
 
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 pytestmark = pytest.mark.xdist_group("bot_messaging_server")
 
@@ -180,26 +180,32 @@ def _start(state: Path) -> tuple[subprocess.Popen[bytes], str]:
         "CHANNEL_UI_KEYS": json.dumps(KEYS["ui"]),
         "CHANNEL_POSTURE_GATE": json.dumps({"argv": [sys.executable, str(gate)], "env": {}}),
     }
+    # Its log goes to a file, not a pipe nobody reads: every request logs a line,
+    # and a full pipe (4 KiB on Windows) would stop the server mid-test.
+    log = state / f"server-{port}.log"
     # The test terminates it: spawned with no signal ignored, as under nohup.
-    with unblocked_signals():
+    with unblocked_signals(), open(log, "wb") as err:
         proc = subprocess.Popen(
             [sys.executable, "-m", "kirocrew_channel_bot_messaging"],
             env=env,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=err,
         )
     url = f"http://127.0.0.1:{port}/mcp"
-    end = time.monotonic() + 20
-    while time.monotonic() < end:
+
+    def listening() -> bool:
         if proc.poll() is not None:
-            raise AssertionError(proc.stderr.read().decode() if proc.stderr else "exited")
-        try:
-            Mcp(url, "ui-key")
-            return proc, url
-        except httpx.HTTPError:
-            time.sleep(0.1)
-    proc.kill()
-    raise AssertionError("server did not start")
+            raise AssertionError(log.read_text(encoding="utf-8", errors="replace") or "exited")
+        Mcp(url, "ui-key")
+        return True
+
+    try:
+        # Waits on the server answering, not on a fixed time.
+        wait_until(listening, ignoring=(httpx.HTTPError,), describe=lambda: "server did not start")
+    except BaseException:
+        proc.kill()
+        raise
+    return proc, url
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
