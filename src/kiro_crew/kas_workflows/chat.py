@@ -137,10 +137,13 @@ async def wants_workflows(session_key: str) -> bool:
 def record_session_workflows(session_key: str, enabled: bool) -> None:
     """Record whether the KAS session starting for *session_key* was sent the workflow tools.
 
-    Called by a session start with what it sent (``kas_workflows_on``, after the sink
-    check), so :func:`has_kas_workflows` names only a chat whose model holds KAS's
-    tools; a session the router could not be built for is recorded without them.
-    A key that names no dashboard chat records nothing.
+    Called by a session start or load with what it sent (``kas_workflows_on``, after
+    the sink check), so a session the router could not be built for is recorded
+    without them, and :func:`has_kas_workflows` answers as each session start or load
+    sent it. A warm pool claim keeps the chat's earlier record, and an MCP re-inject
+    that keeps the running session still rewrites it, so on those two paths the record
+    can differ from what the chat's model holds. A key that names no dashboard chat
+    records nothing.
     """
     if not is_chat_session_key(session_key):
         return

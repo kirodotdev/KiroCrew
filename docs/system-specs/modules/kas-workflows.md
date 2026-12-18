@@ -147,10 +147,14 @@ when `session/new` or `session/load` carries
 sends it for a dashboard chat only (`chat.wants_workflows`, a `dashboard` session
 key), only on a runtime with a sink, and only while `chat_workflows_enabled()`
 holds. The start then records what it sent, after the sink check
-(`chat.record_session_workflows`), and that record is what `chat.has_kas_workflows`
-reads: a chat whose router could not be built at its start is recorded without the
-tools, so Kiro Crew's authoring routes take its request and its turns name no chat
-while the switch is off. A chat's session that starts while the gateway start still installs the turn
+(`chat.record_session_workflows`), and `chat.has_kas_workflows` reads that record
+as each session start or load sent it: a chat whose router could not be built at
+its start is recorded without the tools, so Kiro Crew's authoring routes take its
+request and its turns name no chat while the switch is off. Known issue: two paths
+can leave the record out of date. A warm pool claim keeps the chat's earlier record,
+and an MCP re-inject that keeps the running session still rewrites it, so the record
+can say the chat has the tools when its model lacks them, or the reverse.
+A chat's session that starts while the gateway start still installs the turn
 starter waits for that install first (`chat.note_dashboard_wiring`), so it gets what
 a later one gets. Sub-agents, cron turns and task-runner steps never get it: KAS's steering
 tells the model to hand work to workflows, and a headless worker would start runs
