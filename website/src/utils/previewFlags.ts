@@ -382,6 +382,14 @@ export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
 export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
 
 /**
+ * Link peeks: a chat link to a local file with a line reference shows the
+ * lines around that line when the pointer rests on it (`markdown/filePeek.tsx`).
+ * Default OFF: a resting pointer then costs a read the reader never clicked
+ * for, so the owner turns that on knowingly.
+ */
+export const PREVIEW_LINK_PEEKS = `${PREVIEW_FLAG_PREFIX}link-peeks`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -418,6 +426,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_AUTOMATIONS,
   PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_ASK_KIRO_CREW,
+  PREVIEW_LINK_PEEKS,
 ]
 
 /**

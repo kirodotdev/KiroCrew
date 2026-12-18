@@ -3124,6 +3124,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.link-peeks",
+    "label": "Link peeks",
+    "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
+    "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "dashboard.feature_previews.link_peeks"
+  },
+  {
     "id": "developer.mcp-events",
     "label": "MCP events",
     "labelKey": "pages.developer.featurePreviewsTab.mcp_events",

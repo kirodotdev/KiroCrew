@@ -10,7 +10,8 @@
  * consumers that render the raw message, and the long-poll endpoints and the streaming reader
  * must stay unbounded. A read opts in through `withDeadline` or the transport's
  * `withJournaledDeadline` (which also journals the expiry), with its budget justified where it
- * is declared; the file reads' budgets are in `api/client/files.ts`. Every bound MUST reject
+ * is declared; the file reads' budgets are in `api/client/files.ts`, the file peek's beside its
+ * read in `components/markdown/filePeekRead.ts`. Every bound MUST reject
  * with a `TimeoutError`-named `Error`: `isDeadlineError` and `searchErrorCause` key on that
  * name, so any other shape degrades every cause-keyed notice to the generic "failed" copy.
  *

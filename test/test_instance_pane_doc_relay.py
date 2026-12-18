@@ -592,10 +592,21 @@ def test_every_response_header_the_spa_reads_reaches_the_opaque_pane():
     for path in src.rglob("*.ts*"):
         if ".test." in path.name or "test" in path.relative_to(src).parts[:-1]:
             continue
-        for name in re.findall(
-            r"headers\.get\(['\"]([A-Za-z0-9-]+)['\"]\)", path.read_text(encoding="utf-8")
-        ):
-            read.add(name.lower())
+        names = {
+            name.lower()
+            for name in re.findall(
+                r"headers\.get\(['\"]([A-Za-z0-9-]+)['\"]\)",
+                path.read_text(encoding="utf-8"),
+            )
+        }
+        # The dashboard starts no window read from a relayed pane: ``useFilePeek``
+        # is off under ``isRelayedPane()``, pinned by
+        # website/src/test/MarkdownRenderer.filePeek.test.tsx. The remote serves any
+        # other relayed window read whole without these headers, so the pane never
+        # needs them; a second reader of either header still fails here.
+        if path.relative_to(src).as_posix() == "components/markdown/filePeekRead.ts":
+            names -= {"x-line-start", "x-window-truncated"}
+        read.update(names)
     # Not relay concerns: CORS-safelisted, the hub's own relay-client error, and a
     # header read off a direct fetch to another origin.
     read -= {"content-type", "x-kiro-relay-error", "access-control-allow-origin"}
