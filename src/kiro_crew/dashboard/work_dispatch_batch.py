@@ -865,7 +865,7 @@ async def restart_unstarted(state: Any) -> int:
             if key in seen or not await asyncio.to_thread(fabric.batch_board_ready, key):
                 continue
             seen.add(key)
-            limit = worker_recovery.MAX_TRIES
+            limit = worker_recovery.max_tries()  # the operator's auto_resume_tries
             # Nothing to start or say on this board: no gate asked, no audit, no log.
             todo, _ = await fabric.retry_unbound_as(
                 state, key, None, "restart", max_starts=limit, dry_run=True

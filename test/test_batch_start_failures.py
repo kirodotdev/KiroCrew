@@ -325,3 +325,20 @@ def test_a_failed_trim_of_the_stored_plan_still_queues_the_created_items(monkeyp
     )
     assert reply["status"] == 200 and reply["created"] == 2 and calls == [3, 2], reply
     assert len(spawned) == 1 and len(batch.queued_item_ids(CONDUCTOR)) == 2
+
+
+def test_the_restart_pass_uses_the_configured_start_limit(monkeypatch) -> None:
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    gateway, writes = _Gateway(monkeypatch), _Writes()
+    (item,) = _items(1)
+    _stored_batch([item])
+    path = wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / "starts.log"
+    path.write_text(f"{item}\n" * 2, encoding="utf-8")
+    monkeypatch.setattr(wr, "max_tries", lambda: 2)  # an operator's lower limit
+    _admit(monkeypatch, writes)
+    monkeypatch.setattr(routes, "_audit", lambda *a, **k: None)
+    assert asyncio.run(batch.restart_unstarted(_live(CONDUCTOR))) == 0
+    assert gateway.created == []
+    ((action, fields),) = writes.writes
+    assert action == "decide" and "was started 2 times" in fields["decision"]

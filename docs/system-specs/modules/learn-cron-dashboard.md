@@ -752,7 +752,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   The pass, and only the pass, leaves an item recorded `worker_recovery.max_tries()`
   times unstarted with one decide saying so, so a start that takes the gateway down
   is not tried at every restart; the conductor's own `retry_unbound` stays unlimited.
-  A start whose record cannot be written is not made. Worker recovery's resumes do not
+  A start whose record cannot be written is not made; its item gets a `decide` naming
+  step `note_start`. Worker recovery's resumes do not
   pass through a batch start and are not counted. The decide says the item was
   started that many times, the conductor's own retries included; it is written
   whatever the tool gate answers (it starts nothing), through a logged write, and
