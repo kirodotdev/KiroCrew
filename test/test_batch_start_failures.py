@@ -420,3 +420,39 @@ def test_a_restart_refusal_the_conductors_retry_meets_too_names_no_retry(why) ->
     text = batch.unstarted_decision(why)
     assert f"({why}); close it." in text and "retry_unbound" not in text
     assert "retry_unbound=true" in batch.unstarted_decision("needs a person")
+
+
+@pytest.mark.parametrize("caller_folder", ["fld-team", ""])
+def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folder) -> None:
+    """As a one-item ``work_dispatch`` is, per the creator-folder decision: the
+    caller's own folder, inherited; an unfiled caller's workers open at the top level."""
+    from types import SimpleNamespace
+
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    asked: list[dict[str, Any]] = []
+    made = gateway.create
+
+    async def create(state, **kw):
+        asked.append({k: kw.get(k) for k in ("folder_id", "folder_inherited")})
+        return await made(state, **kw)
+
+    monkeypatch.setattr(sc, "create_session", create)
+    conductor = SimpleNamespace(folder_id=caller_folder)
+    monkeypatch.setattr(sc, "caller_slot_key", lambda _s, k: "chat-1" if k == CONDUCTOR else "")
+    state = SimpleNamespace(get_slot=lambda name: conductor if name == "chat-1" else None)
+    ids = _items(2)
+    (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).mkdir(parents=True, exist_ok=True)
+    batch.STARTS.add(CONDUCTOR, ids)
+    asyncio.run(
+        batch.start_items(
+            state,
+            CONDUCTOR,
+            {},
+            [(i, {"title": "w", "seed": "go"}) for i in ids],
+            fence=None,
+            write=board.write,
+            bind=board.bind,
+        )
+    )
+    want = {"folder_id": caller_folder, "folder_inherited": bool(caller_folder)}
+    assert asked == [want, want]
