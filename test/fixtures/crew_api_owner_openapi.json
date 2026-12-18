@@ -837,6 +837,7 @@
               "at": {"type": "integer"}
             }
           },
+          "rate_limit_per_minute": {"type": "integer", "minimum": 1, "maximum": 600, "description": "The requests the grant may make in any 60 seconds: 600, or fewer when the owner lowered it"},
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer", "description": "The latest the grant can last; it ends earlier when its refresh token runs out unused"}
         }
@@ -879,9 +880,10 @@
         "type": "object",
         "minProperties": 1,
         "additionalProperties": false,
-        "description": "Only status, bots and entitlements are served; quota, wake_limits, monitor and notify_per_hour answer 422",
+        "description": "Only status, bots, entitlements and rate_limit_per_minute are served; quota, wake_limits, monitor and notify_per_hour answer 422",
         "properties": {
           "status": {"const": "paused"},
+          "rate_limit_per_minute": {"type": "integer", "minimum": 1, "maximum": 600, "description": "The grant's requests in any 60 seconds from its next request; may be set back up to 600, never above. Any other value is 400 invalid_request."},
           "entitlements": {"type": "array", "items": {"type": "string"}, "description": "The new full list; it may only drop entitlements the grant holds."},
           "bots": {
             "type": "object",

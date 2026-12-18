@@ -3971,6 +3971,13 @@ pub struct Grant {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub quota: ::std::option::Option<GrantQuota>,
+    #[doc = "The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rate_limit_per_minute: ::std::option::Option<::std::num::NonZeroU64>,
     pub scopes: ::std::vec::Vec<::std::string::String>,
     pub status: GrantStatus,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4896,6 +4903,13 @@ pub struct GrantSelf {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub quota: ::std::option::Option<Quota>,
+    #[doc = "The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rate_limit_per_minute: ::std::option::Option<::std::num::NonZeroU64>,
     pub scopes: ::std::vec::Vec<::std::string::String>,
     #[doc = "After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others."]
     pub status: ::std::string::String,
@@ -8513,7 +8527,7 @@ pub struct UpdateArtifactRequest {
 pub struct UpdateConversationRequest {
     pub metadata: Metadata,
 }
-#[doc = "Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume."]
+#[doc = "Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed)."]
 #[derive(
     :: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq,
 )]
@@ -8546,6 +8560,13 @@ pub struct UpdateGrantRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub quota: ::std::option::Option<UpdateGrantRequestQuota>,
+    #[doc = "The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rate_limit_per_minute: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped."]
     #[serde(
         default,

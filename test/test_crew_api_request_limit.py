@@ -2,8 +2,8 @@
 
 ``crew_api_auth.judge_app_credential`` counts each request it lets in for the
 credential's grant, once per request and outside ``OWN_LIMIT_ROUTES``. Past
-``REQUESTS_PER_MINUTE`` in the last minute the request is ``429 rate_limited`` with
-``Retry-After``, and no handler runs.
+``REQUESTS_PER_MINUTE``, or the lower number the owner set for the grant, in the last
+minute the request is ``429 rate_limited`` with ``Retry-After``, and no handler runs.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from kiro_crew.dashboard import crew_api_memory_terms as memory_terms
 audit, clock, store = kit.audit, kit.clock, kit.store
 
 LIMIT = 3
+OWNER = "U_HOST_OWNER"
 
 
 @pytest.fixture
@@ -110,15 +111,37 @@ async def test_a_recheck_and_a_bot_wake_are_not_counted(store, clock, minute) ->
     assert (resp.status, ran) == (429, False)
 
 
+@pytest.mark.asyncio
+async def test_a_grant_the_owner_lowered_is_429_past_its_own_number(store, clock, minute) -> None:
+    tokens = kit._grant(store, clock, scope="responses:write")
+    for _ in range(2):
+        resp, _, ran = await _models(tokens["access_token"])
+        assert (resp.status, ran) == (200, True)
+        minute[0] += 10
+    # Lowered below what it made this minute: it waits until fewer than 1 are left, so
+    # until its newest request, not its oldest, is a minute old.
+    store.update(tokens["grant_id"], pause=False, bots=None, caller=OWNER, rate_limit=1)
+    resp, _, ran = await _models(tokens["access_token"])
+    assert (resp.status, ran) == (429, False)
+    assert resp.headers["Retry-After"] == "50"
+    assert "(1 a minute)" in json.loads(resp.body)["error"]["message"]
+    # Another app's grant keeps the gateway's number.
+    other = kit._grant(store, clock, client_id="other-app", scope="responses:write")
+    for _ in range(LIMIT):
+        resp, _, ran = await _models(other["access_token"])
+        assert (resp.status, ran) == (200, True)
+    assert (await _models(other["access_token"]))[0].status == 429
+
+
 def test_a_grant_that_stops_calling_is_dropped_once_its_newest_request_leaves_the_minute(
     minute,
 ) -> None:
-    assert crew_api_auth._spend_request("expired") is None
+    assert crew_api_auth._spend_request("expired", LIMIT) is None
     minute[0] += crew_api_auth.REQUEST_WINDOW_SECS - 1
-    assert crew_api_auth._spend_request("renewed") is None
+    assert crew_api_auth._spend_request("renewed", LIMIT) is None
     assert set(crew_api_auth._requests) == {"expired", "renewed"}
     minute[0] += 1
-    assert crew_api_auth._spend_request("renewed") is None
+    assert crew_api_auth._spend_request("renewed", LIMIT) is None
     assert set(crew_api_auth._requests) == {"renewed"}
 
 

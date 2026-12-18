@@ -825,7 +825,15 @@ paths:
         hold `entitlements`, the grant''s new full list, which may only drop entitlements it holds; naming another
         is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the
         app''s tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it
-        unlocks stays on the grant.'
+        unlocks stays on the grant.
+
+
+        Request limit amendment, 2026-12-18, proposed. The body may also hold `rate_limit_per_minute`, the
+        grant''s requests in any 60 seconds (the request limit of RFC section 4.3), a whole number from 1 to 600;
+        any other value is 400 invalid_request and changes nothing. It holds from the grant''s next request, for
+        every kind of grant, an installed App''s included, and GET /v1/crew/grant, GET /v1/crew/owner/grants and,
+        for the app, GET /v1/crew/capabilities report it. Setting it back up to 600 is allowed: every grant gets
+        600 until the owner lowers it.'
       requestBody:
         required: true
         content:
@@ -3176,6 +3184,11 @@ components:
           type:
           - integer
           - 'null'
+        rate_limit_per_minute:
+          type: integer
+          minimum: 1
+          description: 'The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it
+            with PATCH (request limit amendment, 2026-12-18, proposed).'
         quota:
           allOf:
           - $ref: ./components.yaml#/components/schemas/Quota
@@ -3324,7 +3337,9 @@ components:
       additionalProperties: false
       description: 'Tighten only: quota and wake limits can only go down, bots can only be removed, and status can
         only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a
-        new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.'
+        new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be
+        set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment,
+        2026-12-18, proposed).'
       properties:
         status:
           const: paused
@@ -3354,6 +3369,14 @@ components:
         notify_per_hour:
           type: integer
           minimum: 0
+        rate_limit_per_minute:
+          type: integer
+          minimum: 1
+          maximum: 600
+          description: 'The grant''s requests in any 60 seconds from its next request, a whole number from 1 to
+            600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed:
+            every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did
+            (request limit amendment, 2026-12-18, proposed).'
         entitlements:
           type: array
           items:
