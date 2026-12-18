@@ -309,3 +309,34 @@ def test_a_release_off_the_loop_frees_the_permit():
     )
     claims.release(manager, KEY)
     assert freed == [KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_shared_open_keeps_the_steps_link_to_its_run():
+    """The claim the failed open gives back drops its key's parent; a run's link is kept,
+    so the dedicated start that follows still borrows from the run."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_budget import workflow_run_key
+
+    step = "wf:run-a11:0"
+
+    async def _open(*_a, **_k):
+        raise RuntimeError("the chat's process refused the step")
+
+    manager = SimpleNamespace(
+        get_provider=lambda key: None,
+        _acquire_after_identity_check=lambda **_k: contextlib.nullcontext(),
+        _allocation_boundary=lambda: SimpleNamespace(open_task_session=_open),
+    )
+    AGENT_BUDGET.note_parent(step, workflow_run_key("run-a11"))
+    try:
+        with pytest.raises(RuntimeError):
+            await claims_fabric.open_task_session(
+                manager, KEY, step, start_priority=StartPriority.FOREGROUND
+            )
+        assert not AGENT_BUDGET.holds(claims.canonical_key(step))
+        assert AGENT_BUDGET._parent_of(claims.canonical_key(step)) == workflow_run_key("run-a11")
+    finally:
+        AGENT_BUDGET._parents.pop(claims.canonical_key(step), None)

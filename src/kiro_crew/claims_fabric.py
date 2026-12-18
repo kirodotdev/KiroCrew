@@ -286,15 +286,21 @@ async def open_task_session(
 ) -> tuple[LLMProvider, bool, bool]:
     """``runtimes.open_task_session`` with the switch on: the step holds a slot in the
     agent budget as its parent's child (``kiro_crew.agent_budget``) until ``release``."""
+    link = AGENT_BUDGET._parent_of(canonical_key(session_key))  # a run's, which note_parent keeps
     AGENT_BUDGET.note_parent(session_key, parent_session_key)
-    async with (
-        _budget_claim(
-            session_key,
-            start_priority,
-            cold_start=lambda: not _live_session(manager, session_key),
-        ),
-        manager._acquire_after_identity_check(identity_checked=False),
-    ):
-        return await manager._allocation_boundary().open_task_session(
-            parent_session_key, session_key, start_priority=start_priority, **kwargs
-        )
+    try:
+        async with (
+            _budget_claim(
+                session_key,
+                start_priority,
+                cold_start=lambda: not _live_session(manager, session_key),
+            ),
+            manager._acquire_after_identity_check(identity_checked=False),
+        ):
+            return await manager._allocation_boundary().open_task_session(
+                parent_session_key, session_key, start_priority=start_priority, **kwargs
+            )
+    except Exception:
+        if link:  # the failed claim's release dropped it; the fallback start borrows from it
+            AGENT_BUDGET.note_parent(session_key, link)
+        raise
