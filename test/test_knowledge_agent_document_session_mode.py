@@ -26,7 +26,8 @@ def _slot(mode: str) -> SimpleNamespace:
 
 
 def _make_app(slots: dict, live: dict | None = None) -> web.Application:
-    """*live* maps a headless session key the gateway runs to its admitted mode."""
+    """*live* maps a headless session key the gateway runs to its admitted mode;
+    a ``None`` mode is a live allocation whose runner bound no mode."""
     live = live or {}
     app = web.Application()
     state = MagicMock()
@@ -34,7 +35,9 @@ def _make_app(slots: dict, live: dict | None = None) -> web.Application:
     state._restricted_keys = {f"dashboard:{n}" for n, s in slots.items() if s.is_restricted}
     state.sessions = SimpleNamespace(has_session=lambda key: key in live)
     state.subagents = None
-    state.context_builder = SimpleNamespace(_session_memory_modes=dict(live))
+    state.context_builder = SimpleNamespace(
+        _session_memory_modes={k: m for k, m in live.items() if m is not None}
+    )
     app["state"] = state
     app["knowledge_pipeline"] = MagicMock()
     app.router.add_post(ROUTE, kh.add_agent_document_route)
@@ -97,6 +100,41 @@ async def test_a_live_private_cron_run_is_refused(mode, add_doc):
     key = "cron:job1:run7"
     status, body = await _post(_make_app({}, live={key: mode}), key)
     assert (status, body["code"]) == (403, "restricted_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_live_persistent_webhook_run_stores_the_document(add_doc):
+    """A webhook run's key is ``hook:...``; its runner binds a persistent mode."""
+    key = "hook:default:1797613478-a1b2c3d4e5f6"
+    status, body = await _post(_make_app({}, live={key: "persistent"}), key)
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["incognito", "temporary", None])
+async def test_a_live_webhook_run_with_no_persistent_mode_is_refused(mode, add_doc):
+    key = "hook:default:1797613478-a1b2c3d4e5f6"
+    status, body = await _post(_make_app({}, live={key: mode}), key)
+    assert (status, body["code"]) == (403, "restricted_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_live_room_member_stores_the_document(add_doc):
+    """A room member's key is ``channel:<room>:<agent>``; it binds no mode."""
+    key = "channel:room1:a1b2c3d4"
+    status, body = await _post(_make_app({}, live={key: None}), key)
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["hook:default:1797613478-a1b2c3d4e5f6", "channel:room1:a1b2c3d4"])
+async def test_a_webhook_or_room_key_with_no_live_run_is_unknown(key, add_doc):
+    status, body = await _post(_make_app({}), key)
+    assert (status, body["code"]) == (400, "unknown_session")
     add_doc.assert_not_awaited()
 
 

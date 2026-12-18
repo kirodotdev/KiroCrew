@@ -212,9 +212,11 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
         )
         return None
     sessions = getattr(state, "sessions", None)
-    if sk.startswith("cron:") and sessions is not None and sessions.has_session(sk) is True:
-        # A scheduled run (``cron:<job>`` or a stateless ``cron:<job>:<run>``) is
-        # known by its live allocation alone; its admitted mode decides.
+    live = sessions is not None and sessions.has_session(sk) is True
+    if live and sk.startswith(("cron:", "hook:")):
+        # A scheduled run (``cron:<job>`` or a stateless ``cron:<job>:<run>``) or a
+        # webhook run (``hook:...``) is known by its live allocation alone; the mode
+        # its runner bound decides.
         refusal = await _headless_mode_refusal(state, sk, operation, is_incognito_transcript)
         if refusal is not None:
             return refusal
@@ -223,7 +225,19 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
             operation=operation,
             outcome="allowed",
             source="dashboard",
-            resources="live_cron_session",
+            resources="live_cron_session" if sk.startswith("cron:") else "live_hook_session",
+        )
+    elif live and sk.startswith("channel:"):
+        # shortcut: a room member (``channel:<room>:<agent>``) records no memory
+        # mode, and a room has no private mode, so its live allocation is enough.
+        # If rooms gain a private mode, bind it at member creation and route this
+        # key through ``_headless_mode_refusal`` with the two above.
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="allowed",
+            source="dashboard",
+            resources="live_room_session",
         )
     else:
         # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a
