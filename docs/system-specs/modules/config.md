@@ -4061,7 +4061,9 @@ main's (`session.max_per_creator` 50, `agent.subagent_auto_max` 32,
 `agent.chat_runtime_sharing_max_sessions` 10, clamped to 1..64 as on main); with it
 on, a gateway whose chats share reads 256, 64 and 64 where the owner stored no other
 number (`limits_off.unless_unshared`), and the sharing cap is clamped to 0..512. No
-superseded-default row adopts them.
+superseded-default row adopts them. Whether the owner stored a number is read from the
+live watcher's snapshot once it is armed, so the gateway loop reads no config file for
+it and a live edit counts once the watcher applies it (`limits_off._stored`).
 
 With it off, config reads are main's: `config.live.adopted()` is a
 `KiroCrewConfig.load()`, the permission floor reads `load().hooks`, a whole-document

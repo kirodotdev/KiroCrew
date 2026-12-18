@@ -537,3 +537,52 @@ def test_a_value_no_release_shipped_is_kept(monkeypatch, tmp_path):
         assert chat_runtime_cap(sharing_enabled=True, configured=12) == 12
     finally:
         _invalidate_config_cache()
+
+
+def test_an_owner_number_is_read_from_the_live_snapshot_not_the_file(monkeypatch):
+    """With the runtime fabric on, whether the owner stored a number comes from the
+    live watcher's snapshot: the seat check, the create caps (``creator_slot_cap_refusal``),
+    the per-engine session cap (``chat_runtime_cap``) and the memory floor run on the
+    gateway loop and read no config file there. A live edit is seen at the next
+    snapshot the watcher publishes."""
+    import dataclasses
+
+    from kiro_crew.config import live, loader_pipeline
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.sections_defaults import FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
+    from kiro_crew.dashboard.state_parts import slot_directory
+
+    reads: list[str] = []
+
+    def no_read():
+        reads.append("read_config_document")
+        raise AssertionError("config file read")
+
+    monkeypatch.setattr(loader_pipeline, "read_config_document", no_read)
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    base = KiroCrewConfig()
+    state = SimpleNamespace(creator_slot_count=lambda key: 10**6)
+
+    def answers() -> tuple:
+        return (
+            [limits_off.lifted_unless_set(name, key) for name, key in _STORED_CAPS],
+            slot_directory.creator_slot_cap_refusal(state, "conductor-1") is None,
+            chat_runtime_cap(
+                sharing_enabled=True, configured=base.agent.chat_runtime_sharing_max_sessions
+            ),
+        )
+
+    live.watch().prime(base)
+    lifted = answers()
+    edited = dataclasses.replace(
+        base,
+        session=dataclasses.replace(base.session, max_per_creator=12),
+        agent=dataclasses.replace(
+            base.agent, spawn_min_memory_gb=base.agent.spawn_min_memory_gb + 1.5
+        ),
+    )
+    live.watch().prime(edited)
+    kept = answers()
+    assert reads == []
+    assert lifted == ([True, True], True, FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS)
+    assert kept[:2] == ([False, False], False)
