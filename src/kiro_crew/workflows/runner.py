@@ -580,7 +580,7 @@ class _RunContext:
             raise TypeError(
                 f"{type(self).__qualname__}.agent() got an unexpected keyword argument 'mcp_servers'"
             )
-        if mcp_servers is not None:  # on only; parsed before the call starts
+        if mcp_servers is not None and runtime_fabric_on():  # parsed before the call starts
             from kiro_crew.worker_mcp_selection import parse
 
             # A string is refused invalid_field_type, never read as its letters.
