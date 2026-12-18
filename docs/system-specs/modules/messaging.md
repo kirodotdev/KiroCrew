@@ -4355,7 +4355,14 @@ breaker trips well below Discord's 10,000-per-10-minutes IP-block ceiling and
 refuses to send during a cool-off, because that block costs the whole channel
 rather than one call. Failures are classified (`DiscordApiResult`): a 4xx other
 than 429 is permanent and never retried, while 429/5xx/timeout/connector
-failures retry within per-class budgets. A caller that only checks truthiness
+failures retry within per-class budgets. One call serves at most
+`_MAX_RETRY_AFTER_SECS` of a route-scoped 429, but the route is held for the
+`retry_after` Discord sent, up to `_MAX_PREEMPT_SECS`, so the next call on it
+waits instead of earning another 429. A sealed reply part
+(`DiscordRenderer._land_sealed`) whose fresh send the ladder gave up on with a
+429 is sent once more, after that hold; a 429 means the create did not land. A
+create that timed out or got a 5xx may have landed and is not sent again, so the
+part is marked with the lost-part notice instead. A caller that only checks truthiness
 still reads a failure as falsy, so the classification is additive. Malformed
 (non-JSON) response bodies degrade to an error result and never propagate into
 rendering. Attachments ride the same ladder over multipart

@@ -731,7 +731,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
       put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
     // A Bot's channel connections (Profile card > Channels, behind the
-    // channel_servers preview). Owner only; writes from the gateway's own machine
+    // slack_v2 preview, which needs mcp_events). Owner only; writes from the gateway's own machine
     // only. A read never carries a token, only whether one is stored.
     botChannels: (slug: string, member: string) =>
       fetch(

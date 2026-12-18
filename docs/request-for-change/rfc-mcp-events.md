@@ -6,7 +6,7 @@ created: 2026-11-23
 last-audited: 2026-11-23
 audited-at: 47cf556e65
 doc-pr: null
-implementation-prs: []
+implementation-prs: [54547]
 tracking-issues: [41363]
 supersedes: []
 superseded-by: []
@@ -659,3 +659,38 @@ The five questions this RFC opened with were settled in maintainer review on
 | 5. The event buffer | Event wakes move onto it when the webhook RFC lands, as resource wakes plan to. |
 
 None is open. Phase 0 verdicts: none yet.
+
+## 10. Interim path: the automatic events shim
+
+[#54547](https://github.com/kirodotdev/KiroCrew/pull/54547) ships a different
+wake path behind the `mcp_events` feature preview (off by default). It is
+interim: it exists while the harnesses Bots run on cannot subscribe to MCP
+events themselves. The owner chose to ship it first and converge with this RFC
+after testing the Kiro Agent events update (KAS 0.66.172 and later in kiro-cli).
+This RFC's status and design are unchanged.
+
+| | This RFC | The shim (#54547) |
+|---|---|---|
+| Who subscribes | Crew's holder, after a person approves `event_subscribe` | The gateway, for each subscription in `channel_servers.auto_event_subscriptions` |
+| Connection | One Crew-held connection per server | A second, sandboxed copy of the Bot's own kit server (`channel_host.mcp_stdio`) |
+| Wake path | `resource_wakes` dispatcher, `event` origin | `channel_host.deliver.deliver_to_session`, one held, untrusted turn per event |
+| Coalescing | 60 s window, 5 occurrences per wake | None: one event per turn, and events wait while the session is busy or paused |
+| Budget | 48 per subscription key and 960 per session per UTC day | None for now (owner decision); a busy or paused session holds the next event, and Stop ends a turn |
+| Text | 280-character redacted, framed excerpt | `[MCP event, untrusted]` frame, cut at 8,000 characters, not redacted |
+| Harness with native events | Not used as a client (§8.4) | Gets no shim, so a wake is never delivered twice |
+
+Why it skips those parts: the subscriptions come from the operator's config,
+not from an agent's tool call, so there is no approval card to hold; and the
+path reuses the channel host's delivery, which already holds an event while the
+session runs, is paused or closed, or runs under YOLO or Trust all tools. The
+owner chose no daily cap for the preview; the budget comes back with the
+dispatcher when the paths converge.
+
+Converging means: the subscriptions move to Crew's holder (§4.1), with the
+approval the holder asks for; wakes go through the `resource_wakes` dispatcher
+with its coalescing, both budgets and the 280-character excerpt (§4.6); and a
+Bot on a harness with native events keeps using it. The shim, its config keys and
+the second server copy are then removed. A follow-up PR under
+[#41363](https://github.com/kirodotdev/KiroCrew/issues/41363) does that once the
+Kiro Agent events update is tested.
+
