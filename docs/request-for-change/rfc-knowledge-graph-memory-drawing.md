@@ -233,12 +233,13 @@ Known limits at that head: on a desktop canvas narrower than about 570 px the
 panel covers most of it, so an opened entity can sit under it; a name with no room
 beside its mark (for example at the screen edge) is not drawn, as for every name.
 
-Stills, after, from #53343 at `009379b408`:
+Stills, after, taken 2026-12-18 on #53343 head `009379b408` (the same head as
+section 8.1), on a small synthetic graph of 37 entities with "Kiro Crew" opened:
 
-- Phone, an entity opened, dark: ![phone dark entity](https://github.com/user-attachments/assets/b426e4e9-4695-4f73-8db8-af7db7eb2acd)
-- Phone, Details sheet, dark: ![phone dark documents sheet](https://github.com/user-attachments/assets/e78cc51f-e1f4-40a2-aa00-24311ea0291d)
-- Desktop, an entity opened, dark: ![desktop dark entity](https://github.com/user-attachments/assets/8521b3a2-c483-461b-8c08-4f4c408411fe)
-- Desktop, an entity opened, light: ![desktop light entity](https://github.com/user-attachments/assets/c6df9c01-a55b-42a8-91da-be3c7a4c4c50)
+- Phone, an entity opened, dark: ![phone dark entity](https://github.com/user-attachments/assets/8b371aab-086e-4d43-8986-47d706c3d94e)
+- Phone, Details sheet, dark: ![phone dark documents sheet](https://github.com/user-attachments/assets/581d1683-d2ef-430a-91b5-8f92f735f72a)
+- Desktop, an entity opened, dark: ![desktop dark entity](https://github.com/user-attachments/assets/c7ed78a8-eb86-4f0c-afe4-885012945330)
+- Desktop, an entity opened, light: ![desktop light entity](https://github.com/user-attachments/assets/6d4fc8d0-a128-4b50-8e51-68905a4a0120)
 
 Accepting this RFC answers open question 3: on `009379b408` the first frame at 200
 entities is no later than before (section 8.1), so no start-up profiling is needed
