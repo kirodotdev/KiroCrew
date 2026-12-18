@@ -87,7 +87,10 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   const pressExplained = pressCode === 'refresh_not_started' && sources.some((source) => source.changed)
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
-      {sources.filter((source) => !source.failed_at).map((source) => (
+      {/* Every source keeps its row, a failed one too: it says when its data last
+          landed and, when its job is off (an auto-pause after failures, say), that it
+          waits to be turned on, beside the failure notice below. */}
+      {sources.map((source) => (
         <span key={source.type} data-testid="dashboard-refresh-source">{sourceLine(source, owner, t)}</span>
       ))}
       <span className="ml-auto" />

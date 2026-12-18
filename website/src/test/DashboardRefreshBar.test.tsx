@@ -53,6 +53,7 @@ describe('DashboardRefreshBar', () => {
       expect.stringMatching(/^ci · updated /),
       'tickets · no data yet',
       'alarms · off until you turn it on in Schedule',
+      'deploys · no data yet',
     ])
     // A failing script is an error notice, with its error and the agent hand-off.
     expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed: upstream 503')
@@ -61,6 +62,16 @@ describe('DashboardRefreshBar', () => {
     fireEvent.click(button)
     await waitFor(() => expect(press).toHaveBeenCalledWith('ada', 'Ada'))
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+  })
+
+  it('a job paused after failures keeps its row saying how to resume it', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('deploys', { off: true, failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
+      wait_s: 0,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent('deploys · off until you turn it on in Schedule')
+    expect(screen.getByTestId('dashboard-refresh-script-failed')).toBeInTheDocument()
   })
 
   it('holds the button while every script waits to be turned on', async () => {
