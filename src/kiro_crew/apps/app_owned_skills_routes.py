@@ -79,20 +79,13 @@ def _refused(code: str, error: str, status: int) -> web.Response:
 
 
 async def _read_json(request: web.Request) -> dict[str, Any]:
-    if request.content_length is not None and request.content_length > _MAX_BODY_BYTES:
+    from kiro_crew.dashboard.handlers._shared_request_body import (  # noqa: PLC0415
+        read_capped_body,
+    )
+
+    raw = await read_capped_body(request, _MAX_BODY_BYTES)
+    if raw is None:
         raise store_mod.AppSkillError("content_too_large", 413, "the request body is too large")
-    # ``read(n)`` returns what is buffered, not n bytes: read to EOF, bounded.
-    chunks: list[bytes] = []
-    size = 0
-    while True:
-        chunk = await request.content.read(65536)
-        if not chunk:
-            break
-        size += len(chunk)
-        if size > _MAX_BODY_BYTES:
-            raise store_mod.AppSkillError("content_too_large", 413, "the request body is too large")
-        chunks.append(chunk)
-    raw = b"".join(chunks)
     try:
         data = json.loads(raw or b"{}")
     except ValueError:

@@ -2205,7 +2205,8 @@ skills of their own inside the folder; nothing is removed) (409); `content_too_l
 `description_required`, `content_not_markdown`, `skill_content_has_credentials` (422); `app_skill_limit`
 (429). Every decision writes one SEL row, operation `apps.skills.<list|create|update|
 set_enabled|delete>`, caller `app:<name>`, the slug only when it is one (a create's
-from its body). The request body is read to its end, bounded at three times the content
+from its body). The request body is read through `read_capped_body`
+(`dashboard/handlers/_shared_request_body.py`), bounded at three times the content
 cap plus 4 KiB (ASCII-escaped JSON spells a 4-byte character in 12 bytes).
 
 **What an app may write.** A slug matches `[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?`; a

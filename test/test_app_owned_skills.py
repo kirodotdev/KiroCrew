@@ -872,20 +872,20 @@ def test_the_staged_notice_names_the_app_and_the_kind(
 
 
 class _Trickle:
-    """A request body that hands out what is "buffered": at most 1,000 bytes a read."""
+    """A request body that arrives in pieces of at most 1,000 bytes."""
 
     def __init__(self, raw: bytes) -> None:
         self.raw = raw
 
-    async def read(self, n: int = -1) -> bytes:
-        size = 1000 if n < 0 else min(n, 1000)
-        chunk, self.raw = self.raw[:size], self.raw[size:]
-        return chunk
+    async def iter_chunked(self, n: int) -> AsyncIterator[bytes]:
+        size = min(n, 1000)
+        while self.raw:
+            chunk, self.raw = self.raw[:size], self.raw[size:]
+            yield chunk
 
 
 @pytest.mark.asyncio
 async def test_a_body_arriving_in_pieces_is_read_whole() -> None:
-    # ``StreamReader.read(n)`` returns what is buffered, not n bytes.
     content = _body("weekly", "x" * (store_mod.MAX_CONTENT_BYTES - 200))
     raw = json.dumps({"slug": "weekly", "content": content}).encode()
     request = SimpleNamespace(content_length=None, content=_Trickle(raw))
