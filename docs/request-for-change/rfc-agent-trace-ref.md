@@ -102,6 +102,10 @@ Input: `ref`, one string.
 - The value still goes through `validate_attrs` (length cap, credential and exfiltration-URL scrub, high-entropy
   check), as every other string attribute does (`clean` in `correlation.py`). It does **not** take the raw-id path
   that random ids take, because an agent writes it.
+- The tool runs that same `validate_attrs` check on the value alone when it is written, and refuses a value that
+  fails. `clean` in `correlation.py` today drops every non-id attribute when one fails (its `ValueError` branch), and the reference
+  joins `TurnTrace.common`, so `clean` changes to drop only the reference when it alone fails: a bad reference
+  never takes `gen_ai.agent.name` or the credit keys off the turn's spans.
 - A call replaces the previous value. An empty `ref` clears it. At most 10 changes per turn, so a loop cannot flood.
 - The tool refuses with a plain error when the switch in §5.4 is off, the value fails the shape, or the scrub blanks it.
 - Returns the value now in effect.
