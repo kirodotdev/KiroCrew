@@ -230,12 +230,15 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
         return sum(c * len(str(values[n])) if n else c for n, c in shape.items())
 
     blank_seed = not _PLACEHOLDER.sub("", template["seed"]).strip()
+    names = {name for shape in shapes.values() for name in shape if name}
 
     def _check(raw: Any) -> dict[str, Any]:
         """The item's values, or the item's own :class:`BatchError`; nothing is built."""
         if not isinstance(raw, dict):
             raise BatchError("an item must be an object of values")
-        values = {str(k): _value(v) for k, v in raw.items()}
+        for value in raw.values():  # every value is checked; only the named ones are kept
+            _value(value)
+        values = {n: raw[n] for n in names if n in raw}
         missing = next((n for s in shapes.values() for n in s if n and n not in values), "")
         if missing:  # render's own error, before it builds the whole leaves ahead of it
             raise BatchError(f"no value for {{{{{missing}}}}}")
