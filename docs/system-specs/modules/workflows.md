@@ -166,7 +166,8 @@ Semantics, from `runner._RunContext.agent`:
   than its run's caller. A call that names servers runs on a session of its own,
   never a warm pool worker. A named `session=` keeps the servers its first call
   set: a later call that names none reuses that record, and one with another list
-  is refused `mcp_servers_fixed`, naming the session. The turn's own re-bind (`prepare` without
+  is refused `mcp_servers_fixed`, naming the session. A later list is compared with the
+  first call's selection, not checked again in the later call's `cwd`. The turn's own re-bind (`prepare` without
   `step_agent`, which `WorkflowScope.prompt` runs after every step's prepare) keeps
   whatever record of the run's store the session already holds, a named agent's
   narrowed step included, so it never replaces a step's record with the run's; and a step that declares no server has

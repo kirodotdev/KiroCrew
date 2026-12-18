@@ -31,7 +31,7 @@ def bind_step(
     """
     from kiro_crew import automated_mcp_scope
     from kiro_crew.execution_context import read_session_execution
-    from kiro_crew.worker_mcp_selection import FIXED_CODE, SelectionRefused
+    from kiro_crew.worker_mcp_selection import FIXED_CODE, SelectionRefused, always_kept, parse
     from kiro_crew.workflow_memory import bind_session_execution
 
     if step_agent is not None:
@@ -45,11 +45,10 @@ def bind_step(
                 first = None
             if first is not None and mcp_servers is None:
                 return
-        execution = automated_mcp_scope.step_execution(
-            execution, mcp_servers, agent=step_agent, backend=backend, cwd=cwd
-        )
         if first is not None:
-            if first == execution:
+            # Its first call checked the names in its own dir: compare, never re-check here.
+            kept = always_kept(step_agent, first.mcp_bare)
+            if first.mcp_selection == tuple(sorted(set(parse(mcp_servers) or ()) - kept)):
                 return
             raise SelectionRefused(
                 f"workflow session {session!r} already has its MCP servers: they are set "
@@ -57,6 +56,9 @@ def bind_step(
                 f"another session",
                 FIXED_CODE,
             )
+        execution = automated_mcp_scope.step_execution(
+            execution, mcp_servers, agent=step_agent, backend=backend, cwd=cwd
+        )
     else:
         # The turn's own re-bind (no *step_agent*) after a step's prepare: a session
         # that already holds a record of this run's store keeps it, whatever it is,
