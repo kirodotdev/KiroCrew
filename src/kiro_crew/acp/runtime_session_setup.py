@@ -470,6 +470,9 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     # ``getattr``: a bare runtime built with ``object.__new__`` for the
     # projection alone (the same shape ``_kas_custom_agents`` tolerates for
     # ``_work_dir``) has never handshaken and so has nothing to enforce.
+    # The one reader of ``_tool_search_wire``. A process deferring behind KAS's own
+    # loader (``kas_engine_loader``) sent ``enabled`` false, which KAS ignores, so
+    # this lets its session start; that is safe only while this stays the one reader.
     wire = getattr(self, "_tool_search_wire", {}).get("toolSearch")
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
