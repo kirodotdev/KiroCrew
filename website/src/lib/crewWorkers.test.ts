@@ -18,6 +18,8 @@ describe('crewWorkers', () => {
     expect(crewWorkerGroup(w({ group: 'done', status: 'idle' }))).toBe('done')
     expect(groupCrewWorkers([w({ key: 'a', group: 'done' }), w({ key: 'b', group: 'approval' }), w({ key: 'c', group: 'with_conductor' })]).map(g => g.group))
       .toEqual(['approval', 'with_conductor', 'done'])
+    expect(groupCrewWorkers([w({ key: 'a', group: 'waiting' }), w({ key: 'b', group: 'interrupted' })]).map(g => g.group))
+      .toEqual(['interrupted', 'waiting'])
   })
 
   it('has no group that says a worker needs the person', () => {
@@ -36,6 +38,14 @@ describe('crewWorkers', () => {
     // The server says done only from a closed tab or the ledger; a row has neither.
     [{ messages: 2 }, 'waiting'],
     [{ messages: 0 }, 'waiting'],
+    // The last turn got no reply (an error, or nothing, after its opener).
+    [{ interrupted: true, messages: 2 }, 'interrupted'],
+    [{ interrupted: false, messages: 2 }, 'waiting'],
+    // A new turn running, a question or an approval outranks it, as on the server.
+    [{ interrupted: true, running: true, messages: 2 }, 'working'],
+    [{ interrupted: true, subagents_running: true, messages: 2 }, 'working'],
+    [{ interrupted: true, needs_input: true, messages: 2 }, 'with_conductor'],
+    [{ interrupted: true, pending_approval: true, messages: 2 }, 'approval'],
   ] as const)('a live row %o groups as %s', (row, group) => {
     expect(crewWorkerGroupOfRow(row)).toBe(group)
   })
@@ -94,8 +104,10 @@ describe('crewWorkers', () => {
     it('every tone and label key is set for every group', () => {
       for (const g of CREW_GROUP_ORDER) {
         expect(CREW_GROUP_TONE[g]).toMatch(/^crew-tone-/)
-        expect(CREW_GROUP_LABEL_KEY[g]).toMatch(/^commandCenter\.worker_group_/)
+        expect(CREW_GROUP_LABEL_KEY[g]).toMatch(g === 'interrupted' ? /^pages\.chat\.recoveryCard\.turn_interrupted$/ : /^commandCenter\.worker_group_/)
       }
+      // The ghost stack has no words: only approval may wear the approval tone.
+      expect(CREW_GROUP_ORDER.filter(g => CREW_GROUP_TONE[g] === CREW_GROUP_TONE.approval)).toEqual(['approval'])
     })
   })
 
@@ -120,6 +132,11 @@ describe('crewWorkers', () => {
     expect(crewRowCounts(['waiting', 'approval', 'approval'])).toEqual([
       { bucket: 'needs_you', group: 'approval', count: 2 },
       { bucket: 'waiting', group: 'waiting', count: 1 },
+    ])
+    // A worker whose turn was interrupted is not moving: it counts as waiting.
+    expect(crewRowCounts(['interrupted', 'waiting', 'working'])).toEqual([
+      { bucket: 'working', group: 'working', count: 1 },
+      { bucket: 'waiting', group: 'waiting', count: 2 },
     ])
     // No workers, or every worker finished: nothing to show.
     expect(crewRowCounts([])).toEqual([])

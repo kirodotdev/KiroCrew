@@ -1,6 +1,7 @@
 /**
  * A crewmate's Sessions tab: the sessions it dispatched, at any depth, in the Crew
- * panel's groups (approval, working, waiting on the mate, waiting, done).
+ * panel's groups (approval, working, waiting on the mate, turn interrupted, waiting,
+ * done).
  *
  * The rows come from the same two sources the Crew tab reads (`CrewWorkerList`):
  * the open slots the store carries (`liveMateWorkers`) and the mate's
