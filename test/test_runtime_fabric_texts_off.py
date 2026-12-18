@@ -43,11 +43,11 @@ from kiro_crew import (
 HASHES = {
     "conductor_spec": (
         "f78ec9cec284527efeeed03504fdbaa241a01e94980320d17574446133277187",
-        "8bfc5de115fcf3e104a67ccc47d257c473892d6adb2b41d944f7cc5b98649b9d",
+        "f551420aec10dc16a96ad731c319bb4a9e7941b521ed5da2754dfd8370f7c337",
     ),
     "team_lead_spec": (
         "af68219ddd4540e8b10dad8a864f7cd392da72497c302bb0ecc3b09aa6afc1ce",
-        "15a33959f800d2a9bf9b64b5c6fe20a2be39f0ab65db97fbfcbaee8131fd0836",
+        "4ef673e39de459f25d962d26dd6e318f40ebcafd91f8ee68ce2985dc627865c8",
     ),
     "worker_spec": (
         "4309ca6b8b02604e79efc04b47326c92c5f69347e672e7385b07f6dac3890b21",
@@ -55,11 +55,11 @@ HASHES = {
     ),
     "member:conductor.patrol": (
         "322d54be525ff8703690577a403f2946590bd9d21c076c7f7ebefb5cb3df137a",
-        "9741904f735dd2dabc7178a23f29c03339a8bef28e2daa8ebee4f521fd7eec9b",
+        "d299ab20aa052a0a2db00c1670f440422b4ac2036918f59d6969921eb28fb638",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
-        "dde2bee0f8ff45e844322652177a1397b9e8cdecf786f3671958a65ba03b4d61",
+        "46e56c74c9ad5351c27fb86b329a0d722105fb89122803e7e7038553fe00ad28",
     ),
     "wake_line": (
         "16f030f2ae542a12de0dd53ec7bb66847807ec8e8fa90b7defa80e7c76acfb88",

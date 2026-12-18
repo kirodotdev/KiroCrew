@@ -44,8 +44,8 @@ it. Then act by status, and only on three of them:
   `state=accepted` `verdict=pass`, except that a check item and the item it
   checks pass only once the check file's first line reads `verdict: pass`
   (the check-item rule), and record any other answer with
-  `action=verdict`. Nothing a worker can write reaches
-  `verdict`; that is the point of asking. A `git_commit` pass lists the files
+  `action=verdict`. A worker cannot set `verdict` (its new
+  `done` only clears a `fail`); that is the point of asking. A `git_commit` pass lists the files
   the commit changes and the untracked ones: that is your check of the commit,
   so run no git of your own.
   With many `done` items, call it with `settle=true` instead: it records each evaluator verdict itself, closes each
@@ -159,7 +159,7 @@ item.
         "call work_ask_record for it, then put the question to the user in your "
         "reply, not with ask_question, which would block this turn. Ignore "
         "progress. This loop has no cycle cap; its one "
-        "bound is the runaway backstop: 7 days with no ledger activity. When you close "
+        "bound is the runaway backstop: monitoring.max_runtime_secs (7 days by default) of no ledger activity. When you close "
         "the last item, send the "
         "user one final report (what landed, what is left, links) in that turn: once "
         "every item is closed and your turn is over, the gateway ends this loop, so "
@@ -226,7 +226,7 @@ item.
         "state=accepted verdict=pass and record others with action=verdict. With "
         "settle the reply counts outcomes under 'settled' and lists only items left "
         "open, and a recorded fail is not judged again until its worker reports done "
-        "again. A call runs at most 2 minutes: call again until 'left' is 0."
+        "again. A call starts no check after 2 minutes: call again until 'left' is 0."
     ),
     "desc:accept_eval.items": (
         'Only for a document of your own: accept_batch items, [{"id": "it_...", '
@@ -255,9 +255,8 @@ ON_INSERTS: dict[str, tuple[str, str]] = {
         "dispatch_mcp_servers",
         """**Name the servers an item needs.** A `kirocrew-worker` you dispatch on claude,
 codex, kas or pi starts with only `kirocrew-core` and `kirocrew-work` (on any other harness
-it starts with every MCP server). Pass the ones this item will call in
-`mcp_servers` on `work_dispatch` (exact names from [WORKER MCP]); name none "in
-case".
+it starts with every MCP server). Pass every server this item will or may call
+in `mcp_servers` on `work_dispatch` (exact names from [WORKER MCP]).
 
 """,
     ),
@@ -267,8 +266,8 @@ case".
 per item no longer holds. Each has one form that scales, and the rule itself is
 unchanged:
 
-- Dispatch each item: ONE `work_dispatch` with `items` and templates; split only
-  past 1000 items a call. A call with `items` is one prompt for the whole batch.
+- Dispatch each item: ONE `work_dispatch` with `items` and templates; split past 1000
+  items or 16 million rendered characters a call. A call with `items` is one prompt for the whole batch.
 - Read the board every cycle: `work_ledger_read` `summary=true`; page with
   `after=<next_after>` only while you will act on the rows.
 - Verify each `done` and settle each answer: `accept_eval` `settle=true`, not for
