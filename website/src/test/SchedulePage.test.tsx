@@ -646,7 +646,12 @@ describe('SchedulePage job detail dialog', () => {
 
     renderWithProviders(<SchedulePage />)
     const autoRow = (await screen.findByText('Auto stopped')).closest('tr')!
-    expect(within(autoRow).getByText('Paused after 5 failures')).toBeInTheDocument()
+    // One line: a longer translation is cut, with the whole text on hover.
+    const autoPill = within(autoRow).getByText('Paused after 5 failures')
+    expect(autoPill.tagName).toBe('SPAN')
+    expect(autoPill.className).toMatch(/\btruncate\b/)
+    expect(autoPill.parentElement).toHaveAttribute('title', 'Paused after 5 failures')
+    expect(autoPill.parentElement?.className).toMatch(/\bmin-w-0\b/)
     const mineRow = screen.getByText('Paused by me').closest('tr')!
     expect(within(mineRow).getByText('Paused')).toBeInTheDocument()
     expect(within(mineRow).queryByText(/Paused after/)).not.toBeInTheDocument()

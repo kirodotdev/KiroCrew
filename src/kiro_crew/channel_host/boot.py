@@ -113,6 +113,19 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
 
     members = {s.name: s.policy_member for s in allowed}
 
+    def workflows_on() -> bool:
+        """Whether Kiro Workflows can run at all, read per message from the live config.
+
+        A workflow step follows its chat's Trust or YOLO whatever turn started the
+        run, so while the switch is on a chat message is held under either grant.
+        shortcut: holds every chat under a grant, not only one that starts a run;
+        drop it once a run keeps the mark of the turn that started it.
+        """
+        from kiro_crew.config import live
+        from kiro_crew.kas_workflows.engine import kas_workflows_enabled
+
+        return kas_workflows_enabled(live.snapshot() or orch._cfg)
+
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         # Asked per message, as the built-in channels do: a deny added after the
         # start holds new messages without a restart (the cursor stays put).
@@ -128,7 +141,10 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
         return await deliver_to_session(
-            lambda: orch.dashboard_state, session_key, event_text(server, event)
+            lambda: orch.dashboard_state,
+            session_key,
+            event_text(server, event),
+            hold_under_grants=workflows_on(),
         )
 
     async def conversation_ok(member: str, conversation: str) -> bool:

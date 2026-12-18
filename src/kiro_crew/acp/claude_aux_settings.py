@@ -85,14 +85,18 @@ def _apply(params: dict[str, Any], agent_version: str | None) -> dict[str, Any]:
         # Crew's own seed in the work dir: it rides inline, as in a chat session.
         options["settings"] = _merged(seed, options.get("settings"))
     if seed is not None or hold.restrictions or hold.switches:
-        from kiro_crew.acp.harness.claude import name_settings_delivery
+        from kiro_crew.acp.harness.claude import (
+            CLAUDE_SETTINGS_STDIN_DELIVERY,
+            name_settings_delivery,
+        )
 
         # The held tier's own restrictions still apply, as in a chat session, and the
-        # grown settings name their delivery again: past the argv budget the
-        # adapter's own (stdin) delivery stands.
+        # grown settings name their delivery again: an envelope that named stdin keeps
+        # it; any other request takes the flag, past the argv budget the adapter's own.
+        over_stdin = options.get("settingsDelivery") == CLAUDE_SETTINGS_STDIN_DELIVERY
         if hold.restrictions or hold.switches:
             options["settings"] = carry_held_rules(options.get("settings"), hold)
-        name_settings_delivery(options)
+        name_settings_delivery(options, over_stdin=over_stdin)
     claude_code["options"] = options
     meta["claudeCode"] = claude_code
     return {**params, "_meta": meta}

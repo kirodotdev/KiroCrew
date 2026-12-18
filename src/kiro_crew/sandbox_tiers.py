@@ -18,7 +18,6 @@ from pathlib import Path
 from types import ModuleType
 
 import kiro_crew as _kiro_crew_pkg
-from kiro_crew import sandbox_plan
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.atomic_write import refuse_linked_parent
 from kiro_crew.config.paths import config_dir, kiro_agents_dir, mate_agents_dir
@@ -576,6 +575,8 @@ def _caller_mask_contains(target: str, hidden: tuple[str, ...]) -> bool:
     mask spelled under ``$HOME`` still counts when the data home resolves elsewhere. An
     alias table that cannot be built reads as "contains": the mask is kept.
     """
+    from kiro_crew import sandbox_plan  # on use: a helper's start never needs the plan
+
     try:
         aliases = _crew_home_alias_roots()
     except Exception:
@@ -1207,6 +1208,8 @@ def _pod_os_home_targets(dirs: tuple[str, ...]) -> list[str]:
     ``acp.client._apply_pod_home_remap`` deleted cannot resolve inside the pod home
     either. Every other leaf in the tier is re-anchored unchanged.
     """
+    from kiro_crew import sandbox_plan  # on use: a helper's start never needs the plan
+
     if os.environ.get("KIROCREW_POD") != "1":
         return []
     os_home = os.environ.get("KIROCREW_OS_HOME")
@@ -1269,6 +1272,12 @@ def _relocated_policy_cache_dirs() -> list[str]:
 # After hiding the parent dir, these are recreated with original content.
 _CC_EXPOSE_FILES: list[str] = [
     ".aws/config",
+]
+
+# macOS: tier entries whose masks take no unlink deny. A tool refreshing a cached AWS
+# token writes a temp file and renames it over the old one, so ``.aws`` keeps renames.
+_UNLINK_EXEMPT_DIRS: list[str] = [
+    ".aws",
 ]
 
 # CC mode: individual sensitive files that aren't inside the hidden dirs above.

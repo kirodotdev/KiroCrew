@@ -42,6 +42,9 @@ SLICE_MAX = 212_372_291_584
 SLICE_CURRENT = 154_285_514_752
 SLICE_FILE = (50_680_266_342, 38_225_208_934)  # active_file 47.2 GiB, inactive_file 35.6 GiB
 
+#: This instance's own child of the shared slice, where a pod puts its agents' ceiling.
+INSTANCE_SLICE = "kirocrew-agents-0123456789ab.slice"
+
 #: The deferred finding the unscoped-child pin below stands for.
 UNSCOPED_CHILD_ISSUE = "https://github.com/kirodotdev/KiroCrew/issues/55051"
 
@@ -89,6 +92,8 @@ def host(tmp_path, monkeypatch):
     state["slice_dir"] = slice_dir
     state["root"] = PurePosixPath(str(tmp_path))
     state["manager"] = manager
+    state["instance"] = slice_dir / INSTANCE_SLICE
+    monkeypatch.setattr(sa, "_agents_slice_name", lambda: INSTANCE_SLICE, raising=False)
     # This gateway wraps its spawns into the slice (systemd-run, a user manager).
     monkeypatch.setattr(sa, "_agent_spawns_wrapped", lambda: True, raising=False)
     root = PurePosixPath(str(tmp_path))
@@ -195,7 +200,7 @@ def test_psi_on_a_tight_agent_figure_still_trips_the_guard(host):
 
 def test_a_process_inside_the_agents_slice_counts_its_own_scope_as_agent_memory(host, monkeypatch):
     """A tool server answering resource_status sits in an agent scope under the slice."""
-    instance = host["slice_dir"] / "kirocrew-agents-0123456789ab.slice"
+    instance = host["instance"]
     scope = instance / "kirocrew-rt-0.scope"
     _write_level(instance, maximum="max", current=GIB)
     _write_level(scope, maximum=2 * GIB, current=int(1.5 * GIB))
@@ -205,6 +210,77 @@ def test_a_process_inside_the_agents_slice_counts_its_own_scope_as_agent_memory(
     assert sa._container_cgroup_available_gb() == pytest.approx(0.5)
     assert sa.gateway_cgroup_levels() == []
     assert _probe().gateway_cap is None
+
+
+def test_a_tool_server_the_sandbox_keeps_from_wrapping_names_its_pod_ceiling(host, monkeypatch):
+    """The user manager is masked, yet the pod's child slice it runs in still binds."""
+    instance = host["instance"]
+    scope = instance / "kirocrew-rt-0.scope"
+    _write_level(instance, maximum=8 * GIB, current=int(7.5 * GIB))
+    _write_level(scope, maximum=4 * GIB, current=2 * GIB)
+    monkeypatch.setattr(sa, "_agent_spawns_wrapped", lambda: False)
+    monkeypatch.setattr(
+        sa, "_cgroup_memory_roots", lambda: [(PurePosixPath(str(scope)), host["root"], True)]
+    )
+    level, headroom = sa._agents_slice_binding()
+    assert level == instance
+    assert headroom == pytest.approx(0.5)
+    status = _probe()
+    assert status.agent_ceiling is not None
+    assert status.agent_ceiling.ceiling_gb == pytest.approx(8.0)
+    assert "under the 8.0 GB agent memory ceiling" in status.memory_reading()
+    # The ancestry walk passes the child too; the attribution leaves that level out.
+    assert sa._container_cgroup_available_gb(measured_only=True) == pytest.approx(0.5)
+    excluded = sa._container_cgroup_available_gb(measured_only=True, excluding=instance)
+    assert excluded == pytest.approx(2.0)
+
+
+def test_this_instance_child_slice_ceiling_binds_agent_memory(host):
+    """A pod puts its agents' MemoryMax on its own child of the shared slice."""
+    _write_level(host["instance"], maximum=8 * GIB, current=int(6.5 * GIB))
+    assert sa._agents_slice_available_gb() == pytest.approx(1.5)
+    status = _probe()
+    assert status.decision_posture == rs.POSTURE_CRITICAL
+    # The advisory names the child's 8 GiB ceiling, the one that bound.
+    assert status.agent_ceiling is not None
+    assert status.agent_ceiling.ceiling_gb == pytest.approx(8.0)
+    assert "under the 8.0 GB agent memory ceiling" in status.memory_reading()
+
+
+def test_a_cap_on_the_slice_parent_binds_agent_memory(host):
+    """MemoryMax on kirocrew.slice, 1 GiB left, while the slice itself is roomy."""
+    parent = host["slice_dir"].parent
+    _write_level(
+        parent,
+        maximum=SLICE_CURRENT - sum(SLICE_FILE) + GIB,
+        current=SLICE_CURRENT,
+        files=SLICE_FILE,
+    )
+    assert sa._agents_slice_available_gb() == pytest.approx(1.0)
+    assert _probe().decision_posture == rs.POSTURE_CRITICAL
+
+
+def test_a_cap_on_the_slice_parent_binds_before_the_slice_exists(host):
+    """At boot no scope holds the slice up, and kirocrew.slice's 0.5 GiB left still binds."""
+    import shutil
+
+    shutil.rmtree(host["slice_dir"])
+    assert sb._agents_slice_cgroup_dir() is None
+    _write_level(
+        host["slice_dir"].parent,
+        maximum=SLICE_CURRENT - sum(SLICE_FILE) + GIB // 2,
+        current=SLICE_CURRENT,
+        files=SLICE_FILE,
+    )
+    assert sa._agents_slice_available_gb() == pytest.approx(0.5)
+    assert _probe().decision_posture == rs.POSTURE_CRITICAL
+
+
+def test_unwrapped_spawns_read_the_shared_slice_alone(host, monkeypatch):
+    """An unwrapped spawn enters neither the child nor kirocrew.slice."""
+    _write_level(host["instance"], maximum=8 * GIB, current=int(6.5 * GIB))
+    monkeypatch.setattr(sa, "_agent_spawns_wrapped", lambda: False)
+    assert sa._agents_slice_available_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
 
 
 def test_each_gateway_level_is_judged_against_its_own_limit(host):
@@ -236,6 +312,16 @@ def test_unwrapped_spawns_keep_the_gateway_cap_as_agent_memory(host, monkeypatch
 def test_work_inside_the_gateway_still_reads_its_own_cap(host):
     """An in-process model, a recall child, a semantic set: the pod cap bounds them."""
     assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
+    assert sa._gateway_available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)
+
+
+def test_work_inside_the_gateway_is_not_bounded_by_the_agents_slice(host):
+    """The gateway is not charged to the agents slice, so a full one leaves its figure."""
+    host["slice_current"] = SLICE_HIGH - GIB
+    host["slice_files"] = (0, 0)
+    host["write_slice"]()
+    _write_level(host["instance"], maximum=8 * GIB, current=int(7.5 * GIB))
+    assert sa._available_memory_gb() == pytest.approx(0.5)
     assert sa._gateway_available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)
 
 

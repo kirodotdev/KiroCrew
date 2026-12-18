@@ -770,7 +770,9 @@ def update(
         if len(art.version_kinds) > MAX_VERSIONS:
             cutoff = art.version - MAX_VERSIONS
             art.version_kinds = {
-                k: v for k, v in art.version_kinds.items() if k.isdigit() and int(k) > cutoff
+                k: v
+                for k, v in art.version_kinds.items()
+                if k.isascii() and k.isdigit() and len(k) <= 12 and int(k) > cutoff
             }
         self._write_meta(art)
         if old_form:

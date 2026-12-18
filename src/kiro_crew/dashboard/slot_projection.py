@@ -585,6 +585,18 @@ class SlotProjection:
                 # relays it shows its text beside the approving choice, or offers none.
                 if meta.get("aws_first_use") == "1":
                     pending_approval_info["aws_first_use"] = "1"
+                if meta.get("soft_confirm"):
+                    # A held irreversible cloud command (``security.soft_confirm``),
+                    # as the coordinator branch below carries it, so a card that
+                    # relays the request shows its warning.
+                    pending_approval_info["soft_confirm"] = redact(str(meta["soft_confirm"]))
+                    pending_approval_info["soft_confirm_why"] = redact(
+                        str(meta.get("soft_confirm_why") or "")
+                    )
+                if any(str(k).startswith("deny_override_") for k in meta):
+                    # A deny-rule override: its own decisions, which only its own
+                    # card in the session's chat sends.
+                    pending_approval_info["deny_override"] = "1"
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending

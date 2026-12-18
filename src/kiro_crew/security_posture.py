@@ -78,6 +78,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # pass it is handed (`sel._redact_text_full`) and emits nothing; the SEL
         # writer is the egress.
         "sel_clean_text.py",
+        # A check's governance-row batch: it runs the SEL helper's own redaction
+        # on a coalesced line only to see whether it would be rewritten, and emits
+        # nothing; the SEL writer is the egress.
+        "decisions/audit_batch.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a
         # credential-shaped string. It returns no redacted text.
@@ -155,6 +159,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # `dashboard/handlers/crew_workers.py`, the registered sink that passes the
         # display battery in.
         "crew_timeline.py",
+        # Pure helper: `_reply_of` redacts the start of a wake turn's reply in full
+        # before it keeps it for the Bot page; it emits nothing. The egress is
+        # `dashboard/handlers/crew_workers.py`, the registered sink that serves it.
+        "dashboard/crew_api_bot_wake_view.py",
         # Pure helper: `_read_entry` redacts a participant label read back from the
         # agent-editable metadata line and emits nothing. The egress is the slot
         # projection and `dashboard/handlers/members_roster.py`, the registered
@@ -444,6 +452,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The refined call title a Crew subagent's card shows, redacted before
         # ``run_turn`` fires it through the same subagent output boundary.
         "subagent_manager/card_tool_titles.py",
+        # A finished call's input and result on the same card row, redacted before
+        # ``run_turn`` fires it through the same boundary and keeps it with the run.
+        "subagent_manager/card_tool_results.py",
         # The partial a limit stop keeps, redacted before ``run_turn`` reports it
         # through the same subagent output boundary.
         "subagent_manager/limit_bail.py",

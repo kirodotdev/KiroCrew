@@ -51,6 +51,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
 from kiro_crew.acp.end_token import drop_end_token
+from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_FLAG_CONFLICT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.transport_framing import write_notification_best_effort
@@ -339,9 +340,8 @@ def untested_startup_hint(client: object, *, scheduled: bool) -> str:
 
 
 #: What Claude Code prints when it is started with the adapter's stdin delivery of a
-#: session's settings (``--initialize-fields=settings``) beside a ``--settings`` flag
-#: of its launcher's own.
-_CLAUDE_SETTINGS_FLAG_CONFLICT = "--initialize-fields=settings cannot be used with --settings"
+#: session's settings beside a ``--settings`` flag of its launcher's own.
+_CLAUDE_SETTINGS_FLAG_CONFLICT = CLAUDE_SETTINGS_FLAG_CONFLICT
 
 
 def startup_failure_hint(client: object, error: BaseException, *, scheduled: bool) -> str:

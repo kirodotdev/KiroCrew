@@ -330,9 +330,9 @@ class ClaudeCodeArm(Arm):
                 continue
             if obj.get("type") == "result":
                 result = obj
-            elif obj.get("type") == "system":
-                models.add(str(obj.get("model") or ""))
             elif obj.get("type") == "assistant":
+                # Only an assistant message names a model that answered: the ``system``
+                # (init) frame echoes the ``--model`` the run asked for.
                 message = obj.get("message") or {}
                 models.add(str(message.get("model") or ""))
                 for block in message.get("content") or []:

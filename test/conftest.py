@@ -536,6 +536,7 @@ from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
+from conftest_resets_host_sign_in_probe import _forget_host_sign_in_probe  # noqa: E402,F401
 from conftest_resets_identity_store import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_identity_store_reads,
 )
@@ -621,6 +622,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_hook_link_warnings,
     _forget_sandbox_exec_failure,
     _hide_host_session_bus_from_plans,
     _pin_scope_oom_policy_answer,

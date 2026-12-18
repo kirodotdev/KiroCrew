@@ -542,7 +542,11 @@ class TestBootWiring:
         delivered: list[tuple[str, str]] = []
         stopped: list[str] = []
 
-        async def deliver_to_session(get_state: Any, session_key: str, text: str) -> bool:
+        async def deliver_to_session(
+            get_state: Any, session_key: str, text: str, *, hold_under_grants: bool
+        ) -> bool:
+            # Kiro Workflows is off here, so a chat message is held under no grant.
+            assert hold_under_grants is False
             delivered.append((session_key, text))
             return True
 

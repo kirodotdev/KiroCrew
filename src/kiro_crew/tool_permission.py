@@ -14,7 +14,7 @@ The ladder, in order:
 1. each floor may refuse;
 2. the gate may refuse; otherwise its auto-approve becomes a :class:`Hit`;
 3. the grants are walked in order (none for a call only a person may approve:
-   a held Bot limit, or an organisation's ``ask`` on a web call, ``web_ask_rule``), the gate's hit standing at
+   a held Bot limit, or a call ``person_ask`` names), the gate's hit standing at
    :data:`GATE_GRANT`'s position. A low-fidelity child request under an enforced
    :class:`ChildRule` walks the rule's own grants instead and admits a hit only on
    evidence that reads no agent-authored event data. Otherwise the gate's
@@ -507,9 +507,9 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
-    # no grant answers a call it covers; only a person can.
-    # An LTS organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the
-    # same way: KAS asks so a person answers.
+    # no grant answers a call it covers; only a person can. A call only a person
+    # may approve (``person_ask``: an LTS organisation's ``ask`` on a KAS web call,
+    # the AWS access tool, a Kiro Agent plan handoff) is held the same way.
     from kiro_crew import mate_held_rules, person_ask
 
     bot_held = (
@@ -568,20 +568,22 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
 
     ``None`` when the pass does not apply: no :attr:`Policy.deny_pass`, a refusal
     that is not the gate's, no key it waives, or a call only a person may approve
-    (a held Bot limit, an organisation's web ``ask``). Otherwise the gate judges
-    the call again with only those keys waived, so any other rule still refuses
-    and each waiver writes its ``deny_exception`` audit event, and the wire's
-    approval carries the same keys to the transport floor.
+    (a held Bot limit, an organisation's web ``ask``). A plan approval held for
+    nothing else gets the pass any other call gets (``person_ask.held_past_trust``):
+    a live YOLO passes it, and otherwise the owner's deny-rule override prompt asks.
+    Otherwise the gate judges the call again with only those keys waived, so any
+    other rule still refuses and each waiver writes its ``deny_exception`` audit
+    event, and the wire's approval carries the same keys to the transport floor.
     """
     if policy.deny_pass is None or refusal.rung != "hook_deny" or ask.low_fidelity:
         return None
     from kiro_crew import mate_held_rules, person_ask
 
-    if mate_held_rules.current_held() or await asyncio.to_thread(
+    if person_ask.held_past_trust(mate_held_rules.current_held()) or await asyncio.to_thread(
         mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
     ):
         return None
-    if await person_ask.held_phrases(ask.event, soft_confirm=False):
+    if person_ask.held_past_trust(await person_ask.held_phrases(ask.event, soft_confirm=False)):
         return None
     keys = await policy.deny_pass(ask, refusal)
     if not keys:

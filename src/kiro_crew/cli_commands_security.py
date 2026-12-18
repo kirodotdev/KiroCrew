@@ -279,8 +279,11 @@ def _security(args: argparse.Namespace) -> None:
         if mem_findings:
             print(f"\n⚠️  {len(mem_findings)} suspicious memory entries:\n")
             for f in mem_findings:
-                print(f"  [{f['type']}] {f['key']}{_finding_store_suffix(f)}: {f['warning']}")
-                print(f"    {f['value'][:120]}\n")
+                print(
+                    f"  [{f['type']}] {safe_terminal_line(f['key'])}"
+                    f"{_finding_store_suffix(f)}: {f['warning']}"
+                )
+                print(f"    {safe_terminal_line(f['value'][:120])}\n")
         elif not findings:
             pass
         else:

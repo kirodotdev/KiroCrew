@@ -452,6 +452,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         auto_pause_after_failures=_guard_num("auto_pause_after_failures", _AUTO_PAUSE_THRESHOLD),
         alert_after_failures=_guard_num("alert_after_failures", _ALERT_AFTER_DEFAULT),
         strict_schedule=j.get("strict_schedule", False),
+        wait_for_host_sign_in=j.get("wait_for_host_sign_in") is not False,
         script=_selector_str("script"),
         command=_selector_str("command"),
         timeout=_guard_num("timeout", 0),
@@ -686,6 +687,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["new_chat_per_run"] = True
     if j.notify_only:
         record["notify_only"] = True
+    # A job that waits for the host sign-in, the default, saves to the old bytes.
+    if j.wait_for_host_sign_in is False:
+        record["wait_for_host_sign_in"] = False
     if j.secret_env_resurfaced_pin:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
     if j.deny_rule_allows or j.deny_rule_allows_pin:
@@ -714,7 +718,7 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
-#: ``limit_hold_until``, and a
+#: ``limit_hold_until``, ``wait_for_host_sign_in`` (written only when off), and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -737,6 +741,7 @@ _KNOWN_JOB_KEYS = frozenset(
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,
+            wait_for_host_sign_in=False,
             secret_env_resurfaced_pin="-",
             deny_rule_allows=["-"],
             deny_rule_allows_pin="-",

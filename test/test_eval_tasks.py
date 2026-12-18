@@ -552,6 +552,7 @@ import json, os, shutil, subprocess, sys, time
 mode = {mode!r}
 signal_dir = {str(signal_dir)!r}
 print(json.dumps({{"type": "system", "subtype": "init", "model": "claude-served-1"}}))
+print(json.dumps({{"type": "assistant", "message": {{"model": "claude-served-1", "content": []}}}}))
 if mode in ("fix", "fix_slow", "server", "dirty"):
     shutil.copy({str(S1 / "ref" / "attach_names.py")!r}, "attach_names.py")
     subprocess.run(["git", "commit", "-qam", "fix"], check=True)

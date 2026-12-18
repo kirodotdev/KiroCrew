@@ -658,16 +658,19 @@ test("guard: a channel flip mid-check does not authorize a stale-feed downgrade 
 });
 
 test("guard: a stage armed for a downgrade is discarded and disarmed", async () => {
-  // A 0.3.0 stage carried over (from before the fix, or a race): a later check
-  // that re-reports 0.3.0 on the same channel must drop it so it cannot install
-  // on the next quit.
+  // A 0.3.0 stage the insider switch legitimately downloaded: once the user
+  // switches back to the default lane, a check that re-reports 0.3.0 on that
+  // same channel must drop it so it cannot install on the next quit.
+  let pref = "insider";
   const { deps, emit, states, appRemoved } = makeDeps({ appVersion: "0.5.0" });
   deps.getAutoDownloadPreference = () => true;
+  deps.getChannelPreference = () => pref;
   const u = initAutoUpdate(deps);
   await u.check();
-  // Force a staged state by driving the downloaded event directly.
   emit("update-downloaded", { version: "0.3.0" });
   assert.strictEqual(u.isReady(), true, "precondition: a stage exists");
+  pref = "";
+  await u.check();
   states.length = 0;
   emit("update-available", { version: "0.3.0" });
   assert.strictEqual(u.isReady(), false, "the downgrade stage must be discarded");
