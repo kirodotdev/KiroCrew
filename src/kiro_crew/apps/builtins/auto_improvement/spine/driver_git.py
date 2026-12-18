@@ -32,7 +32,12 @@ _GIT_SAFE_CONFIG = GIT_SAFE_CONFIG
 
 
 def _git(
-    args: list[str], cwd: Path, *, config: tuple[str, ...] = ()
+    args: list[str],
+    cwd: Path,
+    *,
+    config: tuple[str, ...] = (),
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     require_pinned(cwd)
     # ``config`` carries EXTRA ``-c`` pairs for the one caller that needs them, spliced into the
@@ -69,6 +74,8 @@ def _git(
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout,
+        env=env,
     )
 
 
