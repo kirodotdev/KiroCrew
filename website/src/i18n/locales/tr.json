@@ -14053,7 +14053,7 @@
         "kas_subagents": "KAS alt ajanları",
         "kas_subagents_desc": "KAS sohbetlerinde varsayılan ajan, hızlı alt ajanları kendi turu içinde çalıştırır. Kapalıyken alt ajanlar Alt ajanlar panelinde kendi oturumları olarak çalışır.",
         "runtime_fabric": "Runtime Fabric",
-        "runtime_fabric_desc": "Açık: otomatik oturumlar (bir yöneticinin çalışanları, cron çalıştırmaları, alt ajanlar) ve pano sohbetleri, sınırları ve varsayılanları buna göre ayarlanmış birkaç ajan motorunu paylaşır. Kapalı: her sohbet eskisi gibi kendi işlemini korur. {{productName}} yeniden başlatıldıktan sonra geçerli olur.",
+        "runtime_fabric_desc": "Açık: otomatik oturumlar (bir yöneticinin çalışanları, cron çalıştırmaları, alt ajanlar) ve pano sohbetleri, sınırları ve varsayılanları buna göre ayarlanmış birkaç ajan motorunu paylaşır. Kapalı: sohbetler bu özellik yokmuş gibi çalışır. {{productName}} yeniden başlatıldıktan sonra geçerli olur.",
         "runtime_fabric_desc_summary": "Yeniden başlatmadan sonra geçerli olur.",
         "kas_subagents_permissions": "Bir alt ajan yalnızca sohbetinin onaysız çalıştırdığı şeyleri onaysız çalıştırır. Kabuk önceden onaylanmış olsa bile denyByDefault listesi geçerliliğini korur.",
         "kas_background_jobs": "KAS arka plan işleri",
