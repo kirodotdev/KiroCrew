@@ -15,11 +15,9 @@ import pytest
 
 from kiro_crew import agent_budget
 from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
+from kiro_crew.testing.wait import await_until, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
-
-#: Every wait in this file ends within this many seconds.
-_CAP = 10.0
 
 
 @pytest.fixture
@@ -46,8 +44,8 @@ def test_a_wait_past_the_bound_ends_with_mains_text(line) -> None:
             pytest.fail("admitted past a line that never admits")
 
     async def run() -> None:
-        # The test's own cap: a hold that ignores its bound fails here, never hangs.
-        await asyncio.wait_for(hold(), _CAP)
+        # A hold that ignores its bound fails here by name, never hangs.
+        await finished(hold(), "the bounded hold")
 
     with pytest.raises(RuntimeError, match="not enough memory freed up in time") as exc:
         asyncio.run(run())
@@ -77,7 +75,7 @@ def test_no_bound_waits_as_main_does(monkeypatch) -> None:
         await asyncio.sleep(0)
         assert not task.done()
         granted.set()
-        await asyncio.wait_for(task, _CAP)
+        await await_until(task, what="the admitted hold")
 
     asyncio.run(run())
     assert seen == ["body", "subagent:a"]
