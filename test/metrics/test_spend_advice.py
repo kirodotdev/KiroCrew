@@ -169,3 +169,28 @@ def test_a_mixed_window_measures_each_card_over_its_own_unit(store):
     assert {a["id"]: a["share_pct"] for a in d["advice"]} == {"high_context": 30.0}
     assert d["usd"]["unit"] == "usd"
     assert d["usd"]["advice"] == []
+
+
+def test_a_part_of_the_spend_is_never_sent_as_all_of_it(store):
+    """A share short of the window's total stays below 100, so no reader can word it as all."""
+    advice = _advice(
+        [_row(credits=999.6, used=650_000), _row(credits=0.4, used=100_000)],
+        store,
+    )
+    assert advice["high_context"]["share_pct"] == 99.9
+    rows = [_row(model="big", credits=200.0) for _ in range(5)] + [
+        _row(model="small", credits=0.08) for _ in range(5)
+    ]
+    assert _advice(rows, store)["costly_model"]["share_pct"] == 99.9
+
+
+def test_a_window_spent_wholly_on_long_context_still_reads_100(store):
+    advice = _advice([_row(credits=50.0, used=700_000) for _ in range(2)], store)
+    assert advice["high_context"]["share_pct"] == 100.0
+
+
+def test_advice_is_ordered_by_the_measured_share_not_the_capped_one(store):
+    rows = [_row(model="big", credits=249.75, used=650_000) for _ in range(4)]
+    rows += [_row(model="big", credits=0.625)] + [_row(model="small", credits=0.075)] * 5
+    shares = {k: a["share_pct"] for k, a in _advice(rows, store).items()}
+    assert list(shares.items()) == [("costly_model", 99.9), ("high_context", 99.9)]
