@@ -117,6 +117,8 @@ seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
 and the default answer carries it as `took_seconds`. A call refused before the
 search runs, such as a filter passed with a mode, has no time to report.
 
+After an agent uses a recalled memory, it can rate that memory with `memory_rate`: `helped` or `wrong`. With `wrong`, it can also name the memory that replaced it. A rating does not change the order of recall results yet.
+
 The modes work on a Bot's memory. A session with no Bot also keeps a notebook,
 which these modes do not read, so there they are refused and `auto` is the way
 to search. The same holds while a memory provider is on: its rows are not in

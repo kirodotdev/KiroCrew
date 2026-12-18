@@ -913,7 +913,9 @@ def _row_text(
     read as the head of another row.
     """
     kind = _KIND_OUT[row["kind"]]
-    head = f"[memory:{_ref(row)}] {kind}"
+    from kiro_crew.memory_recall import version_suffix
+
+    head = f"[memory:{_ref(row)}{version_suffix(row)}] {kind}"
     if day := recorded(row):
         head += f", recorded {day}"
     head = " ".join(redact(head).splitlines())
@@ -1198,6 +1200,12 @@ def run(
                 notes.append(echo.line(NOTE_NO_KEY, query, NOTE_NO_KEY_HIDDEN))
             if book:
                 notes.append(NOTE_NOTEBOOK_NO_KEYS)
+    from kiro_crew import memory_verdicts
+
+    # Each listed row's head shows the version of the value it shows, which
+    # memory_rate checks; read from the row itself, so the two cannot differ.
+    for row in rows:
+        row["version"] = memory_verdicts.version(row)
     return render(
         mode,
         rows,

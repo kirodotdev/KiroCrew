@@ -1111,6 +1111,8 @@ def test_an_opened_memory_says_how_long_the_call_took(monkeypatch) -> None:
     monkeypatch.setattr(learn, "_monotonic", lambda: next(readings))
     monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda _r: ("s1", ""))
     monkeypatch.setattr(mcp_core, "_get", lambda path, **_k: answer)
+    # This session is in the half without the memory_rate hint, so Took ends the reply.
+    monkeypatch.setattr(learn, "_hint_shown", lambda _session: False)
     opened = learn.memory_recall("memory_recall", {"mode": "open", "id": _ID})
     assert opened.split("\n") == [*render_open(answer).split("\n"), learn.TOOK.format(2.5)]
 

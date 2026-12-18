@@ -69,7 +69,8 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         if not isinstance(result, dict) or not isinstance(result.get("context"), str):
             error = result.get("error") if isinstance(result, dict) else None
             return f"Error: {error or 'memory recall failed'}\n{took}"
-        return f"{result['context']}\n{took}"
+        # ``ids`` names the store rows a mode listed; notebook entries are not among them.
+        return f"{result['context']}\n{took}{_hint_line(session, bool(result.get('ids')))}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
@@ -78,6 +79,10 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         # A field of the document, so the reply stays one JSON value and the
         # field is counted against the reply's size like the rest of it.
         result["took_seconds"] = round(seconds, 1)
+        if _rateable(result) and _hint_shown(session):
+            from kiro_crew.memory_verdicts import RATE_HINT
+
+            result["rate_hint"] = RATE_HINT
     text = recall_json(
         result, ensure_ascii=False, context_cap=3000, mcp_envelope=True, model_facing=True
     )
@@ -86,6 +91,76 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
 
 TOOK = "Took {:.1f} s."
 _monotonic = time.monotonic
+
+
+def _hint_shown(session: str) -> bool:
+    """Whether this session's recall replies carry the rating hint.
+
+    Half of all sessions do (``memory_verdicts.show_hint``), and none whose
+    ``capabilities.memory_writes`` refuses ``memory_rate``: the gate the tool asks
+    first, read here without an audit record, since nothing was refused.
+    shortcut: the gateway's own write gates (an incognito or temporary session,
+    memory writes off in config, an agent's task profile) are not readable here,
+    so such a session still gets the hint and its rating is refused; carry a flag
+    on the recall reply if measure 1 shows those refusals in numbers.
+    """
+    from kiro_crew.memory_verdicts import show_hint
+
+    return show_hint(session) and _writes_permitted(session)
+
+
+def _writes_permitted(session: str) -> bool:
+    """Whether governance lets *session* write memory, as ``memory_rate`` asks it."""
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    try:
+        from kiro_crew.platform.governance_profiles import governance_permits
+
+        decision = governance_permits(
+            "capabilities.memory_writes",
+            "",
+            session_key=session,
+            app=mcp_core._governance_app(),
+            log_warning=False,
+        )
+    except PlatformCompositionError:
+        return False
+    except Exception:
+        # The tool's own ask degrades to permitted on the same failure.
+        return True
+    return bool(getattr(decision, "permitted", True))
+
+
+def _hint_line(session: str, rateable: bool) -> str:
+    """The rating hint as a line after ``Took``, or ``""`` (RFC section 3)."""
+    from kiro_crew.memory_verdicts import RATE_HINT
+
+    return f"\n{RATE_HINT}" if rateable and _hint_shown(session) else ""
+
+
+def _rateable(result: dict[str, Any]) -> bool:
+    """Whether an auto-mode answer holds a fact or episode row of a Crew store.
+
+    Notebook rows (``markdown:<path>``) and a provider's rows (``provider``) cannot
+    be rated; lessons in ``lessons_context`` carry no id.
+    shortcut: read before the reply is bounded, so a reply whose bounding drops
+    every Crew row still carries the hint; read it from the bounded reply if that
+    ever shows up in the measures.
+    """
+    retrieval = result.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return False
+    for group in ("facts", "episodes"):
+        for row in retrieval.get(group) or ():
+            ident = row.get("id") if isinstance(row, dict) else None
+            if (
+                isinstance(ident, str)
+                and ident
+                and not ident.startswith("markdown:")
+                and not row.get("provider")
+            ):
+                return True
+    return False
 
 
 def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
@@ -104,8 +179,10 @@ def _memory_open(args: dict[str, Any]) -> str:
     if not isinstance(record_id, str) or not record_id.strip():
         record_id = args.get("query")
     if isinstance(record_id, str):
-        # The id as a reply prints it, ``[memory:<id>]``, names the same memory.
-        record_id = record_id.strip().removeprefix("[memory:").removesuffix("]")
+        # The id as a reply prints it, ``[memory:<id>@<version>]``, names the same memory.
+        from kiro_crew.memory_verdicts import split_version
+
+        record_id = split_version(record_id)[0].removeprefix("[memory:").removesuffix("]")
     if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 512:
         return "Error: open needs the id of one memory, as shown in [memory:<id>]"
     if _filtered(args):
@@ -115,8 +192,11 @@ def _memory_open(args: dict[str, Any]) -> str:
     )
     if not session:
         return refusal
+    from kiro_crew.memory_recall_open_render import MEMORY_OPEN
+
     result, seconds = _timed_recall({"mode": "open", "id": record_id.strip()}, session)
-    return f"{render_open(result)}\n{TOOK.format(seconds)}"
+    text = render_open(result)
+    return f"{text}\n{TOOK.format(seconds)}{_hint_line(session, MEMORY_OPEN in text)}"
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an
@@ -1060,8 +1140,42 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
     return _pin_answer(op, mcp_core._post("/api/pinned-memory", payload, session_key=sk))
 
 
+def memory_rate(name: str, args: dict[str, Any]) -> str:
+    """One verdict on one memory the agent used (RFC rfc-recall-reinforces, section 2).
+
+    A rating is a memory write: refused, storing nothing, wherever ``learn_add`` is.
+    """
+    sk, err = mcp_core.require_strict_session_key(
+        "Error: memory_rate requires an established session"
+    )
+    if err:
+        return err
+    gov = mcp_core._vet_memory_writes_governance(sk, "memory_rate")
+    if gov:
+        return f"Error: {gov}"
+    body = {k: args[k] for k in ("id", "verdict", "replaced_by") if isinstance(args.get(k), str)}
+    d = mcp_core._post("/api/memory/rate", body, session_key=sk)
+    if not isinstance(d, dict):
+        return "Error: the gateway did not answer."
+    if d.get("error"):
+        if d.get("transport_error"):
+            return (
+                f"Error: {d['error']}. The rating may still have been written; do not "
+                "send it again today."
+            )
+        return f"Error: {d['error']}"
+    outcome = d.get("outcome")
+    if not isinstance(outcome, str) or not outcome:
+        return "Error: the gateway did not say what happened."
+    pointer = d.get("replaced_by")
+    if isinstance(pointer, str) and pointer:
+        return f"{outcome}; replaced_by: {pointer}"
+    return outcome
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "memory_recall": memory_recall,
+    "memory_rate": memory_rate,
     "learn_add": learn_add,
     "learn_list": learn_list,
     "learn_remove": learn_remove,
