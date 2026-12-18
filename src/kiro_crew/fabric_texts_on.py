@@ -243,11 +243,11 @@ item.
         "cleans up nothing. outcome=outcome_unknown means a reply was lost, not a "
         "refusal. It never opens a work ledger: open yours with work_ledger_record "
         "action=goal, or create is refused no_ledger. To bind an existing session, use "
-        "the four calls. MANY ITEMS: items fills the {{name}} placeholders of title, "
-        "acceptance, seed and session_title per item (a lone placeholder keeps the "
-        "value's type). The reply counts and names only items not created; a failed "
-        "start is written on its item, or listed under unfinished in work_ledger_read "
-        "summary=true when that write is refused too. folder and backend are one-item only."
+        "the four calls. MANY ITEMS: items fills {{name}} in title, acceptance, seed "
+        "and session_title (a lone placeholder keeps its type). The reply counts and "
+        "names only items not created; a failed start is written on its item (if "
+        "refused, under unfinished in work_ledger_read summary=true). folder and "
+        "backend are one-item only."
     ),
 }
 ON_INSERTS: dict[str, tuple[str, str]] = {
