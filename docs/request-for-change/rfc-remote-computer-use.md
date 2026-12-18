@@ -109,36 +109,43 @@ Seven decisions:
   `_SUPPORTED_PLATFORM_IDS` (`computer_use/backend.py`) holds `macos`,
   `windows` and `linux`, so the spec gate `_computer_use_spec_gate()`
   (`agent_parts/spec_build.py`), which requires
-  `platform_could_be_supported()`, passes on Linux. On Linux,
-  `select_default_backend()` returns the upstream `CuaBackend`
-  (`computer_use/driver_runtime/backend.py`) unless the choice is `native`,
-  which returns Kiro Crew's own X11 and AT-SPI driver, `LinuxBackend`
-  (`computer_use/linux_driver.py`, #49273). If that module fails to import,
-  the choice gets an `UnsupportedBackend` carrying `DRIVER_IMPORT_REASON`.
+  `platform_could_be_supported()`, passes on Linux. On Linux (re-checked at
+  `86d43ec60a`), `select_default_backend()` returns Kiro Crew's own driver,
+  `LinuxBackend` (`computer_use/linux_driver.py`, #49273), for `auto` and
+  `native`: `auto` resolves to it since
+  [#51977](https://github.com/kirodotdev/KiroCrew/pull/51977). Only an
+  explicit `upstream` returns the upstream `CuaBackend`
+  (`computer_use/driver_runtime/backend.py`). If the native module fails to
+  import, the choice gets an `UnsupportedBackend` carrying `DRIVER_IMPORT_REASON`.
   Settings renders a reason and no toggle only when `supported` is false
   (`ComputerUsePanel.tsx`).
 - **"Supported" does not mean the desktop can be driven.**
   `CuaBackend.status()` reports `supported` wherever a pinned driver asset
   exists for the host, also before the driver is installed and in a session it
   cannot use, so that Settings keeps the driver's setup flow; the reason names
-  what is missing. `LinuxBackend.status()` instead reports the session
-  verdict of `linux_session.classify`: supported only on a local X11 server
-  with the AT-SPI bus running. With no `DISPLAY` it answers the
-  verdict code `no_desktop_session`, and a Wayland or Xwayland session
-  answers `unsupported_session`; Settings shows the verdict's reason, so on a
-  headless host `native` shows that reason and no toggle.
-- **The built-in Linux driver is on main, opt-in, and `auto` is planned to
-  move to it.** [#49273](https://github.com/kirodotdev/KiroCrew/pull/49273)
+  what is missing; it answers only under `upstream`. `LinuxBackend.status()`
+  reports the session verdict of `linux_session.classify`, which since
+  [#51504](https://github.com/kirodotdev/KiroCrew/pull/51504) covers a local
+  X11 session and a Wayland or Xwayland session whose AT-SPI bus is
+  reachable. When that verdict finds no desktop, it answers with the private
+  desktop's status first (`private_desktop.status_answer()`, from
+  [#51979](https://github.com/kirodotdev/KiroCrew/pull/51979)): supported
+  while the private desktop is on or its offer is open, and refused with the
+  offer's reason on a host refused for good. Only when that has no answer
+  does it report the verdict's own reason (for example `no_desktop_session`),
+  and Settings shows that reason and no toggle.
+- **The built-in Linux driver is on main and is what `auto` picks.**
+  [#49273](https://github.com/kirodotdev/KiroCrew/pull/49273)
   (merged 2026-12-11) added it behind `driver: native`, building on the
   earlier [#25222](https://github.com/kirodotdev/KiroCrew/pull/25222), which
   is still open. The accepted [rfc-computer-use-retire-downloaded-driver](rfc-computer-use-retire-downloaded-driver.md)
-  (lines 32-35 on `a3d24bb9d6`) plans its PR F to make Linux `auto` resolve to
-  that driver, and its PR X to retire `driver_runtime/` and the `driver` key.
-  None of those PRs is on main. Its open question 1 (lines 370-372), settled
+  (lines 32-35 on `a3d24bb9d6`) planned its PR F to make Linux `auto` resolve to
+  that driver, which #51977 did, and its PR X to retire `driver_runtime/` and the `driver` key,
+  which is not on main. Its open question 1 (lines 370-372), settled
   by its acceptance, answers this RFC's selector: no key, "an attached Mac
-  wins while attached and the native driver answers otherwise". Until its PR F
-  makes Linux `auto` native, "otherwise" is `select_default_backend()`'s
-  answer.
+  wins while attached and the native driver answers otherwise". With #51977 on
+  main, "otherwise" is `select_default_backend()`'s answer, which is the
+  native driver for `auto` and `native`.
 - **The Mac already holds an authenticated outbound socket.** With the
   `connected_computers` preview on, a computer's connector opens
   `GET /api/connected-computers/connect` (`dashboard/token_auth_paths.CONNECTOR_CONNECT_PATH`) through
@@ -724,10 +731,12 @@ card. Exit:
 
 - the `test_computer_use_*` tool suite passes through the forwarding backend;
 - with no Mac offering its desktop, Settings, the setup card and every tool
-  match main for each `driver` choice main offers: under `native`, the
-  built-in driver's own status (on a host with no desktop session, its
-  `no_desktop_session` verdict's reason and no toggle); under every other
-  choice, the status of the backend `select_default_backend()` builds for it;
+  match main for each `driver` choice main offers, by the status of the
+  backend `select_default_backend()` builds for it: under `auto` and
+  `native`, the built-in driver's own status (its session verdict for an X11,
+  Wayland or Xwayland session; on a host with no desktop session, the private
+  desktop's answer first, and only when that has none the verdict's reason
+  and no toggle); under `upstream`, `CuaBackend`'s status;
 - with a Mac offering its desktop, the remote backend is installed under
   every `driver` choice, the setup card shows the `remote` branch with no
   session or install step, and the keystone toggle renders;
