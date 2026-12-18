@@ -290,7 +290,11 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
       await actions.post(c.id, v)
     } catch {
       const now = getBotMessagingDraft(c.id)
-      setBotMessagingDraft(c.id, now.trim() ? `${sent}\n${now}` : sent)
+      const back = now.trim() ? `${sent}\n${now}` : sent
+      // Both: the store for a box since remounted, the state for this one, whose
+      // own effect would otherwise write its emptied text over the store.
+      setBotMessagingDraft(c.id, back)
+      setText(back)
       setSendFailed(true)
     } finally {
       setSending(false)

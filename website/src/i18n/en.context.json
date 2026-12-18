@@ -845,6 +845,7 @@
     "pages.botMessaging.mark_read_failed": "Error notice in a bot messaging channel when marking it read failed; a newer message tries again.",
     "pages.botMessaging.member_you": "Short label after the owner's own row in a bot messaging channel's member list, meaning that row is the reader. One lowercase word where the language allows.",
     "pages.botMessaging.more_reactions": "Label of the menu button that holds the reactions that do not fit beside a message.",
+    "pages.botMessaging.owner_you": "Name shown for the reader's own messages in a bot messaging channel when the reader has no person name on this machine (the message author line). Second person, informal where the language has a register.",
     "pages.botMessaging.reactions_more": "Short text on that menu button: a plus sign and how many more reactions it holds. Keep '{{n}}' verbatim.",
     "pages.botMessaging.read_failed": "Error notice in a bot messaging channel when its messages or the channel list could not be read.",
     "pages.botMessaging.send_failed": "Error notice above the message box when sending failed; the typed message is kept in the box.",
