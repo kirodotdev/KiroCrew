@@ -410,17 +410,12 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
             { key: 'mentions', label: t('pages.botMessaging.listen_mentions'), disabled: c.kind === 'dm' },
           ]}
         />
-        <div className="mt-2">
-          <InfoRow label={t('pages.botMessaging.own_session')}>{t('pages.botMessaging.own_session_value')}</InfoRow>
-        </div>
       </div>}
       <ErrorNotice variant="inline" askAgent={!draftHeld} message={statusFailed ? t('pages.botMessaging.status_failed') : null} testId="bot-messaging-status-error" />
       {status && (
         <details className="mt-1" data-testid="bot-messaging-delivery">
           <summary className="cursor-pointer text-[12px] font-medium text-muted">{t('pages.botMessaging.delivery')}</summary>
         <div className="rounded-lg border border-border bg-bg-elevated p-2.5" data-testid="bot-messaging-status">
-          <InfoRow label={t('pages.botMessaging.chat_server')}><code className="font-mono">{status.server}</code></InfoRow>
-          <InfoRow label={t('pages.botMessaging.cursor')}><span className="font-mono tabular-nums">{t('pages.botMessaging.cursor_value', { seq: status.seq })}</span></InfoRow>
           {status.lastError
             ? <ErrorNotice variant="inline" askAgent={!draftHeld} title={t('pages.botMessaging.last_error')} message={status.lastError} className="my-1" testId="bot-messaging-delivery-error" />
             : <InfoRow label={t('pages.botMessaging.last_error')}>{t('pages.botMessaging.none')}</InfoRow>}
