@@ -816,6 +816,41 @@ class TestRouting:
         assert row["last_delivery"] is None and "latency_ms" not in row
         await delivery.stop()
 
+    @pytest.mark.asyncio
+    async def test_a_resumed_skipped_note_is_written_again_after_a_failed_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Only the count came back from the restart: a failed first write must not
+        # leave the session never told.
+        from kiro_crew.channel_host import routing
+
+        monkeypatch.setattr(routing, "RETRY_FIRST_SECS", 0.01)  # flake-ok: speeds retries only
+        path = tmp_path / "q.json"
+        skipped = {"bot": "momo", "count": 3, "event": _event("a", 9)}
+        path.write_text(json.dumps({routing.SKIPPED_KEY: {"dashboard:a": skipped}}))
+        real = routing.atomic_write
+        fail = {"left": 1}
+
+        def flaky(*a: Any, **k: Any) -> None:
+            if fail["left"]:
+                fail["left"] -= 1
+                raise OSError("disk full")
+            real(*a, **k)
+
+        monkeypatch.setattr(routing, "atomic_write", flaky)
+        got: list[str] = []
+
+        async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool:
+            got.append(event["data"]["text"])
+            return True
+
+        delivery = Delivery(path, deliver)
+        await delivery.resume()
+        await asyncio.wait_for(delivery._running["dashboard:a"], 5)
+        assert fail["left"] == 0 and len(got) == 1
+        assert "3 messages arrived while this session was busy" in got[0]
+        await delivery.stop()
+
 
 class TestGrants:
     def _home(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -1363,6 +1398,24 @@ class TestRoutes:
             "/v1/crew/bot-messaging/conversations/launch/messages", data=b"not json"
         )
         assert (r.status, (await r.json())["error"]["code"]) == (503, "instance_unavailable")
+
+
+def test_a_message_the_feed_cut_short_tells_the_bot_to_read_the_rest() -> None:
+    event = {
+        "data": {
+            "kind": "message",
+            "conversation_id": "c",
+            "message_id": "1",
+            "user_id": "rusty",
+            "sender_kind": "bot",
+            "text": "x" * 500,
+            "truncated": "true",
+        }
+    }
+    text = bot_messaging.event_text("bot-messaging", event)
+    assert text.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
+    whole = {"data": {**event["data"], "truncated": "false"}}
+    assert bot_messaging.TRUNCATED_NOTE not in bot_messaging.event_text("bot-messaging", whole)
 
 
 @pytest.mark.asyncio

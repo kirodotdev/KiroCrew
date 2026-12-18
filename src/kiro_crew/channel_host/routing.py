@@ -351,7 +351,7 @@ class Delivery:
         )
         if not queue and session_key in self.skipped:
             # Read back from before a restart with nothing else queued: tell it now.
-            await self._queue_skipped_note(session_key)
+            await self._tell_skipped(session_key, row)
         while queue:
             item = queue[0]
             row["pending"] = len(queue)
@@ -380,14 +380,7 @@ class Delivery:
                     row.update(last_delivery=now, latency_ms=int((now - queued) * 1000))
                 delay = RETRY_FIRST_SECS
                 if not queue:
-                    await self._queue_skipped_note(session_key)
-                    while session_key in self.skipped and not queue:
-                        # The note's write failed: tried again, not left to the
-                        # next message, which may never come.
-                        row["last_error"] = SAVE_TEXT
-                        await asyncio.sleep(delay)
-                        delay = min(delay * 2, RETRY_CAP_SECS)
-                        await self._queue_skipped_note(session_key)
+                    await self._tell_skipped(session_key, row)
                 continue
             row["last_error"] = error
             wake = self._wake.setdefault(session_key, asyncio.Event())
@@ -414,6 +407,21 @@ class Delivery:
             row.update(last_error=SAVE_TEXT, pending=pending)
             await asyncio.sleep(delay)
             delay = min(delay * 2, RETRY_CAP_SECS)
+
+    async def _tell_skipped(self, session_key: str, row: dict[str, Any]) -> None:
+        """Queue the skipped-events note, retrying a failed write with back-off.
+
+        Not left to the next message, which may never come; a new event for the
+        session ends the wait, and the note goes once that queue drains.
+        """
+        delay = RETRY_FIRST_SECS
+        await self._queue_skipped_note(session_key)
+        queue = self.queues.setdefault(session_key, [])
+        while session_key in self.skipped and not queue:
+            row["last_error"] = SAVE_TEXT
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RETRY_CAP_SECS)
+            await self._queue_skipped_note(session_key)
 
     async def _queue_skipped_note(self, session_key: str) -> None:
         """Queue one note for the events a full queue skipped, if there were any."""

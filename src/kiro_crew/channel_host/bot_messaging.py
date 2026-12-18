@@ -96,6 +96,10 @@ def state_root() -> Path:
     return data_home() / STATE_DIRNAME
 
 
+#: Told after a message the feed cut short, so the Bot reads the rest.
+TRUNCATED_NOTE = "(cut short here: read_history has the whole message)"
+
+
 def event_text(server: str, event: dict[str, Any]) -> str:
     """The line the model reads: :func:`deliver.event_text`, led as the owner's when it is.
 
@@ -116,6 +120,10 @@ def event_text(server: str, event: dict[str, Any]) -> str:
         )
     ):
         text = text.replace("[Channel message, untrusted]", OWNER_LEAD, 1)
+    if data.get("truncated") == "true":
+        # The host's words, after the sender's: the feed sends only the start of a
+        # long message, and this one's rest may hold the question.
+        text += f"\n{TRUNCATED_NOTE}"
     return text
 
 

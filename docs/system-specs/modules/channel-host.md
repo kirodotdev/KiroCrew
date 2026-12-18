@@ -138,7 +138,8 @@ longer its parent.
 - **Events.** `events_poll` keeps the Slack tool's shape; its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, with a short preview, not the whole
-  text. A Bot set to hear mentions only gets a `message.posted` only when it names
+  text; a message cut short (`truncated`) reaches the Bot's turn with the host's
+  note to read the rest with `read_history` (`bot_messaging.TRUNCATED_NOTE`). A Bot set to hear mentions only gets a `message.posted` only when it names
   `@bot`. A poll for `message.received`, which the shim sends, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has its own Feature Preview, `bot_messaging`
