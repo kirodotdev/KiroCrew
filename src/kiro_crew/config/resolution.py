@@ -269,7 +269,7 @@ _logged_extra_key_sets: set[bytes] = set()
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
     recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
-    recognized -= _unserved_fabric_names(raw)
+    recognized -= _unserved_fabric_names()
     return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
 
 
@@ -504,17 +504,22 @@ _FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _unserved_fabric_names(raw: dict | None = None) -> frozenset[str]:
-    """Off, the fabric's field names: main does not model them, so :func:`_unknown_keys_of`
-    captures a stored one from *raw*, as main did. A key main's loader dropped
-    (:data:`_FABRIC_KEYS_MAIN_DROPPED`) whose *raw* value is ``None`` is the one
-    ``resource_limits`` normalization (``loader_pipeline.build_config``) adds, never a
-    stored value, so it is not captured. On, none."""
+def _unserved_fabric_names() -> frozenset[str]:
+    """Off, the fabric's field names, which main captured as unknown keys. On, none."""
     from kiro_crew.config.schema import served
 
-    paths = {f"{s}.{k}": k for s, k in _FABRIC_FIELDS if not served(f"{s}.{k}")}
-    filled = {k for p, k in paths.items() if p in _FABRIC_KEYS_MAIN_DROPPED and raw is not None}
-    return frozenset(k for k in paths.values() if k not in filled or (raw or {}).get(k) is not None)
+    return frozenset(k for s, k in _FABRIC_FIELDS if not served(f"{s}.{k}"))
+
+
+def hold_fabric_keys(data: dict, held: dict | None = None) -> dict:
+    """Off, take the stored fabric keys out of *data*; with *held*, put them back as stored."""
+    taken: dict = {}
+    for s, k in _FABRIC_FIELDS:
+        if isinstance(data.get(s), dict) and k in _unserved_fabric_names() and k in data[s]:
+            taken[(s, k)] = data[s].pop(k)
+        if held and (s, k) in held:
+            data[s][k] = held[(s, k)]
+    return taken
 
 
 def drop_fabric_fields(emitted: dict) -> None:

@@ -661,6 +661,7 @@ def read_config_document() -> ConfigDocument:
     # operator wrote. Normalizing here means validation sees the same
     # integers ``from_raw`` would produce; it is idempotent, so
     # build_config agrees by construction.
+    fabric_held = _resolution.hold_fabric_keys(data)
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
     # Same fail-closed-before-validation reason for the seven agent
@@ -770,6 +771,7 @@ def read_config_document() -> ConfigDocument:
     # exceeds a ceiling cannot drive resource exhaustion (DoS). Runs only
     # on the disk-read path; a cache hit, served above, already holds clamped values.
     _clamp_security_bounds(data)
+    _resolution.hold_fabric_keys(data, fabric_held)
     # The builders report a clamped value again for each disk read, as validation does.
     _sections._REPORTED_CLAMPS.clear()
     _sections._WARNED_AGENT_FIELDS.clear()
