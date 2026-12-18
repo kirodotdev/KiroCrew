@@ -73,14 +73,14 @@ No setting restores today's default. To end turns so that they stay ended, stop 
 
 ## Docs that teach a stop as the way to end turns
 
-These say that a stop keeps the turns or runs it cut ended, or that a start resumes a stop's chats or runs only after an update. #53977 changes each of them, except the last:
+These say that a stop keeps the turns or runs it cut ended, or that a start resumes a stop's chats or runs only after an update. #53977 changes each of them:
 
 - `docs/system-specs/modules/learn-cron-dashboard.md`, "A stop records the chats it cuts, and a boot resumes them only after an update": its graceful shutdown is `kirocrew stop`, a service stop or restart, Ctrl-C or a desktop quit, and "a stop that ends runaway turns keeps them ended unless an update ran in between". The paragraphs after it say `kirocrew restart` resumes nothing, and that a turn whose own command runs `kirocrew stop` or `kirocrew restart` is cut once and then waits for the owner.
 - `docs/system-specs/modules/subagent.md`, "A run a restart cut off continues on its own": a stop's record resumes sub-agent runs only on another build.
 - `docs/system-specs/modules/cli.md`, the `kirocrew restart` and `kirocrew resume` rows, and the same two rows of the bundled `src/kiro_crew/builtin_skills/kirocrew-commands/SKILL.md`: a start resumes a stop's chats on its own only after an update.
 - Docstrings and comments: in `src/kiro_crew/dashboard/restart_resume.py`, the module docstring and those of `take_stop_cut_by_update_ordered` and `resume_after_restart`; the module docstring of `src/kiro_crew/subagent_restart_resume.py` ("A stop and start on the same build therefore keeps runaway runs ended"); the docstring of `_restart` in `src/kiro_crew/cli_server_restart.py`; the comment in `_shutdown` in `src/kiro_crew/slack/gateway_runtime/exit_path.py`; and the comment in `_reconcile_orphans_impl` in `src/kiro_crew/subagent_manager/monitoring.py`.
 - Two test files: the module docstring of `test/test_restart_resume_after_update.py`, and the module docstring and one test's docstring in `test/test_shutdown_last_stop_record.py`.
-- `src/kiro_crew/docs/subagents.md`, the user guide: a stop records the sub-agent runs it cuts for the next start only when that start runs another build. #53977 does not change it.
+- `src/kiro_crew/docs/subagents.md`, the user guide: a stop records the sub-agent runs it cuts for the next start only when that start runs another build.
 
 No guide under `docs/guides/` or `src/kiro_crew/docs/` tells an operator to end turns with a service stop or restart. The troubleshooting guide's Emergency Recovery starts with Ctrl+C or `kirocrew stop`, which keep turns ended on the same build under this change too.
 
