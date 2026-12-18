@@ -3730,7 +3730,9 @@ pins the contract.
     gateway (`service/linger_keep.py::catch_up_once`), at gateway start before the
     agents slice limits (`slack/gateway_runtime/process_entry.py`). This applies
     the 2026-11-11 decision to older installs; it extends that decision. A record in
-    the data home (`service-linger-step.json`) says the step ran: `service install`
+    the account's own home from the password database
+    (`~/.local/state/kiro-crew/service-linger-step.json`, not the data home, so a
+    unit pointed at a new data folder still finds it) says the step ran: `service install`
     writes it after its linger step (`linger_keep.note_install_step`), and the
     catch-up writes it whatever its outcome, so the step never runs twice and
     linger turned off by hand afterwards stays off. With no record the catch-up

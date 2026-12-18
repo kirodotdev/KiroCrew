@@ -55,10 +55,23 @@ _RECORD_NAME = "service-linger-step.json"
 
 
 def record_path() -> Path:
-    """The data home's record that the linger step ran for the installed service."""
-    from kiro_crew.config.paths import config_dir
+    """The account's record that the linger step ran for the installed service.
 
-    return config_dir() / _RECORD_NAME
+    Kept in the account's own home from the password database
+    (``~/.local/state/kiro-crew/``), not in the data home: linger belongs to the
+    account on this host, so a unit pointed at a new data folder, or a ``HOME`` the
+    unit sets, still finds the record and leaves linger as the person set it.
+    """
+    import pwd
+
+    uid = effective_uid()
+    if uid is None:
+        raise OSError("no POSIX account to keep the linger record for")
+    try:
+        home = Path(pwd.getpwuid(uid).pw_dir)
+    except KeyError as exc:
+        raise OSError(f"uid {uid} has no password entry") from exc
+    return home / ".local" / "state" / "kiro-crew" / _RECORD_NAME
 
 
 def _write_record(outcome: str, by: str) -> bool:
@@ -73,7 +86,7 @@ def _write_record(outcome: str, by: str) -> bool:
     try:
         atomic_write(record_path(), json.dumps(body) + "\n")
     except OSError:
-        logger.warning("could not write %s", record_path(), exc_info=True)
+        logger.warning("could not write the linger step record", exc_info=True)
         return False
     return True
 
@@ -81,7 +94,7 @@ def _write_record(outcome: str, by: str) -> bool:
 def note_install_step(outcome: str) -> None:
     """Record that ``kirocrew service install`` ran its linger step, so no catch-up runs.
 
-    Skipped as root: that data home is not the service account's, and the fresh unit
+    Skipped as root: root's home is not the service account's, and the fresh unit
     file the install just wrote already keeps the catch-up away.
     """
     if effective_uid() == 0:

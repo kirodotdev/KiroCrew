@@ -2,7 +2,7 @@
 
 ``service.linger_keep.catch_up_once`` runs at gateway start. Every host read (platform,
 uid, the process's cgroup, the linger probe, the unit file's age, ``loginctl``) is
-replaced here, and the record lives in the test's own data home; nothing reaches logind.
+replaced here, and the record lives in the test's own temp folder; nothing reaches logind.
 """
 
 from __future__ import annotations
@@ -150,6 +150,39 @@ def test_root_leaves_linger_alone(host: dict[str, Any], monkeypatch: pytest.Monk
     monkeypatch.setattr(linger_keep, "effective_uid", lambda: 0)
     assert linger_keep.catch_up_once() == linger_keep.NOT_APPLICABLE
     assert host["runs"] == []
+
+
+def test_the_record_follows_the_account_not_the_data_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import pwd
+
+    account_home = tmp_path / "account"
+    monkeypatch.setattr(linger_keep, "effective_uid", lambda: 1001)
+    monkeypatch.setattr(
+        pwd, "getpwuid", lambda uid: type("Pw", (), {"pw_dir": str(account_home)})()
+    )
+    seen = set()
+    for data_home in ("first", "second"):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / data_home))
+        monkeypatch.setenv("HOME", str(tmp_path / data_home))
+        seen.add(linger_keep.record_path())
+
+    assert seen == {account_home / ".local" / "state" / "kiro-crew" / "service-linger-step.json"}
+
+
+def test_an_account_with_no_password_entry_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pwd
+
+    def _missing(uid: int) -> Any:
+        raise KeyError(uid)
+
+    monkeypatch.setattr(linger_keep, "effective_uid", lambda: 1001)
+    monkeypatch.setattr(pwd, "getpwuid", _missing)
+
+    assert linger_keep._write_record(linger_keep.TURNED_ON, "install") is False
 
 
 @pytest.mark.parametrize(
