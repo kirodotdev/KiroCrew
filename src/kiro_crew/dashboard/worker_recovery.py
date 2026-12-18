@@ -1153,8 +1153,8 @@ async def resume_after_start(state: Any) -> None:
     # One classification, off the loop, for both paths below.
     try:
         flags = await asyncio.to_thread(lambda: [is_bound(key) for _, key in names])
-    except Exception:  # noqa: BLE001 - the hop failed: classify here, so no chat loses its resume
-        flags = [is_bound(key) for _, key in names]
+    except Exception:  # noqa: BLE001 - the hop failed: none read bound, as an unreadable store
+        flags = [False] * len(names)  # no stat on the loop; each still gets its transient resume
     bound = [n for n, f in zip(names, flags) if f]
     unbound = [n for n, f in zip(names, flags) if not f]
     # Its own task: neither it nor the steps below can stop or delay the other.

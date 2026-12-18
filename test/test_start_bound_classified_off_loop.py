@@ -78,8 +78,11 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
         await asyncio.sleep(0)
 
     asyncio.run(run())
+    if hop_fails:  # no stat on the loop: every chat reads unbound and keeps its resume
+        assert checked == [] and scheduled == [] and unbound_seen == [names]
+        return
     assert len(checked) == N  # once per worker, not once per path
-    assert hop_fails or all(tid != loop_thread[0] for _, tid in checked)
+    assert all(tid != loop_thread[0] for _, tid in checked)
     assert scheduled == ["chat-0", "chat-2", "chat-4"]
     assert unbound_seen == [[("chat-1", "key-1"), ("chat-3", "key-3"), ("chat-5", "key-5")]]
 
