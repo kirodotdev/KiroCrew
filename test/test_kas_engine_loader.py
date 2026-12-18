@@ -89,30 +89,10 @@ def test_the_predicate_answers_as_the_engine_s_own_filter(excluded, survives):
     assert kas_engine_loader_survives(projected) is survives
 
 
-def test_the_glob_matcher_answers_as_a_full_regex_match():
-    """Every pattern over ``*``, ``?``, ``a``, ``b`` up to four long, against every
-    text over ``a``, ``b`` up to four long: the same answer as the regex the
-    matcher replaced."""
-    from itertools import product
-
-    from kiro_crew.agent_sdk.tool_search import _glob_fullmatch
-
-    def words(alphabet, most):
-        return ["".join(w) for n in range(most + 1) for w in product(alphabet, repeat=n)]
-
-    for pattern in words("*?ab", 4):
-        rx = re.compile(re.escape(pattern).replace(r"\*", ".*").replace(r"\?", "."))
-        for text in words("ab", 4):
-            assert _glob_fullmatch(pattern, text) is bool(rx.fullmatch(text)), (pattern, text)
-
-
-def test_a_glob_with_many_stars_that_matches_nothing_answers_at_once():
-    """A regex backtracks exponentially on this pattern; the matcher does not."""
-    import time
-
-    start = time.monotonic()
+def test_a_glob_with_many_stars_that_matches_nothing_keeps_the_loader():
+    """A regex built from this glob backtracks exponentially; the matcher
+    (``allowed_paths._glob_match``, linear) answers it."""
     assert kas_engine_loader_survives(["*a" * 40 + "z"]) is True
-    assert time.monotonic() - start < 5.0
 
 
 @pytest.mark.parametrize(

@@ -440,33 +440,10 @@ def _kas_pattern_matches(pattern: str, tool_id: str, tags: tuple[str, ...]) -> b
     so it is not modelled.
     """
     if "*" in pattern or "?" in pattern:
-        return any(_glob_fullmatch(pattern, name) for name in (tool_id, *tags))
+        from kiro_crew.platform.allowed_paths import _glob_match  # noqa: PLC0415
+
+        return any(_glob_match(pattern, name) for name in (tool_id, *tags))
     return pattern == tool_id or pattern in tags
-
-
-def _glob_fullmatch(pattern: str, text: str) -> bool:
-    """Whether *pattern* (``*`` any run, ``?`` one character, all else literal)
-    matches the whole of *text*, in at most ``len(pattern) * len(text)`` steps.
-
-    A regex would backtrack exponentially on a non-matching pattern with many
-    ``*``; this keeps only the last ``*`` and retries from it.
-    """
-    p = t = 0
-    star = mark = -1
-    while t < len(text):
-        if p < len(pattern) and pattern[p] in ("?", text[t]) and pattern[p] != "*":
-            p += 1
-            t += 1
-        elif p < len(pattern) and pattern[p] == "*":
-            star, mark = p, t
-            p += 1
-        elif star >= 0:
-            p = star + 1
-            mark += 1
-            t = mark
-        else:
-            return False
-    return all(c == "*" for c in pattern[p:])
 
 
 def kas_engine_loader_survives(excluded: object) -> bool:
