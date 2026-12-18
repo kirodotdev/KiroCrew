@@ -60,6 +60,7 @@ class _Records:
         self.by_key: dict[str, ExecutionContext] = {}
         self.fail_next_bind = False
         self.logged: list[tuple[str, dict]] = []
+        self.written: list[str] = []
 
     def read(self, key: str, **_kw: Any) -> ExecutionContext | None:
         return self.by_key.get(key)
@@ -68,6 +69,7 @@ class _Records:
         expected = kw.get("expected", ...)
         if expected is not ... and self.by_key.get(key) != expected:
             raise ValueError("session changed during admission")
+        self.written.append(key)
         self.by_key[key] = execution
 
 
@@ -1115,6 +1117,17 @@ async def test_an_item_with_an_open_ask_is_refused_and_keeps_its_ask(records, de
     assert item.ask == asked and not item.decision, item
     assert _granted(records) == () and sel.selection_of(records.by_key[WORKER_KEY]) == ()
     assert delivered == []
+
+
+async def test_an_open_ask_is_refused_before_the_record_is_written(records, delivered):
+    """No worker start can read names the ledger refuses: the record is never written."""
+    item_id = _open_item()
+    wl.apply_ask_record(CONDUCTOR, item_id, what="Pick one")
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 409 and body["code"] == "item_asked", body
+    assert records.written == [], records.written
 
 
 async def test_a_release_in_the_gap_is_refused_and_puts_the_record_back(

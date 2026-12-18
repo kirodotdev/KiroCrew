@@ -318,6 +318,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             return routes._refuse_409(
                 "item_not_bound", f"Item {item_id!r} is bound to no open session on this gateway."
             )
+        if item.ask:  # before the record write; ``unchanged`` covers an ask filed after
+            routes._audit(key, OPERATION, "denied", resources=item_id, error="item_asked")
+            return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
         # And on one worker, whose record a grant on its earlier item can still roll back.
         async with _WORKER_LOCKS.setdefault(session_key, asyncio.Lock()):
             try:
