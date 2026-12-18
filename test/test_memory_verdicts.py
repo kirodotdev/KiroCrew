@@ -14,6 +14,7 @@ import textwrap
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from memory_verdict_keys_helpers import _fixed_version_keys  # noqa: F401 -- autouse
 
 from kiro_crew import memory_verdicts as mv
 from kiro_crew._sqlite_compat import sqlite3
@@ -265,6 +266,9 @@ def test_the_version_is_keyed_and_carries_no_bits_of_the_value(v2, tmp_path):
     other = {"value_json": '"token sk-BBBB2222"'}
     secret = mv.key(v2)
     assert secret and len(secret) == 32
+    # The first key of the fixed test sequence (memory_verdict_keys_helpers): every
+    # version a test checks is the same on every run.
+    assert secret == hashlib.sha256(b"memory-verdict-key-0").digest()
     for row in (shown, other):
         expected = hmac.new(
             secret, ("f\0" + row["value_json"]).encode("utf-8"), hashlib.sha256

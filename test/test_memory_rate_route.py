@@ -16,6 +16,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from ephemeral_sessions_helpers import _make_state
 from governance_chokepoints_helpers import _install, _isolate  # noqa: F401 -- autouse
+from memory_verdict_keys_helpers import _fixed_version_keys  # noqa: F401 -- autouse
 
 from kiro_crew import mcp_core
 from kiro_crew import memory_verdicts as mv
