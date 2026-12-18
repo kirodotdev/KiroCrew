@@ -16991,7 +16991,7 @@
         "channel_publishes_older_version": "Il canale {{channel}} pubblica attualmente la v{{version}}, più vecchia della build in esecuzione, quindi non ha aggiornamenti da offrire. <link>Scarica la v{{version}}</link> per passare a quel canale.",
         "switch_to_version": "Passa alla v{{version}}",
         "arm_status_poll_failing": "Impossibile aggiornare lo stato di approvazione dal gateway.",
-        "auto_update_setting_unavailable": "Impossibile caricare l’impostazione degli aggiornamenti automatici. Finché non viene caricata, l’interruttore mostra il valore predefinito: attivo.",
+        "auto_update_setting_unavailable": "Impossibile caricare l’impostazione degli aggiornamenti automatici. Finché non viene caricata, l’interruttore mostra il valore predefinito: disattivo.",
         "auto_update_refresh_failed": "Impossibile aggiornare l’impostazione degli aggiornamenti automatici, quindi viene mostrato l’ultimo valore letto.",
         "auto_update_save_answer_shown": "Impossibile caricare l’impostazione degli aggiornamenti automatici, quindi l’interruttore mostra il valore restituito dall’ultimo salvataggio.",
         "auto_update_save_failed": "Impossibile salvare l’impostazione degli aggiornamenti automatici.",

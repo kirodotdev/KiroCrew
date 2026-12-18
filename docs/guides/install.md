@@ -628,15 +628,16 @@ and the three Linux formats come from one backend tree packaged three times.
 
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
-app's own updater. By default a new release downloads in the background and
-installs shortly after midnight in your time zone (on macOS, Windows and a Linux
-AppImage; from a .deb or .rpm it waits for your quit), or the next time you
-quit the app, whichever comes first; chats that were running pick up where they stopped
+app's own updater. With **Update overnight** turned on (it is off by default) a
+new release downloads in the background and installs shortly after midnight in
+your time zone (on macOS, Windows and a Linux AppImage; from a .deb or .rpm it
+waits for your quit), or the next time you quit the app, whichever comes first;
+chats that were running pick up where they stopped
 (by default closing the window only hides it to the tray, and the first time it
 does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
-choose, turn off **Update overnight** on the About page; the app then shows each
-release on the About page, and downloads it when you click Download there.
+after closing the window** in Settings → General → Desktop app so the close button quits). With it off, the
+app shows each release on the About page, and downloads it when you click
+Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
 another read-only volume, from a macOS translocated copy (move it to

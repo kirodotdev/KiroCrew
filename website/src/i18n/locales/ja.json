@@ -16129,7 +16129,7 @@
         "channel_publishes_older_version": "{{channel}} チャンネルが現在公開しているのは v{{version}} で、実行中のビルドより古いため、更新は提示されません。<link>v{{version}} をダウンロード</link>してこのチャンネルに移れます。",
         "switch_to_version": "v{{version}} に切り替える",
         "arm_status_poll_failing": "ゲートウェイから承認状態を更新できませんでした。",
-        "auto_update_setting_unavailable": "自動更新の設定を読み込めませんでした。読み込まれるまで、スイッチはデフォルト値（オン）を表示します。",
+        "auto_update_setting_unavailable": "自動更新の設定を読み込めませんでした。読み込まれるまで、スイッチはデフォルト値（オフ）を表示します。",
         "auto_update_refresh_failed": "自動更新の設定を更新できなかったため、最後に読み取った値を表示しています。",
         "auto_update_save_answer_shown": "自動更新の設定を読み込めなかったため、スイッチには前回の保存で返された値を表示しています。",
         "auto_update_save_failed": "自動更新の設定を保存できませんでした。",

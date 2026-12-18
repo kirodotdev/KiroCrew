@@ -16129,7 +16129,7 @@
         "channel_publishes_older_version": "{{channel}} 채널이 현재 배포하는 버전은 v{{version}}(으)로, 실행 중인 빌드보다 오래되어 업데이트가 제공되지 않습니다. <link>v{{version}} 다운로드</link>하여 그 채널로 이전할 수 있습니다.",
         "switch_to_version": "v{{version}}(으)로 전환",
         "arm_status_poll_failing": "게이트웨이에서 승인 상태를 새로 고칠 수 없습니다.",
-        "auto_update_setting_unavailable": "자동 업데이트 설정을 불러올 수 없습니다. 불러올 때까지 스위치는 기본값인 켜짐으로 표시됩니다.",
+        "auto_update_setting_unavailable": "자동 업데이트 설정을 불러올 수 없습니다. 불러올 때까지 스위치는 기본값인 꺼짐으로 표시됩니다.",
         "auto_update_refresh_failed": "자동 업데이트 설정을 새로 고칠 수 없어 마지막으로 읽은 값을 표시합니다.",
         "auto_update_save_answer_shown": "자동 업데이트 설정을 불러올 수 없어 스위치에 마지막 저장에서 반환된 값을 표시합니다.",
         "auto_update_save_failed": "자동 업데이트 설정을 저장할 수 없습니다.",

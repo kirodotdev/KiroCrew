@@ -16991,7 +16991,7 @@
         "channel_publishes_older_version": "Le canal {{channel}} publie actuellement la v{{version}}, plus ancienne que la version que vous exécutez : il n'a donc aucune mise à jour à proposer. <link>Téléchargez la v{{version}}</link> pour passer sur ce canal.",
         "switch_to_version": "Passer à la v{{version}}",
         "arm_status_poll_failing": "Impossible d’actualiser l’état d’approbation depuis la passerelle.",
-        "auto_update_setting_unavailable": "Impossible de charger le réglage des mises à jour automatiques. En attendant, l’interrupteur affiche la valeur par défaut : activé.",
+        "auto_update_setting_unavailable": "Impossible de charger le réglage des mises à jour automatiques. En attendant, l’interrupteur affiche la valeur par défaut : désactivé.",
         "auto_update_refresh_failed": "Impossible d’actualiser le réglage des mises à jour automatiques, la dernière valeur lue est donc affichée.",
         "auto_update_save_answer_shown": "Impossible de charger le réglage des mises à jour automatiques, l’interrupteur affiche donc la valeur renvoyée par ton dernier enregistrement.",
         "auto_update_save_failed": "Impossible d’enregistrer le réglage des mises à jour automatiques.",
