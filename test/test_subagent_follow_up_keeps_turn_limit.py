@@ -76,8 +76,9 @@ async def test_a_follow_up_runs_under_its_runs_turn_limit() -> None:
     manager._ctx_builder.hooks.on_tool_call = MagicMock(
         return_value=ToolHookResult(action=TOOL_ALLOW)
     )
-    # The configured default must be wider than the run's budget, or the test proves nothing.
-    assert manager._default_turn_limit > REQUESTS > RUN_MAX_TURNS
+    # The configured default (0, no limit) must be wider than the run's budget, or the
+    # test proves nothing.
+    assert manager._default_turn_limit == 0 and REQUESTS > RUN_MAX_TURNS
     run = SubagentInfo(id=RUN_ID, task="fix the parser", max_turns=RUN_MAX_TURNS)
     manager._agents[RUN_ID] = run
     with (

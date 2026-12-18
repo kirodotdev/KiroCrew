@@ -1078,7 +1078,6 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         parsed_agent_specs,
         spec_is_toolless,
     )
-    from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING  # noqa: F401
     from kiro_crew.constants import (  # noqa: F401
         DEFAULT_SUBAGENT_MAX_TURNS,
         LEAKED_TOOL_CALL_NOTE,

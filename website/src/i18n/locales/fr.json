@@ -15022,7 +15022,7 @@
         "session_timeout": "Délai d'expiration de session",
         "subagent_settings": "Paramètres des sous-agents",
         "takes_effect_on_next_session_range_60_86400s": "Prend effet à la prochaine session. Plage : 60–86400s.",
-        "tool_call_budget_per_subagent_1_1000_default_100": "Nombre d’appels d’outils qu’un sous-agent peut faire avant de s’arrêter. Un tour est un appel d’outil (1–1000). Par défaut : 1000.",
+        "tool_call_limit_per_subagent_0_is_no_limit": "Nombre d’appels d’outils qu’un sous-agent peut faire avant de s’arrêter. Un tour est un appel d’outil. 0 signifie aucune limite. Par défaut : 0.",
         "used_by": "Utilisé par",
         "using_global_memory_settings": "Utilisation des paramètres de mémoire globaux",
         "using_legacy_mode_agent_default_agent_as_agent_t": "Mode héritage — agent.default_agent comme agent personnalisé",

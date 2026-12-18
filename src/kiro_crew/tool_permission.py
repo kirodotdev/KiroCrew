@@ -214,7 +214,7 @@ Outcome = Literal["approved", "auto_approved", "refused", "rejected", "floor_ref
 
 #: Why a run abandons a request (:func:`bail`): one of its limits, or a stop in
 #: progress; each is a refusal rung.
-BailReason = Literal["turn_limit", "child_escalation_limit", "stopped"]
+BailReason = Literal["turn_limit", "credit_limit", "child_escalation_limit", "stopped"]
 
 
 @dataclass(frozen=True)
@@ -1046,6 +1046,7 @@ _SUBAGENT_REFUSALS: Mapping[str, tuple[str, str]] = MappingProxyType(
         "approval_expired": ("", "approval_expired"),
         "headless": ("", "no_policy_deny_default"),
         "turn_limit": ("turn_limit", ""),
+        "credit_limit": ("credit_limit", ""),
         "child_escalation_limit": ("child_escalation_limit", ""),
         "stopped": ("stopped", ""),
     }

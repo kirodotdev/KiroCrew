@@ -825,9 +825,10 @@ describe('KiroCrewCfgTab — subagent settings', () => {
   it('clamps every numeric input to its own bounds', async () => {
     await renderRun()
 
-    // A blank max-turns collapses to the minimum rather than NaN.
+    // A blank max-turns stays blank: 0 means no limit, so it is never filled in for the
+    // operator (the Save test below covers the disabled button).
     fireEvent.change(num('Max Turns per Subagent'), { target: { value: '' } })
-    expect(num('Max Turns per Subagent').value).toBe('1')
+    expect(num('Max Turns per Subagent').value).toBe('')
 
     // Negative concurrency floors at 0, which means auto.
     fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '-3' } })
@@ -886,9 +887,46 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     seed(sparse)
 
     await renderRun()
-    expect(num('Max Turns per Subagent').value).toBe('100')
+    // No stored turn limit shows 0, which is no limit.
+    expect(num('Max Turns per Subagent').value).toBe('0')
     expect(num('Max Concurrent Subagents').value).toBe('3')
     expect(saveBtn()).toBeDisabled()
+  })
+
+  it('refuses a turn limit outside the safe integer range', async () => {
+    await renderRun()
+    const field = num('Max Turns per Subagent')
+    fireEvent.change(field, { target: { value: '9223372036854775807' } })
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(saveBtn()).toBeDisabled()
+    fireEvent.click(saveBtn())
+    expect(api.saveKirocrewConfig).not.toHaveBeenCalled()
+
+    fireEvent.change(field, { target: { value: String(Number.MAX_SAFE_INTEGER) } })
+    expect(saveBtn()).toBeEnabled()
+  })
+
+  it('does not save an emptied turn limit as no limit', async () => {
+    const m = vi.mocked(api)
+    await renderRun()
+
+    // 0 removes the limit, so an emptied field stays a draft until a number is typed.
+    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '' } })
+    expect(saveBtn()).toBeDisabled()
+    expect(num('Max Turns per Subagent')).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.click(saveBtn())
+    expect(m.saveKirocrewConfig).not.toHaveBeenCalled()
+
+    // An explicit 0 is the operator's own choice of no limit.
+    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '0' } })
+    expect(saveBtn()).toBeEnabled()
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    expect(m.saveKirocrewConfig).toHaveBeenCalledWith({
+      subagent_max_turns: 0,
+      max_subagents: 3,
+      subagent_auto_max: 16,
+    })
   })
 })
 

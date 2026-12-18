@@ -14657,7 +14657,7 @@
         "session_timeout": "সেশন টাইমআউট",
         "subagent_settings": "সাবএজেন্ট সেটিংস",
         "takes_effect_on_next_session_range_60_86400s": "পরের সেশনে কার্যকর হবে। সীমা: 60–86400s।",
-        "tool_call_budget_per_subagent_1_1000_default_100": "একটি সাবএজেন্ট থামার আগে কতগুলি টুল কল করতে পারে। একটি টার্ন মানে একটি টুল কল (1–1000)। ডিফল্ট: 1000।",
+        "tool_call_limit_per_subagent_0_is_no_limit": "একটি সাবএজেন্ট থামার আগে কতগুলি টুল কল করতে পারে। একটি টার্ন মানে একটি টুল কল। 0 মানে কোনো সীমা নেই। ডিফল্ট: 0।",
         "used_by": "যেখানে ব্যবহৃত",
         "using_global_memory_settings": "গ্লোবাল মেমরি সেটিংস ব্যবহার করা হচ্ছে",
         "using_legacy_mode_agent_default_agent_as_agent_t": "লিগ্যাসি মোড ব্যবহার হচ্ছে — কাস্টম এজেন্ট হিসেবে agent.default_agent",

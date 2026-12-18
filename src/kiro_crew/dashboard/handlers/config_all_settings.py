@@ -70,8 +70,8 @@ READONLY_REASONS: dict[str, str] = {
     # (agent_sdk/backends_routing.permission_value_for).
     "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
-    # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the table range alone
-    # (0..SUBAGENT_TIMEOUT_MAX) would let this page save one.
+    # SUBAGENT_TIMEOUT_MIN and logs it as possible tampering; the page has no
+    # range that says "0 or at least SUBAGENT_TIMEOUT_MIN", so it could save one.
     "agent.subagent_timeout_secs": WHY_SAFETY,
     "mcp.honour_auto_approve": WHY_SAFETY,
     "mcp.protect_kiro_permission_rules": WHY_SAFETY,

@@ -101,7 +101,16 @@ async def test_hard_cap_honors_persisted_config(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_subagent_max_turns_still_bounded(tmp_path):
+async def test_subagent_max_turns_has_no_upper_bound(tmp_path):
     cfg = tmp_path / "config.json"
     res = await _put({"subagent_max_turns": 9999}, cfg)
-    assert res.status == 400  # generic 1..SUBAGENT_MAX_TURNS_CEILING rule unchanged
+    assert res.status == 200
+    assert _written(cfg)["agent"]["subagent_max_turns"] == 9999
+
+
+@pytest.mark.asyncio
+async def test_subagent_max_turns_zero_is_no_limit_and_negative_is_refused(tmp_path):
+    cfg = tmp_path / "config.json"
+    assert (await _put({"subagent_max_turns": 0}, cfg)).status == 200
+    assert _written(cfg)["agent"]["subagent_max_turns"] == 0
+    assert (await _put({"subagent_max_turns": -1}, cfg)).status == 400

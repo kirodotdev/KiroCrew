@@ -14657,7 +14657,7 @@
         "session_timeout": "Sitzungs-Timeout",
         "subagent_settings": "Subagenten-Einstellungen",
         "takes_effect_on_next_session_range_60_86400s": "Wird in der nächsten Sitzung wirksam. Bereich: 60–86400 s.",
-        "tool_call_budget_per_subagent_1_1000_default_100": "Wie viele Tool-Aufrufe ein Subagent machen darf, bevor er stoppt. Ein Durchlauf ist ein Tool-Aufruf (1–1000). Standard: 1000.",
+        "tool_call_limit_per_subagent_0_is_no_limit": "Wie viele Tool-Aufrufe ein Subagent machen darf, bevor er stoppt. Ein Durchlauf ist ein Tool-Aufruf. 0 bedeutet keine Begrenzung. Standard: 0.",
         "used_by": "Verwendet von",
         "using_global_memory_settings": "Globale Erinnerungseinstellungen werden verwendet",
         "using_legacy_mode_agent_default_agent_as_agent_t": "Legacy-Modus wird verwendet — agent.default_agent als benutzerdefinierter Agent",

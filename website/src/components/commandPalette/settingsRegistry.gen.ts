@@ -114,7 +114,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.subagent_max_turns",
     "settingId": "agent.max-turns-per-subagent",
     "label": "Max Turns per Subagent",
-    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000."
+    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call. 0 means no limit. Default: 0."
   },
   {
     "id": "agent.model-strands",

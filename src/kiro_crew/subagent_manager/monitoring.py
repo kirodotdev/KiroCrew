@@ -1515,8 +1515,8 @@ class OrphanStallMonitor(ManagerComponent):
                     elapsed = mono_now - info._started_mono
                 else:
                     elapsed = mono_now - exec_started
-                deadline = info.timeout_secs or self._manager._default_timeout
-                if elapsed <= deadline:
+                deadline = info.reap_deadline(self._manager._default_timeout)
+                if deadline <= 0 or elapsed <= deadline:
                     continue
                 logger.warning(
                     "Reaper: subagent %s exceeded %ds (ran %.0fs), force-killing",
@@ -1829,8 +1829,8 @@ class OrphanStallMonitor(ManagerComponent):
         signal and records the slow command, but NEVER terminates the agent, so
         a slow-but-healthy command can only ever produce a self-clearing badge.
         Escalating a ``DEAD`` verdict to an early reap would be a change to kill
-        semantics and is intentionally NOT part of this; the wall-clock reaper at
-        ``_TIMEOUT_SECS`` remains the only automatic terminator.
+        semantics and is intentionally NOT part of this; a positive run deadline
+        and the credit budget are the only automatic terminators.
         """
         if not (info.turns > 0 or info._pid is not None):
             return
