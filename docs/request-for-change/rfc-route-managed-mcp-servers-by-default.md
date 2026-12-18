@@ -117,7 +117,7 @@ per-chat copy does there, so sharing narrows nothing.
 
 | Condition | Why |
 |---|---|
-| `mcp_gateway.enabled` is true | Sharing off keeps today's per-chat topology, so the switch stays the one way back. |
+| `mcp_gateway.enabled` is true | Turning off sharing stops pooling, but new chats still use stubs with private backends until the gateway restarts. Restart the gateway to apply the new routing and restore direct per-chat launches for servers routed only by default. |
 | `stub_overrides` has no entry for `kirocrew-core` | An operator's on or off is theirs; an off written by MCP Management holds. |
 | `cwd_use` does not answer `kirocrew-core` `uses_cwd` | The existing last-step drop in `_resolve_stub_servers` keeps working. |
 
