@@ -18,6 +18,7 @@ import { i18nT } from '../../../i18n/t'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
 import { KasRunList } from './KasRunView'
+import { KasDockModeSetting } from './KasWorkflowSettings'
 import { useKasProjectRuns, useKasState } from './useKasWorkflows'
 import { useKasRecipeDetail, useKasRecipeMutations, useKasRecipesList } from './useKasRecipes'
 
@@ -112,6 +113,13 @@ export default function KasWorkflowsPanel() {
           <KasRunList runs={runs.rows} approvals={runs.approvals} emptyText={i18nT('apps.workflows.kas.no_runs')} />
         </section>
       ) : null}
+
+      {/* How several live workflows in one chat collapse (device-local). This
+          panel only renders behind `KasEngineGate`, so it shows only while the
+          switch is on and the backend is Kiro Agent. */}
+      <div className="flex flex-col gap-2 border-t border-border pt-3">
+        <KasDockModeSetting />
+      </div>
     </div>
   )
 }
