@@ -252,6 +252,32 @@ describe('Bot messaging channel pane', () => {
     expect(mark).toHaveBeenCalledWith('team', 7)
   })
 
+  it('an unread reply below the fold is marked read only once the pane reaches it', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
+      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {} },
+      { id: 2, by: 'momo', ts: 2000, text: 'below the fold', reacts: {} },
+    ])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    // A 100px pane over two 100px rows: only the first is in view at the top.
+    const box = (el: Element, k: 'scrollHeight' | 'clientHeight') =>
+      (el as HTMLElement).dataset.testid === 'bot-messaging-messages' ? (k === 'scrollHeight' ? 200 : 100) : 0
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return box(this, 'scrollHeight') })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return box(this, 'clientHeight') })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return (Number(this.dataset.msgId || 1) - 1) * 100 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
+    renderPane()
+    await screen.findByText('below the fold')
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 1))
+    expect(mark).not.toHaveBeenCalledWith('team', 2)
+    const pane = screen.getByTestId('bot-messaging-messages')
+    await act(async () => {
+      pane.scrollTop = 100
+      fireEvent.scroll(pane)
+    })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 2))
+  })
+
   it('a membership line is worded on the page from what happened', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 3, by: 'system', ts: 1, text: '', reacts: {}, system: true, event: { type: 'member.added', member: 'momo', by: 'owner' } },

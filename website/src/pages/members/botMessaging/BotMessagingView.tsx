@@ -3,7 +3,7 @@
  * New channel dialog. Data and actions come from `useBotMessaging.ts`, which reads
  * everything through `botMessagingApi`.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AtSign, Eye, Hash, HandHeart, Info, Lock, Plus, SmilePlus, Sparkles, ThumbsUp, X, type LucideIcon } from 'lucide-react'
 
@@ -445,10 +445,13 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   const [markFailed, setMarkFailed] = useState(false)
   const draftHeld = useBotMessagingDraftHeld()
   const unread = c?.unread ?? 0
-  // What arrives while the channel is on screen is read, once its history shows,
-  // and only up to the newest message shown. A failed mark is tried again with the
-  // next read of the history.
-  const shownThrough = Math.max(0, ...(history.data ?? []).filter(m => !m.system).map(m => m.id))
+  // Read only through the newest message the owner has reached in the scroll pane
+  // (ConversationBody reports it), never through one still below the fold.
+  const [reached, setReached] = useState({ ch: channelId, id: 0 })
+  const shownThrough = reached.ch === channelId ? reached.id : 0
+  const onReached = useCallback((id: number) => {
+    setReached(r => (r.ch === channelId ? (id > r.id ? { ch: channelId, id } : r) : { ch: channelId, id }))
+  }, [channelId])
   // One try per message shown: a refused mark is not sent again until a newer
   // message shows, so a mark the server keeps refusing cannot loop.
   const tried = useRef('')
@@ -469,12 +472,13 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
       onToggleInfo={onToggleInfo}
       infoOpen={infoOpen}
       headerLead={headerLead}
+      onReached={onReached}
       notice={<ErrorNotice variant="inline" askAgent={!draftHeld} message={markFailed ? t('pages.botMessaging.mark_read_failed') : null} className="mx-4 mt-2" testId="bot-messaging-mark-read-error" />}
     />
   )
 }
 
-function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, notice }: {
+function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, notice, onReached }: {
   c: Channel
   msgs: Msg[]
   bot: string
@@ -482,6 +486,8 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
   infoOpen?: boolean
   headerLead?: ReactNode
   notice?: ReactNode
+  /** Told the newest message id whose row the scroll pane has shown in full. */
+  onReached?: (id: number) => void
 }) {
   const { t } = useTranslation()
   const title = useTitle(c, bot)
@@ -489,6 +495,25 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
   // No hand-off while the message box holds unsent text: leaving would lose it.
   const draftHeld = useBotMessagingDraftHeld()
   const action = useAction()
+  const pane = useRef<HTMLDivElement>(null)
+  // The newest message row the pane has shown whole: at the bottom, the newest of
+  // all; else the last row whose bottom edge is inside the view.
+  const report = useCallback(() => {
+    const el = pane.current
+    const real = msgs.filter(m => !m.system)
+    if (!el || !onReached || real.length === 0) return
+    const bottom = el.scrollTop + el.clientHeight
+    if (bottom >= el.scrollHeight - 8) {
+      onReached(real[real.length - 1].id)
+      return
+    }
+    let seen = 0
+    el.querySelectorAll<HTMLElement>('[data-msg-id]').forEach(row => {
+      if (row.offsetTop + row.offsetHeight <= bottom) seen = Math.max(seen, Number(row.dataset.msgId))
+    })
+    if (seen > 0) onReached(seen)
+  }, [msgs, onReached])
+  useEffect(() => { report() }, [report])
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
       <header className="flex items-center gap-2 border-b border-border px-4 py-2.5" data-testid="bot-messaging-conversation-header">
@@ -507,8 +532,13 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
       <ErrorNotice variant="inline" askAgent={!draftHeld} message={readFailed ? t('pages.botMessaging.read_failed') : null} className="mx-4 mt-2" testId="bot-messaging-read-error" />
       <ErrorNotice variant="inline" askAgent={!draftHeld} message={action.failed ? t('pages.botMessaging.action_failed') : null} className="mx-4 mt-2" testId="bot-messaging-action-error" />
       {notice}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-live="polite" data-testid="bot-messaging-messages">
-        {msgs.map(m => <MessageRow key={m.id} m={m} channelId={c.id} run={action.run} />)}
+      {/* relative: each row's offsetTop is measured from this pane. */}
+      <div ref={pane} onScroll={report} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-live="polite" data-testid="bot-messaging-messages">
+        {msgs.map(m => (
+          <div key={m.id} data-msg-id={m.system ? undefined : m.id}>
+            <MessageRow m={m} channelId={c.id} run={action.run} />
+          </div>
+        ))}
       </div>
       <Composer key={c.id} c={c} bot={bot} />
     </section>
