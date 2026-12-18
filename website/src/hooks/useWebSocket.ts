@@ -111,7 +111,7 @@ export { __resetRedactionHealForTests, __resetTurnEndCronRefreshForTests, healRe
 // prefix would let a refresh reach a different cache entry from the frame.
 export { MEMBER_DASHBOARD_QUERY_PREFIX, SESSION_DASHBOARD_QUERY_PREFIX, handleDashboardMoved } from './websocket/serverState'
 export { DASHBOARD_FIELDS_FRAME, subscribeDashboardFields } from './websocket/dashboardFields'
-export { identityOf, askIdsOf, reconcileQuestions, staleAskIds } from './websocket/composerCards'
+export { identityOf, askIdsOf, reconcileQuestions, staleAskIds, useComposerCards } from './websocket/composerCards'
 export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
@@ -703,7 +703,7 @@ export function useWebSocket() {
             // the server's own record — the question is genuinely unanswered
             // again. Harmless when the cancelled message was not an answer: the
             // snapshot then lists nothing for the slot and adds nothing.
-            cards.syncPendingQuestions()
+            cards.syncPendingQuestions(data.slot)
             break
           case 'queue_edit':
             // The frame's `meta` is the entry's post-edit attachment lists;
