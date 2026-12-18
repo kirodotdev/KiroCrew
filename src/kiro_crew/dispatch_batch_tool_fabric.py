@@ -85,14 +85,14 @@ def run_work_dispatch_batch(args: dict[str, Any], ctx: ToolContext) -> str:
         if not unfinished:
             return queued
         rows = [f"- {item_id}: {str(why)[:300]}" for item_id, why in list(unfinished.items())[:20]]
-        head = f"Unfinished starts, reason not on the item: {resp.get('unfinished_total')}"
+        head = f"Failed starts, reason not on the item: {resp.get('unfinished_total')}"
         return redact("\n".join([queued, head, *rows]))
     lines = [
         f"Created {resp.get('created', 0)} item(s) (batch {resp.get('batch_id')}, "
         f"{resp.get('first_item_id')} .. {resp.get('last_item_id')}); the gateway is "
         f"starting {resp.get('starting', 0)} session(s) one at a time. A start that "
-        "fails is written on its item, or listed under unfinished when that write is "
-        "refused too. Track them with work_ledger_read summary=true "
+        "fails is written on its item once, or listed under unfinished when that write "
+        "is refused too. Track them with work_ledger_read summary=true "
         "(reconcile.open_starting counts the queue)."
     ]
     forecast = budget_report.forecast_line(resp.get("forecast"))

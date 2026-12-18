@@ -399,19 +399,6 @@ def unfinished(
     return {"unfinished_total": len(kept), "unfinished": named} if kept else {}
 
 
-#: Waits between the tries of a refused-and-undone write: 5 tries in 7.5 s.
-RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0)
-_sleep = asyncio.sleep
-
-
-async def pause(secs: float) -> bool:
-    """Wait *secs* in slices; ``False`` as soon as the gateway is stopping."""
-    while secs > 0 and not _stopping():
-        await _sleep(min(secs, 0.25))
-        secs -= 0.25
-    return not _stopping()
-
-
 #: The running start tasks, held so the loop does not drop one mid-batch.
 _TASKS: set["asyncio.Task[None]"] = set()
 
@@ -502,10 +489,6 @@ async def start_items(
         return why
 
     write = logged
-    try:  # filed in the caller's folder, as a one-item create is; a failed read files none
-        folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
-    except Exception:  # noqa: BLE001
-        folder = ""
 
     for item_id, spec in queue:
         try:
@@ -526,7 +509,7 @@ async def start_items(
                     await _start_one(
                         state,
                         key,
-                        {**session, "folder_id": folder},
+                        session,
                         item_id,
                         spec,
                         fence=fence,
@@ -635,6 +618,10 @@ async def _start_one(
         await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
     await sc.prewarm_enabled_check()
+    try:  # filed in the caller's folder, as a one-item create is; a failed read files none
+        folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
+    except Exception:  # noqa: BLE001
+        folder = ""
     try:
         created = await sc.create_session(
             state,
@@ -642,8 +629,8 @@ async def _start_one(
             title=str(spec.get("session_title") or spec.get("title") or ""),
             agent=str(session.get("agent") or ""),
             agent_kind=str(session.get("agent_kind") or ""),
-            folder_id=str(session.get("folder_id") or ""),
-            folder_inherited=bool(session.get("folder_id")),
+            folder_id=folder,
+            folder_inherited=bool(folder),
             model=str(session.get("model") or ""),
             reasoning_effort=session.get("reasoning_effort"),
             trigger_skills=session.get("skills"),
@@ -671,17 +658,19 @@ async def _start_one(
         return
     try:
         why = await bind(item_id, worker)
-    except Exception as exc:  # noqa: BLE001 - what landed is read below
+    except Exception as exc:  # noqa: BLE001 - written on the item
         why = _say(exc)
-    # A bind answered as refused (or raised) may still have landed: then it is started.
-    bound: bool | None = False
-    if why:
-        bound = await asyncio.to_thread(fabric.batch_item_bound_to, key, item_id, worker)
-    if bound is None:  # not known: the session is left as it is, and the decide says so
-        why += f"; whether it landed could not be read, so its session {worker} is left open"
-        await write("decide", {"item_id": item_id, "decision": f"work_dispatch bind: {why}"})
-        return
-    why = "" if bound else why
+    if why:  # a refused or raised bind may still have landed: read the item back
+        lk = fabric.session_ledger.ledger_key
+        try:
+            got = await asyncio.to_thread(
+                fabric.work_ledger.read_work_item, lk(key), item_id, strict=True
+            )
+        except (fabric.WorkLedgerError, OSError):
+            why += f"; whether it landed could not be read, so its session {worker} is left open"
+            await write("decide", {"item_id": item_id, "decision": f"work_dispatch bind: {why}"})
+            return
+        why = "" if got is not None and got.worker_session_key == lk(worker) else why
     if why:
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
         try:

@@ -65,17 +65,6 @@ def _state(gateway: _Gateway, item_id: str) -> str:
     return f"NEITHER unbound: reason={why!r} untold={untold}"
 
 
-def _landed_then(answer: dict[str, Any]):
-    """A ``_batch_record`` stand-in: the write lands, then is answered with *answer*."""
-
-    async def record(state, key, body, **_kw):
-        fields = {k: v for k, v in body.items() if k != "action"}
-        wl.apply_conductor_action(CONDUCTOR, body["action"], **fields)
-        return 503, dict(answer)
-
-    return record
-
-
 def _raise(exc: BaseException):
     async def raised(*_a: Any, **_k: Any):
         raise exc
@@ -93,40 +82,18 @@ def test_a_start_that_cannot_be_recorded_names_it_and_stays_startable(monkeypatc
     assert _state(gateway, item) == "1"
 
 
-def test_a_bind_that_landed_but_reads_as_not_undone_is_seeded_not_closed(monkeypatch) -> None:
+def test_a_bind_that_raises_closes_its_session_and_says_why(monkeypatch) -> None:
     gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
     (item,) = _items(1)
     _stored_batch([item])
-    real = fabric._batch_record
-
-    async def record(state, key, body, **kw):
-        if body["action"] == "bind":
-            return await _landed_then(STUCK)(state, key, body)
-        return await real(state, key, body, **kw)
-
-    monkeypatch.setattr(fabric, "_batch_record", record)
-    _start(gateway, board, [item])
-    assert gateway.closed == [] and gateway.sent == ["chat-100-w"]
-    assert _state(gateway, item) == "2"
-
-
-@pytest.mark.parametrize("landed", [False, True], ids=["before-landing", "after-landing"])
-def test_a_bind_that_raises_closes_or_seeds_by_what_landed(monkeypatch, landed) -> None:
-    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
-    (item,) = _items(1)
-    _stored_batch([item])
-    bind = board.bind
 
     async def broken(item_id: str, worker: str) -> str:
-        if landed:
-            await bind(item_id, worker)
         raise OSError("the board volume answered EIO")
 
     board.bind = broken
     _start(gateway, board, [item])
-    assert _state(gateway, item) == ("1" if not landed else "2")
-    if not landed:
-        assert gateway.closed == ["chat-100-w"] and "step bind" in _item(item).decision
+    assert _state(gateway, item) == "1"
+    assert gateway.closed == ["chat-100-w"] and "step bind" in _item(item).decision
 
 
 def test_a_stop_whose_close_fails_names_the_session_left_open(monkeypatch) -> None:
@@ -147,9 +114,6 @@ _FAILURES = {
     "create_raises": lambda mp, g, b: mp.setattr(sc, "create_session", _raise(OSError("eio"))),
     "create_no_target": lambda mp, g, b: mp.setattr(sc, "create_session", _no_target),
     "bind_refused": lambda mp, g, b: b.plans.update(bind=[{"ok": False, "code": "x"}] * 9),
-    "bind_stuck_landed": lambda mp, g, b: mp.setattr(
-        fabric, "_batch_record", _per_action(bind=_landed_then(STUCK))
-    ),
     "bind_raises": lambda mp, g, b: setattr(b, "bind", _raise(OSError("eio"))),
     "bind_close_fails": lambda mp, g, b: (
         b.plans.update(bind=[{"ok": False, "code": "x"}]),
@@ -160,18 +124,6 @@ _FAILURES = {
 
 async def _no_target(*_a: Any, **_k: Any) -> dict:
     return {}
-
-
-def _per_action(**records: Any):
-    real = fabric._batch_record
-
-    async def record(state, key, body, **kw):
-        handler = records.get(body["action"])
-        if handler is not None:
-            return await handler(state, key, body)
-        return await real(state, key, body, **kw)
-
-    return record
 
 
 @pytest.mark.parametrize("failure", sorted(_FAILURES))
@@ -249,7 +201,6 @@ def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[A
     monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     spawned: list[Any] = []
     monkeypatch.setattr(batch, "spawn", lambda coro: (spawned.append(coro), coro.close()))
-    monkeypatch.setattr(batch, "_sleep", lambda secs: asyncio.sleep(0))
     monkeypatch.setattr(fabric, "_batch_record", record)
     if store is not None:
         monkeypatch.setattr(batch, "store_specs", store)
@@ -377,34 +328,6 @@ def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> No
     assert "could not be read" in reply["not_created"][0]["error"]
 
 
-def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch) -> None:
-    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
-    (item,) = _items(1)
-    _stored_batch([item])
-    bind, real_read = board.bind, wl.read_work_item
-    after_bind = {"on": False}
-
-    async def landed_then_raised(item_id: str, worker: str) -> str:
-        await bind(item_id, worker)
-        after_bind["on"] = True
-        raise OSError("the answer was lost")
-
-    def read(*a: Any, strict: bool = False, **k: Any):
-        if after_bind["on"]:  # the read-back alone fails, once, as the store answers it
-            after_bind["on"] = False
-            if strict:
-                raise OSError("the board cannot be read")
-            return None
-        return real_read(*a, strict=strict, **k)
-
-    board.bind = landed_then_raised
-    monkeypatch.setattr(fabric.work_ledger, "read_work_item", read)
-    _start(gateway, board, [item])
-    assert gateway.closed == [] and gateway.sent == []
-    decision = _item(item).decision or batch.STARTS.failed[CONDUCTOR][item]
-    assert "could not be read" in decision and "chat-100-w" in decision
-
-
 @pytest.mark.parametrize(
     "why",
     [
@@ -422,7 +345,7 @@ def test_a_restart_refusal_the_conductors_retry_meets_too_names_no_retry(why) ->
     assert "retry_unbound=true" in batch.unstarted_decision("needs a person")
 
 
-@pytest.mark.parametrize("caller_folder", ["fld-team", ""])
+@pytest.mark.parametrize("caller_folder", ["fld-team", "", "cleared"])
 def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folder) -> None:
     """As a one-item ``work_dispatch`` is, per the creator-folder decision: the
     caller's own folder, inherited; an unfiled caller's workers open at the top level."""
@@ -434,10 +357,14 @@ def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folde
 
     async def create(state, **kw):
         asked.append({k: kw.get(k) for k in ("folder_id", "folder_inherited")})
+        if caller_folder == "cleared":  # its folder is deleted after the first start
+            conductor.folder_id = ""
         return await made(state, **kw)
 
     monkeypatch.setattr(sc, "create_session", create)
-    conductor = SimpleNamespace(folder_id=caller_folder)
+    conductor = SimpleNamespace(
+        folder_id="fld-team" if caller_folder == "cleared" else caller_folder
+    )
     monkeypatch.setattr(sc, "caller_slot_key", lambda _s, k: "chat-1" if k == CONDUCTOR else "")
     state = SimpleNamespace(get_slot=lambda name: conductor if name == "chat-1" else None)
     ids = _items(2)
@@ -454,5 +381,78 @@ def test_batch_workers_are_filed_in_the_callers_folder(monkeypatch, caller_folde
             bind=board.bind,
         )
     )
+    if caller_folder == "cleared":  # read at each create: the second opens unfiled
+        filed, unfiled = {"folder_id": "fld-team", "folder_inherited": True}, {
+            "folder_id": "",
+            "folder_inherited": False,
+        }
+        assert asked == [filed, unfiled] and len(gateway.created) == 2
+        return
     want = {"folder_id": caller_folder, "folder_inherited": bool(caller_folder)}
     assert asked == [want, want]
+
+
+# -- a bind answered refused, or that raised, is read back before it is undone ---------
+
+
+def _bind_lands_then(monkeypatch, board, answer: str, *, decides_refused: bool = False):
+    """The bind lands on the board, then answers *answer*: STUCK, or an OSError."""
+    real = fabric._batch_record
+
+    async def record(state, key, body, **kw):
+        if body["action"] == "decide" and decides_refused:
+            return 503, {"ok": False, "error": "board full", "code": "x"}
+        if body["action"] != "bind":
+            return await real(state, key, body, **kw)
+        fields = {k: v for k, v in body.items() if k != "action"}
+        wl.apply_conductor_action(CONDUCTOR, "bind", **fields)
+        if answer == "raised":
+            raise OSError("the answer was lost")
+        return 503, dict(STUCK)
+
+    monkeypatch.setattr(fabric, "_batch_record", record)
+
+
+@pytest.mark.parametrize("decides", ["kept", "refused"])
+@pytest.mark.parametrize("answer", ["refused", "raised"])
+def test_a_bind_that_landed_but_answered_refused_or_raised_is_seeded_once(
+    monkeypatch, answer, decides
+) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    (item,) = _items(1)
+    _stored_batch([item])
+    _bind_lands_then(monkeypatch, board, answer, decides_refused=decides == "refused")
+    _start(gateway, board, [item])
+    assert gateway.closed == [] and gateway.sent == ["chat-100-w"]
+    assert len(gateway.created) == 1 and _state(gateway, item) == "2"
+    assert not _item(item).decision and CONDUCTOR not in batch.STARTS.failed
+
+
+def test_a_bind_truly_refused_still_closes_its_session_and_says_why(monkeypatch) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    board.plans["bind"] = [dict(STUCK)]
+    (item,) = _items(1)
+    _stored_batch([item])
+    _start(gateway, board, [item])
+    assert gateway.closed == ["chat-100-w"] and gateway.sent == []
+    assert "stopped at step bind" in _item(item).decision and _state(gateway, item) == "1"
+
+
+@pytest.mark.parametrize("decides", ["kept", "refused"])
+def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch, decides) -> None:
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    (item,) = _items(1)
+    _stored_batch([item])
+    _bind_lands_then(monkeypatch, board, "raised", decides_refused=decides == "refused")
+    real_read = wl.read_work_item
+
+    def read(*a: Any, strict: bool = False, **k: Any):
+        if strict:
+            raise OSError("the board cannot be read")
+        return real_read(*a, **k)
+
+    monkeypatch.setattr(fabric.work_ledger, "read_work_item", read)
+    _start(gateway, board, [item])
+    assert gateway.closed == [] and gateway.sent == []
+    decision = _item(item).decision or batch.STARTS.failed[CONDUCTOR][item]
+    assert "could not be read" in decision and "chat-100-w" in decision
