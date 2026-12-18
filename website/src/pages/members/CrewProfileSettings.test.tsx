@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -47,6 +47,7 @@ import { ProfilePagePushContext, type ProfilePagePush } from './CrewProfilePanel
 import { isTrustRootTarget } from '../../guide/findTargetPolicy'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
+import { i18next } from '../../i18n/all'
 
 let lastQc: QueryClient
 let hosts: [HTMLDivElement, HTMLDivElement]
@@ -1232,6 +1233,16 @@ describe('CrewProfileSettings workers at once', () => {
     setup(member({ max_workers: 3, worker_conducts: true }))
     pick('max_workers', '4 (Workers can conduct is on)')
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
+  })
+
+  // That 4 is a count, so it is written in the reader's numerals: Bengali has its own digits.
+  it('writes that 4 in the reader\'s numerals, on the row and on its choice', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers').textContent).toMatch(/^৪ \(/)
+    open('max_workers')
+    expect(checked('max_workers').textContent).toMatch(/^৪ \(/)
   })
 
   it('follows the switch as it is flipped', async () => {
