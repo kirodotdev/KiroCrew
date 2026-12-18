@@ -119,6 +119,18 @@ class TestResolveGh:
 
         assert runner.resolve_gh() == candidate
 
+    def test_macos_does_not_probe_the_automounted_linuxbrew_prefix(self, monkeypatch):
+        # macOS automounts /home, so each probe under it is a directory-service query.
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(runner.sys, "platform", "darwin")
+        monkeypatch.setattr(
+            runner,
+            "PROVIDER_EXECUTABLE_CANDIDATES",
+            {"gh": ("/opt/homebrew/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh"), "glab": ()},
+        )
+
+        assert runner.provider_executable_candidates("gh") == ("/opt/homebrew/bin/gh",)
+
     def test_a_set_but_empty_override_fails_loudly(self, monkeypatch, tmp_path):
         """D4 lock-in: a SET override — even empty — is validated, never skipped.
 

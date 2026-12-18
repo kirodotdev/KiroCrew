@@ -771,11 +771,11 @@ class TestRouteSafety:
     def test_list_refuses_if_the_chat_is_linked_during_measurement(self, world, monkeypatch):
         _pin_now(world, "fact", _fact(world.store("")))
 
-        def measure(pins, vectors):
+        def preview(pins, vectors):
             world.live = (None, True)
-            return 100, []
+            return 100, {}
 
-        monkeypatch.setattr(pm, "measure", measure)
+        monkeypatch.setattr(pm, "preview", preview)
         answer = _route_call(world, monkeypatch, {"op": "list"})
         assert answer == {"ok": False, "reason": "restricted_session"}
 

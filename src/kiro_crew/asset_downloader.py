@@ -126,6 +126,12 @@ PART_SUFFIX = ".part"
 #: real bound and gets a far tighter guarantee.
 DEFAULT_MAX_BYTES = 8 * 1024 * 1024 * 1024
 
+#: How long a staging file goes without a write before :func:`sweep_stale_staging` may
+#: delete it. A transfer holds no lock on its file between its create and its lock, or
+#: between its close and its rename, so a suspend or a clock jump of this length landing
+#: inside one of those moments can let a sweep delete the file.
+_STALE_STAGING_SECS = 6 * 60 * 60
+
 _SSL_CA_PATHS = (
     "/etc/pki/tls/certs/ca-bundle.crt",  # AL2, RHEL, CentOS
     "/etc/ssl/certs/ca-certificates.crt",  # Debian/Ubuntu
@@ -376,9 +382,10 @@ def network_failure_cause(exc: BaseException) -> str:
 
 
 #: ``O_BINARY`` exists only on Windows (where a text-mode descriptor translates
-#: bytes); ``O_NOFOLLOW`` only on POSIX. Both read as 0 where absent.
+#: bytes); ``O_NOFOLLOW`` and ``O_NONBLOCK`` only on POSIX. Each reads as 0 where absent.
 _O_BINARY = getattr(os, "O_BINARY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 
 def _resume_partial(
@@ -828,6 +835,53 @@ def _discard(target_dir: TargetDir, name: str) -> None:
         )
 
 
+def sweep_stale_staging(folder: Path, is_staging: Callable[[str], object]) -> None:
+    """Delete what transfers that ended mid-way (killed, stopped past their budget,
+    restarted) left staged in *folder*, which their own cleanup never removed.
+
+    *is_staging* says whether a name is one the caller's transfers stage under, a shape
+    no target has. A name goes only when the check finds a regular file there older than
+    `_STALE_STAGING_SECS` and this call can then take its lock, which a live transfer holds,
+    where it can, from just after its create until its close; a filesystem that cannot lock
+    keeps every file, and over NFS on Linux a lock is the process's, so there this process's
+    own transfers rest on the age alone. A symlink or a directory is left alone, a name changed
+    after the check may go in its place, and a removal unlinks only that name.
+    """
+    cutoff = time.time() - _STALE_STAGING_SECS
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        logger.debug("Could not list %s for stale staging files", folder, exc_info=True)
+        return
+    for entry in entries:
+        if not is_staging(entry.name):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            logger.debug("Could not stat staging file %s", entry.path, exc_info=True)
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_mtime >= cutoff:
+            continue
+        try:
+            # Opened for writing, which an exclusive lock over NFS needs; non-blocking,
+            # so a FIFO swapped in after the stat cannot hang the open.
+            fd = os.open(entry.path, os.O_RDWR | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+            try:
+                held = not platform_compat.try_acquire_lock(fd, exclusive=True)
+            finally:
+                os.close(fd)  # closing releases the probe's own lock
+            if held:
+                continue
+            os.unlink(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning("Could not remove stale staging file %s: %s", entry.path, exc)
+            continue
+        logger.info("Removed stale staging file %s (%d bytes)", entry.path, info.st_size)
+
+
 def download_to(
     path: Path,
     url: str,
@@ -962,6 +1016,8 @@ def download_to(
             overflow = 0
             if out is None:
                 out = open_staging_nofollow(where, staging_name)
+                # The lock `sweep_stale_staging` probes for; see its docstring.
+                platform_compat.try_acquire_lock(out.fileno(), exclusive=True)
             staging_file = out
             # The inode every hashed byte lands in. The install compares the
             # final name against THIS, not against whatever the staging name
@@ -1105,4 +1161,5 @@ __all__ = [
     "network_failure_cause",
     "open_staging_nofollow",
     "redact_url",
+    "sweep_stale_staging",
 ]

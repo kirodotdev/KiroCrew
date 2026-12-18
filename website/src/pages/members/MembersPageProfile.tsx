@@ -30,6 +30,7 @@ import { api, type MemberRosterRow } from '../../api/client'
 import { isNotFoundError } from '../../api/apiError'
 import { CREW_BOARD_POLL_MS, crewBoardQueryKey } from '../../api/crewBoard'
 import { timedPoll, usePollRule } from '../../lib/pollRule'
+import { cancelReclickPanelToggle } from '../../lib/reclickPanelToggle'
 import { retryPolicy } from '../../api/queryClient'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
@@ -226,6 +227,9 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
     window.addEventListener('toggle-activity-panel', onToggle)
     return () => window.removeEventListener('toggle-activity-panel', onToggle)
   }, [togglePanel])
+  // A roster re-click's toggle still waiting is the open Bot's: another Bot,
+  // or leaving the page, drops it (as ChatPage does on a chat switch).
+  useEffect(() => () => cancelReclickPanelToggle(), [activeName])
 
   return {
     pillFaceRef, cardFaceRef, flightFromRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile,

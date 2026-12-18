@@ -3182,7 +3182,10 @@ mutes or marks registry-governed is withdrawn (`SessionExtras.withdrawn_stub_nam
 and both session start paths remove it from the session-level array before the
 hoist: a mute or a `type: registry` saved while a worker starts still takes effect. The
 same captured names reach the KAS projection for the background helper
-`kirocrew-lite`, which withdraws every stub its spec does not mount. A
+`kirocrew-lite`, which withdraws every stub its spec does not mount, and for every
+other KAS session, which subtracts them in place of a second lookup by name: an
+overlay rewrite that lands between the two (the boot's first one, for a chat that
+starts before the broker) would otherwise leave a server on neither side. A
 mirrored host (codex, claude) withholds from its projection the names of exactly the
 stubs that lookup returned, and its mirror holds them to the projection's own read
 of the worker spec, as it does any agent's stubs: the `tools` allowlist with its
@@ -4525,6 +4528,10 @@ Crew re-injects.
 The prompt keeps only what a server cannot say about itself: that an expected
 server is missing. Today that is the Computer Use pointer, the slot a closed spec
 gate resolves to.
+
+`CRON` is built at import by `cron_instructions()`: on native Windows, which
+refuses a `command` cron at create, it recommends a `script` job alone, and every
+other platform gets the text that names both.
 
 Each text opens with a one-line summary of at most `MAX_SUMMARY_CHARS` (250) and
 stays within `MAX_INSTRUCTIONS_CHARS` (4,096), measured 2026-10-27:
@@ -6450,6 +6457,25 @@ scales with the tool count. An operator's `ASBX_KIRO_MANDATORY_MCPS` value
 (comma-separated server names) in the gateway's environment always wins, including
 an explicit empty value; per-session overlays cannot change it.
 
+KAS also gives every session its own loader tools (`load_resource`, `tool_load`,
+`tool_call`) whatever `tools` names; only `excludedTools` takes them away. So a dashboard
+chat whose agent grants no `tool_search` may defer as well: the spawn asks the closed list
+in `acp/kas_engine_loader.GATE_ROWS` and defers only when every row is clear (the chat's
+own process, no operator `ASBX_KIRO_MANDATORY_MCPS`, an engine at or above
+`ENGINE_LOADER_MIN_ENGINE_VERSION`, a spec that mounts something (`spec_is_toolless`
+false), an `excludedTools` that leaves the loader and no
+`permissions` deny on `mcp`, no server, in the spec or an mcp.json KAS reads, whose
+`@<name>` would exclude the loader (`mcp-disclosure`, `builtin`), no sub-agent tool, `availableAgents` or `kas_subagents`
+preview, no server that is, or a sign-in through Crew could make, a Crew-owned
+Connection, no app). Any other answer, or a check that
+raises, keeps every tool loaded as above. A deferring spawn sends `enabled: false` with a
+short `neverDefer` (one-by-one picks, `mcp_server_wait`, job tools), so no session is
+refused, and the process takes no other chat, sub-agent or run step
+(`AcpRuntime.defers_mcp_tools`). Stated limits, each lasting until the chat's process next
+starts (a new chat, a restart, or the idle reset after `session.timeout_secs`): a mid-chat
+edit that drops the loader in `excludedTools`, adds a server whose `@<name>` excludes the
+loader (spec or `mcp.json`), adds a sub-agent, or makes a server a Connection leaves the deferred tools behind a loader the session may no longer reach.
+
 **Job tools.** A deferred tool also costs its first caller one extra model round
 trip, the load. For an agent whose whole procedure is a few MCP tools that is a
 round trip on every session, so each shipped agent declares its job tools, once, in
@@ -6461,6 +6487,7 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,950 |
 | `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
+| `kirocrew-mate-conductor` (a Bot's own chat) | `nothing_to_do`, the call a heartbeat wake ends on | 300 |
 | `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,050 |
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,200 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,350 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |

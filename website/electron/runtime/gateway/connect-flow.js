@@ -3,14 +3,15 @@
 async function showLoadingThenConnect(deps,
     window,
     targetBackendUrl = deps.BACKEND_URL,
-    { reconnect = false, initialPath = "", beforeNavigate } = {},
+    { reconnect = false, hidden = false, initialPath = "", beforeNavigate } = {},
   ) {
     const healthUrl = `${targetBackendUrl}/api/live`;
     const webContents = window.webContents;
     const painted = (0, deps.paintLoadingScreen)(window, { reconnect });
     // Cold boot and user-clicked retries raise. Autonomous liveness recovery
-    // loads into the existing hidden/minimized window without touching focus.
-    (0, deps.revealWindowForConnect)(window, { reconnect });
+    // loads into the existing hidden/minimized window without touching focus,
+    // and so does a launch for the Ask app's link (`hidden`).
+    (0, deps.revealWindowForConnect)(window, { reconnect, hidden });
     // A message sent before the splash loads reaches the page it replaces.
     await painted;
 

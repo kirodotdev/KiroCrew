@@ -16,7 +16,11 @@ this chat), ``limit`` (1 to 100, default 20) and ``order``, with the 400s of
 ``GET /v1/conversations/{conversation_id}/items``. The rows are the transcript the
 dashboard's whole read gets for the chat: every chained file, the rows a size rotation
 archived included (``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows not saved yet,
-without the rows behind a cron tab's display floor. A ``user`` or ``assistant`` row the chat draws as speech becomes a ``message``
+without the rows behind a cron tab's display floor. A page is first read from the
+newest rows alone (the dashboard's own bounded page, under the same derivation fence,
+cut at a turn opener), and from the whole transcript only when those rows cannot give
+the page the whole read gives (:func:`_window_items`): the newest page of a long chat
+costs its newest rows, not its whole history. A ``user`` or ``assistant`` row the chat draws as speech becomes a ``message``
 item (``system_notices.is_speech_row``); a system notice, a sub-agent or workflow
 completion envelope, a reply with no visible text, and the empty row that carries a
 turn's file changes do not.
@@ -41,9 +45,13 @@ turn. A turn's rows are listed once it ends, and a reader reads again on
 ``chat.turn.completed``. The answer is ``409 chat_busy`` with ``Retry-After`` only when
 no such row can be placed: a cron run holds the chat's linked session, a turn started
 or ended during the read, or the row the turn opened at is not in the transcript.
-Every text is redacted
-(``redact_exfiltration_urls`` then ``redact_credentials``, the order the dashboard
-uses). An item's id is a keyed hash of the chat and of its row's own identity
+For the machine owner's own dashboard session (:func:`_owner_own_dashboard`: the
+session, not an ``Authorization`` credential, and not a request the pane relay
+forwarded) every text gets the dashboard's own pass for the same field
+(``chat_utils_display._redact_for_display``) and nothing else, so the texts follow the
+owner's redaction setting as the slot detail's do, and a user's own words get none, as
+there. Every other caller gets ``redact_exfiltration_urls``, then ``redact_credentials``
+in full, whatever the setting. An item's id is a keyed hash of the chat and of its row's own identity
 (``meta.mid``), never of its place, so it stays the same across reads.
 
 Every item carries a ``crew`` object, which only this route gives: ``crew.ts`` is its
@@ -90,11 +98,46 @@ BUSY: Final = "busy"
 BUSY_RETRY_AFTER_SECS: Final = 5
 
 
-def _redacted(value: object) -> str:
+#: The fields the dashboard's slot detail shows the owner with no credential pass,
+#: whatever the setting: a user's own words (``_prepare_messages`` redacts only rows
+#: whose role is not ``user``).
+_NO_CREDENTIAL_PASS: Final = frozenset({"user"})
+
+
+def _redacted(value: object, *, owner: bool = False, field: str = "") -> str:
+    """*value* as its reader may see it. For the owner's own dashboard session (*owner*,
+    :func:`_owner_own_dashboard`) the only pass is the one the dashboard's slot detail
+    runs on that *field* (``chat_utils_display._redact_for_display``, which opens the
+    chat seam and so follows the owner's redaction setting), so a credential in a link
+    reads as the slot detail shows it. Every other reader gets the exfiltration-URL
+    scanner, then ``redact_credentials`` in full."""
     text = value if isinstance(value, str) else ""
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
+    if not owner:
+        text, _ = redact_exfiltration_urls(text)
+        text, _ = redact_credentials(text)
+    elif field not in _NO_CREDENTIAL_PASS:
+        from kiro_crew.dashboard.chat_utils_display import _redact_for_display
+
+        text = _redact_for_display(text)
     return text
+
+
+def _owner_own_dashboard(request: web.Request) -> bool:
+    """Whether *request* is the machine owner's own dashboard: the owner, not an app,
+    a Shared Crew teammate or a request the pane relay forwarded
+    (``crew_api_slot_chat_id._is_owner_own_dashboard``), and not a call carrying a
+    credential in ``Authorization``. However the dashboard was signed in (its session
+    cookie, the owner's Tailscale identity, the Kiro relay naming the owner), this is
+    the audience slot detail already serves under the owner's redaction setting
+    (``redaction_seams.OWNER_DASHBOARD``), so both routes apply it the same
+    credential-redaction policy. Fails closed."""
+    from kiro_crew.dashboard.crew_api_auth import bearer_credential
+    from kiro_crew.dashboard.crew_api_slot_chat_id import _is_owner_own_dashboard
+
+    try:
+        return bearer_credential(request) is None and _is_owner_own_dashboard(request)
+    except Exception:
+        return False
 
 
 def _is_chat_id(value: str) -> bool:
@@ -212,15 +255,28 @@ def _identity(row: dict[str, Any]) -> str:
     return f"{row.get('role')}@{row.get('ts', '')}@{digest}"
 
 
-def _ts(row: dict[str, Any]) -> str | None:
-    """The row's ``ts``, else ``None``. Redacted like every text sent here: a time the
-    gateway wrote passes unchanged, and a stored value that is not one cannot carry a
-    credential out."""
+def _ts(row: dict[str, Any], owner: bool) -> str | None:
+    """The row's ``ts``, else ``None``. Redacted like every meta text sent here: a time
+    the gateway wrote passes unchanged, and a stored value that is not one cannot carry
+    a credential out."""
     value = row.get("ts")
-    return _redacted(value) or None if isinstance(value, str) and value else None
+    return _redacted(value, owner=owner) or None if isinstance(value, str) and value else None
 
 
-def _message(row: dict[str, Any]) -> dict[str, Any] | None:
+def _content(row: dict[str, Any], owner: bool) -> object:
+    """The row's ``content``. For the owner's own dashboard session a row that is not
+    the user's has an older build's blocked-link placeholders put back as the addresses
+    its records kept, as the slot detail does before its display pass
+    (``restore_legacy_blocked_links``); the saved row is never rewritten."""
+    content = row.get("content")
+    if owner and row.get("role") != "user" and isinstance(content, str):
+        from kiro_crew.security.blocked_links import restore_legacy_blocked_links
+
+        return restore_legacy_blocked_links(content, row.get("meta"))
+    return content
+
+
+def _message(row: dict[str, Any], owner: bool) -> dict[str, Any] | None:
     from kiro_crew.dashboard.system_notices import is_file_changes_row, is_speech_row
 
     role = row.get("role")
@@ -230,25 +286,26 @@ def _message(row: dict[str, Any]) -> dict[str, Any] | None:
     speech = is_speech_row(role, row.get("content"), row.get("meta"), variants=row.get("variants"))
     if not speech or is_file_changes_row(row):
         return None
+    text = _redacted(_content(row, owner), owner=owner, field=str(role))
     part: dict[str, Any] = (
-        {"type": "input_text", "text": _redacted(row.get("content"))}
+        {"type": "input_text", "text": text}
         if role == "user"
-        else {"type": "output_text", "text": _redacted(row.get("content")), "annotations": []}
+        else {"type": "output_text", "text": text, "annotations": []}
     )
     return {
         "type": "message",
         "role": role,
         "status": "completed",
         "content": [part],
-        "crew": {"ts": _ts(row)},
+        "crew": {"ts": _ts(row, owner)},
     }
 
 
-def _tool_text(value: object) -> str | None:
-    return _redacted(value) if isinstance(value, str) else None
+def _tool_text(value: object, owner: bool) -> str | None:
+    return _redacted(value, owner=owner) if isinstance(value, str) else None
 
 
-def _tool_item(row: dict[str, Any]) -> dict[str, Any]:
+def _tool_item(row: dict[str, Any], owner: bool) -> dict[str, Any]:
     from kiro_crew.tool_row_prefix import strip_tool_row_lead
 
     raw = row.get("meta")
@@ -257,15 +314,20 @@ def _tool_item(row: dict[str, Any]) -> dict[str, Any]:
     title = strip_tool_row_lead(str(row.get("content") or ""))
     return {
         "type": "mcp_call",
-        "server_label": _redacted(server) if isinstance(server, str) and server else "builtin",
-        "name": _redacted(name if isinstance(name, str) and name else title),
-        "arguments": _tool_text(meta.get("input")) or "",
-        "output": _tool_text(meta.get("output")),
+        "server_label": (
+            _redacted(server, owner=owner) if isinstance(server, str) and server else "builtin"
+        ),
+        "name": _redacted(name if isinstance(name, str) and name else title, owner=owner),
+        "arguments": _tool_text(meta.get("input"), owner) or "",
+        "output": _tool_text(meta.get("output"), owner),
         "error": None,
         # The opening row's: a later row of the call changes only arguments and output.
         # Redacted like every other meta string the dashboard sends; the raw id still
         # groups the call's rows in ``_items``.
-        "crew": {"ts": _ts(row), "tool_call_id": _redacted(_call_id(row)) or None},
+        "crew": {
+            "ts": _ts(row, owner),
+            "tool_call_id": _redacted(_call_id(row), owner=owner) or None,
+        },
     }
 
 
@@ -275,9 +337,12 @@ def _call_id(row: dict[str, Any]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _items(rows: list[dict[str, Any]], key: bytes, history_key: str) -> list[dict[str, Any]]:
-    """The message and tool call items of *rows*, oldest first. Blocks: it redacts
-    every text."""
+def _items(
+    rows: list[dict[str, Any]], key: bytes, history_key: str, owner: bool = False
+) -> list[dict[str, Any]]:
+    """The message and tool call items of *rows*, oldest first, their texts redacted for
+    the owner's own dashboard session when *owner* (:func:`_redacted`). Blocks: it
+    redacts every text."""
     from kiro_crew.crew_timeline import _opens_turn
     from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
 
@@ -303,25 +368,26 @@ def _items(rows: list[dict[str, Any]], key: bytes, history_key: str) -> list[dic
             if kind == "approved" or kind is None:
                 continue
             if kind == "refused":
-                error = _redacted(strip_tool_row_lead(str(row.get("content") or "")))
+                shown = str(_content(row, owner) or "")
+                error = _redacted(strip_tool_row_lead(shown), owner=owner)
                 if call in calls:
                     calls[call]["error"] = error
                     continue
-                item = {"id": _id("mcp_", row), **_tool_item(row), "error": error}
+                item = {"id": _id("mcp_", row), **_tool_item(row, owner), "error": error}
             elif call in calls:
                 # The same call again (its result landed): what the newer row holds wins.
-                newer = _tool_item(row)
+                newer = _tool_item(row, owner)
                 calls[call].update({k: newer[k] for k in ("arguments", "output") if newer[k]})
                 continue
             else:
-                item = {"id": _id("mcp_", row), **_tool_item(row)}
+                item = {"id": _id("mcp_", row), **_tool_item(row, owner)}
             if call:
                 calls[call] = item
             items.append(item)
             continue
         if role not in ("user", "assistant"):
             continue
-        message = _message(row)
+        message = _message(row, owner)
         if message is not None:
             items.append({"id": _id("msg_", row), **message})
     return items
@@ -352,7 +418,12 @@ async def _list_items(request: web.Request) -> web.Response:
         found = await asyncio.to_thread(_find, source, dict(state._slots), wanted, owner_id)
         items: list[dict[str, Any]] | str | None = None
         if found is not None:
-            items = await _read(state, *found)
+            items = await _read(
+                state,
+                *found,
+                owner=_owner_own_dashboard(request),
+                page=(limit, newest_first, after),
+            )
     except TranscriptBusy:
         items = BUSY
     except TranscriptWithheld:
@@ -383,14 +454,188 @@ async def _list_items(request: web.Request) -> web.Response:
         return _bad(request, str(invalid))
 
 
-async def _read(state: Any, slot: Any, key: bytes, history_key: str) -> list[dict[str, Any]] | str:
+#: The newest-row windows a page is first read from, smallest first. A window that
+#: cannot settle the page is followed by the next, and the last by the whole read.
+_WINDOW_ROWS: Final = (400, 1600, 6400)
+
+#: A page: ``limit``, ``newest_first`` and ``after``, as ``_paging`` reads them.
+Paging = tuple[int, bool, "str | None"]
+
+
+async def _newest_rows(
+    state: Any, slot: Any, want: int
+) -> tuple[list[dict[str, Any]], bool] | None:
+    """The newest *want* rows of the transcript :func:`_transcript` reads, and whether
+    they are all of it; ``None`` when only the whole read can tell.
+
+    The rows are the page the dashboard's own bounded read composes for the chat
+    (``slot_detail._bounded_slot_page``: the durable rows from the newest file pages,
+    the window rows not saved yet), read under the derivation seam's chain fence
+    (``derive_within_chain``), so a restricted line is refused as the whole read
+    refuses it. A cron tab (its display floor), a chat with no log, a window not
+    loaded, a transcript with archived rows (or whose archived rows cannot be counted),
+    a chain that grew past the one the fence validated, and every case the
+    bounded read hands to its full reader answer ``None``."""
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.chat_handlers import (
+        _bounded_slot_page,
+        _durable_prefix_counter,
+        _snapshot_slot_window,
+    )
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    log = getattr(state, "conversation_log", None)
+    key = slot_history_key(slot)
+    if log is None or key.startswith("cron:") or getattr(slot, "window_pending", False) is True:
+        return None
+    snapshot = _snapshot_slot_window(slot)
+
+    def _within(validated: tuple[str, ...]) -> None:
+        # The page reader resolves the chain itself: a chain that grew past the one
+        # the fence validated is refused, before and after the read.
+        if not set(log.chained_keys(key) or [key]) <= set(validated):
+            raise TranscriptBusy("the chain changed while it was being read")
+
+    def _read(validated: tuple[str, ...]) -> tuple[list[dict[str, Any]], bool] | None:
+        # The archived rows are counted inside the chain fence too, so no line is read
+        # before it is validated. shortcut: a rotated chat is read whole, because the
+        # whole read matches its window against the archive's rows too and the bounded
+        # page does not; upgrade when the two index the window the same way.
+        if archived_prefix.count(log, key) != 0:
+            return None
+        _within(validated)
+        rows, _total, more, _start, _plan = _bounded_slot_page(
+            log,
+            slot,
+            key,
+            limit=want,
+            before=None,
+            snapshot=snapshot,
+            durable_prefix_count=_durable_prefix_counter(slot),
+        )
+        _within(validated)
+        return rows, not more
+
+    try:
+        result = await asyncio.to_thread(log.derive_within_chain, key, _read)
+        if result is not None:
+            old_count, old_window = snapshot
+            new_count, new_window = _snapshot_slot_window(slot)
+            # Streaming chunks append rows, so the old window still gives a valid
+            # snapshot. Reject rewrites and trims so discarded rows stay discarded.
+            if new_count != old_count or new_window[: len(old_window)] != old_window:
+                return None
+        return result
+    except (TranscriptBusy, TranscriptWithheld):
+        raise
+    except Exception as exc:
+        # The bounded read's own hand-overs (a prefix mismatch, a revision that moved,
+        # a window that does not start on disk), an archive directory that cannot be
+        # listed, or a log with no paging index: the whole read answers instead.
+        logger.debug("Crew API chat items: window read handed over: %s", type(exc).__name__)
+        return None
+
+
+def _settles(items: list[dict[str, Any]], page: Paging) -> bool:
+    """Whether *page* of *items* (the newest items of a longer list, oldest first) is
+    the page the whole list gives: the same items and the same ``has_more``."""
+    limit, newest_first, after = page
+    ordered = items[::-1] if newest_first else items
+    if after is None:
+        # Oldest first from the start needs the oldest item; newest first needs one
+        # item past the page, so that has_more is true on both.
+        return newest_first and len(ordered) > limit
+    if not newest_first:
+        # Oldest first, the whole read takes the OLDEST item with the cursor's id, and
+        # an older one may sit before the window (an id a caller sent twice).
+        return False
+    ids = [item["id"] for item in ordered]
+    if after not in ids:
+        return False
+    # Newest first, both reads take the newest item with the cursor's id.
+    return len(ordered) - ids.index(after) - 1 > limit
+
+
+async def _window_items(
+    state: Any,
+    slot: Any,
+    key: bytes,
+    history_key: str,
+    owner: bool,
+    start: tuple[int, str] | None,
+    page: Paging,
+) -> list[dict[str, Any]] | None:
+    """Items whose *page* is the page of the whole transcript's items, read from its
+    newest rows only, or ``None`` when no window settles it.
+
+    A window that is not the whole transcript is cut at its first turn opener, so a
+    tool call's rows are all there (a call never crosses a turn), and every item it
+    gives is the item the whole read gives: an item's id, place and texts depend only
+    on its own turn's rows."""
+    from kiro_crew.crew_timeline import _opens_turn
+    from kiro_crew.dashboard.state import load_window_off_loop
+
+    # As the whole read starts: the window loaded. No reconciliation: the bounded page
+    # reads the disk rows past the window itself, as slot detail's page does.
+    await load_window_off_loop(slot)
+    # One read of the largest window; the smaller cuts are tried on those same rows,
+    # so a page that needs more rows reads nothing twice.
+    got = await _newest_rows(state, slot, _WINDOW_ROWS[-1])
+    if got is None:
+        return None
+    read, whole = got
+    for want in _WINDOW_ROWS:
+        all_rows = whole and want >= len(read)
+        rows = read if all_rows else read[-want:]
+        if not all_rows:
+            opener = next(
+                (
+                    i
+                    for i, row in enumerate(rows)
+                    if _opens_turn(
+                        row.get("role"), m if isinstance(m := row.get("meta"), dict) else {}
+                    )
+                ),
+                None,
+            )
+            if opener is None:
+                continue
+            rows = rows[opener:]
+        finished = _finished(rows, start)
+        if finished is None:
+            if all_rows:
+                return None
+            continue
+        items = await asyncio.to_thread(_items, finished, key, history_key, owner)
+        if all_rows or _settles(items, page):
+            return items
+    return None
+
+
+async def _read(
+    state: Any,
+    slot: Any,
+    key: bytes,
+    history_key: str,
+    *,
+    owner: bool = False,
+    page: Paging | None = None,
+) -> list[dict[str, Any]] | str:
     """The items of *slot*'s finished turns, or :data:`BUSY` when the running turn's
-    rows cannot be told apart. The loads and the redaction run off the loop."""
+    rows cannot be told apart. With *page*, the newest rows are read first
+    (:func:`_window_items`) and the whole transcript only when they cannot settle
+    the page. The loads and the redaction run off the loop."""
     if _held(slot):
         return BUSY
     generation = getattr(slot, "_turn_generation", 0)
     start = _turn_start(state, slot)
-    rows = await _transcript(state, slot)
+    # Oldest first, the page starts at the chat's first item: only the whole read has it.
+    items = (
+        await _window_items(state, slot, key, history_key, owner, start, page)
+        if page is not None and page[1]
+        else None
+    )
+    rows = await _transcript(state, slot) if items is None else []
     # A turn that starts or ends during the read moves the place its rows begin.
     if (
         _held(slot)
@@ -398,10 +643,12 @@ async def _read(state: Any, slot: Any, key: bytes, history_key: str) -> list[dic
         or _turn_start(state, slot) != start
     ):
         return BUSY
+    if items is not None:
+        return items
     finished = _finished(rows, start)
     if finished is None:
         return BUSY
-    return await asyncio.to_thread(_items, finished, key, history_key)
+    return await asyncio.to_thread(_items, finished, key, history_key, owner)
 
 
 #: GET /v1/crew/chats/{chat_id}/items. The owner gate judges every caller, and refuses

@@ -18,7 +18,9 @@ its declared fields. The page, the values and the frame have different jobs:
 ## 1. Save, check, apply
 
 Read `dashboard_fields` for the page in force and its fields, and
-`dashboard_types` for the available folds and row keys. Tell the person what
+`dashboard_types` for the available folds and row keys. Before writing one or
+two fields, pass `dashboard_fields` their `names` to read only those fields and
+their mistake-book rows. Tell the person what
 changed when the new page is live. Work that has grown a lot -- more workstreams, a
 longer history, a new kind of reading -- is a good reason to redesign the page
 once; it is never a reason to redraw it every turn.

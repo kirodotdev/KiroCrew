@@ -128,7 +128,7 @@ test("registerShell answers the preload's shell channels and is idempotent", () 
 test("main composes session security before the first dashboard window", () => {
   const ready = MAIN_SOURCE.indexOf("app.whenReady().then(async () => {");
   const shell = MAIN_SOURCE.indexOf("ipcRegistrar.registerShell();", ready);
-  const window = MAIN_SOURCE.indexOf("windows.createMainWindow();", ready);
+  const window = MAIN_SOURCE.indexOf("windows.createMainWindow(", ready);
   assert.ok(ready !== -1 && shell > ready && window > shell,
     "ready composition must register session security/IPC before createMainWindow");
 });

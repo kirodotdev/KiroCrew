@@ -1547,6 +1547,8 @@ def vet_and_audit(
             rule=getattr(decision, "rule", ""),
             layer=getattr(decision, "layer", ""),
             reason=getattr(decision, "reason", "") or "",
+            # The app whose profile decided, so a rebound chat's rows stay apart.
+            app=app,
         )
     except Exception:
         # File-backed SEL write; stdio-silent callers rely on this never

@@ -549,7 +549,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
       queryClient.invalidateQueries({ queryKey: prefix })
     }
   }, [refreshTrigger, showLessons, queryClient])
-  const consolidate = async () => {
+  const runConsolidate = async () => {
     if (consolidateClearRef.current !== null) {
       clearTimeout(consolidateClearRef.current)
       timeoutsRef.current = timeoutsRef.current.filter(t => t !== consolidateClearRef.current)
@@ -672,6 +672,21 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     // failure stands until the notice is dismissed.
     setConsolidateStanding(failed === 0 && skipped > 0)
     if (failed === 0 && skipped === 0) consolidateClearRef.current = scheduleClear(() => { consolidateClearRef.current = null; setConsolidateMsg('') }, 4000)
+  }
+  // An unexpected throw (a list of the wrong shape) must not leave the button on "Running".
+  const consolidate = async () => {
+    try {
+      await runConsolidate()
+    } catch (err) {
+      setConsolidateFailure({
+        title: i18nT('pages.overview.memoryTab.consolidate_list_failed'),
+        summary: i18nT('pages.overview.memoryTab.consolidate_list_failed_summary'),
+        raw: err instanceof Error ? err.message : String(err),
+        count: 0,
+      })
+    } finally {
+      setConsolidating(false)
+    }
   }
   // Clamped to the inputs' own min/max (the server clamps to the same bounds),
   // so an emptied box saves and shows the minimum rather than sending 0.

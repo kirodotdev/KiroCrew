@@ -101,10 +101,11 @@ def test_provider_executable_candidates_ignore_path_in_strict_mode(monkeypatch, 
     planted.chmod(0o755)
     monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "1")
     monkeypatch.setenv("PATH", str(user_bin))
-
-    assert (
-        source.provider_executable_candidates("gh") == source._PROVIDER_EXECUTABLE_CANDIDATES["gh"]
+    monkeypatch.setattr(
+        github_runner, "PROVIDER_EXECUTABLE_CANDIDATES", {"gh": ("/usr/bin/gh",), "glab": ()}
     )
+
+    assert source.provider_executable_candidates("gh") == ("/usr/bin/gh",)
 
 
 def test_provider_executable_not_found_gives_install_guidance(monkeypatch) -> None:

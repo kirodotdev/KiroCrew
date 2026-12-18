@@ -88,6 +88,11 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
         "the turn that reads a finished run's result from the turn Kiro Agent started "
         f"on the chat, with no prompt of its own: {_AUTOMATIC}"
     ),
+    ("dashboard/handlers/kas_workflows.py", "_marker_runner"): (
+        "the runner _send_reconnect and observe_turn_starter hand to "
+        "enqueue_or_run_prompt for the two marker turns listed above; it starts no "
+        f"turn itself: {_AUTOMATIC}"
+    ),
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): (
         "re-enters the turn already running with the expanded prompt; that turn's "
         "start decided the hold"

@@ -1007,6 +1007,16 @@ describe('MemoryTab — lesson search and edit (#17982)', () => {
 })
 
 describe('MemoryTab — manual consolidation', () => {
+  it('releases the button when the session list has an unexpected shape', async () => {
+    api.sessions.mockResolvedValueOnce({ sessions: { key: 'zzq-s1' } })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    openTab('Settings')
+    const button = await screen.findByRole('button', { name: /Summarize now/i })
+    await userEvent.click(button)
+    await waitFor(() => expect(api.sessions).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Summarize now/i })).toBeEnabled())
+  })
+
   it('consolidates every known session and reports the count', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     openTab('Settings')

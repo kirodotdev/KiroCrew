@@ -412,7 +412,7 @@ def _get_static_system_info() -> dict[str, object]:
                         from kiro_crew.dashboard import session_transfer
 
                         limit, _headroom = session_transfer._cgroup_memory_bounds(
-                            measured_only=True
+                            measured_only=True, agents=True
                         )
                         if limit is not None:
                             total_bytes = min(total_bytes, limit)
@@ -696,7 +696,9 @@ def _collect_system_metrics() -> dict[str, object]:
                     total_bytes, free_bytes = total_kb * 1024, free_kb * 1024
                     from kiro_crew.dashboard import session_transfer
 
-                    limit, headroom = session_transfer._cgroup_memory_bounds(measured_only=True)
+                    limit, headroom = session_transfer._cgroup_memory_bounds(
+                        measured_only=True, agents=True
+                    )
                     if limit is not None:
                         total_bytes = min(total_bytes, limit)
                         if headroom is not None:
@@ -941,8 +943,30 @@ def _reconciler(request: web.Request) -> Any:
     return sessions.runtime_reconciler() if sessions is not None else None
 
 
+def _leaked_runtime_running(pid: int) -> bool:
+    """Whether *pid* still runs, by a read-only probe that sends no signal.
+
+    An exited pid and a zombie (exited, not yet reaped) read False; an unknown
+    answer reads True, so a runtime is left out only once it is known gone.
+    shortcut: a pid reused since the reading reads as running until the next tick's
+    reading; compare the start identity once the reading records one.
+    """
+    if platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD:
+        return False
+    return platform_compat.pid_is_zombie(pid) is not True
+
+
+def _running_leaked(leaked: tuple[tuple[int, int], ...]) -> list[tuple[int, int]]:
+    return [(pid, rss) for pid, rss in leaked if _leaked_runtime_running(pid)]
+
+
 async def api_leaked_runtimes(request: web.Request) -> web.Response:
-    """Leaked agent runtimes from the reconciler's last reading: count and total RSS."""
+    """Leaked agent runtimes from the reconciler's last reading: count and total RSS.
+
+    The reading is the cleanup tick's, minutes apart, so the route leaves out each
+    runtime that has stopped: one a Reclaim ended is gone from every client's
+    next read, not listed until the next tick.
+    """
     reconciler = _reconciler(request)
     reading = reconciler.last_reading if reconciler is not None else None
     from kiro_crew.runtime_reconcile import RECLAIM_PLATFORM
@@ -950,12 +974,13 @@ async def api_leaked_runtimes(request: web.Request) -> web.Response:
     # Off Linux the report cannot look at all, which must not read as "none leaked".
     if reading is None or not reading.supported or not RECLAIM_PLATFORM:
         return web.json_response({"supported": False, "count": 0, "rss_bytes": 0, "runtimes": []})
+    running = await asyncio.to_thread(_running_leaked, reading.leaked)
     return web.json_response(
         {
             "supported": True,
-            "count": reading.leaked_untracked,
-            "rss_bytes": reading.leaked_rss_bytes,
-            "runtimes": [{"pid": pid, "rss_bytes": rss} for pid, rss in reading.leaked],
+            "count": len(running),
+            "rss_bytes": sum(rss for _pid, rss in running),
+            "runtimes": [{"pid": pid, "rss_bytes": rss} for pid, rss in running],
         }
     )
 

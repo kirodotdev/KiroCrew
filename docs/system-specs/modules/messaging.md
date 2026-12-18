@@ -5136,7 +5136,12 @@ worse than one clean bubble followed by its pictures. The picture send is
   the aggregate that bounds resident bytes — ten photos at the per-file ceiling
   would be 100 MiB). `_api_multipart` sits beside `_api` and both run through one
   `_api_request`, so the single 429 `retry_after` back-off exists once; a
-  non-finite `retry_after` (JSON `NaN`, `Infinity`) waits the 1s default. The body is
+  non-finite `retry_after` (JSON `NaN`, `Infinity`) waits the 1s default. That one
+  wait is capped by `max_retry_after`, 5 s by default so a streaming edit never
+  stalls behind flood control; a segment seal's edits and sends (`_seal_text`, and
+  `_seal_chunk_html` for the leading chunks of an overflowing segment) pass
+  `_SEAL_MAX_RETRY_AFTER` (30 s), because a seal refused there loses that part of
+  the answer, while the live bubble and the lost-part notice keep the default. The body is
   a FACTORY, rebuilt per attempt, because an aiohttp form is consumed as it is
   written. Every `attach://` descriptor is built where its part is added.
 - **Only semantic seals extract, once.** `_rotate_on_length` holds the earliest
@@ -8058,7 +8063,8 @@ the old install is not put on `sys.path`, the SDK reads as missing, and the same
 two paths (the background install for an enabled channel, the panel's Install)
 build the new set. The old directory stays until the new one is built and is
 deleted only after the new one has been renamed into its place; a failed
-install leaves the old directory on disk, still not loaded.
+install leaves the old directory on disk, still not loaded. Each rename retries
+Windows' short sharing-violation window (`atomic_write.rename_with_retry`).
 pip first uses the index the user set for pip (the gateway's `PIP_INDEX_URL` and
 related variables, merged key by key over the index lines of `pip config list`), and on a download
 failure there runs once more against pypi.org; nothing else from pip's config

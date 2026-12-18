@@ -1005,6 +1005,11 @@ _VALUE_FIELDS = frozenset({"labels", "values", "alphabet", "min_length", "pad", 
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789._")
 
 
+#: One frozenset per boundary alphabet, shared by every rule that names it. Keyed by the
+#: characters themselves, so an entry always equals ``frozenset(key)``.
+_BOUNDARY_SETS: dict[str, frozenset[str]] = {}  # process-cache-ok: interns by value, never stale
+
+
 def _fail(row: Mapping[str, Any], why: str) -> TableError:
     return TableError(f"rule {row.get('id', '?')!r}: {why}")
 
@@ -1018,7 +1023,11 @@ def _alphabet(row: Mapping[str, Any], name: Any) -> str:
 def _boundary(row: Mapping[str, Any], name: Any) -> frozenset[str]:
     if name not in BOUNDARIES:
         raise _fail(row, f"unknown boundary {name!r}")
-    return frozenset(BOUNDARIES[name])
+    chars = BOUNDARIES[name]
+    hit = _BOUNDARY_SETS.get(chars)
+    if hit is None:
+        hit = _BOUNDARY_SETS[chars] = frozenset(chars)
+    return hit
 
 
 def _strings(row: Mapping[str, Any], field: str) -> tuple[str, ...]:

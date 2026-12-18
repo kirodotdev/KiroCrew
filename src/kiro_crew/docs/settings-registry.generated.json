@@ -1927,7 +1927,7 @@
       "label": "Artifacts via Crew API",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
-      "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+      "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
       "guidable": true
     },
     {
@@ -2334,7 +2334,7 @@
       "label": "Font Family",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.font-family",
-      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
       "guidable": true
     },
     {

@@ -104,13 +104,14 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_review_verdict import read_review_verdict
 from kiro_crew.task_status_file import fail_on_declared_failure
-from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
+from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
@@ -882,11 +883,13 @@ async def execute_task(
                 # chat shows at session start.
                 spec_keys_noticed = True
                 try:
-                    await on_notify(
-                        f"Note: Task {task.index}: agent settings not applied",
-                        spec_keys_notice(_spec_agent, list(_spec.lost)),
-                        run=run,
-                    )
+                    _keys_text = spec_keys_notice(_spec_agent, list(_spec.lost))
+                    if _keys_text:
+                        await on_notify(
+                            f"Note: Task {task.index}: agent settings not applied",
+                            _keys_text,
+                            run=run,
+                        )
                 except Exception:
                     logger.debug("spec keys notice failed", exc_info=True)
             # The step's permission ladder, rebuilt when a mode switch changes

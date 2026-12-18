@@ -146,7 +146,7 @@ GOOSE_STEER_MIN_VERSION = (1, 38, 0)
 _STEER_MIN_VERSIONS: dict[str, tuple[tuple[int, int, int], str]] = {
     ACP_BACKEND_CLAUDE: (
         CLAUDE_ACP_STEERING_MIN_VERSION,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]}",
+        CLAUDE_ACP_TESTED_INSTALL,
     ),
     ACP_BACKEND_GOOSE: (
         GOOSE_STEER_MIN_VERSION,
@@ -265,20 +265,27 @@ def _outside_tested_range(backend: str, agent_version: str) -> tuple[str, str, b
     return _tested_range_label(low, high), fix, newer
 
 
-def untested_version_issue(backend: str, agent_version: str) -> str:
+def untested_version_issue(
+    backend: str, agent_version: str, *, binary: str = "", update_step: str = ""
+) -> str:
     """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
 
-    A warning only: the session still runs.
+    A warning only: the session still runs. A caller that knows the file it runs
+    passes it as *binary*, named in the notice, and *update_step*, the step that
+    updates that file, in place of the table's install command.
     """
     outside = _outside_tested_range(backend, agent_version)
     if outside is None:
         return ""
     tested, fix, newer = outside
     advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
-        f"To install the tested release, run '{fix}', then start a new chat."
+        update_step or f"To install the tested release, run '{fix}', then start a new chat."
     )
+    name = _NOTICE_NAMES.get(backend, backend)
+    if binary:
+        return f"{name} {agent_version} at {binary} is outside the tested range {tested}. {advice}"
     return (
-        f"{_NOTICE_NAMES.get(backend, backend)} {agent_version} is outside the tested "
+        f"{name} {agent_version} is outside the tested "
         f"range {tested}, so parts of it may behave in ways Crew has not checked. {advice}"
     )
 

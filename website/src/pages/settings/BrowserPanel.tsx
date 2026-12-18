@@ -15,6 +15,7 @@
  */
 import { Lock, ShieldOff } from 'lucide-react'
 
+import { saveFailureText } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsCard, SettingsSection } from '../../components/settings'
 import { FormSkeleton } from '../../components/ui'
@@ -82,7 +83,7 @@ export function BrowserPanel() {
     ? failText(disconnect.error, i18nT('pages.settings.browserPanel.disconnect_request_failed'))
     : null
   const saveError = patch.isError
-    ? failText(patch.error, i18nT('pages.settings.browserPanel.save_failed'))
+    ? saveFailureText(patch.error, failText(patch.error, i18nT('pages.settings.browserPanel.save_failed')))
     : null
   // The last apply into Kiro's Chromium failed (hand-off on: a status read, next
   // to no draft).

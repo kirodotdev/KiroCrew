@@ -6,7 +6,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { useOptimisticConfigPaths, setConfigPathValue } from '../settings/useOptimisticConfigPaths'
 import { useSessionSortKey } from '../../hooks/useSessionSortKey'
 import { api } from '../../api/client'
-import { apiErrorCode } from '../../api/apiError'
+import { apiErrorCode, saveFailureText } from '../../api/apiError'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { safeRemoveItem } from '../../utils/safeStorage'
@@ -52,7 +52,7 @@ export function useSessionSort({ queryClient }: { queryClient: QueryClient }): S
     applyToCache: (cached, { key }) => setConfigPathValue(cached, SESSION_SORT_CONFIG_PATH, key),
     onFailure: (e, { key, carryOver }) => {
       if (!carryOver) {
-        setSortError({ key, message: errMessage(e) || i18nT('components.errorBoundary.something_went_wrong') })
+        setSortError({ key, message: saveFailureText(e, errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')) })
       }
     },
     onSupersede: () => setSortError(null),
