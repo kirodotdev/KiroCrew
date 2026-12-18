@@ -98,9 +98,10 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
     for job in jobs:
         if not is_refresh_job(job, slug, member):
             continue
-        if not await asyncio.to_thread(script_intact, job.script):
+        refusal = await asyncio.to_thread(run_refusal, job)
+        if refusal:
             # The fire-time gate refuses it too; skipped here so a press says nothing ran.
-            logger.warning("page refresh for %s: job %s's script changed on disk", slug, job.id)
+            logger.warning("page refresh for %s: job %s is refused: %s", slug, job.id, refusal)
             continue
         try:
             if crons.trigger_run(job.id):
@@ -189,16 +190,35 @@ OFF_ERROR: Final[str] = (
 )
 
 
+#: The deny reason a run of a refresh job the page in force does not declare fails with.
+RETIRED_ERROR: Final[str] = (
+    "Error: the Dashboard page in force does not run this refresh script; the next "
+    "sync removes the job"
+)
+
+
 def run_refusal(job: Any) -> str | None:
     """Why a refresh job may not run now, else ``None`` (and ``None`` for every other
     job). Checked at every dispatch (``mcp_cron_vet.vet_job_at_fire_time``), so a
     "Run now" on a job still waiting for the owner, or one paused meanwhile, runs
-    nothing. Blocking IO."""
+    nothing, and neither does a job of a page not in force (one a failed sync
+    left behind): the job runs only while the applied page declares its type with its
+    script. Blocking IO."""
     managed = getattr(job, "managed_by", "")
     if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
         return None
     if getattr(job, "enabled", False) is not True:
         return OFF_ERROR
+    slug, _, type_name = managed[len(MANAGED_PREFIX) :].partition(":")
+    try:
+        _version, entries = applied_refresh(slug)
+    except PageUnreadable:
+        return RETIRED_ERROR
+    if not any(
+        e.get("type") == type_name and script_spec(slug, str(e.get("script") or "")) == job.script
+        for e in entries
+    ):
+        return RETIRED_ERROR
     return tamper_reason(job)
 
 
@@ -448,15 +468,18 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
             kept.add(type_name)
             counts["kept"] += 1
             continue
-        await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+        try:
+            await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+        except BaseException:
+            # A removal that already committed loses its id from the store, so its run
+            # is stopped now, before the failure goes up: no later sync could.
+            await _end_runs(crons, removed)
+            raise
         removed.append(job.id)
         counts["removed"] += 1
-    if removed:
-        # A run of a retired job is stopped, as a Schedule delete stops it, so the old
-        # script never runs beside its replacement.
-        from kiro_crew.cron_service.removed_runs import end_removed_runs
-
-        await end_removed_runs(crons, removed)
+    # A run of a retired job is stopped, as a Schedule delete stops it, so the old
+    # script never runs beside its replacement.
+    await _end_runs(crons, removed)
     for type_name, (script, every_secs) in sorted(wanted.items()):
         if type_name in kept:
             continue
@@ -486,6 +509,14 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     # Last, so a sync that fails above leaves every file a remaining job still runs.
     await asyncio.to_thread(_drop_unused_scripts, slug, entries)
     return counts
+
+
+async def _end_runs(crons: Any, removed: list[str]) -> None:
+    """Stop the runs of the jobs in *removed* (already gone from the store)."""
+    if removed:
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        await end_removed_runs(crons, removed)
 
 
 class PageUnreadable(RuntimeError):

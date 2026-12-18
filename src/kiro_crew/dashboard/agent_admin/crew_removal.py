@@ -183,20 +183,24 @@ async def _remove_goal_check_ins(
         jobs += await page_refresh.refresh_jobs(crons, slug)
         # An unreadable store lists as empty; that is a failure, not "none".
         crons.raise_if_store_unreadable()
-        for job in jobs:
-            # The sync removal in a worker thread, not ``remove_job_async``: on a
-            # service no gateway started (the CLI's), the async form would arm a
-            # scheduler timer on this short-lived loop. In the gateway the worker
-            # hands the re-arm back to the service's own loop.
-            if await asyncio.to_thread(
-                crons.remove_job, job.id, actor=actor, source="agent.delete"
-            ):
-                removed.append(job.name or job.id)
-                removed_ids.append(job.id)
-        # A run still going is stopped, as a Schedule delete stops it, before its file goes.
         from kiro_crew.cron_service.removed_runs import end_removed_runs
 
-        await end_removed_runs(crons, removed_ids)
+        try:
+            for job in jobs:
+                # The sync removal in a worker thread, not ``remove_job_async``: on a
+                # service no gateway started (the CLI's), the async form would arm a
+                # scheduler timer on this short-lived loop. In the gateway the worker
+                # hands the re-arm back to the service's own loop.
+                if await asyncio.to_thread(
+                    crons.remove_job, job.id, actor=actor, source="agent.delete"
+                ):
+                    removed.append(job.name or job.id)
+                    removed_ids.append(job.id)
+        finally:
+            # A run still going is stopped, as a Schedule delete stops it, before its
+            # file goes; on a removal that failed part-way too, since the removed ids
+            # are gone from the store and nothing later could stop their runs.
+            await end_removed_runs(crons, removed_ids)
         # The files those jobs ran are the gateway's own copies of the page's scripts.
         await asyncio.to_thread(page_refresh.remove_scripts, slug)
         return removed

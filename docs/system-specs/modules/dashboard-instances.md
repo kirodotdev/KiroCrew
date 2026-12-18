@@ -112,7 +112,9 @@ hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refus
 run whose file no longer matches its name, inside `mcp_cron_vet.vet_job_at_fire_time`
 (fire time and claim time, so a scheduled run, a Heartbeat and a press alike), and the
 run fails with that reason; a refresh job that is off is refused there too, so a
-"Run now" on one still waiting for the owner runs nothing. Integrity reads use the
+"Run now" on one still waiting for the owner runs nothing. So is a job whose type and script
+the page in force does not declare (`RETIRED_ERROR`), so a job a failed sync left behind
+runs nothing; a removal that fails part-way still stops the runs of the jobs it removed. Integrity reads use the
 guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the approved bytes back.
 The state read marks such a source `changed` and the bar shows an error notice. The
 launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and

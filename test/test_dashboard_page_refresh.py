@@ -37,7 +37,7 @@ class _Crons:
 
 
 def test_only_the_pages_own_enabled_refresh_scripts_run(monkeypatch) -> None:
-    monkeypatch.setattr(page_refresh, "script_intact", lambda _spec: True)
+    monkeypatch.setattr(page_refresh, "run_refusal", lambda _job: None)
     own = page_refresh.managed_key("ada-bot", "ci")
     crons = _Crons(
         [
@@ -480,3 +480,50 @@ def test_a_jobs_spec_fits_the_cron_stores_cap_whatever_the_home(monkeypatch, tmp
     spec = page_refresh.script_spec("b" * 64, _SRC)
     assert len(spec) <= 200 and len(str(deep)) > 200
     assert page_refresh._spec_file(spec) == page_refresh.script_path("b" * 64, _SRC)
+
+
+def test_a_job_the_page_in_force_does_not_declare_is_refused(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    assert page_refresh.run_refusal(job) is None
+    # A rollback commits a page without it, and the sync that would remove it fails.
+    _applied(monkeypatch, tmp_path, 4, [])
+    assert page_refresh.run_refusal(job) == page_refresh.RETIRED_ERROR
+    crons = _Crons([_Job(job.id, managed_by=job.managed_by, script=job.script)])
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0
+
+
+def test_a_removal_that_fails_part_way_still_stops_the_runs_it_removed(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.cron_service import removed_runs
+
+    store = _Store()
+    two = [
+        {"type": "ci", "every_min": 10, "script": _SRC},
+        {"type": "deploys", "every_min": 10, "script": _SRC + "# d\n"},
+    ]
+    _applied(monkeypatch, tmp_path, 3, two)
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    first, second = (j.id for j in store.jobs)
+    real_remove = store.remove_job_async
+
+    async def remove(job_id, **kw):
+        if job_id == second:
+            raise RuntimeError("cron store busy")
+        return await real_remove(job_id, **kw)
+
+    stopped: list[list[str]] = []
+
+    async def end(_crons, ids):
+        stopped.append(list(ids))
+
+    monkeypatch.setattr(store, "remove_job_async", remove)
+    monkeypatch.setattr(removed_runs, "end_removed_runs", end)
+    _applied(monkeypatch, tmp_path, 4, [])
+    with pytest.raises(RuntimeError):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert stopped == [[first]]

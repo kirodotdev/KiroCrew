@@ -89,7 +89,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           landed and, when its job is off (an auto-pause after failures, say), that it
           waits to be turned on, beside the failure notice below. */}
       {sources.map((source) => (
-        <span key={source.type} data-testid="dashboard-refresh-source">{sourceLine(source, owner, t)}</span>
+        <span key={source.type} className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-source">{sourceLine(source, owner, t)}</span>
       ))}
       <span className="ml-auto" />
       {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
