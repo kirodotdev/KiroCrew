@@ -279,7 +279,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                     return ran
                 if summary not in await asyncio.to_thread(applied_summaries, slug):
                     continue
-                text = await _summarize(state, summary, inputs, slot, slug, names)
+                text = await _summarize(state, summary, inputs, slot, slug, names, digest)
             if not text:
                 continue
             if not await asyncio.to_thread(
@@ -360,7 +360,11 @@ class _NotSent(RuntimeError):
 
 
 async def _confirm_still_wanted(
-    slug: str, summary: dict[str, Any], slot: str, names: frozenset[str] = frozenset()
+    slug: str,
+    summary: dict[str, Any],
+    slot: str,
+    names: frozenset[str] = frozenset(),
+    digest: str = "",
 ) -> None:
     """Raise :class:`_NotSent` unless *summary* may still go to the model right now, and
     start its floor when it may.
@@ -368,8 +372,9 @@ async def _confirm_still_wanted(
     ``run_bg_oneliner``'s ``confirm_session``: awaited once the session is had and just
     before the prompt is sent, since getting a session can take seconds in which the
     Crew Dashboard can be switched off, crew-log recording turned off, the Bot paused,
-    or the page replaced. The attempt is booked only past those checks, so a prompt
-    that is never sent holds back no later tick.
+    the page replaced, or a source given a newer record than the prompt's *digest*. The
+    attempt is booked only past those checks, so a prompt that is never sent holds back
+    no later tick, and the tick the newer record brought runs on its data at once.
     """
     if not await asyncio.to_thread(_may_reach_model):
         raise _NotSent("the Crew Dashboard is off or the crew log does not record")
@@ -377,6 +382,10 @@ async def _confirm_still_wanted(
         raise _NotSent("the Bot is paused")
     if slug and summary not in await asyncio.to_thread(applied_summaries, slug):
         raise _NotSent("the page in force has another definition")
+    if digest:
+        found = _inputs_of(summary, await asyncio.to_thread(latest_records, slot))
+        if found is None or found[1] != digest:
+            raise _NotSent("a source has a newer record than the prompt")
     if slug:
         await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
 
@@ -388,6 +397,7 @@ async def _summarize(
     slot: str,
     slug: str = "",
     names: frozenset[str] = frozenset(),
+    digest: str = "",
 ) -> str:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.llm_helpers import run_bg_oneliner
@@ -406,7 +416,9 @@ async def _summarize(
             timeout=TIMEOUT_S,
             crew_log_kind="summary",
             crew_log_session_key=slot,
-            confirm_session=lambda _session: _confirm_still_wanted(slug, summary, slot, names),
+            confirm_session=lambda _session: _confirm_still_wanted(
+                slug, summary, slot, names, digest
+            ),
         )
     except _NotSent as exc:
         logger.info("page summary %r: not sent: %s", summary.get("name"), exc)

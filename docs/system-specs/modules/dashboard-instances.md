@@ -194,8 +194,9 @@ or crew-log recording off, no run starts and no answer is written (`_may_reach_m
 no Heartbeat pays again for an answer the log cannot take. A paused Bot starts no summary model call. The switch, the pause and the definition
 are checked again once the background session is had and just before the prompt goes out
 (`run_bg_oneliner`'s `confirm_session`), so a change while a session is being got sends
-nothing. The floor starts there, past those checks, so a prompt never sent holds back no
-later tick. The book's
+nothing. The same step re-hashes the sources, so a prompt whose data a newer record
+replaced is not sent. The floor starts there, past those checks, so a prompt never sent
+holds back no later tick. The book's
 read-modify-write holds a file lock beside it as well as a thread lock, since
 `kirocrew agent delete` writes it from another process. Inputs over `MAX_INPUT_CHARS`
 (8000 JSON characters) are never cut: the summary's record says they were not
