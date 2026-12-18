@@ -1119,6 +1119,20 @@ def test_the_boot_path_route_table_matches_the_handlers_and_imports_none() -> No
     assert out.stdout.strip() == "False"
 
 
+def test_one_bot_whose_chat_cannot_be_resolved_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every Bot's server entry is built from this: one raise would stop them all.
+    def chat(cfg: Any, name: str) -> str:
+        if name == "Broken":
+            raise LookupError("no such memory store")
+        return f"dashboard:{name.lower()}"
+
+    monkeypatch.setattr(bot_messaging, "_bot_chat_session", chat)
+    got = bot_messaging.bot_sessions(KiroCrewConfig(), {"momo": "Momo", "bad": "Broken"})
+    assert got == {"momo": "dashboard:momo"}
+
+
 class _FakeChat:
     """The running bot messaging, with the server's UI tools answered from memory."""
 
@@ -1432,7 +1446,7 @@ class TestRoutes:
     async def test_a_bot_deleted_mid_request_is_a_404_and_nothing_is_written(
         self, client: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The roster read still names the Bot; the config read after it no longer does.
+        # The roster read names the Bot; the config read after it does not.
         from kiro_crew.dashboard import crew_api_bot_messaging
 
         users = {

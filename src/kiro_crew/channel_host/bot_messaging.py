@@ -222,7 +222,13 @@ def bot_sessions(cfg: Any, bots: dict[str, str]) -> dict[str, str]:
     """``{slug: the Bot's own chat session}``; a Bot with none is left out. Blocking."""
     out: dict[str, str] = {}
     for slug, name in bots.items():
-        session = _bot_chat_session(cfg, name)
+        try:
+            session = _bot_chat_session(cfg, name)
+        except Exception:  # noqa: BLE001 - one bad Bot record must not stop the others
+            logger.warning(
+                "bot messaging: skipping Bot %r, its chat cannot be resolved", slug, exc_info=True
+            )
+            continue
         if session:
             out[slug] = session
     return out
