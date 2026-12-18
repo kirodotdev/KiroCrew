@@ -963,6 +963,8 @@ class DashboardState:
         self._refine_text: str = ""
         self._refine_error: str = ""
         self._terminal_sessions: dict[str, Any] = {}  # PTY sessions for CLI panel
+        # Ids a DELETE closed while their shell was still opening; the opener ends it.
+        self._terminal_close_requested: set[str] = set()
         self._terminal_reaper: asyncio.Task | None = None  # type: ignore[type-arg]
         self._terminal_title_poller: asyncio.Task | None = None  # type: ignore[type-arg]
         # Background reconciler that surfaces channel-originated sessions

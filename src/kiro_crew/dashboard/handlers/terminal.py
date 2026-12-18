@@ -74,6 +74,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _TERMINAL_MAX_SESSIONS,
     _completion_cfg,
     _completion_disabled,
+    _get_close_requests,
     _get_config,
     _get_registry,
     _is_enabled,
@@ -664,6 +665,8 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
 
     # Reserve a placeholder so concurrent requests see the slot as taken
     placeholder = not existing and not at_cap
+    reserved = placeholder
+    close_requests = _get_close_requests(request)
     if placeholder:
         registry[session_id] = None
 
@@ -1037,10 +1040,32 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         # release retires that ownership before another handler can reserve it.
         if placeholder:
             registry.pop(session_id, None)
+        # An open that ended without publishing its shell has nothing left for
+        # a DELETE's close request to end.
+        if reserved and session_id not in registry:
+            close_requests.discard(session_id)
         # An open refused, failed or cancelled before going ahead leaves the
         # displaced shell untouched: it goes back unless its id was opened afresh.
         if evicted is not None and not _restore_evicted_shell(registry, evicted):
             await _end_evicted_shell(request.app, evicted, max_sessions)
+
+    # A DELETE that arrived while this shell was starting was answered as a
+    # close: end the shell now that it is published, as that DELETE would have.
+    if reserved and session_id in close_requests:
+        close_requests.discard(session_id)
+        if registry.get(session_id) is sess:
+            del registry[session_id]
+            _sel().log_api_access(
+                caller=caller,
+                operation="terminal.ws.open",
+                outcome="denied",
+                source="dashboard",
+                resources=f"session={session_id},closed_while_opening=1",
+            )
+            if not ws.closed:
+                await ws.close()
+            await _kill_session(sess)
+        return ws
 
     # A switch-off applied while this open awaited skipped its reservation: read the
     # switch again now that the shell is published, so this read or the applier ends it.

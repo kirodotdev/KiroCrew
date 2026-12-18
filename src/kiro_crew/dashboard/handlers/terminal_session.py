@@ -190,6 +190,15 @@ def _get_registry(request: web.Request) -> dict[str, _TerminalSession | None]:
     return state._terminal_sessions
 
 
+def _get_close_requests(request: web.Request) -> set[str]:
+    """Ids a DELETE answered while their reservation was still opening.
+
+    The opener that holds the reservation ends that shell once it is published,
+    and drops the id however its open ends."""
+    state: DashboardState = request.app["state"]
+    return state._terminal_close_requested
+
+
 def _get_config(request: web.Request) -> dict:
     """The ``dashboard.terminal`` object for a route handler; see ``_read_terminal_config``."""
     return _read_terminal_config()

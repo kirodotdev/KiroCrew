@@ -915,6 +915,89 @@ class TestApiTerminalWs:
         ws.send_str.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_windows_delete_during_spawn_ends_the_shell_once_it_starts(self):
+        """Closing a tab while its ConPTY shell starts: the DELETE succeeds at
+        once, and the opener ends the shell as soon as the spawn returns instead
+        of leaving it running with no tab. Nothing stays in the registry."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="win-delete")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        delete_req = _make_request(registry=registry, session_id="win-delete")
+        delete_req.app = req.app
+        ws = AsyncMock()
+        ws.closed = False
+        wp = MagicMock()
+        wp.pid = UNALLOCATABLE_PID
+        started, release = asyncio.Event(), threading.Event()
+        spawn, seen = self._gated_windows_spawn(started, release, wp)
+
+        with self._windows_open_patched(ws, spawn):
+            task = asyncio.create_task(terminal.api_terminal_ws(req))
+            try:
+                await await_until(started, what="the ConPTY spawn starting")
+                deleted = await terminal.api_terminal_delete(delete_req)
+            finally:
+                release.set()
+                result = await await_until(task, what="the terminal open finishing")
+
+        assert seen == {"on_loop_thread": False}
+        assert deleted.status == 200
+        assert json.loads(deleted.body) == {"deleted": "win-delete"}
+        assert result is ws
+        wp.terminate.assert_called_once()
+        ws.close.assert_awaited_once()
+        assert registry == {}
+        assert req.app["state"]._terminal_close_requested == set()
+
+    @pytest.mark.asyncio
+    async def test_posix_delete_during_spawn_ends_the_shell_once_it_starts(self):
+        """The same close request holds on POSIX, where the spawn also awaits."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="posix-delete")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        delete_req = _make_request(registry=registry, session_id="posix-delete")
+        delete_req.app = req.app
+        ws = AsyncMock()
+        ws.closed = False
+        proc = _make_session().proc
+        deleted: list = []
+        master_fd, worker_fd = os.pipe()  # wokeignore:rule=master
+
+        async def spawn(*_args, **_kwargs):
+            deleted.append(await terminal.api_terminal_delete(delete_req))
+            return proc
+
+        try:
+            with (
+                patch.object(terminal.platform_compat, "IS_POSIX", True),
+                patch.object(terminal.platform_compat, "IS_WINDOWS", False),
+                patch.object(terminal._pty, "openpty", return_value=(master_fd, worker_fd)),
+                patch.object(terminal.fcntl, "ioctl", lambda *a: None),
+                patch.object(
+                    terminal.asyncio, "create_subprocess_exec", AsyncMock(side_effect=spawn)
+                ),
+                patch.object(terminal, "_kill_session", new_callable=AsyncMock) as kill,
+                patch.object(terminal, "_get_config", return_value={"enabled": True}),
+                patch.object(
+                    terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws
+                ),
+                patch.object(terminal, "_sel") as mock_sel,
+            ):
+                mock_sel.return_value.log_api_access = MagicMock()
+                assert await terminal.api_terminal_ws(req) is ws
+        finally:
+            os.close(master_fd)  # wokeignore:rule=master
+
+        assert [r.status for r in deleted] == [200]
+        kill.assert_awaited_once()
+        assert kill.await_args.args[0].proc is proc
+        ws.close.assert_awaited_once()
+        assert registry == {}
+        assert req.app["state"]._terminal_close_requested == set()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("shell", "keeps_module_path"),
         [
