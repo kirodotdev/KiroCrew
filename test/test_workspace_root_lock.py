@@ -200,59 +200,53 @@ def test_a_first_lock_the_process_did_not_finish_is_written_in_full_next_boot(
         workspace_root_lock.lock_relocated_workspace_root(root)
 
     forces = _record_forces(monkeypatch, calls)
-    assert workspace_root_lock.first_lock_is_long(root) is True
     assert workspace_root_lock.lock_relocated_workspace_root(root) is True
 
     assert forces == [True]
-    assert workspace_root_lock.first_lock_is_long(root) is False
 
 
-def test_only_an_unrecorded_root_that_holds_files_is_a_long_first_lock(
+def test_a_rewrite_of_a_recorded_root_the_process_did_not_finish_is_redone_in_full(
     calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _record_forces(monkeypatch, calls)
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    populated = tmp_path / "populated"
-    populated.mkdir()
-    (populated / "file.txt").write_text("x", encoding="utf-8")
-
-    assert workspace_root_lock.first_lock_is_long(tmp_path / "missing") is False
-    assert workspace_root_lock.first_lock_is_long(empty) is False
-    assert workspace_root_lock.first_lock_is_long(populated) is True
-    workspace_root_lock.lock_relocated_workspace_root(populated)
-    assert workspace_root_lock.first_lock_is_long(populated) is False
-
-
-@pytest.mark.asyncio
-async def test_the_boot_does_not_wait_for_the_first_lock_of_a_populated_root(
-    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+    # A finished lock, then the root's ACL is reset and the next boot's rewrite is
+    # cut off after the root's own DACL is back: the old record must not survive it.
     root = tmp_path / "relocated"
     root.mkdir()
     (root / "session-a").mkdir()
-    release = threading.Event()
+    forces = _record_forces(monkeypatch, calls)
+    assert workspace_root_lock.lock_relocated_workspace_root(root) is True
 
-    def slow_lock(path: Path, *, force: bool = False) -> None:
-        assert release.wait(timeout=30), "the test never released the held lock"
-        calls.append(("lock", path))
+    def ended(path: Path, *, force: bool = False) -> None:
+        raise _ProcessEnded
 
-    monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", slow_lock)
+    monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", ended)
+    with pytest.raises(_ProcessEnded):
+        workspace_root_lock.lock_relocated_workspace_root(root)
+
+    after_reset = _record_forces(monkeypatch, calls)
+    assert workspace_root_lock.lock_relocated_workspace_root(root) is True
+
+    assert forces == [True]
+    assert after_reset == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_boot_waits_for_the_first_lock_of_a_populated_root(
+    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Until the lock ends, files already under the root keep their old grants, and
+    # the task runner and the outbox read them: the boot does not go on before it.
+    root = tmp_path / "relocated"
+    root.mkdir()
+    (root / "session-a").mkdir()
+    forces = _record_forces(monkeypatch, calls)
     monkeypatch.setattr(loader_locations, "pending_saved_workspace_root", lambda: None)
     monkeypatch.setenv("KIROCREW_WORKSPACE", str(root))
 
-    try:
-        # Returns while the propagation is still held: readiness does not wait for it.
-        await asyncio.wait_for(workspace_boot_wait.wait_for_saved_workspace(), timeout=10)
-        assert ("lock", root.resolve()) not in calls
-        assert len(workspace_boot_wait._LONG_LOCKS) == 1
-    finally:
-        release.set()
-    pending = list(workspace_boot_wait._LONG_LOCKS)
-    await asyncio.wait_for(asyncio.gather(*pending), timeout=30)
+    await asyncio.wait_for(workspace_boot_wait.wait_for_saved_workspace(), timeout=30)
 
     assert calls[-1] == ("lock", root.resolve())
-    assert workspace_root_lock.first_lock_is_long(root.resolve()) is False
+    assert forces == [True]
 
 
 @pytest.mark.asyncio

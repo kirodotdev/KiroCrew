@@ -652,15 +652,17 @@ before the task runner is built. POSIX returns before starting the thread.
 check's descriptor read can block on a domain SID lookup.
 
 The first lock of a root propagates over every object under it (0.238 ms each,
-about 60 s for 250,000). A finished lock is recorded in the data home under
-`run/workspace-root-locks/`, keyed by the resolved root. Until that record exists
-the lock writes in full even when the root's own DACL already matches, so a lock
-the process did not live to finish (a kill, a crash, a logoff) runs again at the
-next boot. A new, empty or recorded root is locked before the task runner is built:
-its lock costs one write or one read. The first lock of a root that already holds
-files runs in the background instead, with one log line at its start and one at
-its end, so readiness does not wait for it; the root's own DACL is written first,
-so session folders and `outbox` created while it runs inherit the lock. The lock
+about 60 s for 250,000), and the boot waits for it on purpose: until it ends, a
+file already under the root keeps its old grants, and the task runner and the
+outbox read those files. That cost is paid once per root, with one log line at its
+start and one at its end; a later boot pays one DACL read. A finished lock is
+recorded in the data home under `run/workspace-root-locks/`, keyed by the resolved
+root. Each lock removes the record before it writes and writes it again only after
+the lock returns. Without a record the lock writes in full even when the root's own
+DACL already matches, so a lock the process did not live to finish (a kill, a
+crash, a logoff), a first one or a later rewrite, runs again at the next boot. The
+lock gives each file's owner full control through the `OWNER RIGHTS` entry, so a
+file another account created under the root before the lock stays theirs. The lock
 replaces the root's inherited entries, SYSTEM and Administrators included;
 `icacls <root> /reset /T` restores them.
 

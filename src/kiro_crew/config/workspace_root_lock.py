@@ -24,11 +24,11 @@ there would not hold). POSIX and a root under the profile are left as they are.
 
 The first lock of a root propagates over every object under it (0.238 ms each), and
 the root's own DACL is committed before every child is reached. A finished lock is
-recorded in the data home, keyed by the resolved root. Until that record exists the
-lock writes in full even when the root's DACL already matches, so a lock the process
-did not live to finish is run again at the next boot. :func:`first_lock_is_long`
-tells the boot whether this run pays that propagation over existing files, so it can
-run it in the background instead of before the dashboard binds.
+recorded in the data home, keyed by the resolved root. Each lock removes the record
+before it writes and writes it again only after the lock returns. Without a record
+the lock writes in full even when the root's DACL already matches, so a lock the
+process did not live to finish, a first one or a later rewrite, runs again in full at
+the next boot.
 """
 
 from __future__ import annotations
@@ -55,11 +55,16 @@ def _record_path(root: Path) -> Path:
     return data_home().joinpath(*_RECORD_DIR, hashlib.sha256(key).hexdigest()[:32])
 
 
-def _lock_is_recorded(root: Path) -> bool:
+def _take_record(root: Path) -> bool:
+    """Remove *root*'s record of a finished lock; return whether it was there.
+
+    A record that cannot be read or removed answers False, so the lock writes in full.
+    """
     try:
-        return _record_path(root).is_file()
+        _record_path(root).unlink()
     except OSError:
         return False
+    return True
 
 
 def _record_lock(root: Path) -> None:
@@ -70,23 +75,6 @@ def _record_lock(root: Path) -> None:
     except OSError:
         # Without the record the next boot writes in full again: slower, still locked.
         logger.debug("could not record the workspace root lock for %s", root, exc_info=True)
-
-
-def first_lock_is_long(root: Path) -> bool:
-    """Whether locking *root* now propagates over files already under it.
-
-    True for a root this module locks, with no record of a finished lock, that holds
-    at least one entry. An empty or missing root, a recorded one and a root left
-    alone answer False: their lock costs a constant read or write. Blocking (one
-    directory read): call it off the event loop.
-    """
-    if not _applies_to(root) or _lock_is_recorded(root):
-        return False
-    try:
-        with os.scandir(root) as entries:
-            return next(entries, None) is not None
-    except OSError:
-        return False
 
 
 def _is_under_profile(root: Path) -> bool:
@@ -115,14 +103,23 @@ def lock_relocated_workspace_root(root: Path) -> bool:
     else:
         reason = scratch_root_owner_refusal(root)
     if reason is None:
+        # The record goes before any write, so an interrupted rewrite is not trusted.
+        # With it, a DACL that already matches is skipped and the boot pays one read.
+        recorded = _take_record(root)
+        if not recorded:
+            logger.info(
+                "making the workspace root %s owner-only; the first time, this covers "
+                "every file already in it",
+                root,
+            )
         try:
-            # Once recorded, a DACL that already matches is skipped: a later boot
-            # pays one read. Before that, the write runs in full.
-            platform_compat.restrict_dir_to_owner(root, force=not _lock_is_recorded(root))
+            platform_compat.restrict_dir_to_owner(root, force=not recorded)
         except OSError as exc:
             reason = str(exc)
         else:
             _record_lock(root)
+            if not recorded:
+                logger.info("the workspace root %s is now owner-only", root)
             return True
     logger.warning(
         "the workspace root %s is outside your profile and was not made owner-only (%s); "
