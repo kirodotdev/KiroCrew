@@ -23,6 +23,10 @@ colors:
   warn: "#a38a00"
   danger: "#d92544"
   info: "#285092"
+  ok-text: "#005028" # code: --ok-text, --ok mixed 60% with black in light mode
+  warn-text: "#524500" # code: --warn-text, --warn mixed 50% with black in light mode
+  danger-text: "#771425" # code: --danger-text, --danger mixed 55% with black in light mode
+  info-text: "#172e55" # code: --info-text, --info mixed 58% with black in light mode
   aim: "#8041e6"
   dark-bg: "#19161d"
   dark-bg-elevated: "#211d25"
@@ -234,19 +238,19 @@ components:
     backgroundColor: "{colors.border-strong}"
     height: 1px
   status-text-ok:
-    textColor: "{colors.ok}"
+    textColor: "{colors.ok-text}"
     typography: "{typography.caption}"
     rounded: "{rounded.full}"
   status-text-warn:
-    textColor: "{colors.warn}"
+    textColor: "{colors.warn-text}"
     typography: "{typography.caption}"
     rounded: "{rounded.full}"
   status-text-danger:
-    textColor: "{colors.danger}"
+    textColor: "{colors.danger-text}"
     typography: "{typography.caption}"
     rounded: "{rounded.full}"
   status-text-info:
-    textColor: "{colors.info}"
+    textColor: "{colors.info-text}"
     typography: "{typography.caption}"
     rounded: "{rounded.full}"
   status-text-aim:
@@ -318,7 +322,7 @@ Source of truth in code: `src/styles/design-tokens.css` (shared tokens), `src/st
 
 ## Colors
 
-Values below are the default **Kiro** theme, light and dark. Every token has a Dark and a Light value in each of the 21 themes, defined in `src/styles/theme-palettes.css`: Emerald (the plain `dark` and `light` palette), Monokai, Solarized, Amber, Dracula, Nord, Rosé Pine, Catppuccin, Tokyo Night, Gruvbox, Ice, AMOLED, Kiro, IntelliJ, High Contrast, Everforest, AMOLED Midnight, AMOLED Grey Calm, Nu Disco, Amethyst OLED and Color-blind safe. The other palettes are not copied here; read them in that file. Components read these tokens rather than a hex ([theming-contract](docs/theming-contract.md)).
+Values below are the default **Kiro** theme, light and dark. Every token has a Dark and a Light value in each of the 21 themes, defined in `src/styles/theme-palettes.css`: Emerald (the plain `dark` and `light` palette, in `src/styles/design-tokens.css`), Monokai, Solarized, Amber, Dracula, Nord, Rosé Pine, Catppuccin, Tokyo Night, Gruvbox, Ice, AMOLED, Kiro, IntelliJ, High Contrast, Everforest, AMOLED Midnight, AMOLED Grey Calm, Nu Disco, Amethyst OLED and Color-blind safe. The other 20 are in `src/styles/theme-palettes.css` and are not copied here. Components read these tokens rather than a hex ([theming-contract](docs/theming-contract.md)).
 
 Source: `src/styles/theme-palettes.css` (the `[data-theme="kiro-light"]` and `[data-theme="kiro-dark"]` blocks), `src/styles/design-tokens.css` (derived tokens), `src/tailwind-theme.css` (Tailwind names).
 
@@ -356,7 +360,7 @@ The front matter calls the accent `primary` (the linter's name for it); in CSS a
 | `--info` | `#285092` | `#6f9ae0` | Neutral information |
 | `--aim` | `#8041e6` | `#c19aff` | Crew and agent-initiated work |
 
-Each status colour has a `-subtle` tint for fills. **Text on a tint uses the derived `--ok-text`, `--danger-text`, `--warn-text` and `--info-text`** (defined in `design-tokens.css`), which darken the hue in light mode so the text clears 4.5:1. Never put the plain hue on its own tint in light mode.
+Each status colour has a `-subtle` tint for fills. **Text on a tint uses the derived `--ok-text`, `--danger-text`, `--warn-text` and `--info-text`** (defined in `design-tokens.css`), which darken the hue in light mode so the text clears 4.5:1. Never put the plain hue on its own tint in light mode. The front matter lists the Kiro light values as `ok-text`, `warn-text`, `danger-text` and `info-text`; in dark mode each equals its plain hue.
 
 Derived tokens (computed from the above, set by no theme): `--danger-ink`, `--danger-body` (ErrorNotice), `--minor-link`, `--notice-btn-border`, `--notice-ring`. Code and terminal colours (`--json-*`, `--term-*`) and diff colours (`--diff-*`) are per theme.
 
@@ -473,12 +477,16 @@ Source: `website/docs/narrow-viewport.md` and the breakpoints in `src/tailwind-t
 | Phone | below 768px | The rail becomes a drawer opened from the top bar; the top bar keeps two controls |
 | Desktop | 768px and up | Full shell; the rail can be collapsed by the user to its 58px icon card |
 
+768px is the fallback, not the only rule. A touch-first device (coarse primary pointer, no hover) takes the form its browser or the person asks for, at any width: Settings > Display > View > Touch screen layout set to Phone layout, or Automatic with a browser in mobile mode, keeps the phone shell above 768px (an unfolded foldable at about 950px). Desktop layout, and Automatic in a desktop-mode browser, leave the width to decide. A device with a mouse always uses the width. Source: `src/lib/touchLayoutForm.ts`, `src/hooks/useIsMobile.ts`.
+
 Touch targets are at least 24px (WCAG 2.5.8). Gutters, page zoom and touch gestures: [narrow-viewport](docs/narrow-viewport.md).
 
 ## Design source
 
-- **Figma:** the design system is mirrored in the community file [Kiro Crew Design System](https://www.figma.com/community/file/1715709999151605414/kirocrew-design-system). The code stays the source of truth; the file is rebuilt from it.
-- **Documentation site:** [kirocrew.bakikaradeniz.com](https://kirocrew.bakikaradeniz.com) renders the tokens, all 21 themes and the shared components from the same source files, and compares this file with the code on every build.
+Community resources, not maintained in this repository. The code stays the source of truth.
+
+- **Figma:** [Kiro Crew Design System](https://www.figma.com/community/file/1715709999151605414/kirocrew-design-system), a community file built from the code.
+- **Documentation site:** [kirocrew.bakikaradeniz.com](https://kirocrew.bakikaradeniz.com), a community site that renders the tokens, themes and shared components from the same source files.
 
 ## Related documents
 
