@@ -22,14 +22,18 @@ from test_continue_mcp_route import grants as _grants_fixture  # noqa: F401 - by
 from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
     CONDUCTOR,
     WORKER_KEY,
+    _call,
     _grant,
     _open_item,
+    _record_route,
+    _with_github,
     _world,
     delivered,
     records,
 )
 
 from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard.handlers import work_grant_mcp as grant
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "delivered")
 
@@ -205,3 +209,102 @@ async def test_an_answered_retry_writes_nothing(recs):
 
 def _refuse_write(*a: Any, **k: Any) -> Any:
     raise wl.WorkLedgerError("disk full", code="io_error")
+
+
+# ── the check and the record write are one step under the board lock ─
+
+
+def _close_in_the_gap(monkeypatch, loop, item_id: str, then_bind: str = "") -> list[int]:
+    """A close (and a bind of the worker to *then_bind*) after the grant read the item."""
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
+
+    real, done = grant_routes.read_own_item, []
+
+    def read(key: str, item: str):
+        out = real(key, item)
+        for body in [{"action": "close", "item_id": item_id, "state": "abandoned"}] + (
+            [{"action": "bind", "item_id": then_bind, "worker_session_key": WORKER_KEY}]
+            if then_bind
+            else []
+        ):
+            if not done or len(done) < 1 + bool(then_bind):
+                f = asyncio.run_coroutine_threadsafe(_record_route(monkeypatch, body), loop)
+                done.append(f.result(_WAIT).status)
+        return out
+
+    monkeypatch.setattr(grant_routes, "read_own_item", read)
+    return done
+
+
+@pytest.mark.asyncio
+async def test_a_close_after_the_read_refuses_the_grant(recs, monkeypatch):
+    """P1 (r35b check): the close is before the write, so nothing is written."""
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    done = _close_in_the_gap(monkeypatch, asyncio.get_running_loop(), item_id)
+
+    status, body = await asyncio.wait_for(_call({"item_id": item_id, "servers": ["slack"]}), _WAIT)
+
+    assert done == [200] and (status, body["code"]) == (409, grant.ITEM_CHANGED), body
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
+
+
+@pytest.mark.asyncio
+async def test_a_close_and_a_rebind_after_the_read_refuse_the_grant(recs, monkeypatch):
+    """P1b (r35b check): the name never follows the worker into its next item."""
+    _with_github(monkeypatch)
+    item_id, other = _open_item(), _open_item(bound=False)
+    done = _close_in_the_gap(monkeypatch, asyncio.get_running_loop(), item_id, other)
+
+    status, body = await asyncio.wait_for(_call({"item_id": item_id, "servers": ["slack"]}), _WAIT)
+
+    assert done == [200, 200] and (status, body["code"]) == (409, grant.ITEM_CHANGED), body
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
+    assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, other)
+
+
+def _close_during_the_write(monkeypatch, loop, item_id: str) -> list:
+    """A close sent while the grant writes: it waits for the board lock, then clears."""
+    real, closes = grant._grant_record, []
+
+    def write(*a: Any, **k: Any):
+        if not closes:
+            body = {"action": "close", "item_id": item_id, "state": "abandoned"}
+            closes.append(asyncio.run_coroutine_threadsafe(_record_route(monkeypatch, body), loop))
+        return real(*a, **k)
+
+    monkeypatch.setattr(grant, "_grant_record", write)
+    return closes
+
+
+@pytest.mark.asyncio
+async def test_a_close_beside_a_grant_leaves_no_grant(recs, monkeypatch):
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    closes = _close_during_the_write(monkeypatch, asyncio.get_running_loop(), item_id)
+
+    status, _body = await asyncio.wait_for(_call({"item_id": item_id, "servers": ["slack"]}), _WAIT)
+    closed = await asyncio.wait_for(asyncio.wrap_future(closes[0]), _WAIT)
+
+    assert status == 200 and closed.status == 200
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
+
+
+@pytest.mark.asyncio
+async def test_two_grants_and_a_close_leave_no_grant(recs, monkeypatch):
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    closes = _close_during_the_write(monkeypatch, asyncio.get_running_loop(), item_id)
+
+    out = await asyncio.wait_for(
+        asyncio.gather(
+            _call({"item_id": item_id, "servers": ["slack"]}),
+            _call({"item_id": item_id, "servers": ["puppeteer"]}),
+        ),
+        _WAIT,
+    )
+    closed = await asyncio.wait_for(asyncio.wrap_future(closes[0]), _WAIT)
+
+    # The one that wrote first is 200; the other, behind the item lock, finds it closed.
+    assert closed.status == 200 and sorted(st for st, _b in out) == [200, 409], out
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
