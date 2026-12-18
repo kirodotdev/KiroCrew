@@ -261,7 +261,7 @@ kiro_crew.dashboard.create_rate_limit	wait_for_create	67e0d855b595fdf1	shaped	L9
 kiro_crew.dashboard.crew_api_responses	_run	1115372de9e24512	ungated	L9	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.dashboard.crew_api_responses:_run	11875728dc37d97a	3c73f249b28a52ab
 kiro_crew.dashboard.handlers.agents	api_config_schema	74571848368a300f	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.agents:api_config_schema	a5f79ee6d333c50f	d37440609be431a2
 kiro_crew.dashboard.handlers.ask_question	api_agent_ask_wait	9a4c0559abe1caad	main	L9		kiro_crew.dashboard.handlers.ask_question:api_agent_ask_wait	9a4c0559abe1caad	e3b0c44298fc1c14
-kiro_crew.dashboard.handlers.config_all_settings	descriptor	7ac0bf8ed2d5e85a	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.config_all_settings:descriptor	4513c81accffed65	b5c21a719cdcf8c7
+kiro_crew.dashboard.handlers.config_all_settings	descriptor	4b66fa196bd58f15	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.config_all_settings:descriptor	f1a9a1d8a51d79c1	b5c21a719cdcf8c7
 kiro_crew.dashboard.handlers.config_all_settings	generic_spec	6a698b4785d62ad4	ungated	?	same-as-main (reason 4) (ungated-read-2.md)	kiro_crew.dashboard.handlers.config_all_settings:generic_spec	3f8f74158bfd78a4	0b790c76b367692d
 kiro_crew.dashboard.handlers.core_config_view	_masked_config_dict	31a13608596054c4	ungated	?	same-as-main (reason 4) (ungated-read-2.md)	kiro_crew.dashboard.handlers.core_config_view:_masked_config_dict	69bf013ad0dd0162	fb2041309ddfc16c
 kiro_crew.dashboard.handlers.crew_log	CrewLogPublisher.bind	211296e491d21786	main	L8b		kiro_crew.dashboard.handlers.crew_log:CrewLogPublisher.bind	211296e491d21786	e3b0c44298fc1c14
