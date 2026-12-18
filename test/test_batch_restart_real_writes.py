@@ -71,7 +71,7 @@ def _live_crew_log(tmp_path, _floor_monkeypatch):
 
     _floor_monkeypatch.setattr(batch, "_session_refusal", admitted)
     _floor_monkeypatch.setattr(batch, "_tool_gate_refusal", passes)
-    _floor_monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    _floor_monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     yield
     shutdown_event.clear()
     crew_log_emit.flush()

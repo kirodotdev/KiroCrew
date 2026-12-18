@@ -354,6 +354,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     """
     from kiro_crew.budget_report import forecast_reply
     from kiro_crew.dashboard import work_dispatch_batch as batch
+    from kiro_crew.dashboard.handlers._shared import member_request_scope
 
     key, refusal = await routes._caller_key(request, "work_dispatch_batch")
     if refusal is not None:
@@ -374,9 +375,13 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "work_dispatch never opens a work ledger; record your goal first "
             "(work_ledger_record action=goal)",
         )
-    fence, denied = await asyncio.to_thread(batch.scope_fence, key)
+    # Main's reader of the caller's scope, under the history key it authenticated.
+    scope = await member_request_scope(request)
+    caller = request.headers.get("X-Session-Key", "")
+    fence, denied = await asyncio.to_thread(batch.scope_fence, caller, state, scope)
     if denied:
-        return routes._refuse_403(denied, "this session's memory scope may not open sessions")
+        refuse = routes._refuse_409 if denied.endswith("_unavailable") else routes._refuse_403
+        return refuse(denied, "this session's memory scope may not open sessions")
 
     attested = await conductor_patrol.attested_caller_slot(request, state)
     _write, _bind = _batch_writers(state, key, attested)

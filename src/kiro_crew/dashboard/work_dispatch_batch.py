@@ -428,20 +428,34 @@ def queued_item_ids(key: str) -> frozenset[str]:
     return STARTS.queued(key)
 
 
-def scope_fence(key: str) -> tuple[bool | None, str]:
-    """The session-control scope gate for *key*, as the HTTP route applies it. BLOCKING.
+def scope_fence(key: str, state: Any, scope: Any = None) -> tuple[bool | None, str]:
+    """The session-control scope gate for history key *key*, as the HTTP route applies it.
+
+    *scope* is the route's ``member_request_scope``. With none (the restart pass) it
+    is read in that reader's order: the record, then a cron job's. BLOCKING.
 
     ``(fence, "")``: ``None`` for an owner / Global caller (fenced inline as on the
     route), ``True`` for a crew member admitted to a member-open surface. ``(None,
     code)`` for a caller the route would refuse.
     """
     from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.handlers._shared import MemberScope, _cron_execution_from_registry
+    from kiro_crew.execution_context import read_session_execution
 
-    try:
-        execution = sc.read_session_execution(key)
-    except (OSError, ValueError):
+    if scope is None:  # no attestation: *key* is this gateway's own slot key
+        ok, execution = True, None
+        try:
+            execution = read_session_execution(key)
+        except (OSError, ValueError):
+            ok = key.startswith("cron:")
+        found, cron = _cron_execution_from_registry(state, key)
+        if found:
+            ok, execution = cron is not None, cron
+        store = execution.store.legacy_name if execution else ""
+        scope = MemberScope(key, ok and found is not False, store)
+    if not scope.verified:
         return None, "member_identity_unavailable"
-    store = execution.store.legacy_name if execution is not None else ""
+    store = scope.store or ""
     if not store:
         return None, ""
     if sc.member_admitted_to_scoped_surface(key, store):
@@ -892,7 +906,7 @@ async def restart_unstarted(state: Any) -> int:
                 continue
             fence, why = None, await _session_refusal(state, sk)
             if not why:
-                fence, why = await asyncio.to_thread(scope_fence, key)
+                fence, why = await asyncio.to_thread(scope_fence, sk, state)
             if not why:
                 why = await _restart_gate_refusal(state, slot, sk)
             if why:

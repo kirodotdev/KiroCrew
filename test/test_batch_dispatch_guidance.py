@@ -52,7 +52,7 @@ def _gateway(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     mp.setattr(routes.crew_log_emit, "enabled", lambda: True)
     mp.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     mp.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
-    mp.setattr(batch, "scope_fence", lambda key: (None, ""))
+    mp.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     # Only the creates are under test: the starts never run.
     mp.setattr(batch, "spawn", lambda coro: coro.close())
     (home / "workers").mkdir()

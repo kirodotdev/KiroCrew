@@ -13,6 +13,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import work_ledger_helpers
@@ -25,6 +26,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import setup_failure_report
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import _shared as shared
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 
@@ -351,10 +353,11 @@ def _retry_reply(monkeypatch, key: str = CONDUCTOR, retried: Any = None) -> dict
     monkeypatch.setattr(routes, "_json_object", body)
     monkeypatch.setattr(routes, "_code_channel_caller", lambda request: False)
     monkeypatch.setattr(conductor_patrol, "attested_caller_slot", nobody)
-    monkeypatch.setattr(batch, "scope_fence", lambda k: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     monkeypatch.setattr(fabric, "retry_unbound_as", queue)
+    monkeypatch.setattr(shared, "member_request_scope", AsyncMock(return_value=None))
     wl.ensure_conductor(key, goal="drive the fleet")
-    request = SimpleNamespace(app={"state": SimpleNamespace()})
+    request = SimpleNamespace(app={"state": SimpleNamespace()}, headers={})
     return json.loads(asyncio.run(fabric.api_work_dispatch_batch(request)).text)
 
 
@@ -569,7 +572,7 @@ def test_a_create_refused_and_undone_is_tried_again(monkeypatch) -> None:
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())  # the starts never run
     monkeypatch.setattr(batch, "_sleep", lambda secs: asyncio.sleep(0))
     real, refusals, creates = fabric._batch_record, {"n": 2}, []
