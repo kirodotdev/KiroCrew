@@ -294,16 +294,39 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
                 return None, "local path is not an allowed location"
         # A LINKED ANCESTOR defeats the lexical screen above, because the path
         # being probed is not itself UNC-shaped -- only the link's target is.
-        # Screen before any later filesystem probe, then use the rewritten path.
+        # This has to run before EVERY check below, including the leaf one:
+        # `is_link_or_junction` is an `lstat`, and while an lstat does not
+        # follow the FINAL component it still resolves every ancestor, so the
+        # leaf probe would itself traverse the junction and make the SMB
+        # connection this screen exists to prevent. Windows-only on purpose:
+        # the harm here is that the PROBE is the attack, which is a UNC
+        # property. On POSIX, stat-ing through a symlink is harmless and the
+        # real guard is the sensitive-path gate on the RESOLVED path below -- so
+        # gating this keeps macOS installs from `/tmp` and `/var` (symlinks to
+        # `/private/*`) working, which an unconditional walk would refuse.
+        # The shared screen rewrites a local linked prefix to its vetted target
+        # and refuses UNC, device, drive-relative and `..`-climbing targets;
+        # every check below runs on the REWRITTEN path, never through the link.
+        # The reply matches the leaf case on purpose: which ancestor is a link
+        # is filesystem layout, and the caller supplied a path to guess at it.
         screened = screen_windows_linked_ancestors(p)
         if screened is None:
             return None, "local path must not be a symlink"
         p = screened
+    # Root junction: `Path.is_symlink()` is False for a Windows junction, so a
+    # junction as the pack ROOT would pass an islink-only check and be resolved
+    # through -- the same predicate gap the copy walk closes for subdirectories.
     if is_link_or_junction(p):
         return None, "local path must not be a symlink"
     if not p.is_dir():
         return None, f"not a directory: {path_str}"
     resolved = p.resolve()
+    # The source folder is user/agent-influenced (CodeQL "uncontrolled data in
+    # path expression", agents.py). Block credential / trust-root locations at
+    # the source so a theme install can never read them — defense-in-depth on
+    # top of the downstream allowlist, which already drops non-theme files.
+    # The canonical gate, as this runs on the discovery pool on a path it just
+    # resolved: a resolver stall cooldown cannot refuse a healthy folder.
     if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
@@ -362,19 +385,33 @@ def _clone_github(url: str, dest: Path) -> str | None:
 
 
 def _copy_installed_theme(src: Path, dst: Path) -> None:
-    """Copy a theme tree into a private, bounded, link-free snapshot.
+    """Copy the theme tree from ``src`` into a private ``dst`` snapshot via a
+    per-file, symlink-rejecting, byte-bounded loop, overwriting same-name files.
 
-    Each source file is opened through the no-link reader, total bytes are
-    bounded before and after the read, and the validator's largest entry ceiling
-    is enforced before each destination file or directory is created. The caller
-    validates only this copied snapshot and promotes those same bytes.
+    TOCTOU hardening: the source dir is
+    user-controlled and stays writable throughout, so NOTHING read from it can
+    be trusted against an earlier walk. First: ``shutil.copytree(...,
+    symlinks=False)`` FOLLOWS links, so a file swapped for a symlink between
+    validate and copy would get its *target's* bytes copied — we walk without
+    following directory links, refuse any non-regular entry, and read each
+    file through ``safe_read_file_bytes_nolink`` (open with ``O_NOFOLLOW`` +
+    fd-path containment inside ``src``) so a swapped symlink is rejected,
+    never dereferenced. Second: even a regular-file→regular-file swap could
+    promote unvalidated content, and an unbounded ``read_bytes`` on a swapped
+    huge file could exhaust worker memory. So (a) this copy enforces a hard
+    cumulative byte ceiling (the max tier total, checked per file BEFORE and
+    AFTER each read), and (b) the caller validates the *copied snapshot* in
+    ``dst`` — which no attacker can touch — and promotes only that. The
+    validator's largest entry ceiling is enforced for the entire source tree
+    before the destination is created. Raises ``ValueError`` on the first
+    unsafe, over-budget or past-the-ceiling entry.
     """
     src_root = str(src.resolve())
     byte_budget = max(_THEME_TOTAL_BYTES_BY_LEVEL.values())
     entry_budget = max(_THEME_ENTRIES_BY_LEVEL.values())
     copied = 0
     entries = 0
-    dst.mkdir(parents=True, exist_ok=True)
+    files: list[tuple[str, str]] = []
 
     def _reserve_entry(rel: str) -> None:
         nonlocal entries
@@ -384,42 +421,61 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
                 f"theme exceeds the maximum entry count ({entry_budget}) at: {rel}"
             )
 
+    # Preflight the complete tree before creating the destination. Empty source
+    # directories still count toward the ceiling, but only directories needed
+    # as parents of copied files belong in the validated snapshot.
     for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        # A subdirectory that is itself a link must never be descended.
+        # `is_link_or_junction`, not `os.path.islink`: islink() is False for a
+        # Windows JUNCTION, and `os.walk` reports a junction as an ordinary
+        # directory, so an islink-only guard descends it. A pack carrying a
+        # junction back to its own root would then recurse until a path-length
+        # OSError escapes as a 500 -- reachable wherever local install is
+        # enabled on Windows.
         for name in dirnames:
             if is_link_or_junction(os.path.join(dirpath, name)):
                 raise ValueError(
                     "refusing to install symlinked directory: "
                     f"{os.path.relpath(os.path.join(dirpath, name), src)}"
                 )
+        # Prune meta/VCS directories in-place (matches the old _ignore set).
         dirnames[:] = [name for name in dirnames if name.lower() not in _THEME_META_IGNORE]
         for name in dirnames:
             rel = os.path.relpath(os.path.join(dirpath, name), src)
             _reserve_entry(rel)
-            (dst / rel).mkdir(exist_ok=True)
         for name in filenames:
             if name.lower() in _THEME_META_IGNORE:
                 continue
             spath = os.path.join(dirpath, name)
             rel = os.path.relpath(spath, src)
             _reserve_entry(rel)
-            st = os.lstat(spath)
-            if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"refusing to install non-regular file: {rel}")
-            if copied + st.st_size > byte_budget:
-                raise ValueError(
-                    f"theme exceeds the maximum install size ({byte_budget} bytes) at: {rel}"
-                )
-            data = safe_read_file_bytes_nolink(
-                spath, within_root=src_root, canonical_gate=True
+            files.append((spath, rel))
+
+    dst.mkdir(parents=True, exist_ok=True)
+    for spath, rel in files:
+        st = os.lstat(spath)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to install non-regular file: {rel}")
+        # Pre-read bound: reject before allocating for an oversized file.
+        if copied + st.st_size > byte_budget:
+            raise ValueError(
+                f"theme exceeds the maximum install size ({byte_budget} bytes) at: {rel}"
             )
-            if data is None:
-                raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
-            copied += len(data)
-            if copied > byte_budget:
-                raise ValueError(
-                    f"theme exceeds the maximum install size ({byte_budget} bytes) at: {rel}"
-                )
-            (dst / rel).write_bytes(data)
+        data = safe_read_file_bytes_nolink(
+            spath, within_root=src_root, canonical_gate=True
+        )
+        if data is None:
+            raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
+        # Post-read bound: the file may have been swapped for a bigger
+        # regular file between lstat and read — re-check actual bytes.
+        copied += len(data)
+        if copied > byte_budget:
+            raise ValueError(
+                f"theme exceeds the maximum install size ({byte_budget} bytes) at: {rel}"
+            )
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
 
 
 # Concurrent installs of the SAME slug must not clobber each other's staging
@@ -574,27 +630,44 @@ def _installed_theme_identity(slug: str) -> str | None:
     return _theme_identity_source(data) or None
 
 
+def _legacy_slug_candidate(summary: dict[str, Any]) -> bool:
+    """Whether a validated pack could keep ``themes/custom``: its identity filters to nothing.
+
+    The first test of :func:`_effective_theme_destination`, which reads nothing from
+    disk, so ``_do_install`` takes the legacy lock only for a pack it can match.
+    """
+    identity = summary.get("identity")
+    return (
+        summary.get("slug") != _THEME_LEGACY_SLUG
+        and isinstance(identity, str)
+        and not _theme_slug_ascii_part(identity)
+    )
+
+
 def _effective_theme_destination(summary: dict[str, Any], source: Path) -> str:
-    """Resolve the destination a preview should show.
+    """Resolve the slug a validated pack installs under.
 
     A pre-hash legacy pack keeps ``themes/custom`` while that directory still
     identifies the same pack, no editor record owns the name, and replacing it
-    would not delete the source. The press re-decides under main's install lock.
+    would not delete the source. The card preview and ``_do_install`` both
+    decide here; ``_do_install`` calls it under
+    ``_theme_install_lock(_THEME_LEGACY_SLUG)``.
     """
     slug = _safe_theme_slug(str(summary.get("slug") or ""))
     if slug is None:
         raise ValueError("invalid theme slug")
-    identity = summary.get("identity")
-    if (
-        slug != _THEME_LEGACY_SLUG
-        and isinstance(identity, str)
-        and not _theme_slug_ascii_part(identity)
-    ):
-        legacy = _installed_theme_dir(_THEME_LEGACY_SLUG)
+    if _legacy_slug_candidate(summary):
+        legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
         if (
-            _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
+            # The installed pack is this pack (total read; see helper).
+            _installed_theme_identity(_THEME_LEGACY_SLUG) == summary["identity"]
+            # An editor-created `custom.json` owns the slug — never
+            # clobber it, and never leave a record plus a dir.
             and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
-            and not _path_is_at_or_under(source, legacy)
+            # Promotion displaces `legacy_dest` and then rmtree's the
+            # displaced tree, so a source AT or UNDER it would be
+            # deleted along with any sibling content. Fork instead.
+            and not _path_is_at_or_under(source, legacy_dest)
         ):
             return _THEME_LEGACY_SLUG
     return slug
@@ -605,8 +678,9 @@ def _preview_theme_destination(
 ) -> tuple[str | None, str, int]:
     """Resolve the destination and checks a local-folder card should show.
 
-    Preview takes no install lock and binds no destination bytes. The press uses
-    main's promotion code and re-runs the containment and editor-record checks.
+    Preview takes no install lock and binds no destination bytes. The press
+    decides through the same destination and containment helpers under its
+    install locks, and re-runs the editor-record check under its slug lock.
     """
     slug = _effective_theme_destination(summary, source)
     error = _source_containment_error(source, _installed_theme_dir(slug))
@@ -635,11 +709,20 @@ def _do_install(
     source: dict[str, Any],
     expect: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, int]:
-    """Fetch, stage, validate and atomically promote one theme pack.
+    """Blocking theme-install worker — fetch → staged copy → validate the
+    snapshot → promote. Runs OFF the
+    event loop (discovery pool): ``_clone_github`` (subprocess), ``_validate_theme_dir``
+    (os.walk + read_bytes) and ``_copy_installed_theme`` (copytree) are all
+    synchronous filesystem/process work.
 
     The validated snapshot lives under the sandbox-hidden import staging root on
-    the data home's disk. A card press compares that exact snapshot's slug,
-    level and digest with the preview before main's promotion code runs.
+    the data home's disk. *expect* is the pack a ``theme.install`` card's preview
+    staged, ``None`` for an install no card sent: a card press compares that
+    exact snapshot's slug, level and digest with it before promotion.
+
+    Returns ``(theme, error, status)``: on success ``theme`` is the descriptor
+    dict and ``error`` is ``None``; on failure ``error`` is the message and
+    ``status`` the HTTP code. Manages its own temp dir lifecycle.
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
@@ -657,6 +740,13 @@ def _do_install(
             status = 503 if err == _THEME_GIT_SANDBOX_UNAVAILABLE else 400
             return None, err or "invalid source", status
 
+        # ── Stage-first (TOCTOU class fix) ──
+        # The source dir stays writable by its owner throughout, so a
+        # validate-then-copy order can promote content that was swapped in
+        # AFTER validation (regular-file→regular-file swaps pass the symlink
+        # checks). Instead: copy the source into a PRIVATE staging snapshot
+        # first (bounded, symlink-safe), then validate THAT snapshot — which
+        # nothing else can touch — and promote only the validated bytes.
         _themes_dir().mkdir(parents=True, exist_ok=True)
         if stype == "local":
             try:
@@ -664,10 +754,34 @@ def _do_install(
                 source_stat = os.fstat(source_fd)
             except OSError:
                 return None, "source directory is not accessible", 400
+            # The held handle blocks the rename the race needs on Windows; on
+            # POSIX its fstat identity stays authoritative regardless of
+            # pathname games.
+            #
+            # Walk the source by the kernel's spelling of the pinned directory,
+            # not the caller's. ``realpath`` follows links but keeps the case
+            # the caller typed, and on a case-insensitive filesystem (macOS
+            # APFS, Windows NTFS) that spelling can differ from the on-disk
+            # name. The staging read below checks each opened file's real path
+            # against the name it was opened by, so a source given as
+            # ``themes/LCARS/pack`` for a directory stored as ``themes/lcars/pack``
+            # is refused as unsafe before any later guard can name the real
+            # problem. The descriptor's own path is the one spelling every
+            # later comparison agrees on; when the kernel cannot report it,
+            # the caller's spelling stands and the read-side check still
+            # decides.
             pinned_real = fd_real_path(source_fd)
             if pinned_real is not None:
                 src = Path(pinned_real)
-
+        # Staging lives under the import staging root, so a source that equals
+        # or contains it would make os.walk recursively copy the staging dir's
+        # own output (unbounded nesting → ENAMETOOLONG → residue). A source that
+        # equals or contains _themes_dir() is refused too, so promotion never
+        # writes into the tree being copied. Reject by containment before
+        # creating the snapshot -- judged on the spelling the walk below uses,
+        # after the pin, and by inode identity as well as by resolved path, so a
+        # case-variant spelling of either directory on a case-insensitive
+        # filesystem is caught too.
         containment_error = _source_staging_containment_error(src)
         if containment_error is not None:
             return None, containment_error, 400
@@ -684,6 +798,9 @@ def _do_install(
         stage = protected_root / "pack"
         try:
             _copy_installed_theme(src, stage)
+            # installing=True: only the install path refuses a pack for pinning
+            # the UI font, so a pack installed before that rule keeps loading on
+            # the read path (see _validate_overrides_css).
             summary, err = _validate_theme_dir(stage, installing=True)
             changed = (
                 expect is not None
@@ -699,10 +816,21 @@ def _do_install(
             return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
         slug = summary["slug"]
-        identity = summary["identity"]
 
         def _swap_onto(target_slug: str) -> bool:
-            """Move the protected snapshot onto ``themes/<target_slug>/``."""
+            """Move the staged snapshot onto ``themes/<target_slug>/``.
+
+            The caller MUST hold ``_theme_install_lock(target_slug)`` — this is
+            the mutation the lock exists to serialize.
+
+            Returns ``True`` on success. Returns ``False`` when the pinned
+            source directory is found INSIDE the displaced tree: promotion
+            displaces the destination and deletes the displaced tree, so a
+            source that moved under the destination while the install ran
+            would be destroyed by that delete. On ``False`` the destination is
+            restored; the caller refuses the install, and its cleanup removes
+            the staging snapshot.
+            """
             dest = _installed_theme_dir(target_slug)
             old = dest.with_name(f".{target_slug}.old-{token}")
             try:
@@ -718,7 +846,7 @@ def _do_install(
                 stage.replace(dest)
             except OSError:
                 if not dest.exists() and old.exists():
-                    old.rename(dest)
+                    old.rename(dest)  # roll back
                 raise
             shutil.rmtree(old, ignore_errors=True)
             return True
@@ -727,34 +855,68 @@ def _do_install(
             "source directory moved into the install destination during the install"
         )
 
-        # Main's legacy-pack continuity: re-use ``themes/custom`` only while it
-        # still identifies this pack, under the lock that guards that directory.
+        # ── Legacy-pack continuity ──
+        # An installed pack whose name filters to nothing sits at the CONSTANT
+        # slug `custom` rather than at a hashed one. A reinstall of it derives
+        # `custom-<hash>`, which would fork a twin beside the original. Keep
+        # addressing the original instead — but only after confirming the
+        # directory still holds THIS pack.
+        #
+        # The lock this runs under is `_theme_install_lock(_THEME_LEGACY_SLUG)`,
+        # NOT the derived slug's lock, and that distinction is the whole fix.
+        # `_theme_install_lock` is keyed by slug and each key guards exactly one
+        # directory; every writer of `themes/custom/` takes this same key — this
+        # promotion, the DELETE-dir branch's rmtree, and the create route's
+        # exists-check-plus-write. Holding it makes the identity read and the
+        # directory replacement ONE critical section, so the answer to "does
+        # `custom/` still hold my pack?" cannot go stale before the swap acts on
+        # it. Resolving identity under the DERIVED slug's lock would read as
+        # "inside the promotion lock" and serialize nothing: no writer of
+        # `themes/custom/` holds that key, so a concurrent install could swap the
+        # directory between the read and the swap and this install would delete a
+        # theme it never identified, returning 200.
+        #
+        # Every obstruction here means "no continuity", never an error: falling
+        # through to the derived slug is exactly the behaviour that shipped
+        # without continuity, so a blocked legacy target costs a forked twin
+        # rather than a failed install.
+        #
+        # The rule itself is `_effective_theme_destination`, the one the card
+        # preview shows; `_legacy_slug_candidate` is its first test.
         promoted = False
-        if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
-            legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
+        if _legacy_slug_candidate(summary):
             with _theme_install_lock(_THEME_LEGACY_SLUG):
-                if (
-                    _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
-                    and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
-                    and not _path_is_at_or_under(src, legacy_dest)
-                ):
-                    if not _swap_onto(_THEME_LEGACY_SLUG):
+                destination = _effective_theme_destination(summary, src)
+                if destination != slug:
+                    if not _swap_onto(destination):
                         return None, source_displaced, 400
-                    slug = _THEME_LEGACY_SLUG
+                    slug = destination
                     promoted = True
 
         if not promoted:
-            dest = _installed_theme_dir(slug)
-            if src.resolve() == dest.resolve():
-                return None, "source is already the installed theme directory", 400
-            if _path_is_at_or_under(src, dest):
-                return (
-                    None,
-                    f"source directory is inside the install destination '{dest.name}'"
-                    " — installing would delete the source",
-                    400,
-                )
+            # Kept for a clear message: staging first makes the copy out of dest
+            # safe anyway, but re-installing the installed dir onto itself is a
+            # user error worth naming. This is a source-path check, not a
+            # registry-state race, so it stays outside the lock.
+            #
+            # Promotion displaces dest to a `.old` dir and rmtree()s it. When
+            # dest is an ANCESTOR of the source, that displaced tree carries
+            # the source (and any unrelated siblings) with it, so the rmtree
+            # silently destroys them while still returning 200. There is no
+            # second slug to fall back to here, so refuse rather than fork the
+            # install elsewhere. This check needs the validated slug, so it
+            # cannot run before staging.
+            containment_error = _source_containment_error(src, _installed_theme_dir(slug))
+            if containment_error is not None:
+                return None, containment_error, 400
             with _theme_install_lock(slug):
+                # Collision check INSIDE the lock, immediately before promotion: an
+                # editor-created custom record with the same slug is a hard collision
+                # (don't clobber the user's editor theme). Doing it here (not before
+                # the lock) closes the race where a concurrent create writes
+                # <slug>.json between an outside-the-lock check and the promote,
+                # leaving BOTH a .json record and a <slug>/ dir (duplicate slug). An
+                # existing installed <slug>/ dir IS overwritten — that's the update path.
                 if (_themes_dir() / f"{slug}.json").exists():
                     return None, f"a custom theme named '{slug}' already exists", 409
                 if not _swap_onto(slug):

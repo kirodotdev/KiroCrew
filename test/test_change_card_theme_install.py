@@ -350,6 +350,34 @@ def test_install_stage_is_under_the_sandbox_hidden_import_root(tmp_path, monkeyp
     assert not copied_to[0].is_relative_to(themes_root)
 
 
+def test_level_zero_pack_with_empty_overlays_previews_and_installs(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src")
+    (src / "overlays").mkdir()
+    source = {"type": "local", "path": str(src)}
+
+    preview = theme_handlers.preview_theme_install(source)
+    theme, error, status = theme_handlers._do_install("local", source)
+
+    assert preview["level"] == 0
+    assert (error, status) == (None, 200)
+    assert theme is not None and theme["level"] == 0
+    assert not (themes_root / "lcars" / "overlays").exists()
+
+
+def test_copy_refuses_empty_directories_over_the_entry_ceiling_before_creation(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    for index in range(161):
+        (src / f"empty-{index:03}").mkdir()
+    destination = tmp_path / "destination"
+
+    with pytest.raises(ValueError, match="maximum entry count \\(160\\)"):
+        theme_handlers._copy_installed_theme(src, destination)
+
+    assert not destination.exists()
+
+
 def test_copy_refuses_more_than_the_validator_entry_ceiling(tmp_path, monkeypatch):
     _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src")
@@ -590,6 +618,49 @@ def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch
     # The audit trail records the proposal, and the card itself records the
     # user-applied outcome (status, evidence, result) — not an agent install.
     assert ("cards.propose", "ok") in audit.operations()
+
+
+def test_a_press_installs_from_the_default_data_homes_import_staging(tmp_path, monkeypatch):
+    # The default data home is ``~/.kiro/crew``, so a press stages under
+    # ``~/.kiro/crew/import-staging``, a leaf the sensitive-path gate refuses.
+    # Hashing that gateway-written stage must still read it.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    data_home = tmp_path / ".kiro" / "crew"
+    data_home.mkdir(parents=True)
+    monkeypatch.setenv("KIROCREW_HOME", str(data_home))
+    assert theme_handlers.is_sensitive_canonical_path(
+        str(data_home.resolve() / "import-staging" / "theme-install-x" / "pack" / "theme.json")
+    )
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+    staged: list[Path] = []
+    real_copy = theme_handlers._copy_installed_theme
+
+    def record_copy(source: Path, destination: Path) -> None:
+        staged.append(destination)
+        real_copy(source, destination)
+
+    monkeypatch.setattr(theme_handlers, "_copy_installed_theme", record_copy)
+
+    async def go(c):
+        r = await _propose(c, {"source": {"type": "local", "path": str(src)}})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 200, await r.text()
+        assert (await r.json())["slug"] == "lcars"
+        assert state._change_card_store.get(card["id"])["status"] == "applied"
+
+    # ``_run`` puts the themes and import-staging roots under the data home it is given.
+    _run(state, go, monkeypatch, data_home)
+    assert staged[-1].is_relative_to(data_home / "import-staging")
+    assert _tree(data_home / "themes" / "lcars") == _tree(src)
+    assert list((data_home / "import-staging").iterdir()) == []
 
 
 def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
@@ -894,7 +965,8 @@ def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, mo
 # ── preview destination checks ──
 #
 # Preview runs the destination, containment and editor-record checks without
-# install locks. The press re-runs main's promotion checks under its slug lock.
+# install locks. The press runs the same destination and containment helpers
+# under its install locks, and the editor-record check under its slug lock.
 
 
 def _editor_theme_owns_the_slug(themes_root: Path, tmp_path: Path) -> Path:
@@ -959,6 +1031,28 @@ def test_the_preview_refuses_what_the_install_refuses(
     assert theme_handlers._do_install("local", source) == (None, message, status)
     assert _tree(tmp_path) == before
     assert not list(themes_root.glob(".*")), "a refused install left residue"
+
+
+def test_the_press_decides_through_the_preview_destination_helpers(tmp_path, monkeypatch):
+    # One decision for both: a change to the destination rule or the containment
+    # checks reaches the preview and the press together. The pack's name filters
+    # to nothing, so the press consults the legacy-slug rule.
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    source = {"type": "local", "path": str(_legacy_pack(tmp_path / "src"))}
+    real_destination = theme_handlers._effective_theme_destination
+
+    monkeypatch.setattr(theme_handlers, "_effective_theme_destination", lambda *_a: "elsewhere")
+    assert theme_handlers.preview_theme_install(source)["destination_slug"] == "elsewhere"
+    theme, err, status = theme_handlers._do_install("local", source)
+    assert (err, status) == (None, 200)
+    assert theme is not None and theme["slug"] == "elsewhere"
+    assert sorted(p.name for p in themes_root.iterdir()) == ["elsewhere"]
+
+    monkeypatch.setattr(theme_handlers, "_effective_theme_destination", real_destination)
+    monkeypatch.setattr(theme_handlers, "_source_containment_error", lambda *_a: "planted")
+    assert theme_handlers.preview_theme_install(source) == {"error": "planted"}
+    assert theme_handlers._do_install("local", source) == (None, "planted", 400)
+    assert sorted(p.name for p in themes_root.iterdir()) == ["elsewhere"]
 
 
 def test_a_pack_an_editor_theme_owns_never_becomes_a_card(tmp_path, monkeypatch):
