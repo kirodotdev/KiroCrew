@@ -81,7 +81,9 @@ Edit `ui/src/App.tsx`. Your app is a standard React component that uses
 > bare `@kirocrew/app-sdk` specifier resolves to the host's vendored copy via
 > `window.__kirocrew_modules`. This guarantees your app shares the host's exact
 > React instance (so hooks work) and stays a small bundle. Mark these as
-> externals in your build (don't bundle them).
+> externals in your build (don't bundle them). The scaffolded `ui/package.json`
+> lists `@kirocrew/app-sdk` and `lucide-react` as optional peer dependencies, so
+> `npm install` does not try to fetch them.
 
 **TypeScript types.** Your dashboard serves the declarations for both
 specifiers at `/vendor/kirocrew-app-sdk.d.ts`, generated from the SDK it hosts.
