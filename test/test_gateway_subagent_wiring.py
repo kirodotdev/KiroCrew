@@ -521,7 +521,11 @@ async def test_a_child_tool_prompt_the_gate_answered_with_nobody_asked_returns_a
     event = MagicMock(request_id=1)
     assert await approve(event, "dashboard:main") is True, "a person answered"
     (spawn_kwargs, _spawn_gate), (tool_kwargs, tool_gate) = done.approvals
-    assert tool_kwargs == {"slot_resolver": spawn_kwargs["slot_resolver"], "on_host_decision": ANY}
+    assert tool_kwargs == {
+        "slot_resolver": spawn_kwargs["slot_resolver"],
+        "parent_slot_of": ANY,
+        "on_host_decision": ANY,
+    }
     tool_gate.assert_awaited_once_with(event, "dashboard:main")
 
     def _alone(_orch: Any, _source: str, **kwargs: Any) -> Callable[..., Any]:
