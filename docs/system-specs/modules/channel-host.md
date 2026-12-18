@@ -124,7 +124,8 @@ longer its parent.
   `update_message`, `add_reaction`, `remove_reaction`) check membership against
   the store on every call; `CHANNEL_ALLOW_SENDERS` is not read, so anyone in a
   channel can speak to its Bots. As on the Slack server, a bot's model tools are
-  refused until the host's `set_posting` says yes. `read_history` hands a Bot its
+  refused until the host's `set_posting` says yes; a routed event waits until the running
+  process has taken its bot's `set_posting` (`ServerProcess.posted_now`). `read_history` hands a Bot its
   messages through the posture gate's text scrub (`{"args": ...}` lines, cut to
   256 KiB each), the scrub the delivered turn gets, and refuses when the gate does
   not answer. A reaction that is already so (a retried call, a Bot reacting twice)
@@ -266,7 +267,8 @@ longer its parent.
   `crew_api_bot_messaging_routes.py`, paths and stubs only: the implementation is
   imported by the first request that finds the preview on, never at start.
   An open channel is marked read only through the newest message its scroll pane
-  has shown whole; `GET /v1/crew/bot-messaging/status` gives connected,
+  has shown whole, and nothing while the details drawer is open; the Bot chat it
+  covers stays mounted but inert, as does the conversation under the drawer; `GET /v1/crew/bot-messaging/status` gives connected,
   the event log's head, the last delivery and error, and each channel session's
   queue. The Bot page calls them through
   `website/src/pages/members/botMessaging/botMessagingHttpApi.ts`, polling every 2 s, and

@@ -629,7 +629,11 @@ export function ChannelPane({ bot, channelId, headerLead }: { bot: string; chann
   useEffect(() => { setInfoOpen(false) }, [channelId])
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
-      <Conversation channelId={channelId} bot={bot} infoOpen={infoOpen} onToggleInfo={() => setInfoOpen(v => !v)} headerLead={headerLead} />
+      {/* Under the open drawer (all of it on a phone) the conversation is inert, so
+          Tab cannot land on a control the drawer hides; Escape or Close returns. */}
+      <div className="contents" {...({ inert: infoOpen ? '' : undefined } as { inert?: string })}>
+        <Conversation channelId={channelId} bot={bot} infoOpen={infoOpen} onToggleInfo={() => setInfoOpen(v => !v)} headerLead={headerLead} />
+      </div>
       {infoOpen && (
         <InfoPanel
           channelId={channelId}

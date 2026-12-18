@@ -204,6 +204,19 @@ describe('Bot messaging channel pane', () => {
     cleanup()
   })
 
+  it('the covered Bot chat is inert while a channel is open over it', async () => {
+    await act(async () => { renderIn(<BotMessagingColumn bot="momo" botLabel="Momo Helper"><button type="button">thread send</button></BotMessagingColumn>) })
+    const covered = screen.getByTestId('bot-messaging-covered')
+    expect(covered).not.toHaveAttribute('inert')
+    await act(async () => { botMessagingView.openChannel('team') })
+    await screen.findByText('hi')
+    expect(covered).toHaveAttribute('inert')
+    expect(covered).toContainElement(screen.getByText('thread send'))
+    await act(async () => { botMessagingView.close() })
+    expect(covered).not.toHaveAttribute('inert')
+    cleanup()
+  })
+
   it('a channel left open reads as closed once bot messaging is off', () => {
     act(() => { botMessagingView.openChannel('team') })
     let open: string | null = 'unset'

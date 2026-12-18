@@ -25,7 +25,11 @@ function Column({ bot, botLabel, children }: { bot: string; botLabel: string; ch
   return (
     <BotMessagingSwitcherSlot.Provider value={channel ? slot : null}>
       <div className="relative flex flex-1 min-w-0 min-h-0" data-testid="bot-messaging-column">
-        {children}
+        {/* Kept mounted under an open channel, but inert: no Tab, click or typing
+            reaches the covered Bot chat. */}
+        <div className="contents" {...({ inert: channel ? '' : undefined } as { inert?: string })} data-testid="bot-messaging-covered">
+          {children}
+        </div>
         {channel && (
           <div className="absolute inset-0 z-30 flex bg-bg">
             <ChannelPane
