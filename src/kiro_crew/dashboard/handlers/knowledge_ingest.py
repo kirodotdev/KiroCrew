@@ -42,7 +42,6 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
 )
 from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure, knowledge_upload_max_bytes
-from kiro_crew.knowledge import audience as knowledge_audience
 from kiro_crew.knowledge.audience import normalize_audience
 from kiro_crew.knowledge.ingestion import FileTooLargeError, ImportChunkBudgetError, _redact
 from kiro_crew.knowledge.readers import FileReader
@@ -350,7 +349,10 @@ async def ingest_file(request: web.Request) -> web.Response:
         # A bot's upload has a row of its own, so the same file name given to
         # Global and to a bot stays two documents with two audiences.
         # A Global upload never lands in a bot's own address space (audience.upload_uri).
-        uri = knowledge_audience.upload_uri(filename, audience)
+        # Imported here: a module-level name would be served by the handlers facade.
+        from kiro_crew.knowledge.audience import upload_uri
+
+        uri = upload_uri(filename, audience)
 
         # Run extraction in background so response returns immediately. For a
         # created row the stamp lives here rather than in the handler so a
