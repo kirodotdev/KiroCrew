@@ -13,9 +13,11 @@ superseded-by: []
 ---
 # RFC: A team Crew on the Kiro relay names people without the Shared Crew preview
 
-**Status:** implemented. All of it is on main from `0003d6bbda`:
-`showsTeamAttribution` holds on `previewOn || relayTeam`
-(`website/src/api/sharedCrewMode.ts`).
+**Status:** implemented. The names without the preview are on main from
+`0003d6bbda`: `showsTeamAttribution` holds on `previewOn || relayTeam`
+(`website/src/api/sharedCrewMode.ts`). One part of §7 item 2 is not built: no
+browser stores the last good mode answer. The mode-failure notices rest on a
+good mode read made earlier on the same page, so they do not survive a reload.
 
 ## 1. Problem
 
