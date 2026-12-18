@@ -348,7 +348,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "2bd45f40d0ebe6cebc822705bb1e3f421e2ba97ea2160fec30b62ab251846cd5",
+    "config/prompt.md": "8c7fc8c3c61b10ad5f41e3902e278ce9b0fb1f8bb788a2908108bb838202c93d",
     "builtin_skills/goal-conductor/SKILL.md": "bf9426e722865372c016424a64c33f579fe8db471f94966e1318a5aa48b40264",
     "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f997b166408cfa52c630f2c42a68addc45e614cb092cfb1c5efba0ef84d1b42f",
@@ -356,7 +356,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "52fc8eee6d4c450622bbdfff9ac41150fbec686211b0de09fdc2b2d69a5b72fb",
-    "docs/configuration.md": "e8af0a831b0cc76fb5a7af75355d5cbd7323e0cabbad94b1380947ab6c1ec017",
+    "docs/configuration.md": "e164ff3b88ad8054adf40ef79ebb72c87b924b5f4efafb66146aab21257dd743",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "ee0d1de0890aedd8fda0ad24511d567e6eabd735a657b12cc800e257a9daf2b7",
     "docs/session-control.md": "156c6d603a1354abeec0b6cba1546619197a1c4ffb257dd40edb4d982a8fdbf3",
