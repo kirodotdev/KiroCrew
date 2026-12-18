@@ -8,6 +8,7 @@ deadline (``agent_sdk.background_settle``). With the preview off nothing changes
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -387,6 +388,31 @@ async def test_a_sub_agent_with_no_turn_left_stops_its_jobs_and_says_so(run):
 
 
 @pytest.mark.asyncio
+async def test_a_sub_agent_over_a_limit_of_its_own_stops_its_jobs_at_once(run):
+    settle.admit("subagent:ab12")
+    try:
+        settle.track("subagent:ab12", run)
+        _start_job()
+        ended = SimpleNamespace(stop_reason="end_turn")
+        # Time and turns are both left: only the caller's reason ends the wait.
+        wake, note = await settle.run_next_wake(
+            "subagent:ab12",
+            run,
+            float("inf"),
+            60.0,
+            0,
+            sys.maxsize,
+            ended,
+            stop_why="the run reached its credit budget",
+        )
+    finally:
+        settle.release("subagent:ab12")
+    assert wake is False and "(the run reached its credit budget)" in note
+    assert ended.stop_reason == settle.WAKE_UNFINISHED
+    assert run.cancels == [{"jobId": JOB}]
+
+
+@pytest.mark.asyncio
 async def test_a_sub_agent_past_its_deadline_stops_its_jobs(run):
     settle.admit("subagent:ab12")
     try:
@@ -468,6 +494,73 @@ async def test_a_sub_agents_moved_call_ends_in_its_one_report(run_provider):
     assert provider.stream.call_count == 1 and provider.stream_unsolicited.call_count == 1
     assert "started the build." in info.result and "the build passed." in info.result
     assert info.turns == 1 and not info.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("timeout_secs", "turn_limit", "seconds_left", "margin", "turns_allowed"),
+    [
+        # 0 is "no limit" on a sub-agent: no deadline to wait by, a turn for every wake.
+        (0, 0, float("inf"), 60.0, sys.maxsize),
+        (0, 7, float("inf"), 60.0, 7),
+        (300, 0, 300.0, 30.0, sys.maxsize),
+        (10_800, 1_000, 10_800.0, 60.0, 1_000),
+    ],
+)
+async def test_a_sub_agents_job_wait_reads_zero_as_no_limit(
+    monkeypatch, timeout_secs, turn_limit, seconds_left, margin, turns_allowed
+):
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager import turn_support
+
+    asked: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    async def _run_next_wake(*args: object, **kwargs: object) -> tuple[bool, str]:
+        asked.append((args, kwargs))
+        return False, ""
+
+    monkeypatch.setattr(settle, "run_next_wake", _run_next_wake)
+    info = SubagentInfo(id="a1", task="build it")
+    info.timeout_secs = timeout_secs  # no execution scope: the whole budget is left
+    sent = ("subagent:a1", "client", seconds_left, margin, 3, turns_allowed, None)
+
+    assert await turn_support.jobs_wait(info, "subagent:a1", "client", 3, turn_limit, None) == (
+        False,
+        "",
+    )
+    await turn_support.jobs_wait(info, "subagent:a1", "client", 3, turn_limit, None, True)
+    # A run over its credit budget passes the reason; the same numbers either way.
+    assert asked == [
+        (sent, {"stop_why": ""}),
+        (sent, {"stop_why": "the run reached its credit budget"}),
+    ]
+    assert info._jobs_wait is False
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_over_its_credit_budget_does_not_wait_for_its_job(run_provider):
+    # No deadline and no turn limit: the credit budget is the limit left, and a run that
+    # crossed it on its last prompt ends, its job stopped, not held by a job that never ends.
+    provider, manager, _events = await _subagent(run_provider, end_job=False)
+    manager._default_max_credits = 5.0
+    real = provider.stream.side_effect
+
+    async def _spends(*a: object, **kw: object):
+        next(iter(manager._agents.values())).credits = 9.0
+        async for event in real(*a, **kw):
+            yield event
+
+    provider.stream = MagicMock(side_effect=_spends)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("build it", parent_session_key="dashboard:parent")
+        await asyncio.wait_for(manager._tasks[info.id], 30)
+    assert provider.stream_unsolicited.call_count == 0
+    assert "started the build." in info.result
+    assert "(the run reached its credit budget)" in info.result
+    # Stopped as the run's own stop. This double sends no frame for the job's end, so the
+    # run's release asks the engine once more: every ask names the one job.
+    assert bt.STORE.get(SID, JOB).stop_reason == bt.STOP_RUN_DEADLINE
+    assert run_provider.cancels and all(c == {"jobId": JOB} for c in run_provider.cancels)
 
 
 @pytest.mark.asyncio
