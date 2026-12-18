@@ -521,7 +521,7 @@ describe('a relay Crew tab covering the local Crew', () => {
     }
   })
 
-  it('badges a local reply under it and relays no read; closing the tab reads the chat', () => {
+  it('badges a local reply under it and relays no read; closing the tab reads the chat', async () => {
     const oldPath = window.location.pathname
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -546,6 +546,7 @@ describe('a relay Crew tab covering the local Crew', () => {
       act(() => { window.dispatchEvent(new Event('focus')) })
       expect(sendIfOpen.mock.calls.some(([m]) => (m as { type: string }).type === 'slot_read')).toBe(false)
       act(() => { store.dispatch(setActiveId(null)) })
+      await Promise.resolve()
       expect(store.getState().dashboard.unreadSlots).not.toContain('slot-a')
       expect(sendIfOpen.mock.calls.some(([m]) => (m as { type: string; slot?: string }).type === 'slot_read'
         && (m as { slot?: string }).slot === 'slot-a')).toBe(true)

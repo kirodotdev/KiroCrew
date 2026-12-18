@@ -26,6 +26,7 @@ import { recordEvent } from '../../rum'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { whenIdle } from '../../lib/whenIdle'
+import { setSheetCoversTranscript } from '../../lib/sheetCover'
 import { loadNotificationDetail, loadNotificationFeed } from '../../components/notifications/notificationSheetLoad'
 
 // The sheet's feed and detail card are not on the dashboard's first load:
@@ -254,10 +255,12 @@ export function useNotificationSheet() {
   // A relay tab covers <main> without hiding the local overlay root, so it is read on its own.
   const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
   const openPanelOn = useCallback((ts: string) => {
+    // A detail card that opens over the transcript this uncovers says so before the read rule looks.
+    if (isMobile || items.some(n => n.ts === ts)) setSheetCoversTranscript(true)
     if (crewHidden || relayCovered) dispatch(setActiveId(null))
     openPanel()
     setSelectedTs(ts)
-  }, [openPanel, crewHidden, relayCovered, dispatch])
+  }, [openPanel, crewHidden, relayCovered, dispatch, isMobile, items])
   // Lives with the bell because it reads the bell's notes: a cron run's note is
   // read when the user opens its chat or it arrives while a pane shows that
   // chat (#23564), never behind a remote Crew, while a crew window covers the
@@ -272,6 +275,8 @@ export function useNotificationSheet() {
   const crewWindowOpen = useCrewWindow() !== null
   const sheetCovers = open && (selected !== null || isMobile)
   useAckCronNotesInView({ hidden: crewHidden || crewWindowOpen || sheetCovers })
+  useEffect(() => { setSheetCoversTranscript(sheetCovers) }, [sheetCovers])
+  useEffect(() => () => setSheetCoversTranscript(false), [])
 
   // See NC_CLOSE_BACKSTOP_MS: `animateDrawer`'s arrival callback owns the
   // unmount, and this only rescues a phase that never heard back at all.

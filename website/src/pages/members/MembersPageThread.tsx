@@ -37,6 +37,7 @@ import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
+import { localCovered } from '../../store/instancesSlice'
 import { selectSlotLastTs } from '../../store/slotLastTs'
 import { emitSlotRead, flushSlotRead } from '../../lib/slotReadRelay'
 import { setViewedThreadSlot, clearViewedThreadSlot } from '../../lib/viewedThread'
@@ -518,11 +519,11 @@ export function useMembersPageThreadView({
       window.removeEventListener('blur', onVis)
     }
   }, [])
-  // The New crewmate card hides the chat while it stays mounted, and a relay
-  // Crew tab covers the whole page: hidden is not viewed, so it neither reads
-  // nor suppresses.
-  const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
-  const threadShown = pageVisible && !createOpen && !relayCovered
+  // The New crewmate card hides the chat while it stays mounted, and a remote
+  // Crew in front (an SSH Crew or a relay Crew tab) covers the whole page:
+  // hidden is not viewed, so it neither reads nor suppresses.
+  const crewCovered = useAppSelector(localCovered)
+  const threadShown = pageVisible && !createOpen && !crewCovered
   // What the PANE may count as seen: the thread is shown AND nothing floats
   // over the chat. An overlay side panel (full width on a phone, a desktop overlay
   // under its scrim), a floating Profile card and the phone roster drawer all
