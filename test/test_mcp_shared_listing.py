@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import sys
 import threading
 from typing import Any
@@ -242,11 +243,14 @@ def test_a_malformed_frame_is_left_for_the_loop_to_refuse(client: _Client) -> No
     assert frames is not None and list(frames.pending) == [bad]
 
 
+@pytest.mark.parametrize("posix", [True, False], ids=["posix", "pump"])
 def test_a_silent_client_does_not_hold_the_handlers_back(
-    client: _Client, monkeypatch: pytest.MonkeyPatch
+    client: _Client, monkeypatch: pytest.MonkeyPatch, posix: bool
 ) -> None:
     """The wait for the client's next frame is bounded, and a wait that ends with no
-    frame ends the early answers. The read is scripted, so no time passes here."""
+    frame ends the early answers. The read is scripted, so no time passes here; where
+    the platform reads through a pump, the pump reads nothing (it reads through
+    ``_frame_within`` too, so a real one would take frames from the script)."""
     waits: list[float | None] = []
     script = iter([_INITIALIZE, mcp_shared.NO_FRAME])
 
@@ -255,6 +259,8 @@ def test_a_silent_client_does_not_hold_the_handlers_back(
         return next(script)
 
     monkeypatch.setattr(mcp_shared, "_frame_within", _next)
+    monkeypatch.setattr(listing.platform_compat, "IS_POSIX", posix)
+    monkeypatch.setattr(mcp_shared, "_start_stdin_pump", lambda _stdin: queue.Queue())
     listing.serve_before_handlers(_server())
     assert [rid for rid, _result, _error in client.answers] == [1]
     assert waits == [listing.EARLY_FRAME_WAIT_SECS] * 2
