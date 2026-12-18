@@ -38,10 +38,13 @@ through its own ``DashboardFeed(on_change=...)``, with no change here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
+import os
+import re
 import weakref
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -135,14 +138,19 @@ def script_intact(spec: str) -> bool:
     """
     from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
 
+    from kiro_crew.hooks import safe_read_file_bytes_nolink
+
     path = Path(spec.rsplit(":", 1)[0])
     want = path.stem.rpartition("_")[2]
     try:
-        with open(path, "rb") as fh:
-            body = fh.read(MAX_SCRIPT_BYTES + 1)
-    except OSError:
+        # The guarded reader: no link at the name, a regular file, bounded, and the
+        # opened file must be inside crons/ (a stored spec can name anything).
+        body = safe_read_file_bytes_nolink(
+            str(path), str(scripts_dir("_").parent.parent), max_bytes=MAX_SCRIPT_BYTES
+        )
+    except Exception:
         return False
-    return len(body) <= MAX_SCRIPT_BYTES and hashlib.sha256(body).hexdigest() == want
+    return body is not None and hashlib.sha256(body).hexdigest() == want
 
 
 #: The deny reason a run of a changed refresh script fails with.
@@ -150,6 +158,25 @@ TAMPERED_ERROR: Final[str] = (
     "Error: this Dashboard refresh script changed on disk after it was written, so it "
     "will not run. Apply the page again to restore it."
 )
+
+
+#: The deny reason a run of a refresh job that is off fails with.
+OFF_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script is off; the owner turns it on in Schedule"
+)
+
+
+def run_refusal(job: Any) -> str | None:
+    """Why a refresh job may not run now, else ``None`` (and ``None`` for every other
+    job). Checked at every dispatch (``mcp_cron_vet.vet_job_at_fire_time``), so a
+    "Run now" on a job still waiting for the owner, or one paused meanwhile, runs
+    nothing. Blocking IO."""
+    managed = getattr(job, "managed_by", "")
+    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+        return None
+    if getattr(job, "enabled", False) is not True:
+        return OFF_ERROR
+    return tamper_reason(job)
 
 
 def expected_digest(job: Any) -> str:
@@ -170,16 +197,75 @@ def tamper_reason(job: Any) -> str | None:
     return None if script_intact(str(getattr(job, "script", ""))) else TAMPERED_ERROR
 
 
+#: The name of a file this module writes: ``<type>_<sha256>.py``. Only such names are
+#: ever deleted, so a helper someone keeps in the folder stays.
+_SCRIPT_NAME = re.compile(r"[A-Za-z0-9_]+_[0-9a-f]{64}\.py")
+
+
+@contextlib.contextmanager
+def _pinned_scripts_dir(slug: str, *, create: bool = False, parent: bool = False) -> Iterator[Any]:
+    """Bot *slug*'s scripts folder, pinned from the data home down with no link on the
+    way (``platform_compat.pinned_directory``), or ``None`` when it does not exist.
+
+    ``crons/`` is writable by agents, and this runs in the gateway, outside their
+    sandbox: a link planted at any folder on the way would point its writes and
+    deletes at a folder the agent cannot touch itself. A link raises ``OSError``.
+    *parent* stops one folder short, for removing the Bot's folder itself.
+    """
+    from kiro_crew import platform_compat
+
+    folder = scripts_dir(slug)
+    with contextlib.ExitStack() as stack:
+        current = stack.enter_context(
+            platform_compat.pinned_directory(folder.parents[2], links_only=True)
+        )
+        for name in folder.parts[-3:-1] if parent else folder.parts[-3:]:
+            if create and not current.is_dir(name) and not current.is_link(name):
+                if platform_compat.IS_POSIX:
+                    os.mkdir(name, 0o700, dir_fd=current.fileno())
+                else:  # no dir_fd: by path, while the parent's handle holds it still
+                    os.mkdir(os.path.join(current.path, name), 0o700)
+            if not create and not current.is_dir(name):
+                if current.is_link(name):
+                    raise OSError(f"{folder} has a link on its path")
+                yield None
+                return
+            current = stack.enter_context(current.child(name))
+        yield current
+
+
+def _write_into(pin: Any, name: str, body: bytes) -> None:
+    """Write *body* as *name* inside the pinned folder *pin*."""
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import atomic_write, atomic_write_at
+
+    if platform_compat.IS_POSIX:
+        atomic_write_at(pin.fileno(), name, body)
+    else:  # no dir_fd on Windows: by path, while the handle holds the folder still
+        atomic_write(Path(pin.path) / name, body)
+
+
+def _drop(pin: Any, keep: set[str]) -> None:
+    """Delete the script files in *pin* whose names *keep* does not hold, compared
+    without case: on a case-insensitive disk ``ci_…`` and ``CI_…`` are one file."""
+    for name in pin.names():
+        if _SCRIPT_NAME.fullmatch(name) and name.casefold() not in keep:
+            pin.unlink(name)
+
+
 def remove_scripts(slug: str) -> None:
     """Delete Bot *slug*'s applied-script files, the gateway's own copies. Blocking IO."""
-    folder = scripts_dir(slug)
-    if folder.is_dir():
-        for old in folder.glob("*_*.py"):
-            old.unlink(missing_ok=True)
-        try:
-            folder.rmdir()
-        except OSError:
-            pass  # something else was put there: leave the folder
+    try:
+        with _pinned_scripts_dir(slug) as pin:
+            if pin is None:
+                return
+            _drop(pin, set())
+    except OSError:
+        logger.warning("page refresh: %s's scripts folder was not removed", slug, exc_info=True)
+        return
+    with contextlib.suppress(OSError), _pinned_scripts_dir(slug, parent=True) as above:
+        if above is not None:
+            above.rmdir(slug)  # refused when something else was put there: left as is
 
 
 def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
@@ -235,35 +321,22 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
 def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
     """Write each entry's source to its file, and again over a file that no longer
     holds it, so applying the page restores an edited script. Blocking IO."""
-    from kiro_crew.atomic_write import atomic_write
-
     if not entries:
         return
-    scripts_dir(slug).mkdir(parents=True, exist_ok=True)
-    for entry in entries:
-        path = script_path(slug, entry["type"], entry["script"])
-        if not script_intact(f"{path}:refresh"):
-            # Bytes, so no newline translation changes what the name hashes.
-            atomic_write(path, entry["script"].encode("utf-8"))
+    with _pinned_scripts_dir(slug, create=True) as pin:
+        for entry in entries:
+            path = script_path(slug, entry["type"], entry["script"])
+            if not script_intact(f"{path}:refresh"):
+                # Bytes, so no newline translation changes what the name hashes.
+                _write_into(pin, path.name, entry["script"].encode("utf-8"))
 
 
 def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
     """Delete the script files no entry names, once their jobs are gone. Blocking IO."""
-    keep = [script_path(slug, e["type"], e["script"]) for e in entries]
-    folder = scripts_dir(slug)
-    if folder.is_dir():
-        for old in folder.glob("*_*.py"):
-            # By file identity, not spelling: on a case-insensitive disk ``ci_…`` and
-            # ``CI_…`` are one file, which a job still runs.
-            if old not in keep and not any(_same_file(old, p) for p in keep):
-                old.unlink(missing_ok=True)
-
-
-def _same_file(a: Path, b: Path) -> bool:
-    try:
-        return a.samefile(b)
-    except OSError:
-        return False
+    keep = {script_path(slug, e["type"], e["script"]).name.casefold() for e in entries}
+    with _pinned_scripts_dir(slug) as pin:
+        if pin is not None:
+            _drop(pin, keep)
 
 
 def _matches(job: Any, script: str, every_secs: int) -> bool:

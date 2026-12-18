@@ -234,15 +234,9 @@ def test_cleanup_keeps_a_file_a_job_runs_under_another_spelling(monkeypatch, tmp
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     old = Path(store.jobs[0].script.rsplit(":", 1)[0])
-    real_samefile = Path.samefile
-
-    # A case-insensitive disk: ``CI_…`` and ``ci_…`` name one file.
-    def samefile(self: Path, other: Any) -> bool:
-        return self.name.casefold() == Path(other).name.casefold() or real_samefile(self, other)
-
-    monkeypatch.setattr(Path, "samefile", samefile)
+    # A case-insensitive disk: the ``CI_…`` file "already exists" as ``ci_…``.
     _applied(monkeypatch, tmp_path, 4, [{"type": "CI", "every_min": 10, "script": _SRC}])
-    monkeypatch.setattr(page_refresh, "_write_scripts", lambda *_a: None)  # "already there"
+    monkeypatch.setattr(page_refresh, "_write_scripts", lambda *_a: None)
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert old.exists()
 
@@ -416,3 +410,43 @@ def test_the_launcher_is_given_the_digest_a_refresh_file_name_holds(tmp_path) ->
     )
     assert page_refresh.expected_digest(job) == digest
     assert page_refresh.expected_digest(_Job("user", script="crons/poll.py:run")) == ""
+
+
+def test_a_link_on_the_scripts_path_is_never_followed(monkeypatch, tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / ("x_" + "0" * 64 + ".py")
+    victim.write_text("keep me")
+    (tmp_path / "crons" / "dashboard-refresh").mkdir(parents=True)
+    (tmp_path / "crons" / "dashboard-refresh" / "ada-bot").symlink_to(outside)
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    with pytest.raises(OSError):
+        asyncio.run(page_refresh.sync(_Store(), "ada-bot", "ada"))
+    page_refresh.remove_scripts("ada-bot")
+    assert [p.name for p in outside.iterdir()] == [victim.name]  # nothing written or deleted
+
+
+def test_a_helper_kept_beside_the_scripts_is_never_deleted(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    helper = tmp_path / "crons" / "dashboard-refresh" / "ada-bot" / "ci_helpers.py"
+    helper.write_text("X = 1\n")
+    _applied(monkeypatch, tmp_path, 4, [])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    page_refresh.remove_scripts("ada-bot")
+    assert helper.exists()
+
+
+def test_a_refresh_job_that_is_off_is_refused_at_dispatch() -> None:
+    job = _Job("j", managed_by=page_refresh.managed_key("ada-bot", "ci"), enabled=False)
+    assert page_refresh.run_refusal(job) == page_refresh.OFF_ERROR
+    assert page_refresh.run_refusal(_Job("user", enabled=False)) is None  # Run now on a user cron
+
+
+def test_a_spec_outside_crons_is_never_read(monkeypatch, tmp_path) -> None:
+    _applied(monkeypatch, tmp_path, 3, [])
+    body = _SRC.encode("utf-8")
+    elsewhere = tmp_path / ("ci_" + __import__("hashlib").sha256(body).hexdigest() + ".py")
+    elsewhere.write_bytes(body)
+    assert page_refresh.script_intact(f"{elsewhere}:refresh") is False

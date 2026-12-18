@@ -109,15 +109,22 @@ its job and with it the owner's earlier yes. That yes is to the bytes the file n
 hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses a
 run whose file no longer matches its name, inside `mcp_cron_vet.vet_job_at_fire_time`
 (fire time and claim time, so a scheduled run, a Heartbeat and a press alike), and the
-run fails with that reason. Applying the page again writes the approved bytes back.
+run fails with that reason; a refresh job that is off is refused there too, so a
+"Run now" on one still waiting for the owner runs nothing. Integrity reads use the
+guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the approved bytes back.
 The state read marks such a source `changed` and the bar shows an error notice. The
 launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
 `run_script_sandboxed` reads the file once, checks the digest on those bytes and runs a
 private `0600` copy of them (`cron_script_verified`), so a swap after the check runs
 nothing it did not verify. A run of a retired job is stopped
-(`end_removed_runs`). Files no entry names are deleted last, compared by file identity so a
+(`end_removed_runs`). Files no entry names are deleted last, compared without case so a
 case-insensitive disk keeps a file a job runs under another spelling, and a sync that
-fails part-way leaves each remaining job its file; Keep's reply names such a failure
+fails part-way leaves each remaining job its file. Only names this module writes
+(`<type>_<sha256>.py`) are ever deleted, so a helper kept in the folder stays, and every
+write, listing and delete goes through the folder pinned from the data home down with no
+link on the way (`platform_compat.pinned_directory`): `crons/` is writable by agents and
+the sync runs outside their sandbox, so a planted link refuses the sync instead of
+pointing it elsewhere; Keep's reply names such a failure
 under `refresh`. The state read is gated like the page read (owner or relay teammate),
 and a record written by a retired job keeps its data but not its failure.
 Syncs of one Bot run one at a time, each reading the version in force inside its lock,
