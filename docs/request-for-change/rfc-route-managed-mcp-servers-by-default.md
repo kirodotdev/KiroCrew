@@ -165,6 +165,8 @@ settings, so MCP Management refuses the toggle: `api_mcp_gateway_set_stub`
 the shipped config and then with `{"mcp_gateway": {"stub_overrides": {"kirocrew-core":
 true}}}` in `config.local.json`, open three chats and record per server the process
 count and summed working set or PSS (stubs included), and the daemon's own size.
+A run in which a stub fell back (`stub_fallback`) is recorded apart from the
+healthy-gateway runs.
 Exit: a table in this document; the RFC is withdrawn if routing does not reduce the
 total at three chats.
 
@@ -188,9 +190,13 @@ Compatible. No key is renamed or removed and nothing a config accepts is refused
 install that stored a decision about `kirocrew-core` keeps it. An install with sharing
 off sees no change. The only change is the topology of an install that has made no
 decision, and switching `kirocrew-core` off in MCP Management restores it. A
-gateway that fails to start costs nothing either: while it is down, every routed
-server's stub runs its own per-chat copy (`stub_fallback`), Kiro Crew's servers
-included, which is today's topology.
+gateway that fails to start leaves every chat its tools: while it is down, every
+routed server's stub runs its own per-chat copy (`stub_fallback`), Kiro Crew's
+servers included. On macOS and Linux the stub execs into that copy, which is today's
+topology. On Windows, which has no in-place exec, the stub stays alive as the copy's
+parent (`_fallback_spawn_child`), and so does a stub that filters its server's tools
+on any platform (`_fallback_filtered_child`): such a server costs two processes per
+chat until the gateway is back, one more than a direct launch.
 
 ## 8. Security considerations
 
