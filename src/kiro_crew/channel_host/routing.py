@@ -388,6 +388,7 @@ class Delivery:
                 delay = RETRY_FIRST_SECS
                 if not queue:
                     await self._tell_skipped(session_key, row)
+                    await self._release_waiting_on(session_key)
                 continue
             row["last_error"] = error
             wake = self._wake.setdefault(session_key, asyncio.Event())
@@ -414,6 +415,16 @@ class Delivery:
             row.update(last_error=SAVE_TEXT, pending=pending)
             await asyncio.sleep(delay)
             delay = min(delay * 2, RETRY_CAP_SECS)
+
+    async def _release_waiting_on(self, session_key: str) -> None:
+        """Lift the hold of any session waiting for *session_key*'s backlog, now empty.
+
+        A backlog the policy dropped, or one drained some other way, never moves:
+        the held session would otherwise hear nothing from that channel again.
+        """
+        for new, old in list(self.moving.items()):
+            if old == session_key and not self.queues.get(session_key):
+                await self.move(session_key, new)
 
     async def _tell_skipped(self, session_key: str, row: dict[str, Any]) -> None:
         """Queue the skipped-events note, retrying a failed write with back-off.

@@ -18,7 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.channel_host import boot, bot_messaging, bot_messaging_boot
-from kiro_crew.channel_host.routing import Delivery, Routes
+from kiro_crew.channel_host.routing import MOVING_KEY, Delivery, Routes
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
@@ -787,6 +787,31 @@ class TestRouting:
         assert "1 messages arrived while this session was busy" in got[1]
         assert routing.SKIPPED_KEY not in json.loads(path.read_text())
         await again.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_backlog_releases_the_session_held_for_it(self, tmp_path: Path) -> None:
+        # The replacement waits for the old queue's backlog; the policy drops that
+        # backlog instead. The hold must go, or the channel is silent for good.
+        from kiro_crew.channel_host.host import DROPPED
+
+        got: list[str] = []
+
+        async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool | str:
+            if session == "dashboard:old":
+                return DROPPED
+            got.append(event["eventId"])
+            return True
+
+        delivery = Delivery(tmp_path / "q.json", deliver)
+        await delivery.begin_move("dashboard:old", "dashboard:new")
+        assert await delivery.put("dashboard:old", "momo", _event("a", 1)) is True
+        await await_until(delivery._running["dashboard:old"], what="the old drain")
+        assert delivery.moving == {}
+        assert json.loads((tmp_path / "q.json").read_text()).get(MOVING_KEY) is None
+        assert await delivery.put("dashboard:new", "momo", _event("a", 2)) is True
+        await await_until(delivery._running["dashboard:new"], what="the new drain")
+        assert got == ["bot-messaging:default:2"]
+        await delivery.stop()
 
     @pytest.mark.asyncio
     async def test_a_policy_drop_leaves_the_queue_but_is_no_delivery(self, tmp_path: Path) -> None:
