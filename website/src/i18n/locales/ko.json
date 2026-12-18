@@ -16889,7 +16889,8 @@
         "grant_asked": "지금 macOS가 묻고 있습니다.",
         "grant_already_granted": "이미 허용되었습니다.",
         "grant_already_asked": "이미 요청했습니다. 시스템 설정에서 켜세요.",
-        "grant_not_owner": "{{productName}}이(가) 데스크톱 앱 밖에서 시작되었습니다. ‘시스템 설정 열기’를 클릭하세요.",
+        "grant_not_owner": "‘시스템 설정 열기’를 클릭한 다음 {{productName}}을(를) 시작한 앱을 켜세요.",
+        "grant_not_owner_named": "‘시스템 설정 열기’를 클릭한 다음 {{app}}을(를) 켜세요.",
         "grant_no_click": "‘{{button}}’을(를) 다시 클릭하세요.",
         "grant_unsupported": "데스크톱 앱은 macOS에 요청할 수 없습니다. ‘시스템 설정 열기’를 클릭하세요.",
         "set_up_action": "컴퓨터 사용 설정",
@@ -18800,7 +18801,7 @@
         "ptt_key_desc_other": "단독으로는 문자를 입력하지 않는 키를 선택하세요. 그러면 작성 중인 내용을 방해하지 않습니다. 오른쪽 Alt 는 대부분의 키보드 배열에서 문자 조합에 쓰이므로 제외했습니다.",
         "provider_local": "로컬 (이 컴퓨터에서 실행)",
         "provider_codex": "Codex(OpenAI, 실험적)",
-        "unavailable_codex_missing": "터미널에서 npm i -g @agentclientprotocol/codex-acp를 실행하거나 CODEX_PATH를 설정하세요. 그런 다음 codex login을 실행해 ChatGPT로 로그인하세요.",
+        "unavailable_codex_missing": "터미널에서 npm i -g @agentclientprotocol/codex-acp@2를 실행하거나 CODEX_PATH를 설정하세요. 그런 다음 codex login을 실행해 ChatGPT로 로그인하세요.",
         "unavailable_codex_extra": "선택 사항인 voice-codex 패키지가 게이트웨이의 Python 환경에 설치되어 있지 않습니다. 설정에 pip 명령이 표시되면 터미널에서 실행하고 {{productName}}을(를) 다시 시작하세요. 그렇지 않으면 다른 제공자를 선택하세요.",
         "unavailable_codex_login": "터미널에서 codex login을 실행하고 ChatGPT로 로그인하세요. 여기서는 API 키 로그인을 지원하지 않습니다.",
         "unavailable_codex_voice": "이 Codex 버전이나 계정에서는 음성을 시작할 수 없습니다. Codex를 업데이트하고 음성 지원 여부를 확인하세요.",
@@ -22580,8 +22581,6 @@
       "mic_click_again": "허용을 다시 클릭하세요",
       "mic_unavailable": "이 Mac에서는 사용할 수 없음",
       "mic_denied": "시스템 설정에서 마이크를 켜세요",
-      "step_accessibility": "macOS에서 {{productName}}에게 앱 제어 허용",
-      "check_failed": "확인을 실행하지 못했습니다",
       "step_computer_use": "{{productName}}에게 앱에서 클릭과 입력 허용",
       "step_computer_use_hint": "언제든 중지할 수 있고, 사용 중인 앱에서 클릭하거나 입력하면 일시 정지됩니다",
       "step_shortcut": "단축키",
@@ -22591,6 +22590,23 @@
       "speak_replies": "답변 읽어 주기",
       "save_failed": "저장하지 못했습니다. 다시 시도하세요.",
       "state_failed": "아래 스위치를 불러오지 못했습니다"
+    },
+    "permissions": {
+      "title": "권한",
+      "accessibility": "손쉬운 사용",
+      "screen_recording": "화면 기록",
+      "restart_app": "{{productName}} 다시 시작",
+      "restart_failed": "{{productName}}을(를) 다시 시작하지 못했습니다. 종료한 후 다시 여세요.",
+      "read_failed": "권한을 확인할 수 없습니다",
+      "accessibility_hint": "{{productName}}이(가) 대신 클릭하고 입력할 수 있게 합니다.",
+      "screen_recording_hint": "{{productName}}이(가) 화면을 볼 수 있게 합니다."
+    },
+    "guide": {
+      "heading_accessibility": "손쉬운 사용 켜기",
+      "heading_screen_recording": "화면 기록 켜기",
+      "drag_accessibility": "{{productName}}을(를) 위 목록으로 드래그",
+      "drag_screen_recording": "{{productName}}을(를) 위 목록으로 드래그",
+      "tile_failed": "드래그할 아이콘을 불러올 수 없습니다"
     }
   }
 }

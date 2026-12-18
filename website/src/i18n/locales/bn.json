@@ -17332,7 +17332,8 @@
         "grant_asked": "macOS এখন জিজ্ঞেস করছে।",
         "grant_already_granted": "আগে থেকেই অনুমতি আছে।",
         "grant_already_asked": "আগেই জিজ্ঞেস করা হয়েছে। সিস্টেম সেটিংসে চালু করো।",
-        "grant_not_owner": "{{productName}} ডেস্কটপ অ্যাপের বাইরে থেকে চালু হয়েছে। “সিস্টেম সেটিংস খোলো” বোতামে ক্লিক করো।",
+        "grant_not_owner": "“সিস্টেম সেটিংস খোলো” বোতামে ক্লিক করো, তারপর যে অ্যাপ {{productName}} চালু করেছে তার জন্য এটি চালু করো।",
+        "grant_not_owner_named": "“সিস্টেম সেটিংস খোলো” বোতামে ক্লিক করো, তারপর {{app}}-এর জন্য এটি চালু করো।",
         "grant_no_click": "“{{button}}” বোতামে আবার ক্লিক করো।",
         "grant_unsupported": "ডেস্কটপ অ্যাপ macOS-কে জিজ্ঞেস করতে পারে না। “সিস্টেম সেটিংস খোলো” বোতামে ক্লিক করো।",
         "set_up_action": "Computer Use সেট আপ করো",
@@ -19264,7 +19265,7 @@
         "ptt_key_desc_other": "এমন একটি কী বেছে নিন যা নিজে থেকে কিছু টাইপ করে না, যাতে আপনি যা লিখছেন তাতে বাধা না দেয়। ডান দিকের Alt বাদ রাখা হয়েছে, কারণ অধিকাংশ লেআউটে এটি যুক্তবর্ণ তৈরিতে ব্যবহৃত হয়।",
         "provider_local": "লোকাল (এই মেশিনেই চলে)",
         "provider_codex": "Codex (OpenAI, পরীক্ষামূলক)",
-        "unavailable_codex_missing": "টার্মিনালে npm i -g @agentclientprotocol/codex-acp চালাও বা CODEX_PATH সেট করো। তারপর ChatGPT দিয়ে সাইন ইন করতে codex login চালাও।",
+        "unavailable_codex_missing": "টার্মিনালে npm i -g @agentclientprotocol/codex-acp@2 চালাও বা CODEX_PATH সেট করো। তারপর ChatGPT দিয়ে সাইন ইন করতে codex login চালাও।",
         "unavailable_codex_extra": "ঐচ্ছিক voice-codex প্যাকেজটি gateway-এর Python এনভায়রনমেন্টে ইনস্টল করা নেই। সেটিংসে কোনো pip কমান্ড দেখালে সেটি টার্মিনালে চালাও এবং {{productName}} রিস্টার্ট করো। না হলে অন্য কোনো প্রোভাইডার বেছে নাও।",
         "unavailable_codex_login": "টার্মিনালে codex login চালাও এবং ChatGPT দিয়ে সাইন ইন করো। এখানে API কী দিয়ে লগইন সমর্থিত নয়।",
         "unavailable_codex_voice": "এই Codex সংস্করণ বা অ্যাকাউন্ট ভয়েস চালু করতে পারছে না। Codex আপডেট করো এবং ভয়েসের প্রাপ্যতা যাচাই করো।",
@@ -23107,8 +23108,6 @@
       "mic_click_again": "আবার অনুমতি দাও-তে ক্লিক করো",
       "mic_unavailable": "এই Mac-এ উপলব্ধ নয়",
       "mic_denied": "সিস্টেম সেটিংসে মাইক্রোফোন চালু করো",
-      "step_accessibility": "macOS থেকে {{productName}}-কে অ্যাপ নিয়ন্ত্রণের অনুমতি দাও",
-      "check_failed": "যাচাই চালানো যায়নি",
       "step_computer_use": "{{productName}}-কে তোমার অ্যাপে ক্লিক ও টাইপ করতে দাও",
       "step_computer_use_hint": "যেকোনো সময় এটিকে থামাও, অথবা এটি যে অ্যাপ ব্যবহার করছে তাতে ক্লিক বা টাইপ করে বিরতি দাও",
       "step_shortcut": "শর্টকাট",
@@ -23118,6 +23117,23 @@
       "speak_replies": "উত্তর পড়ে শোনাও",
       "save_failed": "সংরক্ষণ করা যায়নি। আবার চেষ্টা করো।",
       "state_failed": "নিচের সুইচগুলো লোড করা যায়নি"
+    },
+    "permissions": {
+      "title": "অনুমতি",
+      "accessibility": "সহজগম্যতা",
+      "screen_recording": "স্ক্রিন রেকর্ডিং",
+      "restart_app": "{{productName}} রিস্টার্ট করো",
+      "restart_failed": "{{productName}} রিস্টার্ট করা যায়নি। এটি বন্ধ করে আবার খোলো।",
+      "read_failed": "অনুমতিগুলি যাচাই করা যায়নি",
+      "accessibility_hint": "{{productName}}-কে তোমার হয়ে ক্লিক আর টাইপ করতে দেয়।",
+      "screen_recording_hint": "{{productName}}-কে তোমার স্ক্রিন দেখতে দেয়।"
+    },
+    "guide": {
+      "heading_accessibility": "সহজগম্যতা চালু করো",
+      "heading_screen_recording": "স্ক্রিন রেকর্ডিং চালু করো",
+      "drag_accessibility": "{{productName}} উপরের তালিকায় টেনে আনো",
+      "drag_screen_recording": "{{productName}} উপরের তালিকায় টেনে আনো",
+      "tile_failed": "টেনে আনার আইকনটি লোড করা যায়নি"
     }
   }
 }

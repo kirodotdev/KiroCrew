@@ -656,7 +656,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate and a non-owner; 404 off macOS. Read writes nothing; summon reads the
     # frontmost app; ask makes or reuses the desktop chat and seats its request context;
     # stop, pause and resume move the run; panel-input marks a click or key down on the
-    # panel as its own, so the takeover check passes it over.
+    # panel as its own, so the takeover check passes it over; settings-window reads System
+    # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
+    # null unless the keystone is on.
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -669,6 +671,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
+    ),
+    ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
+        "desktop_agent.settings_window", UNSTABLE
     ),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.

@@ -55,9 +55,7 @@ split post whose later part fails, or whose posting Kiro Crew revokes between pa
 already posted and their `message_ids`, so a retry sends only the rest. The same
 check runs before every retry of one write: a refused block's text retry, and a post
 or edit Slack rate-limits (HTTP 429) or whose connection drops, which the server, not
-the Slack client, waits out and resends. The Rust build below does not have this
-markdown posting yet: it sends `text` only, and its 429 and connection resends do
-not ask the policy again.
+the Slack client, waits out and resends.
 
 `channel-servers/slack-rs/` is a Rust build of the same server: the same
 environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal
@@ -66,7 +64,13 @@ control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
 posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
 off, the workspace check on each envelope, the `users.info` bot check, the
 mention-only backfill rule, the state-directory lock, the exit with its host and
-the `O_NOFOLLOW` state files. Only its text scrub comes from elsewhere: it cannot
+the `O_NOFOLLOW` state files. Its `markdown.rs` posts a bot's text as the Python
+server's `markdown.py` does: one `markdown` block with its mrkdwn reading as the
+`text` fallback, cut between paragraphs, fences and tables past 12,000 characters,
+`format: "mrkdwn"` for classic text, and a refused block sent again as text; every
+further write in one call (a later part, a text retry, a 429 or dropped-connection
+resend) asks the grant and the conversation policy again. Only its text scrub comes
+from elsewhere: it cannot
 import `kiro_crew`, so it sends each model call's arguments as an `{"args": ...}`
 line to the `CHANNEL_POSTURE_GATE` process it keeps running (`posture --serve`
 answers those with `channel_host/scrub_gate.py`), refuses a call that gets no

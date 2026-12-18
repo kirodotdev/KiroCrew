@@ -17775,7 +17775,8 @@
         "grant_asked": "O macOS está pedindo agora.",
         "grant_already_granted": "Já permitido.",
         "grant_already_asked": "Já pedido. Ative nos Ajustes do Sistema.",
-        "grant_not_owner": "O {{productName}} foi iniciado fora do app para desktop. Clique em “Abrir Ajustes do Sistema”.",
+        "grant_not_owner": "Clique em “Abrir Ajustes do Sistema” e ative o app que iniciou o {{productName}}.",
+        "grant_not_owner_named": "Clique em “Abrir Ajustes do Sistema” e ative {{app}}.",
         "grant_no_click": "Clique em “{{button}}” de novo.",
         "grant_unsupported": "O app para desktop não pode perguntar ao macOS. Clique em “Abrir Ajustes do Sistema”.",
         "set_up_action": "Configurar o Computer Use",
@@ -19728,7 +19729,7 @@
         "ptt_key_desc_other": "Escolha uma tecla que não digite nada por si só, para não interferir no que você está escrevendo. O Alt direito ficou de fora porque a maioria dos layouts o usa para compor caracteres.",
         "provider_local": "Local (é executado nesta máquina)",
         "provider_codex": "Codex (OpenAI, experimental)",
-        "unavailable_codex_missing": "Em um terminal, execute npm i -g @agentclientprotocol/codex-acp ou defina CODEX_PATH. Depois execute codex login para entrar com ChatGPT.",
+        "unavailable_codex_missing": "Em um terminal, execute npm i -g @agentclientprotocol/codex-acp@2 ou defina CODEX_PATH. Depois execute codex login para entrar com ChatGPT.",
         "unavailable_codex_extra": "O pacote opcional voice-codex não está instalado no ambiente Python do gateway. Se as Configurações mostrarem um comando pip, execute-o em um terminal e reinicie o {{productName}}. Caso contrário, escolha outro provedor.",
         "unavailable_codex_login": "Execute codex login em um terminal e entre com ChatGPT. O login com chave de API não é compatível aqui.",
         "unavailable_codex_voice": "Esta versão do Codex ou conta não pode iniciar a voz. Atualize o Codex e confira a disponibilidade.",
@@ -23634,8 +23635,6 @@
       "mic_click_again": "Clique em Permitir de novo",
       "mic_unavailable": "Indisponível neste Mac",
       "mic_denied": "Ative o microfone nos Ajustes do Sistema",
-      "step_accessibility": "Deixar o macOS dar ao {{productName}} o controle dos apps",
-      "check_failed": "Não foi possível executar a verificação",
       "step_computer_use": "Deixar o {{productName}} clicar e digitar nos seus apps",
       "step_computer_use_hint": "Pare-o quando quiser, ou clique ou digite no app que ele usa para pausá-lo",
       "step_shortcut": "Atalho",
@@ -23645,6 +23644,23 @@
       "speak_replies": "Ler as respostas em voz alta",
       "save_failed": "Não foi possível salvar. Tente de novo.",
       "state_failed": "Não foi possível carregar as opções abaixo"
+    },
+    "permissions": {
+      "title": "Permissões",
+      "accessibility": "Acessibilidade",
+      "screen_recording": "Gravação de tela",
+      "restart_app": "Reiniciar o {{productName}}",
+      "restart_failed": "Não foi possível reiniciar o {{productName}}. Encerre e abra de novo.",
+      "read_failed": "Não foi possível verificar as permissões",
+      "accessibility_hint": "Permite que o {{productName}} clique e digite por você.",
+      "screen_recording_hint": "Permite que o {{productName}} veja sua tela."
+    },
+    "guide": {
+      "heading_accessibility": "Ativar Acessibilidade",
+      "heading_screen_recording": "Ativar Gravação de tela",
+      "drag_accessibility": "Arraste o {{productName}} para a lista acima",
+      "drag_screen_recording": "Arraste o {{productName}} para a lista acima",
+      "tile_failed": "Não foi possível carregar o ícone para arrastar"
     }
   }
 }

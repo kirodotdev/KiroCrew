@@ -16889,7 +16889,8 @@
         "grant_asked": "macOS が今たずねています。",
         "grant_already_granted": "すでに許可されています。",
         "grant_already_asked": "すでにたずねました。システム設定でオンにしてください。",
-        "grant_not_owner": "{{productName}} はデスクトップアプリの外で起動されました。「システム設定を開く」をクリックしてください。",
+        "grant_not_owner": "「システム設定を開く」をクリックし、{{productName}} を起動したアプリをオンにしてください。",
+        "grant_not_owner_named": "「システム設定を開く」をクリックし、{{app}} をオンにしてください。",
         "grant_no_click": "もう一度「{{button}}」をクリックしてください。",
         "grant_unsupported": "デスクトップアプリは macOS にたずねられません。「システム設定を開く」をクリックしてください。",
         "set_up_action": "コンピューター使用を設定",
@@ -18800,7 +18801,7 @@
         "ptt_key_desc_other": "単独では文字を入力しないキーを選んでください。入力中の内容を妨げません。右 Alt は、多くのキーボードレイアウトで文字の合成に使われるため除外しています。",
         "provider_local": "ローカル（このマシンで実行）",
         "provider_codex": "Codex（OpenAI、実験的）",
-        "unavailable_codex_missing": "ターミナルで npm i -g @agentclientprotocol/codex-acp を実行するか、CODEX_PATH を設定してください。その後 codex login を実行して ChatGPT でログインしてください。",
+        "unavailable_codex_missing": "ターミナルで npm i -g @agentclientprotocol/codex-acp@2 を実行するか、CODEX_PATH を設定してください。その後 codex login を実行して ChatGPT でログインしてください。",
         "unavailable_codex_extra": "オプションの voice-codex パッケージがゲートウェイの Python 環境にインストールされていません。設定に pip コマンドが表示されている場合は、ターミナルで実行して {{productName}} を再起動してください。表示されていない場合は、別のプロバイダーを選んでください。",
         "unavailable_codex_login": "ターミナルで codex login を実行し、ChatGPT でログインしてください。ここでは API キーによるログインは使えません。",
         "unavailable_codex_voice": "この Codex バージョンまたはアカウントでは音声を開始できません。Codex を更新し、音声機能の利用可否を確認してください。",
@@ -22580,8 +22581,6 @@
       "mic_click_again": "もう一度「許可」をクリック",
       "mic_unavailable": "この Mac では利用できません",
       "mic_denied": "システム設定でマイクをオンにしてください",
-      "step_accessibility": "macOS で {{productName}} にアプリの操作を許可",
-      "check_failed": "確認を実行できませんでした",
       "step_computer_use": "{{productName}} にアプリでのクリックと入力を許可",
       "step_computer_use_hint": "いつでも停止できます。使用中のアプリでクリックか入力をすると一時停止します",
       "step_shortcut": "ショートカット",
@@ -22591,6 +22590,23 @@
       "speak_replies": "返信を読み上げる",
       "save_failed": "保存できませんでした。もう一度お試しください。",
       "state_failed": "下のスイッチを読み込めませんでした"
+    },
+    "permissions": {
+      "title": "権限",
+      "accessibility": "アクセシビリティ",
+      "screen_recording": "画面収録",
+      "restart_app": "{{productName}} を再起動",
+      "restart_failed": "{{productName}} を再起動できませんでした。終了してから開き直してください。",
+      "read_failed": "権限を確認できませんでした",
+      "accessibility_hint": "{{productName}} があなたの代わりにクリックや入力をできるようにします。",
+      "screen_recording_hint": "{{productName}} が画面を見られるようにします。"
+    },
+    "guide": {
+      "heading_accessibility": "アクセシビリティをオンにする",
+      "heading_screen_recording": "画面収録をオンにする",
+      "drag_accessibility": "{{productName}} を上のリストにドラッグ",
+      "drag_screen_recording": "{{productName}} を上のリストにドラッグ",
+      "tile_failed": "ドラッグするアイコンを読み込めませんでした"
     }
   }
 }

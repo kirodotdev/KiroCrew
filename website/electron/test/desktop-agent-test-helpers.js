@@ -5,6 +5,9 @@
 // runtime/desktop-agent/ is handed, and a harness that composes the real owner
 // around them.
 
+const path = require("node:path");
+const Module = require("node:module");
+
 const { createShortcutReservations } = require("../shell-shortcut-reservations");
 const { parseRecordedHotkey } = require("../global-hotkey");
 const { watchRealInput } = require("../computer-use-grant");
@@ -387,6 +390,59 @@ function harness({
   };
 }
 
+const PRELOAD = path.join(__dirname, "..", "preload.js");
+
+/**
+ * The dashboard preload, loaded against a fake `electron`: `exposed` holds every
+ * bridge it exposed, `api` the desktop agent's. `emit(channel)` delivers a
+ * main-process send with a payload; `listening(channel)` counts its listeners.
+ * `options.invoke(channel, ...args)`, when given, is what main answers an invoke.
+ */
+function loadPreload(options = {}) {
+  // `remote` is what the shell answers the preload's remote check; given as
+  // undefined, the check goes unanswered.
+  const remote = "remote" in options ? options.remote : false;
+  const platform = options.platform || "darwin";
+  const exposed = {};
+  const calls = [];
+  const on = new Map();
+  const fakeElectron = {
+    contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
+    ipcRenderer: {
+      send: (channel, ...args) => calls.push(["send", channel, ...args]),
+      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
+      invoke: (channel, ...args) => {
+        calls.push(["invoke", channel, ...args]);
+        return Promise.resolve(options.invoke ? options.invoke(channel, ...args) : `answer:${channel}`);
+      },
+      on: (channel, fn) => {
+        if (!on.has(channel)) on.set(channel, new Set());
+        on.get(channel).add(fn);
+      },
+      removeListener: (channel, fn) => on.get(channel)?.delete(fn),
+    },
+    webUtils: { getPathForFile: () => "" },
+  };
+  const emit = (channel, payload = "payload") => {
+    for (const fn of [...(on.get(channel) || [])]) fn({ sender: "ipc" }, payload);
+  };
+  const origLoad = Module._load;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return fakeElectron;
+    return origLoad.call(this, request, ...rest);
+  };
+  try {
+    delete require.cache[require.resolve(PRELOAD)];
+    require(PRELOAD);
+  } finally {
+    Module._load = origLoad;
+    Object.defineProperty(process, "platform", realPlatform);
+  }
+  return { exposed, api: exposed.desktopAgentAPI, calls, emit, listening: (channel) => (on.get(channel) || new Set()).size };
+}
+
 module.exports = {
   BACKEND_URL,
   BOUNDED,
@@ -397,4 +453,5 @@ module.exports = {
   fakeGlobalShortcut,
   fakeStore,
   harness,
+  loadPreload,
 };

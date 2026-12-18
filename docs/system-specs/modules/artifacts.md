@@ -2750,7 +2750,13 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 Each `create()` writes the initial content to `current.html` and snapshots
 it as `versions/v1.html`. `update(slug, content=…, snapshot=False)` updates the
 live state without adding a numbered version; `snapshot=True` also increments
-`version` and writes `versions/v{N}.html`. The MCP `artifact_update` path defaults
+`version` and writes `versions/v{N}.html`. A version is a byte copy of
+`current.html`. A linked artifact reads clean (`live_dirty` false) when the file's
+text equals the latest version in either of two forms: its UTF-8 bytes with each
+`os.linesep` the store's text write made turned back into `\n`, so a CRLF file reads
+clean after a Snapshot; or with every `\r\n` and lone `\r` read as `\n`, so a version
+another machine's store wrote, carried in by a restored snapshot, matches an unchanged
+LF file. The MCP `artifact_update` path defaults
 to snapshots, while dashboard Save does not unless it sends `snapshot: true`.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by

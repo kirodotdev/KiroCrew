@@ -157,6 +157,7 @@ GET /api/cards/agent/status
 GET /api/chat/headroom
 GET /api/chat/slots/{slot}/work-item
 GET /api/computer-use/desktop-agent
+GET /api/computer-use/desktop-agent/settings-window
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback

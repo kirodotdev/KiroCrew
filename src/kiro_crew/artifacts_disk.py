@@ -518,7 +518,9 @@ def _snapshot_version(self: ArtifactStore, slug: str, version: int, src: Path) -
     # Per security rule 1: a read either goes through hooks.py or, as
     # here, asks ``is_sensitive_canonical_path`` on the canonicalised
     # path and opens through ``pinned_fs.open_fenced_for_read``.
-    self._write_text(target, self._read_text(src))
+    # A byte copy: a text read folds each ``\r\n``, and a version must hold
+    # exactly what ``current.html`` holds.
+    self._write_bytes(target, self._read_bytes(src))
 
 
 def _write_meta(self: ArtifactStore, art: Artifact) -> None:

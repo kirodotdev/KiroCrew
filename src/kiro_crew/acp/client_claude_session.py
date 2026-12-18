@@ -740,7 +740,7 @@ def _claude_below_floor_refusal(
     """
     floor = ".".join(str(part) for part in CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
     named = f"claude-agent-acp {_scrub_observed(version)}" if version else ""
-    upgrade = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}"
+    upgrade = CLAUDE_ACP_TESTED_INSTALL
     if _claude_held_setting_tiers(client) and not _claude_needs_options_besides_holds(client):
         # The folder's own settings files are the one need (beside any held
         # servers): turning them on removes it, so the text names that way.
@@ -842,12 +842,12 @@ def _log_claude_adapter_below_floor(
         "%s %s and claude-agent-acp reported version %r, not "
         "verified to honour settingSources (needs %s or newer), so the file cannot "
         "be left out; the session runs without Crew's MCP tools. Upgrade with "
-        "'npm i -g %s'.",
+        "'%s'.",
         local_settings,
         whose,
         _scrub_observed(getattr(self, "_agent_version", "")),
         floor,
-        claude_mod.CLAUDE_ACP_NPM_PKG,
+        CLAUDE_ACP_TESTED_INSTALL,
     )
 
 

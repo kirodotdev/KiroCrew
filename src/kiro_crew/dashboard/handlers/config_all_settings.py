@@ -408,21 +408,17 @@ def _security_bounds() -> dict[str, tuple[int, int]]:
     return {f"{section}.{key}": (lo, hi) for section, key, lo, hi in _SECURITY_BOUNDED_FIELDS}
 
 
-@functools.cache
-def _declared_bounds() -> dict[str, tuple[Any, Any]]:
-    """Dotted path -> (min, max) for each config field that declares one in ``_meta``.
+def _fields_declaring(*keys: str) -> dict[str, Any]:
+    """Dotted path -> ``_meta`` of each config field that sets one of *keys* there.
 
-    A field declares a side where its loader keeps only values up to it and replaces
-    one past it with the default or an off value (``monitoring.max_runtime_secs``),
-    so a save past it would read back as another value. ``None`` for a side not
-    declared. The walk follows the schema's: a ``X | None`` section is ``X``, and a
-    class whose annotations do not resolve is skipped, as the schema reads its
-    fields as strings, which take no number rule.
+    The walk follows the schema's: a ``X | None`` section is ``X``, and a class
+    whose annotations do not resolve is skipped, as the schema reads its fields as
+    strings, which take no number rule.
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.schema import _optional_inner
 
-    found: dict[str, tuple[Any, Any]] = {}
+    found: dict[str, Any] = {}
 
     def walk(cls: Any, prefix: str) -> None:
         try:
@@ -433,11 +429,36 @@ def _declared_bounds() -> dict[str, tuple[Any, Any]]:
             tp, _nullable = _optional_inner(hints.get(f.name, str))
             if dataclasses.is_dataclass(tp):
                 walk(tp, f"{prefix}{f.name}.")
-            elif "min" in f.metadata or "max" in f.metadata:
-                found[prefix + f.name] = (f.metadata.get("min"), f.metadata.get("max"))
+            elif any(key in f.metadata for key in keys):
+                found[prefix + f.name] = f.metadata
 
     walk(KiroCrewConfig, "")
     return found
+
+
+@functools.cache
+def _declared_bounds() -> dict[str, tuple[Any, Any]]:
+    """Dotted path -> (min, max) for each config field that declares one in ``_meta``.
+
+    A field declares a side where its loader keeps only values up to it and replaces
+    one past it with the default or an off value (``monitoring.max_runtime_secs``),
+    so a save past it would read back as another value. ``None`` for a side not
+    declared.
+    """
+    found = _fields_declaring("min", "max")
+    return {path: (meta.get("min"), meta.get("max")) for path, meta in found.items()}
+
+
+@functools.cache
+def _declared_exclusive_mins() -> dict[str, float]:
+    """Dotted path -> ``exclusive_min`` for each number field that declares one in ``_meta``.
+
+    Its loader runs a value at or below it as the default but keeps a small value
+    above it (``work_ledger.remote_dispatch_memory_gb`` reads ``0`` as 5 GB and
+    ``0.5`` as 0.5 GB), which no inclusive ``min`` can say.
+    """
+    found = _fields_declaring("exclusive_min")
+    return {path: float(meta["exclusive_min"]) for path, meta in found.items()}
 
 
 def _is_string_list(entry: Any) -> bool:
@@ -479,11 +500,16 @@ def _control_from_schema(entry: Any) -> dict[str, Any] | None:
     if entry.type == "number":
         low_f = float(default) if isinstance(default, (int, float)) and default < 0 else 0.0
         declared_low, declared_high = _declared_bounds().get(entry.path, (None, None))
-        return {
+        rule: dict[str, Any] = {
             "type": "float",
             "min": low_f if declared_low is None else float(declared_low),
             "max": float(_INT_LIMIT if declared_high is None else declared_high),
         }
+        above = _declared_exclusive_mins().get(entry.path)
+        if above is not None:
+            del rule["min"]  # one lower bound: the one a save enforces
+            rule["exclusive_min"] = above
+        return rule
     if entry.path not in TEXT_EDIT_PATHS:
         return None
     if entry.type == "string":
@@ -597,8 +623,8 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
     ``None`` when the page does not list the key. Otherwise ``mode`` is
     ``"edit"``, ``"readonly"``, or ``"control"`` with the ``settingId`` of the
     Settings control that owns it; an editable key also names its ``control`` and,
-    where the rule has them, its ``values`` / ``min`` / ``max``. ``resettable`` is
-    true when ``unset`` may remove the stored value.
+    where the rule has them, its ``values`` / ``min`` / ``exclusive_min`` / ``max``.
+    ``resettable`` is true when ``unset`` may remove the stored value.
     """
     from kiro_crew.config.schema import served
 
@@ -623,7 +649,7 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
             return {"mode": "readonly", "reason": _readonly_reason(entry)}
         spec, resettable = generic, True
     out: dict[str, Any] = {"mode": "edit", "control": spec["type"], "resettable": resettable}
-    for key in ("values", "min", "max", "max_len", "max_items", "max_item_len"):
+    for key in ("values", "min", "exclusive_min", "max", "max_len", "max_items", "max_item_len"):
         if key in spec:
             out[key] = spec[key]
     return out

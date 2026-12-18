@@ -520,6 +520,42 @@ async def test_each_declared_bound_is_the_last_value_its_loader_keeps(tmp_config
             assert saved == bound, path
 
 
+#: Numbers whose loader runs ``0`` or less as the default but keeps a small value above it.
+_POSITIVE_ONLY = [
+    "work_ledger.remote_dispatch_memory_gb",
+    "work_ledger.remote_dispatch_disk_gb",
+    "work_ledger.remote_dispatch_retire_minutes",
+    "instances.recover_backoff_max_secs",
+]
+
+
+@pytest.mark.parametrize("path", _POSITIVE_ONLY)
+async def test_patch_refuses_zero_where_the_loader_runs_it_as_the_default(tmp_config, path) -> None:
+    """A 200 for ``0`` read back as the default (kirodotdev/KiroCrew#52832); a value just
+    above it saves and runs as given. ``kirocrew config set`` gives the same refusal."""
+    section = path.split(".")[0]
+    for value in (0, -1):
+        assert _loaded(path, value) != value
+        before = _stored(tmp_config).get(section)
+        status, body = await _send({"path": path, "value": value})
+        assert status == 400, f"{path}={value} answered {status}; it runs {_loaded(path, value)}"
+        assert body["error"].startswith("must be more than 0.0 and at most "), body
+        assert settings_value_error(path, value) == body["error"]
+        assert _stored(tmp_config).get(section) == before
+    assert _loaded(path, 0.5) == 0.5
+    status, body = await _send({"path": path, "value": 0.5})
+    assert status == 200, body
+    assert _stored(tmp_config)[section][path.split(".")[1]] == 0.5
+
+
+@pytest.mark.parametrize("path", _POSITIVE_ONLY)
+def test_the_record_publishes_the_exclusive_bound_the_save_enforces(path) -> None:
+    """An inclusive ``min`` of 0.0 in ``allSettings`` would offer the one value refused."""
+    record = all_settings.descriptor(_BY_PATH[path])
+    assert record is not None and record["mode"] == "edit", record
+    assert record["exclusive_min"] == 0.0 and "min" not in record, record
+
+
 @pytest.mark.parametrize(
     ("path", "value", "reason"),
     [
