@@ -963,7 +963,7 @@ class TestApiTerminalWs:
         ws.closed = False
         proc = _make_session().proc
         deleted: list = []
-        master_fd, worker_fd = os.pipe()  # wokeignore:rule=master
+        controller_fd, worker_fd = os.pipe()
 
         async def spawn(*_args, **_kwargs):
             deleted.append(await terminal.api_terminal_delete(delete_req))
@@ -973,7 +973,7 @@ class TestApiTerminalWs:
             with (
                 patch.object(terminal.platform_compat, "IS_POSIX", True),
                 patch.object(terminal.platform_compat, "IS_WINDOWS", False),
-                patch.object(terminal._pty, "openpty", return_value=(master_fd, worker_fd)),
+                patch.object(terminal._pty, "openpty", return_value=(controller_fd, worker_fd)),
                 patch.object(terminal.fcntl, "ioctl", lambda *a: None),
                 patch.object(
                     terminal.asyncio, "create_subprocess_exec", AsyncMock(side_effect=spawn)
@@ -988,7 +988,7 @@ class TestApiTerminalWs:
                 mock_sel.return_value.log_api_access = MagicMock()
                 assert await terminal.api_terminal_ws(req) is ws
         finally:
-            os.close(master_fd)  # wokeignore:rule=master
+            os.close(controller_fd)
 
         assert [r.status for r in deleted] == [200]
         kill.assert_awaited_once()
