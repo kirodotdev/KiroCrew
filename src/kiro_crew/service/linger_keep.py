@@ -53,6 +53,11 @@ _LOGINCTL_TIMEOUT_SECS = 10
 
 _RECORD_NAME = "service-linger-step.json"
 
+#: The home the record lives under instead of the account's real one. The test
+#: suite's floor sets it for every test, so an install a test drives never writes
+#: the developer's own home; ``None`` everywhere else.
+_home_for_tests: Path | None = None
+
 
 def record_path() -> Path:
     """The account's record that the linger step ran for the installed service.
@@ -62,6 +67,8 @@ def record_path() -> Path:
     account on this host, so a unit pointed at a new data folder, or a ``HOME`` the
     unit sets, still finds the record and leaves linger as the person set it.
     """
+    if _home_for_tests is not None:
+        return _home_for_tests / ".local" / "state" / "kiro-crew" / _RECORD_NAME
     import pwd
 
     uid = effective_uid()

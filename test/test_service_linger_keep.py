@@ -22,7 +22,9 @@ _SYSTEM = "0::/system.slice/kirocrew.service\n"
 _SESSION = "0::/user.slice/user-1001.slice/session-4.scope\n"
 _BEFORE = linger_keep.STEP_SHIPPED_AT.timestamp() - 86400
 _AFTER = linger_keep.STEP_SHIPPED_AT.timestamp() + 60
-_POSIX_ACCOUNTS = pytest.mark.skipif(sys.platform == "win32", reason="the password database is POSIX")
+_POSIX_ACCOUNTS = pytest.mark.skipif(
+    sys.platform == "win32", reason="the password database is POSIX"
+)
 
 
 @pytest.fixture
@@ -161,6 +163,7 @@ def test_the_record_follows_the_account_not_the_data_home(
     import pwd
 
     account_home = tmp_path / "account"
+    monkeypatch.setattr(linger_keep, "_home_for_tests", None)
     monkeypatch.setattr(linger_keep, "effective_uid", lambda: 1001)
     monkeypatch.setattr(
         pwd, "getpwuid", lambda uid: type("Pw", (), {"pw_dir": str(account_home)})()
@@ -174,6 +177,19 @@ def test_the_record_follows_the_account_not_the_data_home(
     assert seen == {account_home / ".local" / "state" / "kiro-crew" / "service-linger-step.json"}
 
 
+def test_an_install_a_test_drives_writes_the_test_data_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.config.paths import config_dir
+
+    monkeypatch.setattr(linger_keep, "effective_uid", lambda: 1001)
+    linger_keep.note_install_step("not_needed")
+
+    record = linger_keep.record_path()
+    assert record.exists()
+    assert config_dir() in record.parents, "the suite floor keeps it off the real home"
+
+
 @_POSIX_ACCOUNTS
 def test_an_account_with_no_password_entry_records_nothing(
     monkeypatch: pytest.MonkeyPatch,
@@ -183,6 +199,7 @@ def test_an_account_with_no_password_entry_records_nothing(
     def _missing(uid: int) -> Any:
         raise KeyError(uid)
 
+    monkeypatch.setattr(linger_keep, "_home_for_tests", None)
     monkeypatch.setattr(linger_keep, "effective_uid", lambda: 1001)
     monkeypatch.setattr(pwd, "getpwuid", _missing)
 

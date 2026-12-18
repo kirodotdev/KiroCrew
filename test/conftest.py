@@ -868,6 +868,22 @@ def _no_kiro_telemetry_destination(_floor_monkeypatch):
 
 
 @per_test_guard
+def _linger_record_in_the_test_data_home(_floor_monkeypatch):
+    """Keep the service linger record out of the developer's own home, for every test.
+
+    ``service.linger_keep.record_path`` reads the account's home from the password
+    database, not ``HOME``, so the data-home pin does not move it; any test that drives
+    ``kirocrew service install`` as a non-root user would write it there. The tests of
+    the record path itself set ``_home_for_tests`` back to ``None`` with their own
+    ``monkeypatch``.
+    """
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.service import linger_keep
+
+    _floor_monkeypatch.setattr(linger_keep, "_home_for_tests", config_dir() / "account-home")
+
+
+@per_test_guard
 def _config_content_check_off_unless_a_test_turns_it_on(_floor_monkeypatch):
     """Turn the config content check off for tests that do not ask for it.
 
