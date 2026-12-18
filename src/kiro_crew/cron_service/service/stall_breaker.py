@@ -11,6 +11,8 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
+Instance fields written: ``_breaker_deferred``.
+
 Instance fields read: ``_dir``, ``_dumps_dir``, ``_history``, ``_jobs``, ``_load_failed``,
 ``_loop``, ``quarantined_store``.
 """
@@ -23,7 +25,8 @@ from typing import TYPE_CHECKING
 from kiro_crew import cron_inflight, stall_attribution
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.execution import interruption_note
-from kiro_crew.cron_service.store import CronStoreUnreadable
+from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -63,20 +66,34 @@ def _apply_loop_stall_breaker(self: CronService) -> str | None:
     A dump is CLAIMED, and its markers swept, only once the breaker has
     reached a verdict that survives a restart. A pause the store refused to
     persist leaves the job enabled and still due, so claiming it would let the
-    next boot -- the one whose store is readable again -- skip the job and
-    re-run the crash the breaker exists to stop. That boot is the only one
-    that retries, so it keeps both the claim and the evidence intact.
+    next pass -- the one whose store is readable again -- skip the job and
+    re-run the crash the breaker exists to stop. That later pass is the one
+    that retries, so this one leaves both the claim and the evidence as they are.
     Returns the paused job id, or None.
+
+    A pass stays pending (``_breaker_deferred``) until its marker sweep runs
+    to its end. Every earlier exit keeps it pending: a store it could not
+    lock, a pause the store did not persist, a record or claim not written,
+    or any other fault. A marker the sweep keeps keeps it pending too while
+    the store cannot be read or its job lacks the park that run's cut calls
+    for (:func:`_cut_unsettled`; a run cut in its jitter wait calls for none).
+    The first tick that reads the store runs the breaker again before its due
+    scan (``_tick_scan_locked``).
 
     Every failure here is swallowed. This is a safety net that runs BEFORE
     the timer arms, so a fault in it must cost at most the net: letting one
     propagate would fail ``start()`` and leave the operator with no scheduler
     at all, which is strictly worse than the crash loop it is trying to stop.
     """
+    # Cleared only by a marker sweep that runs to its end.
+    self._breaker_deferred = True
     try:
         return self._loop_stall_breaker_verdict()
+    except (CronStoreBusy, CronStoreMigrationError) as exc:
+        logger.warning("loop-stall breaker deferred: cron store not reachable: %s", exc)
+        return None
     except Exception:
-        logger.warning("loop-stall breaker skipped after an unexpected failure", exc_info=True)
+        logger.warning("loop-stall breaker deferred after an unexpected failure", exc_info=True)
         return None
 
 
@@ -86,7 +103,7 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
     try:
         attribution = stall_attribution.attribute_latest_stall(self._dir, self._dumps_dir)
     except Exception:
-        logger.debug("loop-stall attribution failed; breaker skipped", exc_info=True)
+        logger.debug("loop-stall attribution failed; breaker deferred", exc_info=True)
         return None
     paused: str | None = None
     # The run a verdict blames: a cron-surface stall with exactly one run in
@@ -129,9 +146,19 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
     # loss): a dump stays on disk long after its stall, so the newest one can be
     # days older than the exit that cut these. A run still in its jitter wait is
     # never a candidate either. Each such run is filed before its marker goes.
+    # A kept marker keeps the pass pending while the store could not be read, or
+    # while its job lacks the park that run's cut calls for (_cut_unsettled, the
+    # tick's hold test too). A store moved aside on this boot reloads empty, so its
+    # markers match no job and wait for the next boot.
+    pending = False
     for marker in cron_inflight.abandoned_markers(self._dir):
         if (blamed is not None and marker.path == blamed.path) or self._file_cut_run(marker):
             cron_inflight.remove_markers([marker])
+        elif self._load_failed or any(
+            j.id == marker.job_id and _cut_unsettled(j, marker) for j in self._jobs
+        ):
+            pending = True
+    self._breaker_deferred = pending
     return paused
 
 
@@ -143,15 +170,11 @@ def _save_auto_pause(
     last_error: str,
     audit_outcome: str,
     failure_message: str,
-    restore_on_failure: bool,
 ) -> bool:
     """Persist one auto-pause transition under the caller's store lock.
 
-    A loop-stall verdict restores the old in-memory fields when persistence
-    fails, because that run is still due and the next boot must retry the
-    verdict. A cut one-shot stays paused in memory after the same failure, so
-    this boot cannot run an uncertain payload before the retained marker lets
-    the next boot retry.
+    A failed save restores the old in-memory fields, so the job is left as the
+    store holds it and a later pass retries the pause from there.
     """
     before = (
         job.enabled,
@@ -172,15 +195,14 @@ def _save_auto_pause(
     except (OSError, CronStoreUnreadable) as exc:
         # These are exactly the store-write failures `_save` exposes. Do not
         # fold a serialization bug or BaseException into an unwritable store.
-        if restore_on_failure:
-            (
-                job.enabled,
-                job.auto_paused,
-                job.last_status,
-                job.last_run_ts,
-                job.last_error,
-                job.last_error_kind,
-            ) = before
+        (
+            job.enabled,
+            job.auto_paused,
+            job.last_status,
+            job.last_run_ts,
+            job.last_error,
+            job.last_error_kind,
+        ) = before
         logger.warning("%s: %s", failure_message, exc)
         return False
     if not before[1]:
@@ -194,7 +216,7 @@ def _pause_for_loop_stall(
     """``(settled, paused job id)`` for the job *attribution* names.
 
     *settled* is False ONLY when the verdict could not be recorded -- an
-    unreadable or unwritable store -- which is the one case a later boot must
+    unreadable or unwritable store -- which is the one case a later pass must
     retry. A job that is already paused, or gone from the store, is settled
     with nothing paused: there is no action left for any boot to take.
     """
@@ -228,7 +250,6 @@ def _pause_for_loop_stall(
             last_error=last_error,
             audit_outcome="auto_paused_loop_stall",
             failure_message="loop-stall auto-pause not persisted",
-            restore_on_failure=True,
         ):
             return (False, None)
     logger.error(
@@ -265,6 +286,37 @@ def _consumed_one_shot(
     )
 
 
+def _parked_for_run(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
+    """Whether *job* holds the park of the run *marker* names.
+
+    A park stamps the run's start as ``last_run_ts`` with ``last_status``
+    "error", and a resume keeps both, so this holds after the operator resumed
+    the parked job too. A later run's marker starts later, so its cut does not
+    match.
+    """
+    return job.last_status == "error" and job.last_run_ts == marker.started_at
+
+
+def _parks_cut(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
+    """Whether a cut of the run *marker* names parks *job*: a dispatched run, not
+    one still in its jitter wait, of a ``delete_after_run`` one-shot."""
+    return (
+        job.schedule.kind == "at"
+        and job.delete_after_run
+        and marker.phase != cron_inflight.JITTER_PHASE
+    )
+
+
+def _cut_unsettled(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
+    """Whether *job* still lacks the park the cut run *marker* names calls for.
+
+    The one test that both keeps a breaker pass pending and holds *job* out of a
+    pending tick's due scan: a jitter-phase cut calls for no park, a parked or
+    resumed job holds its park, and a failed park keeps the job held for a retry.
+    """
+    return _parks_cut(job, marker) and not _parked_for_run(job, marker)
+
+
 def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> bool:
     """File the run *marker* names, which a hard exit cut short. WORKER-THREAD ONLY.
 
@@ -274,8 +326,8 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
     honours ``silent``. The gateway died at a time nothing recorded, so the
     row ends where it began. The row carries the marker's run token, as every
     row a run writes does, so a run that already has its row is never filed
-    twice. True once the marker can go; False keeps it as evidence for the
-    next boot when the store or history cannot be read or written.
+    twice. True once the marker can go; False keeps it as evidence for a
+    later pass when the store or history cannot be read or written.
 
     A token-bearing marker is looked up in history before a non-jitter
     ``delete_after_run`` one-shot is parked. An already-filed run leaves the
@@ -284,10 +336,11 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
     proves only that dispatch began, not that a queued command or script
     reached its worker, so deleting would lose a run that may never have
     started. The persisted pause prevents an automatic retry while preserving
-    the job for inspection and an explicit resume. If the save fails, the
-    marker stays and the in-memory pause keeps this boot from firing it; the
-    next boot retries from disk. A jitter-phase marker ran nothing, so that
-    one-shot stays enabled and due.
+    the job for inspection and an explicit resume. If the save fails, the job
+    is left as the store holds it and the marker stays; the unparked one-shot
+    keeps the pass pending (:func:`_cut_unsettled`), so the timer keeps it out
+    of its due scan and retries the park on its next tick. A jitter-phase
+    marker ran nothing, so that one-shot stays enabled and due.
 
     A job gone from the store was removed, and its history with it, so there is
     nothing to file, unless a token-bearing marker carries a
@@ -312,12 +365,7 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
             # the marker carries what the row and the notice read from the job.
             job = _consumed_one_shot(marker, marker.notice)
             note = interruption_note(dispatched=marker.notice.dispatched)
-        parks_one_shot = (
-            not consumed
-            and job.schedule.kind == "at"
-            and job.delete_after_run
-            and marker.phase != cron_inflight.JITTER_PHASE
-        )
+        parks_one_shot = not consumed and _parks_cut(job, marker)
         history_error: OSError | None = None
         if run is not None:
             try:
@@ -332,13 +380,10 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
                 "The job was paused instead of running automatically; resume with "
                 f"`kirocrew cron resume {job.id}`."
             )
-            # One park per run: a park stamps the run's start as ``last_run_ts``
-            # with ``last_status`` "error" and a resume keeps both, so a boot
-            # that retries a kept marker leaves an operator's resume standing.
-            # A later run's marker starts later, so its cut is parked again.
-            parked_for_run = job.last_status == "error" and job.last_run_ts == marker.started_at
+            # One park per run, so a pass that retries a kept marker leaves an
+            # operator's resume standing while a later run's cut is parked again.
             park_failed = (
-                not parked_for_run
+                not _parked_for_run(job, marker)
                 and (not job.auto_paused or job.enabled)
                 and not _save_auto_pause(
                     self,
@@ -347,7 +392,6 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
                     last_error=note,
                     audit_outcome="auto_paused_cut_run",
                     failure_message="cut cron one-shot not parked",
-                    restore_on_failure=False,
                 )
             )
         if history_error is not None:
