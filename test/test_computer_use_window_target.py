@@ -13,8 +13,7 @@ The cases pinned below:
   redacted before it is clipped, and a driver failure is an error, not an empty
   listing;
 * the class table carries ``mutate`` for the tool, and a call with no read-only ACP
-  kind is not auto-approved, which the ACP kind decides whatever the class;
-* a driver that does not list windows refuses through the base class.
+  kind is not auto-approved, which the ACP kind decides whatever the class.
 
 Zero native calls: every case runs on the shipped fake backend. Each platform's own
 enumeration is pinned in that platform's test file.
@@ -387,16 +386,6 @@ def test_a_window_title_over_the_field_limit_is_clipped_in_the_listing():
     assert title not in out
     assert 'window_id 5 "report x' in out
     assert "…" in out
-
-
-def test_a_driver_that_does_not_list_windows_refuses_through_the_base_class():
-    """``ComputerUseBackend.list_windows`` is not abstract: a driver that has no
-    enumeration yet inherits a refusal that names the tool and the platform, and the
-    dispatcher returns it as an error rather than an empty listing."""
-    result = ComputerUseBackend.list_windows(FakeComputerUseBackend(), FAKE_FILES_APP)
-    assert result.ok is False
-    assert result.text == backend.LIST_WINDOWS_UNSUPPORTED.format(platform="fake")
-    assert "computer_list_windows" in result.text
 
 
 @pytest.mark.parametrize("tool", [TOOL_LIST_WINDOWS, TOOL_CLICK])

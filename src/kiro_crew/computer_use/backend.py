@@ -96,12 +96,6 @@ MACOS_UPSTREAM_REASON = (
 )
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
-#: The refusal of a driver that does not enumerate an app's windows yet. Named
-#: after the tool, unlike ``REFUSAL_UNSUPPORTED``: computer use itself works there.
-LIST_WINDOWS_UNSUPPORTED = (
-    "computer_list_windows is not supported on this platform ({platform}) yet; "
-    "computer_get_state still reads the app's window"
-)
 
 
 class ComputerUseBackend(abc.ABC):
@@ -184,19 +178,13 @@ class ComputerUseBackend(abc.ABC):
         whose accessibility trees are empty.
         """
 
+    @abc.abstractmethod
     def list_windows(self, app: AppRef) -> DriverResult:
         """The on-screen windows of *app*, in ``DriverResult.windows``.
 
         Front to back where the driver reads the stacking order. ``DriverResult.text``
         is empty, or the note that the driver could not read them all.
-
-        The default refuses with :data:`LIST_WINDOWS_UNSUPPORTED`, so a driver that
-        does not enumerate windows yet refuses by inheritance, as :meth:`live_frame`
-        does for a driver that does not stream.
         """
-        return DriverResult(
-            ok=False, text=LIST_WINDOWS_UNSUPPORTED.format(platform=self.platform_id)
-        )
 
     @abc.abstractmethod
     def launch_app(
@@ -1247,6 +1235,10 @@ WINDOW_LISTING_DRIVERS: "frozenset[tuple[str, str]]" = frozenset(
         (PLATFORM_MACOS, DRIVER_NATIVE),
         (PLATFORM_WINDOWS, DRIVER_AUTO),
         (PLATFORM_WINDOWS, DRIVER_NATIVE),
+        (PLATFORM_WINDOWS, DRIVER_UPSTREAM),
+        (PLATFORM_LINUX, DRIVER_AUTO),
+        (PLATFORM_LINUX, DRIVER_NATIVE),
+        (PLATFORM_LINUX, DRIVER_UPSTREAM),
     }
 )
 

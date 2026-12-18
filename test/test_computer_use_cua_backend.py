@@ -883,6 +883,50 @@ def test_linux_still_lists_one_target_per_process() -> None:
     assert len(backend.list_apps().apps) == 1
 
 
+def test_linux_list_windows_lists_every_window_of_the_process_with_its_rect() -> None:
+    """The windows ``list_apps`` groups into the one target, in the driver's order."""
+    backend, fake = _backend(os_id=OS_LINUX)
+    fake.windows = [
+        {"pid": 7, "window_id": 1, "app_name": "firefox", "title": "Mail", "bounds": BOUNDS},
+        {"pid": 9, "window_id": 3, "app_name": "gedit", "title": "notes", "bounds": BOUNDS},
+        {"pid": 7, "window_id": 2, "app_name": "firefox", "title": "", "x": 5, "y": 6},
+    ]
+    app = AppRef(name="firefox", pid=7, window_id=1, window_title="Mail")
+    result = backend.list_windows(app)
+    assert result.ok, result.text
+    assert [(w.window_id, w.title, w.bounds) for w in result.windows] == [
+        (1, "Mail", (100.0, 50.0, 400.0, 300.0)),
+        (2, "", None),
+    ]
+    # Each window carries its own identity, which the target policy judges it by.
+    assert [w.app.name for w in result.windows if w.app] == ["firefox", "firefox"]
+    assert fake.calls == [("list_windows", {"on_screen_only": True})]
+
+
+def test_windows_list_windows_leaves_out_another_app_behind_the_same_pid() -> None:
+    """On Windows each window is its own target, so a window of the same pid under
+    another name is another application, as ``list_apps`` lists it."""
+    backend, fake = _backend(os_id=OS_WINDOWS)
+    fake.windows = [
+        {"pid": 7, "window_id": 1, "app_name": "chrome.exe", "title": "Mail", "bounds": BOUNDS},
+        {"pid": 7, "window_id": 2, "app_name": "Settings", "title": "Settings"},
+        {"pid": 7, "window_id": 4, "app_name": "chrome.exe", "title": "Docs", "bounds": BOUNDS},
+    ]
+    found = backend.resolve_app("Mail")
+    assert found.ok and found.app is not None
+    result = backend.list_windows(found.app)
+    assert result.ok, result.text
+    assert [(w.window_id, w.title) for w in result.windows] == [(1, "Mail"), (4, "Docs")]
+
+
+def test_list_windows_reports_a_driver_failure_instead_of_an_empty_listing() -> None:
+    backend, fake = _backend()
+    fake.raise_on["list_windows"] = ComputerUseError("the driver went away")
+    result = backend.list_windows(APP)
+    assert not result.ok and result.windows == ()
+    assert result.text == "the driver went away"
+
+
 def test_the_window_caches_are_bounded() -> None:
     # A long-lived gateway sees many windows; the token and bounds maps keep the
     # most recent MAX_TRACKED_WINDOWS, not one entry per window ever seen.
