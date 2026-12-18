@@ -253,8 +253,8 @@ class Delivery:
         #: Per session whose queue was full: ``{bot, count, event}``, the events taken
         #: but not queued, told to the session once its queue drains.
         self.skipped: dict[str, dict[str, Any]] = {}
-        #: Event ids whose queue write is under way.
-        self._writing: set[str] = set()
+        #: ``(session, event id)`` pairs whose queue write is under way.
+        self._writing: set[tuple[str, str]] = set()
         #: ``{new session: old session}`` for a backlog not moved yet: the new
         #: session hears nothing until it has, so nothing overtakes the backlog.
         #: On disk with the queues, so it holds across a restart.
@@ -306,7 +306,10 @@ class Delivery:
             event_id in seen or any(q["event"].get("eventId") == event_id for q in queue)
         ):
             return True
-        if event_id and event_id in self._writing:
+        # Per session: two Bots get one post under one event id, each into its own
+        # session; one's write in flight must not hold back the other's.
+        writing = (session_key, event_id)
+        if event_id and writing in self._writing:
             return False  # its first write has not finished: offered again
         if len(queue) >= QUEUE_MAX:
             # Taken, not queued: refusing would stop the Bot's whole feed, every
@@ -328,14 +331,14 @@ class Delivery:
                 self.skipped = now
             return True
         item = {"bot": bot, "event": event, "queued_at": time.time()}
-        self._writing.add(event_id)
+        self._writing.add(writing)
         try:
             await self._commit((session_key, item))
         except Exception:  # noqa: BLE001 - refused, so the shim offers it again
             logger.exception("channel host: queue write for %r failed", session_key)
             return False
         finally:
-            self._writing.discard(event_id)
+            self._writing.discard(writing)
         if event_id:
             seen.append(event_id)
             del seen[:-SEEN_MAX]

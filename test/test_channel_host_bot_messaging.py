@@ -855,6 +855,43 @@ class TestRouting:
         await again.stop()
 
     @pytest.mark.asyncio
+    async def test_one_post_to_two_bots_queues_for_both_while_a_write_is_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Both copies carry one event id; each goes into its own Bot's session.
+        import threading
+
+        from kiro_crew.channel_host import routing
+
+        real = routing.atomic_write
+        first_in = threading.Event()
+        release = threading.Event()
+        calls = {"n": 0}
+
+        def slow_first(*a: Any, **k: Any) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                first_in.set()
+                release.wait(FALLBACK_TIMEOUT_SECS)
+            real(*a, **k)
+
+        monkeypatch.setattr(routing, "atomic_write", slow_first)
+
+        async def hold(bot: str, session: str, event: dict[str, Any]) -> bool:
+            return False
+
+        delivery = Delivery(tmp_path / "q.json", hold)
+        event = _event("a", 1)
+        first = asyncio.ensure_future(delivery.put("dashboard:momo", "momo", event))
+        await async_wait_until(first_in.is_set)
+        second = asyncio.ensure_future(delivery.put("dashboard:rusty", "rusty", event))
+        await asyncio.sleep(0)  # the second put runs while the first write is out
+        release.set()
+        assert await await_until(first, what="the first put") is True
+        assert await await_until(second, what="the second put") is True
+        await delivery.stop()
+
+    @pytest.mark.asyncio
     async def test_a_policy_drop_leaves_the_queue_but_is_no_delivery(self, tmp_path: Path) -> None:
         from kiro_crew.channel_host.host import DROPPED
 
