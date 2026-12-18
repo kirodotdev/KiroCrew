@@ -766,8 +766,10 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        from kiro_crew.apps.app_owned_skills import names_user_dir  # noqa: PLC0415
+
         if self.permissions.skills == "own" and any(
-            Path(str(p)).name == "user" for p in self.skills
+            names_user_dir(Path(str(p)).name) for p in self.skills
         ):
             # ``<skills>/<app>/user/`` is the namespace the app's own skills live in
             # (``apps/app_owned_skills.py``); a packaged skill linked there would hide it.

@@ -817,9 +817,10 @@ def test_the_install_summary_names_it() -> None:
     assert "Skills:" not in format_permissions_summary(_manifest())
 
 
-def test_a_packaged_skill_named_user_is_refused_with_the_permission() -> None:
+@pytest.mark.parametrize("name", ["user", "User", "USER", "user.", "user "])
+def test_a_packaged_skill_named_user_is_refused_with_the_permission(name: str) -> None:
     manifest = _manifest(skills="own")
-    manifest.skills = ["skills/user"]
+    manifest.skills = [f"skills/{name}"]
     assert any('named "user"' in e for e in manifest.validate())
     manifest.permissions = Permissions()
     assert not any('named "user"' in e for e in manifest.validate())
@@ -900,6 +901,29 @@ def test_a_packaged_user_skill_never_replaces_the_apps_written_skills(
     assert (loader._dir / APP / "user" / "weekly" / "SKILL.md").read_text("utf-8") == _body(
         "weekly"
     )
+
+
+def test_a_packaged_skill_that_folds_onto_user_never_replaces_the_apps_skills(
+    loader: SkillsLoader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: _Sel
+) -> None:
+    """On macOS and Windows ``User`` opens ``user``; the folder there is never removed."""
+    from kiro_crew.apps import bridges, bridges_skills
+
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    # On a case-sensitive host a real ``User`` folder stands in for the one it opens.
+    folded = loader._dir / APP / "User"
+    folded.mkdir(exist_ok=True)
+    (folded / "keep.md").write_text("kept", "utf-8")
+    app_root = tmp_path / "apps" / APP
+    (app_root / "skills" / "User").mkdir(parents=True)
+    (app_root / "skills" / "User" / "SKILL.md").write_text(_body("User"), "utf-8")
+    monkeypatch.setattr(bridges, "_skills_dir", lambda: loader._dir)
+    monkeypatch.setattr(bridges, "_write_app_skill_links", lambda: None)
+    monkeypatch.setattr(bridges, "sel", lambda: rows)
+    manifest = SimpleNamespace(skills=["skills/User"])
+    assert bridges_skills._register_skills(APP, manifest, app_root) == []  # type: ignore[arg-type]
+    assert (folded / "keep.md").read_text("utf-8") == "kept"
 
 
 def test_the_staged_notice_names_the_app_and_the_kind(

@@ -113,6 +113,15 @@ class AppSkillError(Exception):
         self.message = message
 
 
+def names_user_dir(name: str) -> bool:
+    """Whether a folder named *name* would land on ``user`` on some filesystem.
+
+    macOS and Windows fold letter case, and Windows also drops trailing dots and
+    spaces, so ``User`` and ``user.`` open the same folder as ``user``.
+    """
+    return name.rstrip(". ").casefold() == USER_DIR
+
+
 def grant_refusal(app_name: str) -> str:
     """Why *app_name* may not manage skills now, or ``""``. Blocking; fails closed.
 
@@ -974,6 +983,7 @@ __all__ = [
     "backup_and_remove",
     "content_hash",
     "grant_refusal",
+    "names_user_dir",
     "invalidate_catalogs",
     "is_pending_id",
     "list_all_pending",

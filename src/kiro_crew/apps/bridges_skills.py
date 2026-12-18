@@ -77,7 +77,7 @@ def _register_skills(
     Returns list of registered skill names (namespaced).
     """
     # Imported here, not at module level, so the bridges facade does not serve it.
-    from kiro_crew.apps.app_owned_skills import USER_DIR as own_user_dir
+    from kiro_crew.apps.app_owned_skills import names_user_dir
 
     registered: list[str] = []
 
@@ -133,7 +133,7 @@ def _register_skills(
             if platform_compat.is_link_or_junction(link_path):
                 # Symlink OR Windows junction — remove the link, not its target.
                 platform_compat.unlink_link_or_junction(link_path)
-            elif skill_name == own_user_dir:
+            elif names_user_dir(skill_name):
                 # The skills this app wrote for the person (``permissions.skills``):
                 # a packaged skill of that name never replaces them.
                 logger.warning(

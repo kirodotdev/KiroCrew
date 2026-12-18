@@ -2156,8 +2156,10 @@ off and delete text-only skills in one namespace of its own,
 agent until the owner approves it. The packaged skills of 5.2 are untouched: they
 stay the manifest's, linked by `bridges_skills`, and a packaged skill named `user` is
 refused at validation for an app declaring this permission (it would be linked over
-the namespace). Whatever the manifest says, `_register_skills` never replaces a real
-`<app>/user/` directory with a packaged `user` skill: an update that drops the
+the namespace). The name check (`app_owned_skills.names_user_dir`) folds letter case
+and drops trailing dots and spaces, so `User` and `user.`, which macOS and Windows
+open as `user`, are refused too. Whatever the manifest says, `_register_skills` never replaces a real
+`<app>/user/` directory with a packaged skill of such a name: an update that drops the
 permission (a narrowing, so no consent) and ships one is skipped and logged, never
 allowed to delete what the owner approved.
 
