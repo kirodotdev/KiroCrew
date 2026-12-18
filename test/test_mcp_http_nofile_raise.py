@@ -53,14 +53,14 @@ def test_the_gateways_own_limit_is_left_alone_at_the_spawn(monkeypatch, request,
 def test_the_raise_stops_at_the_hard_limit(monkeypatch, hard, want):
     resource = SimpleNamespace(RLIMIT_NOFILE=7, getrlimit=lambda _r: (1024, hard), set=[])
     resource.setrlimit = lambda _r, pair: resource.set.append(pair)
-    monkeypatch.setattr(platform_compat_runtime, "IS_POSIX", True)
-    monkeypatch.setattr(platform_compat_runtime, "resource", resource, raising=False)
+    monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(platform_compat, "resource", resource, raising=False)
     platform_compat_runtime.raise_nofile_soft_limit(65536)
     assert resource.set == [(want, hard)]
 
 
 def test_windows_has_no_limit_to_raise(monkeypatch):
-    monkeypatch.setattr(platform_compat_runtime, "IS_POSIX", False)
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
     platform_compat_runtime.raise_nofile_soft_limit(65536)  # returns before any rlimit call
     monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 0)
     assert http_front._connection_cap() == http_front._MIN_CONNECTIONS
