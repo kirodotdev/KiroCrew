@@ -9058,6 +9058,7 @@
         "copied": "Copied",
         "update_check_managed_by_app": "This build updates through the app, not the gateway.",
         "update_check_managed_by_image": "This container updates by pulling a newer image.",
+        "update_check_commands_unsupported": "This install's update commands do not run on Windows. Update it with the tool that installed it.",
         "update_check_image_available": "Version {{version}} is available as a container image.",
         "update_check_image_release_notes": "Release notes",
         "not_checked_yet": "Not checked yet",

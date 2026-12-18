@@ -12,7 +12,7 @@ callback drain and pause release the user-clicked restart takes
 Orchestrator fields read: ``_UPDATE_BUSY_RETRY_SECS``, ``_UPDATE_DRAIN_TIMEOUT_SECS``,
 ``_running_script_ids``, ``_session_tasks``, ``cron_svc``, ``dashboard_state``,
 ``sessions``, ``subagent_mgr``, ``task_runner``.
-Orchestrator fields written: ``_update_apply_deferred``.
+Orchestrator fields written: ``_update_apply_deferred``, ``_update_refusal_logged``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -695,8 +695,12 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
     the same quiescence confirmation as a restart.
     """
     from kiro_crew import __version__ as _running_version
+    from kiro_crew.platform.update_capability import (
+        EXTERNALLY_MANAGED_MESSAGES,
+        UNAVAILABLE_COMMANDS_UNSUPPORTED,
+    )
     from kiro_crew.platform.update_governance import min_version, update_required
-    from kiro_crew.platform.update_provider import UpdateProvider
+    from kiro_crew.platform.update_provider import ERR_REFUSED_ON_PLATFORM, UpdateProvider
 
     assert isinstance(provider, UpdateProvider)
 
@@ -713,8 +717,18 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
 
     # The mandatory floor is an enterprise ceiling and is evaluated FIRST,
     # before any check-error early return: a host below min_version must
-    # still be told, even when the provider's check could not complete.
+    # still be told, even when the provider's check could not complete. An
+    # incomplete check publishes no verdict: it cannot say whether a newer build exists.
     if update_required(_running_version):
+        if result.error:
+            logger.warning(
+                "Version compliance: running %s is below the policy minimum %s, "
+                "and the update check did not complete (%s)",
+                _running_version,
+                min_version(),
+                result.error,
+            )
+            return
         if not result.available:
             # A floor pinned above the highest installable build (a policy typo,
             # or a floor set ahead of the current release): nothing to apply.
@@ -739,6 +753,16 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
 
     # Below the mandatory floor: a check error is a non-answer, not a
     # verdict — report it and stop rather than treating it as "up to date".
+    # A platform that refuses every command answers the same on every cycle,
+    # so it is said once per run.
+    if result.error == ERR_REFUSED_ON_PLATFORM:
+        if not self._update_refusal_logged:
+            self._update_refusal_logged = True
+            logger.info(
+                "Update check deferred: %s",
+                EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED],
+            )
+        return
     if result.error:
         logger.info("Update check did not complete (%s)", result.error)
         return

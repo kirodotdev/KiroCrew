@@ -16918,6 +16918,7 @@
         "update_check_error_version_unparseable": "Impossible de comparer les numéros de version.",
         "update_check_managed_by_app": "Cette version se met à jour via l'application, pas via la passerelle.",
         "update_check_managed_by_image": "Ce conteneur se met à jour en récupérant une image plus récente.",
+        "update_check_commands_unsupported": "Les commandes de mise à jour de cette installation ne s'exécutent pas sous Windows. Mets-la à jour avec l'outil qui l'a installée.",
         "update_check_image_available": "La version {{version}} est disponible en image de conteneur.",
         "update_check_image_release_notes": "Notes de version",
         "update_error_install_unknown": "Une erreur s'est produite lors de l'installation de la mise à jour.",

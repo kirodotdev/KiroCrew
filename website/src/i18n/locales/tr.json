@@ -18013,6 +18013,7 @@
         "update_check_image_release_notes": "Sürüm notları",
         "update_check_managed_by_app": "Bu derleme ağ geçidi üzerinden değil, uygulama üzerinden güncellenir.",
         "update_check_managed_by_image": "Bu kapsayıcı, daha yeni bir görüntü çekilerek güncellenir.",
+        "update_check_commands_unsupported": "Bu kurulumun güncelleme komutları Windows'ta çalışmaz. Kurulumu yapan araçla güncelleyin.",
         "update_error_gateway_still_running": "{{productName}} uygulamasının daha önce başlattığı arka plan ağ geçidi, bu güncellemenin değiştireceği dosyaları hâlâ kullanıyor. Güncellemeyi yüklemek için {{productName}} uygulamasından çıkın, aşağıdaki komutu Terminal'de çalıştırın, ardından {{productName}} uygulamasını yeniden açın. Komut yalnızca o arka plan ağ geçidini durdurur; sohbetleriniz ve ayarlarınız korunur.",
         "update_error_install_unknown": "Güncelleme yüklenirken bir sorun oluştu.",
         "update_error_integrity": "İndirilen dosya bütünlük denetimini geçemedi ve silindi.",

@@ -55,9 +55,10 @@ const GATEWAY_CHECK_ERROR_KEYS: Record<string, string> = {
   // Not failures: this gateway is not the update surface for the install it is
   // running inside. A desktop bundle embeds this same backend, so it reaches this
   // code and must defer to the Electron updater; a container is replaced by
-  // pulling a new image.
+  // pulling a new image; Windows refuses a security policy's update commands.
   managed_by_app: 'pages.settings.aboutPanel.update_check_managed_by_app',
   managed_by_image: 'pages.settings.aboutPanel.update_check_managed_by_image',
+  commands_unsupported: 'pages.settings.aboutPanel.update_check_commands_unsupported',
 }
 
 function gwCheckErrorText(code: string): string {

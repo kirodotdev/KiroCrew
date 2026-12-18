@@ -402,7 +402,9 @@ every wheel apply checks the pin again under the update lock before downloading
   (user config sits under the enterprise ceiling): the update button shows
   even with "Remind me about updates" off. It never refuses to *boot*: bricking a fleet on a policy typo would
   remove the surface an admin needs to fix it. An unparseable floor imposes none,
-  for the same reason. For the mandatory verdict (`UpdatePins.meets_min_version`)
+  for the same reason. Below the floor, a policy provider's scheduled check that
+  does not complete logs the compliance warning with its error and publishes no
+  verdict. For the mandatory verdict (`UpdatePins.meets_min_version`)
   a prerelease, nightly or post stamp, on the floor or on the running build,
   reads as its release in either spelling (`0.12.3rc2`, `0.12.3.dev5`,
   `0.12.3.post1` and `0.12.3-insider.2` all as `0.12.3`), with no channel
@@ -483,7 +485,12 @@ every wheel apply checks the pin again under the update lock before downloading
   contact the feed, so the provider is the one lane that finds and applies
   updates. On Windows (`_shell_exec_args` returns `None`, `can_apply` false) the
   provider runs nothing and the Electron updater continues as the working update
-  path.
+  path. There every provider check, check command or not, reports
+  `check_status: deferred` with `unavailable_reason: commands_unsupported`
+  rather than a failed check, the scheduled check logs it once per gateway run
+  (below `min_version`, the compliance warning on every check), and
+  `kirocrew update` prints that reason and exits 1 without falling back to the
+  built-in updater.
 - **`platform_commands`** — per-platform overrides of those two commands, keyed
   `{sys.platform}-{machine}` (`linux-x86_64`, `darwin-arm64`, `win32-x86_64`;
   an unrecognised machine keeps its raw lowercased name). A matching entry

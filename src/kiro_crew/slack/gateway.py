@@ -904,6 +904,7 @@ class GatewayOrchestrator:
     _app_update_task: "asyncio.Task[None] | None"
     _profile_watch_task: "asyncio.Task[None] | None"
     _update_apply_deferred: bool
+    _update_refusal_logged: bool
     _update_pause_holder: str | None
     _wheel_update_noticed: set[str]
     _mcp_gateway_manager: GatewayManager | None

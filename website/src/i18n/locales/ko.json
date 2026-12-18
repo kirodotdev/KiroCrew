@@ -16050,6 +16050,7 @@
         "update_check_error_version_unparseable": "버전 번호를 비교할 수 없습니다.",
         "update_check_managed_by_app": "이 빌드는 게이트웨이가 아니라 앱을 통해 업데이트합니다.",
         "update_check_managed_by_image": "이 컨테이너는 새 이미지를 받아 업데이트합니다.",
+        "update_check_commands_unsupported": "이 설치의 업데이트 명령은 Windows에서 실행되지 않습니다. 설치에 사용한 도구로 업데이트하세요.",
         "update_check_image_available": "버전 {{version}} 컨테이너 이미지를 사용할 수 있습니다.",
         "update_check_image_release_notes": "릴리스 노트",
         "update_error_install_unknown": "업데이트를 설치하는 중 문제가 발생했습니다.",

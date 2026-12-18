@@ -16918,6 +16918,7 @@
         "update_check_error_version_unparseable": "Não foi possível comparar os números de versão.",
         "update_check_managed_by_app": "Esta versão é atualizada pelo próprio aplicativo, não pelo gateway.",
         "update_check_managed_by_image": "Este contêiner é atualizado baixando uma imagem mais recente.",
+        "update_check_commands_unsupported": "Os comandos de atualização desta instalação não são executados no Windows. Atualize-a com a ferramenta que a instalou.",
         "update_check_image_available": "A versão {{version}} está disponível como imagem de contêiner.",
         "update_check_image_release_notes": "Notas da versão",
         "update_error_install_unknown": "Algo deu errado ao instalar a atualização.",

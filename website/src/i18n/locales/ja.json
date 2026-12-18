@@ -16050,6 +16050,7 @@
         "update_check_error_version_unparseable": "バージョン番号を比較できませんでした。",
         "update_check_managed_by_app": "このビルドはゲートウェイではなくアプリ経由で更新します。",
         "update_check_managed_by_image": "このコンテナは新しいイメージを取得して更新します。",
+        "update_check_commands_unsupported": "このインストールの更新コマンドは Windows では実行されません。インストールに使ったツールで更新してください。",
         "update_check_image_available": "バージョン {{version}} のコンテナイメージが利用できます。",
         "update_check_image_release_notes": "リリースノート",
         "update_error_install_unknown": "アップデートのインストール中に問題が発生しました。",

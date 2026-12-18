@@ -16050,6 +16050,7 @@
         "update_check_error_version_unparseable": "无法比较版本号。",
         "update_check_managed_by_app": "此版本通过应用自身更新，不经由网关。",
         "update_check_managed_by_image": "此容器通过拉取更新的镜像来升级。",
+        "update_check_commands_unsupported": "此安装的更新命令无法在 Windows 上运行。请用安装它的工具来更新。",
         "update_check_image_available": "版本 {{version}} 的容器镜像已可用。",
         "update_check_image_release_notes": "发行说明",
         "update_error_install_unknown": "安装更新时出了点问题。",
