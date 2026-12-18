@@ -28,6 +28,7 @@ from kiro_crew.hooks import (
     ToolHookResult,
 )
 from kiro_crew.platform import governance_profiles
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SK = "dashboard:chat-1-lead"
 #: A KAS-style ``_meta.kiro.toolId``: any non-empty id gives a spec hook's matcher
@@ -497,3 +498,26 @@ def test_the_restart_row_bounds_the_gates_reason_at_300_characters(monkeypatch, 
     assert why == "denied"
     assert row["error"] == f"denied: {long_reason[:300]}"
     assert len(row["error"]) == len("denied: ") + 300
+
+
+@pytest.mark.asyncio
+async def test_the_pass_holds_a_plan_handoff_for_a_person(monkeypatch, tmp_path) -> None:
+    """A plan handoff in place of the dispatch event: the real ``person_ask`` holds it
+    for a person before the PreToolUse gate is asked."""
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST
+
+    plan = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id="rq1",
+        title="Approve the workflow plan",
+        harness_tool_id="update_workflow",
+        kas_builtin_ids=True,
+    )
+    monkeypatch.setattr(batch, "_dispatch_event", lambda: plan)
+    gate = MagicMock(side_effect=AssertionError("the PreToolUse gate was asked"))
+    state = _state(tmp_path, hooks=SimpleNamespace(on_tool_call=gate))
+    answer = await asyncio.wait_for(
+        batch._tool_gate_refusal(state, _slot(), SK), timeout=FALLBACK_TIMEOUT_SECS
+    )
+    assert answer == "needs a person"
+    gate.assert_not_called()
