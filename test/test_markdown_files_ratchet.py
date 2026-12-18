@@ -41,6 +41,7 @@ MARKDOWN_PER_DIR: dict[str, int] = {
     "evals/tasks": 1,
     "native/kc_native": 1,
     "packages/crew-sdk": 1,
+    "packages/crew-sdk/rust": 1,
     "packages/crew-sdk/typescript": 1,
     "packages/kirocrew-client-py": 1,
     "packaging/kas-al2": 1,
