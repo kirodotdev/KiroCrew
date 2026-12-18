@@ -29,6 +29,15 @@ import type { ChatSlot } from '../types'
 
 const framed = vi.hoisted(() => ({ value: false }))
 const ownTabs = vi.hoisted(() => ({ value: false }))
+const narrow = vi.hoisted(() => ({ value: false, subs: new Set<() => void>() }))
+vi.mock('../hooks/useIsMobile', async importOriginal => {
+  const { useSyncExternalStore } = await import('react')
+  const subscribe = (cb: () => void) => { narrow.subs.add(cb); return () => { narrow.subs.delete(cb) } }
+  return {
+    ...await importOriginal<typeof import('../hooks/useIsMobile')>(),
+    useIsMobile: () => useSyncExternalStore(subscribe, () => narrow.value),
+  }
+})
 vi.mock('../utils/sessionUrlHistory', async importOriginal => ({
   ...await importOriginal<typeof import('../utils/sessionUrlHistory')>(),
   isTopLevelDocument: () => !framed.value,
@@ -196,6 +205,7 @@ beforeEach(() => {
   localStorage.clear()
   committedPath = ''
   ownTabs.value = false
+  narrow.value = false
   _resetRouteHistoryPositionForTest()
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
   vi.mocked(api.resumeChatSlot).mockReset().mockResolvedValue({} as never)
@@ -440,6 +450,28 @@ describe('one Back entry per session open, none per close', () => {
     } finally {
       framed.value = false
     }
+  })
+
+  it('replaces instead of stepping Back when a tab closes in the narrow layout', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    expect(idx()).toBe(1)
+    await act(async () => {
+      narrow.value = true
+      for (const notify of narrow.subs) notify()
+    })
+    const back = vi.spyOn(window.history, 'back')
+    const go = vi.spyOn(window.history, 'go')
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+    expect(idx()).toBe(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
   })
 
   it('replaces instead of pushing when closing the active tab lands elsewhere', async () => {

@@ -1264,15 +1264,16 @@ export function useChatPageSessionController({
     // the user has left. When the entry under it already names the landing,
     // replacing would leave two entries for one session and the next Back would
     // do nothing, so step Back onto that entry instead. Only a top-level
-    // document does (see `isTopLevelDocument`), and only onto an entry it wrote
-    // or rendered itself (see `entryBelow`).
+    // document in the wide layout does (see `isTopLevelDocument`; the narrow
+    // layout replaces every move, see `shouldReplaceSessionUrl`), and only onto
+    // an entry it wrote or rendered itself (see `entryBelow`).
     // shortcut: the record is written with this entry, and the browser shows no
     // other entry's state, so an entry under it that a close later rewrote in
     // place still reads as the session recorded here, and a close landing on
     // what it now names replaces. Upgrade if that case is reported in practice.
     // An uncommitted write already stands on the entry it wrote, with its record,
     // so the live entry is the one to read either way.
-    const below = isTopLevelDocument() ? entryBelow() : null
+    const below = !isMobile && isTopLevelDocument() ? entryBelow() : null
     if (!isSessionSwitch && !!current && current !== activeSlot && below === activeSlot) {
       if (inFlight) {
         // The step leaves our write's entry as the Forward target before the
