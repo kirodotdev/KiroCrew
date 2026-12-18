@@ -54,7 +54,7 @@ const mintReplyId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().to
 const USER_BUBBLE = 'bg-card border border-border px-3.5 py-1.5 rounded-2xl max-w-[85%]'
 
 /** The crewmate's column beside its avatar: author line, then bubble. The
- *  bubble spans the column it sits in, and this panel has no Content Width
+ *  bubble grows to the column it sits in, and this panel has no Content Width
  *  clamp, so the column carries the thread's reading measure: 72ch at the
  *  bubble's 13px. */
 const MATE_COLUMN = 'min-w-0 flex-1 flex flex-col items-start max-w-[72ch] text-[13px]'
@@ -382,6 +382,13 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
           <ErrorNotice variant="inline" message={shownError} testId="thread-send-error" />
         </div>
       )}
+      {/* A thread's turn can't make changes because this panel has no approval
+          prompt. Said before the first reply, so the limit does not read as a
+          setting left off. Worded to hold on every backend posture, including
+          one with no lookup tools. */}
+      <p className="px-3 pt-2 text-[11px] text-muted" data-testid="thread-read-only-note">
+        {t('pages.chat.thread.read_only_note', { name: crewmateLabel || crewmateName })}
+      </p>
       <div className="shrink-0 px-3 pb-3 pt-2">
         <div
           className={

@@ -69,7 +69,6 @@ export function SessionControlSection() {
         <SettingsCard>
           <SettingsToggle
             label={i18nT('pages.settings.sessionControlSection.session_control_tools')}
-            description={i18nT('pages.settings.sessionControlSection.session_control_tools_desc')}
             hint={i18nT('pages.settings.sessionControlSection.session_control_tools_hint')}
             checked={cfgQ.data.agent?.session_control !== false}
             onChange={(v) => mut.mutate(v)}

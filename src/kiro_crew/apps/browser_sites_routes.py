@@ -27,7 +27,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import browser_sites
+from kiro_crew.apps import browser_sites, permissions_waiting_note
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -99,11 +99,14 @@ async def handle_change_site(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     name = request.match_info["name"]
-    if request.content_length is not None and request.content_length > MAX_BODY_BYTES:
+    from kiro_crew.dashboard.handlers._shared import read_capped_body  # noqa: PLC0415
+
+    raw = await read_capped_body(request, MAX_BODY_BYTES)
+    if raw is None:
         return _refused("body_too_large", "the request is too large", 413)
     try:
-        payload = json.loads(await request.text())
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        payload = json.loads(raw.decode(request.charset or "utf-8"))
+    except (LookupError, RecursionError, ValueError):
         return _refused("bad_request", "the body must be JSON", 400)
     if not isinstance(payload, dict):
         return _refused("bad_request", "the body must be a JSON object", 400)
@@ -120,6 +123,8 @@ async def handle_change_site(request: web.Request) -> web.Response:
         logger.warning("could not change an app's browser sites", exc_info=True)
         return _refused("unreadable", "this app's site list could not be changed", 500)
     _audit(request, "granted", action)
+    # A site the owner ruled on is not offered for approval.
+    await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response({"sites": rows, "active": list(active)})
 
 

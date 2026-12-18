@@ -336,6 +336,10 @@ _BLOCK_ORDER_OMITTED = {
     "folder_path": "§2 per-turn table",
     "resource_advisory": "§2 per-turn table",
     "mcp_servers": "§2 per-turn table",
+    "aws_access": "§2 per-turn table",
+    "worker_mcp": "§2 per-turn table",
+    "approval_mode": "§2 per-turn table",
+    "slack_sender": "§2 per-turn table",
     "user_display": "§2 per-turn table",
     "reply_format_rules": "§2 per-turn table",
     "request_header": "§2 per-turn table",
@@ -347,6 +351,7 @@ _BLOCK_ORDER_OMITTED = {
     "temporary_session": "dashboard chat_utils session-mode prefix",
     "interrupted_turn": "context_assembly/replay.py restore notice",
     "change_card_results": "change-card outcome block for the next turn",
+    "memory_received": "memory.send copy-ended block for the receiving bot's next turn",
 }
 
 

@@ -204,16 +204,54 @@ def test_a_deleted_transcript_leaves_the_counts_cache(tmp_path, monkeypatch):
     assert usage_sessions._TRANSCRIPT_COUNTS == {}
 
 
-def test_a_refused_kas_path_is_not_served_from_the_counts_cache(tmp_path, monkeypatch):
+def test_a_refresh_checks_only_the_transcripts_it_reads(tmp_path, monkeypatch):
+    """The path check gates a read, so a refresh asks it only of a transcript it reads.
+
+    The check resolves its anchors afresh on every call, which over many transcripts is
+    most of a refresh's time. A transcript outside the window is counted without a read,
+    and an unchanged one keeps the counts of the checked read that stored them, so only
+    the changed transcript is checked.
+    """
+    root, cli = _sessions_root(tmp_path)
+    _write_jsonl(cli / "old.jsonl", [{"kind": "Prompt"}], mtime=time.time() - 60 * 86400)
+    _write_jsonl(root / "aaaa" / "sess_a" / "messages.jsonl", _KAS_TURN)
+    changed = root / "bbbb" / "sess_b" / "messages.jsonl"
+    _write_jsonl(changed, _KAS_TURN)
+    monkeypatch.setattr(usage_sessions, "_TRANSCRIPT_COUNTS", {})
+    checked: list[str] = []
+
+    def validate(path):
+        if not os.path.isdir(path):
+            checked.append(path)
+        return os.path.realpath(path)
+
+    with (
+        patch.object(usage_mod, "_SESSIONS_DIR", cli),
+        patch.object(usage_mod, "validate_file_path", side_effect=validate),
+    ):
+        first = _parse_sessions()
+        _write_jsonl(changed, _KAS_TURN + [_kas_row({"type": "user", "content": "again"})])
+        checked.clear()
+        second = _parse_sessions()
+
+    assert checked == [os.path.realpath(changed)]
+    totals = ("all_time_sessions", "total_sessions", "total_messages", "refused_transcripts")
+    assert [first[key] for key in totals] == [3, 2, 4, 0]
+    assert [second[key] for key in totals] == [3, 2, 5, 0]
+
+
+def test_a_transcript_that_became_a_link_is_checked_again(tmp_path, monkeypatch):
+    """The counts cache stands in for the path check only for the regular file it counted.
+
+    The record's messages file is replaced by a link to a file with the same size and
+    modification time, which a stat that followed the link could not tell apart from
+    the cached one. The link takes the full check, which refuses it, so it is counted
+    as not loaded, stays unread, and gets no counts from the cache.
+    """
     root, cli = _sessions_root(tmp_path)
     record = root / "aaaa" / "sess_a" / "messages.jsonl"
     _write_jsonl(record, _KAS_TURN)
     monkeypatch.setattr(usage_sessions, "_TRANSCRIPT_COUNTS", {})
-    refuse = False
-
-    def validate(path):
-        return None if refuse and path.endswith("messages.jsonl") else path
-
     reads: list[str] = []
     real_count = usage_sessions._count_transcript
 
@@ -224,10 +262,16 @@ def test_a_refused_kas_path_is_not_served_from_the_counts_cache(tmp_path, monkey
     monkeypatch.setattr(usage_sessions, "_count_transcript", counting)
     with (
         patch.object(usage_mod, "_SESSIONS_DIR", cli),
-        patch.object(usage_mod, "validate_file_path", side_effect=validate),
+        patch.object(usage_mod, "validate_file_path", side_effect=_refuse_links),
     ):
         assert _parse_sessions()["total_sessions"] == 1
-        refuse = True
+        counted = record.stat()
+        twin = tmp_path / "outside" / "messages.jsonl"
+        twin.parent.mkdir()
+        twin.write_bytes(record.read_bytes())
+        os.utime(twin, ns=(counted.st_atime_ns, counted.st_mtime_ns))
+        record.unlink()
+        record.symlink_to(twin)
         reads.clear()
         result = _parse_sessions()
 

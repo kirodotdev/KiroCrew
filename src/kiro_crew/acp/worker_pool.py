@@ -7,10 +7,9 @@ relay, and a reaper slot). The engine owns only the *pooling* concerns; the
 worker implementation (which agent, which backend, sweep protection, working
 directory, effort, reset semantics) is supplied by the caller via a factory.
 
-First consumer: Code Review Sage's ``ReviewPool`` (``apps/builtins/
-code_review_sage/sage_lib/review_pool.py``). Knowledge Library's ``LLMPool`` and
-others can adopt it later without changing the engine — see the design note in
-``src/kiro_crew/apps/builtins/code_review_sage/``.
+Its consumer is the dynamic-workflow engine's agent pool
+(``kiro_crew/workflows/agent_pool.py``); another can adopt it without changing the
+engine.
 
 Engine guarantees (the semantics any consumer relies on):
 
@@ -61,8 +60,8 @@ DEFAULT_TASK_TIMEOUT = 1800.0
 
 
 class PoolWorker(Protocol):
-    """A long-lived pool worker. Implemented by each app's worker class (e.g.
-    Code Review Sage's ``AcpReviewWorker``) and by fakes in tests."""
+    """A long-lived pool worker. Implemented by each consumer's worker class (e.g.
+    the workflow engine's ``_WorkflowSessionWorker``) and by fakes in tests."""
 
     async def start(self) -> None:
         """Spawn/initialize the underlying process or session."""

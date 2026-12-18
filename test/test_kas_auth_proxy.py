@@ -2,7 +2,7 @@
 
 Every request ``kiro_crew.auth`` sends to the sign-in service passes an explicit
 ``proxy=`` chosen by :func:`kiro_crew.http_proxy.resolve_proxy`, so ``HTTPS_PROXY`` /
-``HTTP_PROXY`` / ``NO_PROXY`` apply while the session keeps ``trust_env`` off (no
+``HTTP_PROXY`` / ``ALL_PROXY`` / ``NO_PROXY`` apply while the session keeps ``trust_env`` off (no
 ``~/.netrc`` credentials). The fake session records each request's keyword arguments
 and then fails the connection, so no test touches the network.
 """
@@ -21,7 +21,7 @@ from kiro_crew.auth.login import builder_id, control_plane, device, external_idp
 from kiro_crew.auth.login.builder_id import DeviceAuthorization as OidcDeviceAuthorization
 from kiro_crew.auth.login.builder_id import RegisteredClient
 from kiro_crew.auth.login.device import DeviceAuthorization
-from kiro_crew.auth.login.external_idp import ExternalIdpMetadata
+from kiro_crew.auth.login.external_idp import ExternalIdpMetadata, PortalIdpHandoff
 from kiro_crew.auth.provider import KasAuthProvider
 from kiro_crew.auth.service import KasLoginService
 from kiro_crew.auth.store import KasToken, SocialProvider, TokenStore
@@ -53,6 +53,8 @@ class _RecordingSession:
         self.requests.append((url, kwargs))
         return _Refused()
 
+    get = post
+
     async def close(self):
         return None
 
@@ -71,6 +73,8 @@ def proxy_env(monkeypatch):
     monkeypatch.setattr(
         http_proxy.urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment
     )
+    # No host proxy or bypass setting can decide a case.
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
     return monkeypatch
 
 
@@ -154,6 +158,13 @@ _SITES = [
         lambda s: builder_id.poll_token(_CLIENT, _oidc_auth(), region="us-east-1", session=s),
     ),
     (
+        "external IdP discovery",
+        lambda s: external_idp.discover(
+            PortalIdpHandoff(issuer_url="https://idp.example", client_id="cid", scopes="openid"),
+            session=s,
+        ),
+    ),
+    (
         "external IdP code exchange",
         lambda s: external_idp.exchange_code(
             _IDP, code="c", code_verifier="v", redirect_uri="http://127.0.0.1:3128", session=s
@@ -191,8 +202,11 @@ async def _drive(factory) -> _RecordingSession:
     return session
 
 
+@pytest.mark.parametrize("proxy_var", ["HTTPS_PROXY", "ALL_PROXY"])
 @pytest.mark.parametrize(("label", "factory"), _SITES, ids=[s[0] for s in _SITES])
-async def test_every_auth_request_goes_through_the_env_proxy(proxy_env, label, factory):
+async def test_every_auth_request_goes_through_the_env_proxy(proxy_env, proxy_var, label, factory):
+    proxy_env.delenv("HTTPS_PROXY", raising=False)
+    proxy_env.setenv(proxy_var, _PROXY)
     session = await _drive(factory)
     for url, kwargs in session.requests:
         assert kwargs.get("proxy") == _PROXY, f"{label}: {url} sent without the proxy"
@@ -207,7 +221,10 @@ async def test_no_proxy_host_is_sent_direct(proxy_env, label, factory):
         assert kwargs["proxy"] is None, f"{label}: {url} used a proxy for a NO_PROXY host"
 
 
-async def test_login_service_poll_goes_through_the_env_proxy(proxy_env, tmp_path):
+@pytest.mark.parametrize("proxy_var", ["HTTPS_PROXY", "ALL_PROXY"])
+async def test_login_service_poll_goes_through_the_env_proxy(proxy_env, tmp_path, proxy_var):
+    proxy_env.delenv("HTTPS_PROXY", raising=False)
+    proxy_env.setenv(proxy_var, _PROXY)
     session = _RecordingSession()
     service = KasLoginService(TokenStore(tmp_path), session=session)  # type: ignore[arg-type]
 

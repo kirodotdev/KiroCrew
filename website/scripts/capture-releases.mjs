@@ -23,9 +23,8 @@
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { mkdirSync, readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 import { installApiFixtures, logPageFailures, json } from './lib/api-fixtures.mjs'
-import { realReleasePayloads } from './lib/releases-fixtures.mjs'
+import { feedNotes, realReleasePayloads } from './lib/releases-fixtures.mjs'
 
 const OUT = process.argv[2] || '../temp-screenshots/about-releases'
 // Loopback only: the harness serves nothing to any other machine.
@@ -40,11 +39,6 @@ const FIXTURES = realReleasePayloads([
   ['nightly', '0.13.0-nightly.20261111t060622'],
   ['behind', '0.12.1'],
 ])
-
-/** What scripts/feed_release_notes.py writes into the desktop feed for `version`. */
-function feedNotes(version) {
-  return JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['scripts/feed_release_notes.py', version], { cwd: '..', encoding: 'utf8' }))
-}
 
 /** The newest CHANGELOG.md section, as the lines a checkout's check adds. */
 function newestSection() {

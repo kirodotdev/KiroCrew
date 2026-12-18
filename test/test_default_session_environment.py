@@ -6,9 +6,11 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from test_unused_start_is_not_resumed import _manager_with, _stored_sid
 
 from kiro_crew import session_environment as se_runtime
 from kiro_crew.config import session_environments as se
+from kiro_crew.session import FirstTurnState
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +48,60 @@ def test_the_validator_checks_the_defaults_shape_not_which_profile_it_names():
     # A hand edit that breaks it loads as this machine rather than failing.
     assert se.load_default_profile({"default_profile": 7}) == ""
     assert se.load_default_profile({}) == ""
+
+
+SPRITE = {"id": "dev", "name": "Dev", "token_secret": "SPRITES_TOKEN", "workdir": ""}
+BOXD = {"id": "dev", "name": "Dev", "snapshot": "", "vcpu": 0, "workdir": ""}
+
+
+@pytest.mark.parametrize(
+    "lists,default,loaded",
+    [
+        ({"profiles": [CODER]}, "dev", "dev"),
+        # A Coder profile is saved even with no URL (the writer counts it too).
+        ({"coder_url": "", "profiles": [CODER]}, "dev", "dev"),
+        ({"profiles": [], "sprites_profiles": [SPRITE]}, "dev", "dev"),
+        ({"profiles": [], "boxd_profiles": [BOXD]}, "dev", "dev"),
+        # `kirocrew config set` removed the default's profile, or named an unknown id.
+        ({"profiles": [], "sprites_profiles": []}, "dev", ""),
+        ({"profiles": [CODER]}, "ghost", ""),
+        # A hand-edited entry the loader drops is no profile either.
+        ({"profiles": [], "sprites_profiles": [{"id": "dev", "name": "Dev"}]}, "dev", ""),
+    ],
+)
+def test_a_default_loads_only_while_a_saved_profile_holds_it(lists, default, loaded):
+    # New chats run on this machine when no profile has the id
+    # (``apply_default_environment``), so the loaded config says that.
+    assert se.load_default_profile({**_section(default_profile=default), **lists}) == loaded
+
+
+def test_every_provider_list_has_a_validator_for_the_default_check():
+    # Without one, loading any section that names a default would raise KeyError.
+    assert set(se._LIST_VALIDATORS) == {key for key, _label in se.PROFILE_LISTS}
+
+
+@pytest.mark.parametrize(
+    "default,extra,loaded",
+    [
+        ("dev", {}, "dev"),
+        # A removed Kiro Cloud profile, which no active list holds either.
+        ("cloud", {"kiro_cloud_profiles": [{"id": "cloud", "name": "Cloud"}]}, ""),
+    ],
+    ids=["saved-profile", "retired-profile"],
+)
+def test_reading_the_default_adds_no_warning_of_its_own(caplog, default, extra, loaded):
+    from kiro_crew.config.sections_session import SessionEnvironmentsConfig
+
+    bad_sprite = [{"id": "dev", "name": "Dev"}]
+    section = _section(default_profile=default, sprites_profiles=bad_sprite, **extra)
+    with caplog.at_level("WARNING", logger="kiro_crew.config.loader"):
+        assert SessionEnvironmentsConfig.from_raw(section).default_profile == loaded
+    dropped = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.config.loader" and "dropping that profile" in r.getMessage()
+    ]
+    assert len(dropped) == 1, [r.getMessage() for r in dropped]
 
 
 def _slot(messages=0, key="chat-1"):
@@ -116,7 +172,7 @@ class _Sessions:
     def has_session(self, key):
         return key in self.registered
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self.registered.discard(key)
 
 
@@ -157,12 +213,18 @@ def test_a_default_bind_stops_a_local_prewarm_still_starting(env):
     assert se_runtime.session_runs_remotely(key) is True
 
 
-def test_a_default_bind_removes_a_runtime_its_prewarm_registered(env):
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+def test_a_default_bind_removes_a_runtime_its_prewarm_registered(env, first_turn, sid_after):
+    """Only a start no turn prompted also loses its resume pointer."""
     handlers, _ = env
     key = "dashboard:chat-1"
 
     async def run():
-        sessions = _Sessions({key})
+        sessions = _manager_with(first_turn, key)
 
         async def finished():
             return None
@@ -173,7 +235,8 @@ def test_a_default_bind_removes_a_runtime_its_prewarm_registered(env):
         return await handlers.apply_default_environment(slot, sessions), sessions
 
     bound, sessions = asyncio.run(run())
-    assert bound is True and sessions.registered == set()
+    assert bound is True and not sessions.has_session(key)
+    assert _stored_sid(sessions, key) == sid_after
     assert _choice(key) == "dev"
 
 

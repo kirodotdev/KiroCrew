@@ -333,7 +333,9 @@ class TestCopilotWrongVersion:
         (tmp_path / "copilot.cmd").write_text("@echo off\n")
         assert copilot_installed_version(str(tmp_path / "copilot.cmd")) == "1.0.102"
 
-    @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SELF_SERVED_ACP - {"copilot"}))
+    @pytest.mark.parametrize(
+        "backend", sorted(ACP_BACKENDS_SELF_SERVED_ACP - {"copilot", "opencode"})
+    )
     def test_no_other_harness_reads_a_version(self, backend, monkeypatch):
         from kiro_crew.agent_sdk.drivers import acp as driver
 
@@ -507,14 +509,15 @@ class TestCodexDriverSeams:
 
         A global install of the SCOPED package puts the UNSCOPED binary on PATH,
         which is what the ladder looks for -- so the command is built from the same
-        constant rather than restated, and cannot drift from what satisfies it.
+        constant rather than restated, and cannot drift from what satisfies it. It is
+        the tested-range notice's own command, so it installs the tested major.
         """
         from kiro_crew.acp.client import CODEX_ACP_NPM_PKG
+        from kiro_crew.acp.client_turn_control import CODEX_ACP_TESTED_RANGE
         from kiro_crew.agent_sdk.drivers import acp as driver
 
         command = driver.codex_adapter_install_command()
-        assert command == f"npm i -g {CODEX_ACP_NPM_PKG}"
-        assert CODEX_ACP_NPM_PKG in command
+        assert command == f"npm i -g {CODEX_ACP_NPM_PKG}@{CODEX_ACP_TESTED_RANGE[0][0]}"
 
 
 # ── Per-backend verdicts ──
@@ -588,13 +591,16 @@ class TestMissingVerdicts:
 
         A hardcoded package name in the test would let the two drift apart and
         still stay green, which is how an operator ends up running an install
-        that produces nothing the resolver looks for.
+        that produces nothing the resolver looks for. The release is the one the
+        tested-range notice names.
         """
         from kiro_crew.acp.client import CLAUDE_ACP_NPM_PKG
+        from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 
         _stub_resolvers(monkeypatch, adapter=(None, "/usr/bin"))
         state = probe.probe_backend(ACP_BACKEND_CLAUDE)
-        assert state.install_command == f"npm i -g {CLAUDE_ACP_NPM_PKG}"
+        assert state.install_command == CLAUDE_ACP_TESTED_INSTALL
+        assert state.install_command.startswith(f"npm i -g {CLAUDE_ACP_NPM_PKG}@")
 
 
 class TestKasTracksKiro:
@@ -1050,6 +1056,8 @@ class TestEndpointPayloadShape:
                 "installed",
                 "missing_components",
                 "install_command",
+                # Text for an install no one command performs (Antigravity); MISSING-only.
+                "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
                 "restart_required",
@@ -1104,6 +1112,7 @@ class TestEndpointPayloadShape:
             "installed": "installed",
             "missing_components": [],
             "install_command": "",
+            "install_instructions": "",
             "found_version": "",
             "restart_required": False,
             # Kiro CLI is not an enforced harness, so no host refuses it.

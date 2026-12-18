@@ -164,7 +164,7 @@ export function instructionDraftKeyFor(tabKey: string | undefined, filePath: str
   return tabKey ? `local:${tabKey}:${filePath}` : undefined
 }
 
-function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPrompt, connected = true, onEditingChange, draftKey }: {
+function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPrompt, connected = true, connecting = false, onEditingChange, draftKey }: {
   comments: InlineComment[]; onEdit: (id: string, text: string) => void; onRemove: (id: string) => void; onSubmitAll: (extraPrompt?: string) => void; enableExtraPrompt?: boolean
   /** Keeps the typed instruction across an unmount (the panel withholding the
    *  tab for a moment, say), keyed by the document it belongs to. */
@@ -175,6 +175,8 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
    *  submit can't fire (and clear pending comments) while the send path would
    *  silently refuse it. Defaults true for non-chat embeddings. */
   connected?: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
 }) {
   const kept = draftKey !== undefined ? extraPromptDrafts.get(draftKey) : undefined
   const [extraPrompt, setExtraPrompt] = useState(kept?.text ?? '')
@@ -218,7 +220,7 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
             ><MessageSquarePlus className="lucide-inline" /> {i18nT('components.commentOverlay.add_instruction')}</button>
           )}
         </div>
-        <SendBtn disabled={!connected} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.commentOverlay.submit_all'))} onClick={() => { onSubmitAll(enableExtraPrompt && showExtraPrompt ? extraPrompt : undefined); setExtraPrompt(''); setShowExtraPrompt(false) }}>{i18nT('components.commentOverlay.submit_all')} <Send className="lucide-inline" /></SendBtn>
+        <SendBtn disabled={!connected} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.commentOverlay.submit_all'), connecting)} onClick={() => { onSubmitAll(enableExtraPrompt && showExtraPrompt ? extraPrompt : undefined); setExtraPrompt(''); setShowExtraPrompt(false) }}>{i18nT('components.commentOverlay.submit_all')} <Send className="lucide-inline" /></SendBtn>
       </div>
       <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
         {comments.map((c, i) => <CommentRow key={c.id} comment={c} number={i + 1} onEdit={onEdit} onRemove={onRemove} onEditingChange={onEditingChange} draftKey={draftKey} />)}
@@ -252,6 +254,9 @@ export interface ArtifactCommentForChat {
   anchor?: { quote?: string } | null
   /** Whether the comment was authored by an agent. NEVER submitted to chat. */
   is_agent?: boolean
+  /** Whether an app wrote the comment through the Crew API. NEVER submitted to
+   *  chat: it is the app's text, and the message is sent as the user's. */
+  from_app?: boolean
 }
 
 /** Format durable artifact comments into a structured USER message for the
@@ -260,8 +265,9 @@ export interface ArtifactCommentForChat {
  *  body cannot inject a fake prompt block; keys each comment by its
  *  anchor quote rather than file line/col.
  *
- *  Agent-authored comments are filtered out structurally — the caller
- *  also gates the affordance, so this is defense in depth. */
+ *  Agent-authored comments and comments an app wrote are filtered out
+ *  structurally — the caller also gates the affordance, so this is defense in
+ *  depth. */
 export function formatArtifactCommentsMessage(
   slug: string,
   name: string,
@@ -269,8 +275,8 @@ export function formatArtifactCommentsMessage(
   extraPrompt?: string,
 ): string {
   const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')
-  // Human-only: never submit agent comments to chat.
-  const human = comments.filter(c => !c.is_agent)
+  // The user's own comments only: never submit an agent's or an app's to chat.
+  const human = comments.filter(c => !c.is_agent && !c.from_app)
   // esc() the header too: name/slug are interpolated into the
   // submitted message, so an unescaped `"`/newline here could inject a fake
   // prompt block just like a comment body could.

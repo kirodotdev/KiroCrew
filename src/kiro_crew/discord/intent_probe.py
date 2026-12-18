@@ -12,17 +12,23 @@ reading the unlimited bit alone would report every small install as off.
 
 Like :mod:`kiro_crew.slack.scope_probe`, it is read-only (one GET) and never
 fatal: every failure returns :data:`INTENT_UNKNOWN` with a reason, because its
-caller is ``kirocrew doctor``. It owns its own :class:`aiohttp.ClientSession` on
+callers are ``kirocrew doctor`` and the Discord settings page
+(``GET /api/discord/intents``). It owns its own :class:`aiohttp.ClientSession` on
 the caller's loop and never borrows the live ``DiscordClient`` session.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 
 import aiohttp
+
+from kiro_crew.http_proxy import proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -128,12 +134,14 @@ async def probe_intent_grants(token: str, *, timeout: float = PROBE_TIMEOUT_SECS
         # the client module is heavy and only this call needs it.
         from kiro_crew.discord.client import _resolve_proxy
 
+        # Reading the OS proxy settings blocks, so it runs off the loop.
+        proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), APPLICATION_URL)
         client_timeout = aiohttp.ClientTimeout(total=timeout)
         async with aiohttp.ClientSession(timeout=client_timeout) as session:
             async with session.get(
                 APPLICATION_URL,
                 headers={"Authorization": f"Bot {token}"},
-                proxy=_resolve_proxy(),
+                proxy=proxy,
             ) as resp:
                 status = resp.status
                 if status == 401:
@@ -151,3 +159,32 @@ async def probe_intent_grants(token: str, *, timeout: float = PROBE_TIMEOUT_SECS
         decode_intent_flags(data.get("flags")),
         application_id=app_id if _SNOWFLAKE_RE.match(app_id) else "",
     )
+
+
+#: How long :func:`cached_intent_grants` reuses an answer for the same token.
+CACHE_TTL_SECS = 10.0
+
+# One entry, keyed by a digest of the token so no token is held here. Reset per
+# test by ``test/conftest_resets_discord.py::_forget_discord_intent_answers``.
+_cache: dict[str, tuple[float, IntentGrants]] = {}
+
+#: The cache's clock, a module name so a test can move it without touching ``time``.
+_now = time.monotonic
+
+
+async def cached_intent_grants(token: str) -> IntentGrants:
+    """:func:`probe_intent_grants`, reusing an answer under :data:`CACHE_TTL_SECS` old.
+
+    For the Settings page, which checks again each time its tab regains focus: a
+    run of reads costs Discord one call, so a busy page cannot add up to Discord's
+    invalid-request limit on a rejected token. Short, so turning the switch on in
+    the Developer Portal shows by the time the user is back on the page.
+    """
+    key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    hit = _cache.get(key)
+    if hit is not None and _now() - hit[0] < CACHE_TTL_SECS:
+        return hit[1]
+    grants = await probe_intent_grants(token)
+    _cache.clear()  # one bot per gateway: keep only the newest answer
+    _cache[key] = (_now(), grants)
+    return grants

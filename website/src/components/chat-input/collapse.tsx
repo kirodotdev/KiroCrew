@@ -161,14 +161,10 @@ export function useComposerCollapse({ collapsible, composerControl, value }: {
  * The collapse entry point, defined once and rendered by whichever menu the
  * layout has.
  *
- * There are two hosts because there are two layouts, and the split is forced:
- * on a pointer device the "+" opens a drop-up and this is a row in it, but on
- * touch `directFilePicker` turns that "+" into a bare file-input `<label>` and
- * no menu mounts at all -- so the same row hangs off the touch overflow
- * instead. Review found this the hard way: moving the control off the capped
- * action row into the "+" menu fixed a blocking rule and simultaneously made
- * the action unreachable at 390px, which `narrow-viewport-required` names in
- * as many words ("if a control is the only host of an action, removing it on a
+ * There are two hosts: the "+" drop-up, where this is a row, and the ⋯
+ * overflow on a host with no "+" (no `onUploadFiles`), so the action stays
+ * reachable at 390px either way. `narrow-viewport-required` names why in as
+ * many words ("if a control is the only host of an action, removing it on a
  * phone removes the action").
  *
  * ONE definition rather than a copy per host, so the label, the description,

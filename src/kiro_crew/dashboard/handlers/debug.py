@@ -119,8 +119,36 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match.
+#: being corrected to match. The batch write guard's, the transport floor's and the
+#: channel loop's own rows are read too, under their own outcomes (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
+
+#: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
+#: ``mechanism``. Literals, as the dashboard binds no ``kiro_crew.acp`` name; they
+#: are pinned against the guard's constants in ``test_mcp_debug.py``.
+GUARD_SOURCE: Final[str] = "batch_guard"
+GUARD_OUTCOME: Final[str] = "rejected_batch_guard"
+GUARD_MECHANISM: Final[str] = "batch_write_guard"
+
+#: The transport permission floor's own audit row (``permission_floor.audit_refusal``):
+#: its ``source`` and ``outcome``. Literals, which ``test_debug_refusals_floor.py``
+#: reads back from the floor's real row.
+FLOOR_SOURCE: Final[str] = "transport_floor"
+FLOOR_OUTCOME: Final[str] = "rejected_transport_floor"
+
+#: The Agent-Channels loop's own refusal outcomes (``channel.py``): its PreToolUse
+#: gate's deny and an agent spec hook's deny, each with its reason in
+#: ``metadata.reason``, and the refusal of a direct-to-user messaging tool or of a
+#: request too long for an approval card, which have none. Literals, which
+#: ``test_debug_refusals_channel.py`` reads back from the loop's real rows.
+CHANNEL_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {
+        "rejected_hook_deny",
+        "rejected_spec_hook",
+        "rejected_blocked_tool",
+        "rejected_over_bound_title",
+    }
+)
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -697,7 +725,7 @@ def _head_commit_time() -> float | None:
         from kiro_crew.code_fingerprint import _PACKAGE_ROOT
 
         done = subprocess.run(
-            ["git", "log", "-1", "--format=%ct"],
+            ["git", "log", "-1", "--no-show-signature", "--format=%ct"],
             cwd=str(_PACKAGE_ROOT),
             capture_output=True,
             text=True,
@@ -781,13 +809,19 @@ def _daemon_block() -> dict[str, Any]:
 
     mine = code_fingerprint()
     try:
-        from kiro_crew.mcp_gateway.daemon_control import describe_daemon
+        from kiro_crew.mcp_gateway.daemon_control import (
+            PROBE_ABSENT,
+            describe_daemon_detailed,
+        )
 
-        info = describe_daemon()
+        probe = describe_daemon_detailed()
     except Exception:
         return {"running": None, "matches_this_install": None}
+    info = probe.info
     if info is None:
-        return {"running": False, "matches_this_install": None}
+        # Only a measured absence is "not running"; any other failed probe is unmeasured.
+        running = False if probe.outcome == PROBE_ABSENT else None
+        return {"running": running, "matches_this_install": None}
     theirs = getattr(info, "fingerprint", "") or ""
     return {
         "running": True,
@@ -807,9 +841,9 @@ async def api_debug_gateway(request: web.Request) -> web.Response:
     ``_daemon_block`` probes a unix socket, and ``code_fingerprint`` walks the
     package tree on its first call. Assembling that on the loop would stall the
     gateway for the length of a git invocation on every call — a debug tool that
-    causes the symptom it exists to measure. ``describe_daemon`` additionally
+    causes the symptom it exists to measure. ``describe_daemon_detailed`` additionally
     REFUSES to run inside a running loop (it would need the async probe), so on the
-    loop it returns nothing and the answer would silently claim no daemon.
+    loop the daemon could never be described.
     """
     denied = await _authorize_debug_read(request, "gateway", "debug.gateway")
     if denied is not None:
@@ -924,6 +958,11 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
 
     ``keys`` of ``None`` means no session narrowing, which only the owner arm
     reaches; otherwise a row is kept when its ``caller_identity`` is in the set.
+
+    A batch-guard or transport-floor refusal is read from the refuser's own row
+    (:data:`GUARD_SOURCE`, :data:`FLOOR_SOURCE`), which names the session and the
+    reason; a consumer's row for the same request is skipped, so it is listed once.
+    A channel-loop refusal (:data:`CHANNEL_OUTCOMES`) has only the loop's own row.
     """
     from datetime import datetime
 
@@ -956,7 +995,17 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 continue
             if str(row.get("event_type") or "") not in REFUSAL_EVENT_TYPES:
                 continue
-            if str(row.get("outcome") or "") not in REFUSAL_OUTCOMES:
+            outcome = str(row.get("outcome") or "")
+            if outcome == GUARD_OUTCOME:
+                # A batch-guard refusal is listed once, from the guard's own row,
+                # which names its reason; the consumer's row for it names none.
+                if row.get("source") != GUARD_SOURCE:
+                    continue
+            elif outcome == FLOOR_OUTCOME:
+                # The same for a transport-floor refusal, from the floor's own row.
+                if row.get("source") != FLOOR_SOURCE:
+                    continue
+            elif outcome not in REFUSAL_OUTCOMES and outcome not in CHANNEL_OUTCOMES:
                 continue
             identity = str(row.get("caller_identity") or "")
             if keys is not None and identity not in keys:
@@ -968,21 +1017,30 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                         continue
                 except ValueError:
                     continue
-            kind = _classify_refusal(row)
+            raw_metadata = row.get("metadata")
+            metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+            guarded = metadata.get("mechanism") == GUARD_MECHANISM
+            # A guard, floor or channel-loop row keeps its reason in its metadata, and
+            # a floor or channel-loop row is classed by it; every other row is
+            # classed by its ``error``.
+            reason = str(row.get("error") or metadata.get("reason") or "")
+            by_reason = outcome == FLOOR_OUTCOME or outcome in CHANNEL_OUTCOMES
+            judged = {**row, "error": reason} if by_reason else row
+            kind = "batch_guard" if guarded else _classify_refusal(judged)
             entry: dict[str, Any] = {
                 "ts": stamp,
                 "session": identity,
                 "tool": str(row.get("operation") or ""),
                 "class": kind,
-                "outcome": str(row.get("outcome") or ""),
+                "outcome": outcome,
                 # Already redacted on write by SEL; redacted AGAIN on read because
                 # the two passes protect against different things -- the write pass
                 # against what was stored, this one against a pattern the current
                 # build recognizes and the build that wrote the row did not.
-                "reason": _redact_text(str(row.get("error") or ""))[:800],
+                "reason": _redact_text(reason)[:800],
             }
             if kind == "denied_rule":
-                diagnostic = _refusal_diagnostic_id(row)
+                diagnostic = _refusal_diagnostic_id(judged)
                 if diagnostic:
                     entry["refusal_diagnostic"] = diagnostic
             if kind == "unverifiable_path":
@@ -990,6 +1048,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 entry["action"] = (
                     "NOT a match: the path was never judged. Retry the identical "
                     "call after ~30s; do not re-spell it."
+                )
+            if kind == "batch_guard":
+                entry["retryable"] = True
+                entry["action"] = (
+                    "NOT a policy refusal: the batch write guard declined the call for "
+                    "the parallel batch it was sent in. Send it again on its own once "
+                    "that batch's other calls have returned."
                 )
             rows.append(entry)
     classes: dict[str, int] = {}
@@ -1002,10 +1067,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
         "truncated": truncated,
         "scanned_bytes": scanned,
         # The live path-gate counters (probes, cache hits, budget timeouts) are
-        # DEFERRED: security/paths.py is being changed concurrently by the TTL and
-        # positive-cache work, so an accessor added now would count the wrong thing.
-        # A follow-up PR adds path_gate_stats() once that lands, the recorder
-        # registers it as a source, and this block becomes real. Stated in the
+        # not reported yet. Stated in the
         # answer rather than omitted, so a caller is not left wondering whether the
         # gateway simply had nothing to report.
         "live": {"available": False, "reason": "path-gate counters land in a follow-up change"},

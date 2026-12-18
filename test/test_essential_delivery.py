@@ -335,7 +335,7 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
         {"needs_reinjection": True},
         {"blocks_reads": True},
         {"minimal_context": True},
-        {"model_window": 32_000},
+        {"model_window": 32_000, "window_before": 200_000},
         {"context_groups": frozenset()},
         {"workspace": "another"},
         {"mode": "member"},
@@ -343,7 +343,10 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
 )
 async def test_lifecycle_and_scope_changes_refresh_once(env, options):
     target = provider(env.project)
-    await send(target, build(env, target, fresh=True))
+    options = dict(options)
+    # A window known on the first turn, so the second names another known one.
+    before = {"model_window": options.pop("window_before")} if "window_before" in options else {}
+    await send(target, build(env, target, fresh=True, **before))
     await send(target, build(env, target, fresh=bool(options.get("resumed")), **options))
     warm_options = {k: v for k, v in options.items() if k not in {"resumed", "needs_reinjection"}}
     await send(target, build(env, target, **warm_options))
@@ -352,8 +355,44 @@ async def test_lifecycle_and_scope_changes_refresh_once(env, options):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("models", "windows", "sends"),
+    [
+        # Stable model and window: sent once.
+        (["m-one"] * 4, [200_000] * 4, [1, 0, 0, 0]),
+        # ``auto``: model and window unknown on turn 1 and reported from turn 2
+        # on. The same conversation, so nothing is sent again.
+        (["", "m-one", "m-one", "m-one"], [None] * 4, [1, 0, 0, 0]),
+        ([""] * 4, [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        (["", "m-one", "m-one", "m-one"], [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        # An unknown reading later changes nothing either.
+        (["m-one", "", "m-one", "m-one"], [200_000, None, 200_000, 200_000], [1, 0, 0, 0]),
+        # A real switch between two known values still sends once.
+        (["m-one", "m-one", "m-two", "m-two"], [200_000] * 4, [1, 0, 1, 0]),
+        (["", "m-one", "m-two", "m-two"], [None] * 4, [1, 0, 1, 0]),
+        ([""] * 4, [None, 200_000, 1_000_000, 1_000_000], [1, 0, 1, 0]),
+    ],
+)
+async def test_first_known_model_or_window_is_not_a_switch(env, models, windows, sends):
+    target = provider(env.project)
+    for turn, (model, window) in enumerate(zip(models, windows)):
+        target.client._resolved_model_id = model
+        await send(target, build(env, target, fresh=turn == 0, model_window=window))
+    assert [m.count(HEADER) for m in target.client.messages] == sends
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "failure",
-    ["exception", "hard_cancel", "cancel", "empty", "synthetic", "notice", "compaction", "clear"],
+    [
+        "exception",
+        "hard_cancel",
+        "silent_cancel",
+        "empty",
+        "synthetic",
+        "notice",
+        "compaction",
+        "clear",
+    ],
 )
 async def test_failed_or_compacted_delivery_retransmits(env, failure):
     target = provider(env.project)
@@ -361,10 +400,8 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     bad = {
         "exception": [RuntimeError("transport failed")],
         "hard_cancel": [asyncio.CancelledError()],
-        "cancel": [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
-            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
-        ],
+        # Cancelled before the model answered: nothing shows the prompt was read.
+        "silent_cancel": [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)],
         "empty": [good[-1]],
         "synthetic": [
             good[0],
@@ -388,6 +425,59 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     await send(target, build(env, target))
     await send(target, build(env, target))
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
+    """A cancel the harness keeps (``keeps_history_on_cancel``) leaves the answered
+    prompt in the conversation, so the snapshot it carried is not sent again: the
+    cancel a Bot's responsive steer sends after its grace is one of these."""
+    target = provider(env.project)
+    good = target.client.events
+    target.client.events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
+    ]
+    await send(target, build(env, target, fresh=True))
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error_stop", "exception"])
+@pytest.mark.parametrize(
+    ("backend", "resent"),
+    [
+        # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
+        (ACP_BACKEND_KIRO, 0),
+        (ACP_BACKEND_KAS, 0),
+        # Nothing shows this harness keeps the conversation: the failure voids them.
+        (ACP_BACKEND_CLAUDE, 1),
+    ],
+)
+async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
+    env, failure, backend, resent
+):
+    """A failure before the first token (a throttle, a dropped connection) never
+    reached the model. Where the harness keeps the conversation across it
+    (``keeps_history_on_unanswered_failure``), the conversation still holds what
+    earlier turns gave it and the next turn carries no second copy; elsewhere the
+    next turn sends the snapshot again."""
+    target = provider(env.project, backend)
+    good = target.client.events
+    await send(target, build(env, target, fresh=True))
+    target.client.events = {
+        "error_stop": [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error: ModelThrottleError")],
+        "exception": [RuntimeError("connection reset before the first byte")],
+    }[failure]
+    try:
+        await send(target, build(env, target))
+    except RuntimeError:
+        assert failure == "exception"
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, resent]
 
 
 @pytest.mark.asyncio
@@ -434,6 +524,26 @@ async def test_native_inputs_and_manual_payload_contain_each_body_once(env, back
     assert "MANUAL_SECRET" not in combined
     assert "MATCH_SECRET" not in combined
     assert "AUTO_SECRET" not in combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend, carried",
+    [(ACP_BACKEND_KIRO, True), (ACP_BACKEND_CLAUDE, True), (ACP_BACKEND_KAS, False)],
+)
+async def test_global_steering_reaches_kas_only_through_its_own_load(env, backend, carried):
+    """KAS loads ``~/.kiro/steering`` itself, so the essentials send no second copy."""
+    guide = Path.home() / ".kiro" / "steering" / "global.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("Global guide: GLOBAL_STEERING_BODY", encoding="utf-8")
+    target = provider(env.project, backend)
+    await send(target, build(env, target, fresh=True))
+    sent = target.client.messages[-1]
+    assert HEADER in sent
+    assert (f"[Essential source: {guide}]" in sent) is carried
+    assert ("GLOBAL_STEERING_BODY" in sent) is carried
+    # Only the global tree is the harness's own: the project's guides still ride along.
+    assert "Always guide: explain assumptions." in sent
 
 
 @pytest.mark.asyncio
@@ -585,8 +695,10 @@ async def test_startup_captures_native_inputs_after_real_private_binding(env, mo
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:native-start"
-    bind_private_session_store(key, env.store)
-    ConversationLog().update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
+    await asyncio.to_thread(
+        ConversationLog().update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     target = AcpProvider(
         work_dir=env.project,
         agent="writer-template",
@@ -622,14 +734,16 @@ async def test_existing_receipt_preserves_captured_store_after_legacy_metadata_c
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:private"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     log = ConversationLog()
-    log.update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(
+        log.update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     env.builder.conversation_log = log
     execution = read_session_execution(key, required=True)
     target = provider(env.project)
     await send(target, build(env, target, fresh=True, execution_context=execution))
-    log.update_metadata(key, {"memory_store": "default"})
+    await asyncio.to_thread(log.update_metadata, key, {"memory_store": "default"})
     assert await session_store_for_turn(env.builder, key) == env.store
     assert read_session_execution(key, required=True) == execution
     await send(target, build(env, target, execution_context=execution))

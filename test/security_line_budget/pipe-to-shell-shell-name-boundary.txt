@@ -1,0 +1,7 @@
++8
+The three pipe-to-shell rows end the shell's name on a word boundary, so a download
+piped into sha256sum, shasum, shuf or shellcheck does not read as a pipe into sh,
+and a pipe into sh or bash followed by an argument, a separator or the end of the
+command still matches as before. The lines are the comment that says why and the
+lookup-only alias that keeps a governance pin written in each row's prior spelling
+resolving to its row.

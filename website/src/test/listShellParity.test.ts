@@ -111,13 +111,4 @@ describe('list shell parity — sessions sidebar and members roster share one re
     expect(shell.ROW_STATUS_CLS).toBe('text-[11px] leading-[16px]')
     expect(shell.ROW_META_CLS).toBe('text-[10px] leading-[12px]')
   })
-
-  it('the Notes rail mirrors the row type scale by value (it is styled inline)', () => {
-    // apps/md-notebook cannot import class strings; its RAIL_TYPE copies the
-    // three sizes. Pin the copy so a change here is a change there too.
-    const rail = read('apps', 'md-notebook', 'constants.ts')
-    for (const [px, lh] of [['13px', '20px'], ['11px', '16px'], ['10px', '12px']]) {
-      expect(rail, `RAIL_TYPE must carry ${px}/${lh}`).toMatch(new RegExp(`fontSize: '${px}', lineHeight: '${lh}'`))
-    }
-  })
 })

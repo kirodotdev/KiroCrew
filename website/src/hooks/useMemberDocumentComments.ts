@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { sendTurn } from '../chat-core/transport/sendTurn'
+import { announceSentIn } from './useTranscriptAnnouncement'
 import { commentsRefusedCopy, commentsSentCopy, deliveryUnconfirmedCommentsCopy } from '../chat-core/transport/receiptCopy'
 import { slotBusySteer } from '../components/chat-input/busySend'
 import { useAppStore } from '../store'
@@ -74,6 +75,8 @@ export function useMemberDocumentComments({
     const slot = slotRef.current
     if (!slot) return false
     const steer = slotBusySteer(appStore.getState(), slot, jevAutoConsented)
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(slot, message)
     const receipt = await sendTurn({ message, slot, ...(steer ? { steer } : {}) })
     if (receipt.status === 'refused') {
       // Log the raw server reason for debugging; never show it in the UI.

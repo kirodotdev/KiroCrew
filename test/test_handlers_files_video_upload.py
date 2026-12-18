@@ -185,36 +185,6 @@ async def test_file_shorter_than_the_sniff_window_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_a_playable_but_unaccepted_container_names_the_way_out(
-    upload_dir: Path,
-    mock_sel,
-) -> None:
-    """Refusing ``.mkv`` says which containers DO work.
-
-    A browser plays several containers this boundary refuses, so a bare
-    "Unsupported file type: .mkv" reads as "video is not supported" when the
-    actual remedy is a re-encode. Asserted on the accepted list rather than the
-    exact sentence so rewording the message does not fail this test.
-    """
-    status, body = await _post(WEBM_HEADER + b"\x00" * 256, "capture.mkv", "video/x-matroska")
-    assert status == 400, body
-    for ext in (".mp4", ".mov", ".webm"):
-        assert ext in body["error"], body
-
-
-@pytest.mark.asyncio
-async def test_an_unsupported_audio_container_gets_no_video_hint(
-    upload_dir: Path,
-    mock_sel,
-) -> None:
-    """An unsupported audio extension is not given video re-encoding advice."""
-    status, body = await _post(b"\xff\xf1" + b"\x00" * 256, "voice.aac", "audio/aac")
-    assert status == 400, body
-    assert ".webm" not in body["error"], body
-    assert "accepted video containers" not in body["error"], body
-
-
-@pytest.mark.asyncio
 async def test_cancellation_mid_stream_leaves_nothing_on_disk(
     upload_dir: Path,
     mock_sel,
@@ -327,34 +297,11 @@ def _website_source(name: str) -> str:
     return (root / "website" / "src" / name).read_text(encoding="utf-8")
 
 
-def test_accept_lists_cover_every_accepted_media_extension() -> None:
-    """The composer's media hints match the server's accepted sets."""
+def test_file_picker_sets_no_type_filter() -> None:
+    """The server accepts any file type, so the general picker hides none."""
     source = _website_source("components/ChatInput.tsx")
-    video_match = re.search(r"const VIDEO_ACCEPT = '([^']+)'", source)
-    assert video_match, "VIDEO_ACCEPT not found in ChatInput.tsx"
-    offered_video = set(video_match.group(1).split(","))
-    # Every video extension needs a MIME a mobile picker can filter on. `.m4v`
-    # is not implied by `video/mp4`, so it carries its own type.
-    required_video = {"video/mp4", "video/x-m4v", "video/quicktime", "video/webm"}
-    assert required_video <= offered_video, (offered_video, required_video - offered_video)
+    assert "const FILE_ACCEPT = ''" in source
     assert set(files_mod._ALLOWED_VIDEO_EXT) == {".mp4", ".m4v", ".mov", ".webm"}
-
-    audio_match = re.search(r"const AUDIO_ACCEPT = '([^']+)'", source)
-    assert audio_match, "AUDIO_ACCEPT not found in ChatInput.tsx"
-    offered_audio = set(audio_match.group(1).split(","))
-    assert offered_audio == set(files_mod._ALLOWED_AUDIO_EXT), offered_audio
-
-
-def test_file_picker_covers_every_text_and_document_extension() -> None:
-    """The browser picker exposes every text/document type the server accepts."""
-    match = re.search(
-        r"const FILE_ACCEPT = IMAGE_ACCEPT \+ ',' \+ VIDEO_ACCEPT \+ ',' \+ AUDIO_ACCEPT \+ '([^']+)'",
-        _website_source("components/ChatInput.tsx"),
-    )
-    assert match, "FILE_ACCEPT not found in ChatInput.tsx"
-    offered = {value for value in match.group(1).split(",") if value}
-    required = files_mod._ALLOWED_TEXT_EXT | files_mod._ALLOWED_DOC_EXT
-    assert offered == required, (offered - required, required - offered)
 
 
 def test_video_ceiling_stays_above_the_document_cap() -> None:
@@ -393,18 +340,16 @@ def test_client_video_regex_matches_the_server_extension_set() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mkv_stays_unsupported_despite_a_valid_ebml_signature(
+async def test_mkv_is_stored_as_a_plain_file_not_streamed_as_video(
     upload_dir: Path,
     mock_sel,
 ) -> None:
-    """``.mkv`` is excluded on purpose and is refused on EXTENSION, not content.
+    """``.mkv`` uploads like any unknown type, under the general size cap.
 
-    It carries the same EBML magic WebM does, so only the allowlist separates
-    them. Pinned so a future "just add mkv, the magic already matches" change
-    has to argue with browser playback rather than pass silently.
+    It is not in ``_ALLOWED_VIDEO_EXT`` because browser playback is
+    unreliable, so it takes the plain-file path rather than the video one.
     """
-    status, body = await _post(WEBM_HEADER + b"\x00" * 256, "capture.mkv", "video/x-matroska")
-    assert status == 400, body
-    assert "Unsupported file type" in body["error"], body
-    assert body["code"] == "unsupported_file_type", body
-    assert list(upload_dir.glob("*")) == []
+    payload = WEBM_HEADER + b"\x00" * 256
+    status, body = await _post(payload, "capture.mkv", "video/x-matroska")
+    assert status == 200, body
+    assert Path(body["paths"][0]).read_bytes() == payload

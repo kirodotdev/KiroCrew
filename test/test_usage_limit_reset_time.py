@@ -88,7 +88,7 @@ class TestParseLimitReset:
     def test_no_reset_clause_is_none_without_a_warning(self, text, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.limit_reset"):
             assert parse_limit_reset(text, NOW) is None
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.limit_reset"] == []
 
     def test_a_weekly_reset_across_a_dst_change_keeps_its_clock_time(self, local_tz):
         # The host clock as the default reads it: a fixed offset (CDT) on a Friday

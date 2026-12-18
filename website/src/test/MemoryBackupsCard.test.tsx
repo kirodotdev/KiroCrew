@@ -156,7 +156,7 @@ it.each([false, true])('stages, remounts and cancels recovery with privateMemory
   )
   const view = renderWithProviders(<MemoryBackupsCard store={store} privateMemory={privateMemory} />)
   const restoreButton = await screen.findByRole('button', { name: 'Restore backup', exact: true })
-  expect(screen.getByText('Before restoring, Kiro Crew keeps the current memory store as a recovery copy.')).toBeVisible()
+  expect(screen.getByText('Restoring keeps the current memory as a recovery copy.')).toBeVisible()
   fireEvent.click(restoreButton)
   expect(screen.getByRole('button', { name: 'Restore backup', exact: true })).toBe(restoreButton)
   expect(restoreButton).toBeDisabled()

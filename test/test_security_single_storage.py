@@ -34,7 +34,8 @@ import importlib
 import inspect
 import sys
 from collections.abc import Iterator
-from types import ModuleType
+from importlib.machinery import ModuleSpec
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -246,7 +247,7 @@ class TestOneStorageForTheOwner:
         source = _source()
         for fragment in (
             "def _owner(name: str) -> ModuleType:",
-            "return sys.modules[module_name]",
+            "stored = sys.modules.get(module_name)",
             "return importlib.import_module(module_name)",
             "class _ReExportModule(ModuleType):",
             "def __setattr__(self, name: str, value: Any) -> None:",
@@ -317,6 +318,36 @@ class TestOneStorageForTheOwner:
         finally:
             sys.modules[module_name] = real
         assert getattr(facade, name) is getattr(real, name)
+
+    def test_an_owner_still_being_imported_is_left_to_the_import_system(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A half-run owner goes to ``import_module``, which waits that import out.
+
+        The store holds a module from the moment its import starts, so a second
+        thread reading it there gets names that are not bound yet. Its spec says
+        so (``_initializing``), and the import system is what waits for it; once
+        the import has run, the store answers again without asking.
+        """
+        module_name = f"{PACKAGE}._owner_mid_import"
+        spec = ModuleSpec(module_name, None)
+        spec._initializing = True
+        half_run = ModuleType(module_name)
+        half_run.__spec__ = spec
+        finished = ModuleType(module_name)
+        asked: list[str] = []
+
+        def _import(target: str, package: str | None = None) -> ModuleType:
+            asked.append(target)
+            return finished
+
+        monkeypatch.setitem(sys.modules, module_name, half_run)
+        monkeypatch.setattr(facade, "importlib", SimpleNamespace(import_module=_import))
+        assert facade._submodule("_owner_mid_import") is finished
+        assert asked == [module_name]
+        spec._initializing = False
+        assert facade._submodule("_owner_mid_import") is half_run
+        assert asked == [module_name]
 
     def test_a_purged_and_reimported_owner_is_seen_at_once(self) -> None:
         """The genuine purge, not a stand-in: a fresh module object, freshly built."""

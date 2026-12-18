@@ -38,7 +38,10 @@ the same pull request. The judge brief's `targets` list is read first, because
 `autonudge_judge.parse_targets` reads it first and asks about nothing else once it is
 present. A brief naming exactly one public GitHub pull request supplies the subject
 when the instruction names none, which is what makes a loop armed as "Babysit PR
-13936" with the URL in its brief watchable at all. Otherwise the INSTRUCTION decides:
+13936" with the URL in its brief watchable at all. When the instruction names that
+same pull request by number alone (`PR #13936`) and the session transcript does not
+resolve it to one repository, the brief's entry supplies the repository, with no host
+pinned as for any bare number. Otherwise the INSTRUCTION decides:
 when it names its own pull request the watch stays on that one even if the brief names
 a different one, since a brief naming a blocker is an evidence scope and not a subject
 declaration. A brief naming two or more pull requests leaves the instruction deciding,
@@ -51,10 +54,11 @@ pull request by number alone (`PR 14361`, `PR #14361`, `pull request 14361`) and
 nothing else takes the REPOSITORY from the loop's own session transcript, through
 `probes.targets.resolve_bare`. The transcript must name that exact number as a pull
 request -- a full `/pull/` URL or `owner/name#<number>` -- in exactly one repository;
-no repository, two repositories, or two numbers in the instruction leave the loop on
-its plain interval. Nothing is inferred from the project's git remote, and no host is
-pinned because the instruction named none. The transcript is read through the guarded
-`derive_messages` and only when the subject is decided (arm and retarget), by
+no repository, two repositories, or two numbers in the instruction resolve nothing
+from the transcript; the brief rules above still apply. Nothing is inferred from the
+project's git remote, and no host is pinned because the instruction named none. The
+transcript is read through the guarded `derive_messages` and only when the subject is
+decided (arm and retarget), by
 `subject.read_session_texts`, which the async arm and retarget paths run with
 `asyncio.to_thread` before taking the service lock and pass in as `session_texts`.
 The `monitor_start` handler reads it to shape its ack in the MCP server, but skips the
@@ -133,7 +137,16 @@ The judged baseline (`judge_pr_seen`) is committed only after the judge returns 
 verdict (`autonudge_service/gate.py` `_commit_judge_pr_seen`), so a turn spent without
 a verdict cannot move it. A reading that is whole and byte-identical to the previous one
 means no criterion about the subject can have become true while the subject did not
-change. With no judge, that tick is quiet and every other quiet tick delivers. With a
+change. Two facts GitHub computes in the background, `mergeable` and `mergeStateStatus`,
+read `UNKNOWN` for a while after the head or the base moves. The comparison takes each
+as the value it last settled on, which the baseline keeps under `settled` beside its
+digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
+reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
+that settles elsewhere is a change on the tick that reads it, and with nothing settled
+yet the placeholder is compared as read. A pending check and a `PENDING` review are
+states of the subject and stay changes: a re-run of a failed check that fails again must
+still wake its owner. With no judge, an unchanged tick is quiet and every other quiet
+tick delivers. With a
 judge, the same tick asks no judge when every target the judge would read is the watched
 pull request and no judge wake or terminal turn is owed (`gate.py`
 `_unchanged_reading_skips_judge`), so a judge that cannot answer (a timeout is a
@@ -151,7 +164,8 @@ delivery is confirmed (`_record_delivered_reading`, against the reading, instruc
 brief read before the dispatch), so a refused fire, a process that stops before its turn
 lands, or a re-aim while the turn is in flight holds nothing. A later tick whose partial
 reading has that
-same digest is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
+same digest, taken the same way so a still-computing fact reads as its last settled
+value, is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
 no quiet counter, and one notice row on the owning session naming why the reading is
 short and when the next turn is due. `short_reading_held` counts the repeats and is
 written durably before the held tick returns (a refused write delivers instead), and the
@@ -172,7 +186,11 @@ floor. `MonitorState.delivered_failed_checks` (the sorted failing-check identiti
 `delivered_conflicting` (whether the branch conflicted) hold the blockers the last
 DELIVERED turn carried, written only where delivery is confirmed
 (`_record_delivered_reading`, from the reading read before the dispatch) so a refused fire
-or a stop before the turn lands moves nothing. On a tick that would otherwise go quiet --
+or a stop before the turn lands moves nothing. A turn delivered while GitHub is still
+recomputing mergeability (both `mergeability` and `merge_state` read `UNKNOWN`,
+`_conflict_still_computing`) keeps the `delivered_conflicting` already recorded, as the
+reading digest keeps the last settled value, so the settled reading after a base move does
+not re-announce a conflict the owner was already shown. On a tick that would otherwise go quiet --
 the judge answered QUIET, or no judge ran -- `gate.py` `_newly_blocked` subtracts that
 basis from the live reading's blockers (`_reading_blockers`, read from the same typed facts
 the classifier and the reading digest read; a conflict normalised as `CONFLICTING`
@@ -232,7 +250,10 @@ before the turn ends **whenever the retained record is readable**.
 `/api/autonudge/session-monitor` endpoint `monitor_inspect` reads and, when the
 binding holds an inactive record whose outcome is retained evidence, returns a
 refusal naming the retained outcome, its target, and the owner-only clear —
-instead of an ack. This closes a false acknowledgement rather than adding a
+instead of an ack. A record the session's own agent stopped (`user_stop` outcome
+with the stop reason `agent_stop`, `monitoring.models.agent_stop_admits_rearm`) is
+not refused: `monitor_watch` and `monitor_start` arm over it, and only
+`monitor_update` is told the watch ended and to call `monitor_watch`. This closes a false acknowledgement rather than adding a
 capability: the tool answers the model over its own pipe DURING the turn while
 `apply_session_directive` runs after the turn's result is processed, so the
 authorizer's refusal and the `ARM_REFUSAL_NOTICE_PREFIX` transcript notice both
@@ -282,7 +303,10 @@ endpoint and the authorizer.
 
 `NudgeLoop.next_due_ts`, `notify_user_input`, and `notify_turn_complete` make
 dashboard-loop cadence deadline-preserving: user activity cancels a pending
-timer but does not move its deadline, and a delivered nudge begins its next
+timer but does not move its deadline, and neither it nor a settings update that keeps
+the watched subject drops a wake the loop still owes (a pause, a removal, or a retarget
+to another subject, which `update` discards with the old subject's wake claim and
+briefs, does), and a delivered nudge begins its next
 full interval when that nudge turn ends. This prevents active conversation
 from postponing monitoring forever while avoiding a nudge racing a user turn;
 `test_autonudge_deadline.py::test_user_turn_resumes_remaining_time_not_full_interval`
@@ -312,10 +336,20 @@ loop and emits
 `slack/gateway_runtime/nudge_wiring.py`) says which bound or outcome stopped the loop
 and ends with the pull request a gated loop watched (`autonudge_judge.watched_pr_subject`),
 so a person with several loops can tell which watch ended.
+A structured monitor stopped on `provider_setup` names the command-line tool its kind
+reads through, says it was missing, would not run or was not trusted, and gives the
+sign-in command to run before restarting (`gh auth login` for `github_pull_request`,
+`glab auth login` for `gitlab_merge_request`), in this notice and in the monitor panel's
+terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
+the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
+stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
-measures a configured wall-clock
-budget from the persisted creation time. `_timer` checks it before a fire and
+measures a configured budget of awake
+time from the persisted creation time: the time spent is read once per process and then
+advanced on `platform_compat.awake_now()` (`runtime_elapsed`), so a host sleep while the
+gateway runs spends none of it; after a restart the first read counts wall-clock time
+since `created_ts` again, a sleep before that restart included. `_timer` checks it before a fire and
 `_run_fire_cycle` checks it after a delivered turn, so a running turn is not
 cancelled but an expired loop is not re-armed. `test_autonudge_budget.py` pins budget
 persistence across restart and the post-delivery check.
@@ -334,9 +368,10 @@ A delivered wake may arm a monitor (`monitor_start`, `monitor_watch`) only
 while the loop that fired it is still its own: the wake carries that loop's id,
 and `apply_session_directive` reads the row back before the authorizer runs. A
 row that is gone (a prompt-loop Stop removes it) or that a person stopped (a
-retained `USER_STOP` record, a manual pause, an empty reason) refuses the arm; a
-row that is active, or that its own cycle cap, runtime budget, terminal subject,
-stop file or dropped sentinel deactivated, admits it, and the create-only and
+retained `USER_STOP` record with the stop reason `user_stop`, a manual pause, an
+empty reason) refuses the arm; a row that is active, that the session's own agent
+stopped (stop reason `agent_stop`), or that its own cycle cap, runtime budget,
+terminal subject, stop file or dropped sentinel deactivated, admits it, and the create-only and
 `replace_stopped` rules then decide as for any other arm. The self-arm tests in
 `test_autonudge_member_self_arm.py` and `test_monitor_directive_apply_wake_authority.py` pin
 the four answers. When the wake carries a loop id, its `monitor_update`,
@@ -425,11 +460,15 @@ The reading itself:
   rows, or two runs of one workflow that must fold, and nothing else on the row says
   which. An unshared name needs no qualifier, so the ordinary board resolves nothing
   and spends no call: measured at 40 rows across 19 runs with no name shared, where
-  resolving every run would cost 19 calls a tick to separate nothing. Where a shared
-  name cannot be resolved, recency stops meaning supersession for that identity: the
-  conservative bucket is kept and the reading reports itself `partial` with a note
-  naming the unresolved identity. A redundant look costs a turn, a dropped gate
-  costs the merge.
+  resolving every run would cost 19 calls a tick to separate nothing. A run belongs
+  to one workflow for its whole life, so a run resolved once is remembered for the
+  gateway process, keyed on host, repo and run id, and a later tick of any watch
+  asks about it no more until the memo is emptied at its cap; only an answer is
+  remembered, so an unreadable run is asked about again on the next tick. Where a
+  shared name cannot be resolved, recency stops meaning supersession for that
+  identity: the conservative bucket is kept and the reading reports itself
+  `partial` with a note naming the unresolved identity. A redundant look costs a
+  turn, a dropped gate costs the merge.
 * A duplicate that cannot be ordered by time -- either row carries no start time --
   keeps the more conservative bucket. Saying so is the READING's job rather than
   the row's: where the two rows disagree, the reading reports itself `partial`

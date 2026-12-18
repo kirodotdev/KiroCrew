@@ -34,6 +34,7 @@ WORK_ACTIONS: tuple[str, ...] = (
     "steer",
     "retire",
     "destroy",
+    "release",
 )
 WORK_ITEM_STATES: tuple[str, ...] = ("open", "accepted", "rejected", "abandoned")
 WORK_VERDICTS: tuple[str, ...] = ("pass", "fail", "pending", "refused", "error")
@@ -85,6 +86,19 @@ def waits_on_person(
     )
 
 
+def verdict_after_report(status: object, verdict: str | None) -> str | None:
+    """The verdict an item keeps once a worker's report of *status* lands.
+
+    A ``done`` clears a ``fail``: the retry it reports is not the work that verdict
+    ruled on, so the next move is the conductor's again (``is_stale`` reads a
+    ``done`` under a ``fail`` as the worker's move). Every other report keeps the
+    verdict. One rule for the local report, the ingested peer report and the
+    crew-log fold, so a rebuilt board reads the same move as the store."""
+    if status == "done" and verdict == "fail":
+        return None
+    return verdict
+
+
 def ask_is_current(events: Sequence[Mapping[str, Any]]) -> bool:
     """Whether the item's ``ask`` record explains the question waiting now, by the
     ledger's own event order (*events*, oldest first): no ``report`` was appended
@@ -106,7 +120,9 @@ def ask_is_current(events: Sequence[Mapping[str, Any]]) -> bool:
 #: binding into the item's history (rfc-conductor-remote-dispatch §5b); only the
 #: gateway writes it, and only with :data:`WORK_REMOTE_DISPATCH_SETTING` on.
 #: ``destroy`` marks a retired binding ``destroyed`` once its peer slot is closed,
-#: under the same switch.
+#: under the same switch. ``release`` is the gateway unbinding a LOCAL open item
+#: because its worker's transcript is being permanently deleted; only the history
+#: delete writes it, before the unlink, and the item stays open and unbound.
 WORK_EVENT_KINDS: tuple[str, ...] = (
     "create",
     "bind",
@@ -118,6 +134,7 @@ WORK_EVENT_KINDS: tuple[str, ...] = (
     "retire",
     "destroy",
     "ask",
+    "release",
 )
 #: Item records the ``work`` fold may hold for one board at once: a memory bound on
 #: the fold, not on the board's life. The fold holds the open items (at most 32) plus
@@ -201,6 +218,7 @@ WORK_CONDUCTOR_FIELDS: dict[str, tuple[str, ...]] = {
     "ask": ("ask",),
     "retire": ("worker_session_key", "worker_instance_id", "retired_bindings"),
     "destroy": ("retired_bindings",),
+    "release": ("worker_session_key",),
 }
 
 #: The acceptance conditions the evaluator can judge, one example object per kind, as
@@ -491,6 +509,59 @@ def coerce_discussion(raw: Any) -> dict[str, Any] | None:
     return out
 
 
+#: Paths or URLs one ``work_report`` may name in ``deliverables``, and the most rows
+#: an item keeps, newest first. A report naming any wakes its conductor whatever its
+#: status (the reported-deliverable entry under ``docs/decisions/``).
+WORK_MAX_DELIVERABLES: int = 10
+#: The longest one deliverable path or URL may be.
+WORK_MAX_DELIVERABLE_CHARS: int = 1024
+
+
+def coerce_deliverables(raw: Any) -> list[dict[str, Any]]:
+    """An item's stored ``deliverables``: ``{seq, ref, at}`` rows, newest first. NEVER raises.
+
+    ``seq`` counts up per item, so a reader tells new rows from ones it has seen by
+    number. A row of the wrong shape is dropped rather than failing the read.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        seq, ref, at = row.get("seq"), row.get("ref"), row.get("at")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            continue
+        if not isinstance(ref, str) or not ref or len(ref) > WORK_MAX_DELIVERABLE_CHARS:
+            continue
+        if not isinstance(at, str) or len(at) > WORK_MAX_STAMP_CHARS:
+            continue
+        out.append({"seq": seq, "ref": ref, "at": at})
+        if len(out) >= WORK_MAX_DELIVERABLES:
+            break
+    return out
+
+
+def merge_deliverables(held: Any, refs: Sequence[str], at: str) -> list[dict[str, Any]]:
+    """*held* with one report's *refs* added at the front, numbered on, capped.
+
+    A ref already held moves to the front under a new ``seq``: a file saved again is
+    a new version the conductor has not seen. The oldest rows fall off past
+    :data:`WORK_MAX_DELIVERABLES`.
+    """
+    rows = coerce_deliverables(held)
+    if not refs:
+        return rows
+    seq = max((row["seq"] for row in rows), default=0)
+    fresh: list[dict[str, Any]] = []
+    for ref in refs:
+        seq += 1
+        fresh.insert(0, {"seq": seq, "ref": ref, "at": at})
+    named = set(refs)
+    kept = [row for row in rows if row["ref"] not in named]
+    return (fresh + kept)[:WORK_MAX_DELIVERABLES]
+
+
 def worker_statuses(remote_dispatch: bool) -> tuple[str, ...]:
     """The statuses a ``work_report`` may be written with, in declaration order."""
     if remote_dispatch:
@@ -555,10 +626,14 @@ class WorkBoardItem(TypedDict):
     decided_at: str | None
     #: When the item's current run of ``pending`` verdicts began, or unset.
     pending_since: str | None
+    #: When a ``pending`` verdict asked for its recheck; present only while set.
+    pending_wake_at: NotRequired[str]
     #: The conductor's ``ask`` record (:func:`coerce_ask`); present only while set.
     ask: NotRequired[dict[str, Any]]
     #: The worker's last ``discussion`` (:func:`coerce_discussion`); present only while set.
     discussion: NotRequired[dict[str, Any]]
+    #: The worker's reported files (:func:`coerce_deliverables`); present only while set.
+    deliverables: NotRequired[list[dict[str, Any]]]
     events: list[WorkBoardEvent]
 
 
@@ -625,8 +700,7 @@ def work_event_id(ts: str, item_id: str, kind: str, text: str, *, status: str | 
     undetected. The fold may not import the store (it has a fixed importer list),
     hence this leaf.
 
-    Pipe-separated, as in Issue Radar's ``_event_id``, so two different tuples
-    cannot concatenate to one string.
+    Pipe-separated, so two different tuples cannot concatenate to one string.
 
     ``status`` is part of the identity: timestamps are seconds-precision, so a
     ``progress`` and a ``blocked`` report with the same summary in one second would

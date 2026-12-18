@@ -1,7 +1,8 @@
 """Hold back the project MCP servers the person has not approved, at session start.
 
 :func:`held_project_servers` answers which servers of the session folder's own MCP
-file this session's host would launch and the record
+file (for Claude Code, also each parent folder's ``.mcp.json``, which it reads too)
+this session's host would launch and the record
 (:mod:`kiro_crew.project_mcp_approvals`) does not approve. Its three readers ask it
 the same way, so they agree:
 
@@ -19,7 +20,9 @@ A file the settings reader refuses is still read for its server entries
 (:func:`read_server_entries`), and those servers are held by name like any other.
 A file that exists but cannot be read at all is held whole (:func:`project_hold`): a Claude
 Code session runs with ``strictMcpConfig``, so no ``.mcp.json`` server starts, and a
-kiro-cli or KAS chat, whose host reads the file itself, shows one notice naming it.
+kiro-cli or KAS chat, whose host reads the file itself, shows one notice naming it. So is
+a ``.mcp.json``, or a Claude Code session folder, reached through a path Claude Code
+reads in its own process as another one (``project_mcp_approvals.resolves_per_process``).
 A host that reads neither file holds nothing.
 """
 
@@ -36,8 +39,16 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
 )
 from kiro_crew.agent_sdk.mcp_json_reach import _MCP_JSON_HOSTS
+from kiro_crew.hooks import MAX_FILE_BYTES
 from kiro_crew.mcp_cleanup import include_mcp_json
-from kiro_crew.project_mcp_approvals import FolderCheck, ProjectServer, check_folder, hold_files
+from kiro_crew.project_mcp_approvals import (
+    FolderCheck,
+    ProjectServer,
+    check_folder,
+    claude_mcp_json_folders,
+    hold_files,
+    resolves_per_process,
+)
 from kiro_crew.project_mcp_files import CLAUDE_PROJECT_MCP_FILE, KIRO_PROJECT_MCP_FILE
 
 logger = logging.getLogger(__name__)
@@ -46,8 +57,9 @@ logger = logging.getLogger(__name__)
 #: the same set :func:`kiro_crew.agent_sdk.mcp_json_reach.includes_mcp_json` answers for.
 _READS_KIRO_PROJECT_FILE = _MCP_JSON_HOSTS
 #: The largest project MCP file :func:`read_server_entries` reads; a larger one is
-#: held whole, as a file that cannot be read.
-NAMES_READ_MAX_BYTES = 256 * 1024 * 1024
+#: held whole, as a file that cannot be read. The strict reader's own ceiling, so
+#: an untrusted checkout cannot make the names read parse more than it already does.
+NAMES_READ_MAX_BYTES = MAX_FILE_BYTES
 
 
 def read_settings_file(path: Path) -> dict[str, Any]:
@@ -71,6 +83,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
     import codecs
     import json
 
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import _opened_file_matches_validated_path, validate_file_path
     from kiro_crew.jsonl_util import open_regular_nofollow
 
@@ -79,7 +92,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
             return None
     except OSError:
         return None
-    canonical = validate_file_path(str(path))
+    canonical = validate_file_path(_share_as_drive(str(path)))
     root = os.path.realpath(folder)
     if canonical is None:
         return None
@@ -163,9 +176,26 @@ def project_hold(
     else:
         return FolderCheck()
     try:
+        if file == CLAUDE_PROJECT_MCP_FILE:
+            # Claude Code starts in the folder as written; spelled or linked through a
+            # per-process path, that is another folder in its process.
+            own_file = os.path.join(os.fspath(work_dir), file)
+            if resolves_per_process(own_file):
+                return FolderCheck([], (own_file,))
+            pending: list[ProjectServer] = []
+            whole: list[str] = []
+            for i, folder in enumerate(claude_mcp_json_folders(work_dir)):
+                found = check_folder(folder, files=(file,))
+                pending += found.pending
+                whole += found.unreadable
+                # Only the session folder's own file refuses a name Crew cannot pass
+                # (unsendable_project_server); a parent's is held whole instead.
+                if i and any(server_name_notice(s) for s in found.pending):
+                    whole.append(os.path.join(folder, file))
+            return FolderCheck(pending, tuple(whole))
         found = check_folder(work_dir, files=(file,))
         # The spec is read only for a file that holds something: most folders have none.
-        if file == CLAUDE_PROJECT_MCP_FILE or not (found.pending or found.unreadable):
+        if not (found.pending or found.unreadable):
             return found
         if backend == ACP_BACKEND_KAS and registered_agents is not None:
             from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY
@@ -371,13 +401,20 @@ async def hold_project_servers(
 
 
 async def hold_session_params(
-    backend: str, agent: str | None, params: dict[str, Any]
+    backend: str,
+    agent: str | None,
+    params: dict[str, Any],
+    *,
+    agent_version: str | None = None,
 ) -> dict[str, Any]:
     """Hold project servers in direct-client sessions, model probes and parking loads.
 
     Use the request's folder, not the process's launch folder. Ordinary runtime
     sessions apply their hold before KAS hoisting and remote-workspace rewriting.
-    File reads and stub construction stay off-loop.
+    File reads and stub construction stay off-loop. On the Claude backend the same
+    step also gives a request with no ``settingSources`` the folder's settings hold
+    (:mod:`kiro_crew.acp.claude_aux_settings`); *agent_version* is the adapter's
+    version, when the caller has one.
     """
     import asyncio
 
@@ -387,7 +424,21 @@ async def hold_session_params(
     if not work_dir:
         return params
 
-    return await asyncio.to_thread(_apply_session_hold, backend, agent, params)
+    if backend not in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
+        return await asyncio.to_thread(_apply_session_hold, backend, agent, params)
+    return await asyncio.to_thread(
+        _apply_claude_session_hold, backend, agent, params, agent_version
+    )
+
+
+def _apply_claude_session_hold(
+    backend: str, agent: str | None, params: dict[str, Any], agent_version: str | None
+) -> dict[str, Any]:
+    """The project-server hold, then the settings hold of a bare request. Blocking."""
+    from kiro_crew.acp.claude_aux_settings import aux_claude_settings
+
+    held = _apply_session_hold(backend, agent, params)
+    return aux_claude_settings(backend, held, agent_version=agent_version)
 
 
 def _apply_session_hold(
@@ -429,6 +480,10 @@ def _apply_session_hold(
             params.get("mcpServers", []), hold.pending, agent or "", work_dir
         )
         return {**params, "mcpServers": servers}
+    # Whether the caller's own envelope named the stdin delivery for its settings.
+    from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_STDIN_DELIVERY
+
+    over_stdin = options.get("settingsDelivery") == CLAUDE_SETTINGS_STDIN_DELIVERY
     meta = dict(params.get("_meta") or {})
     claude = dict(meta.get("claudeCode") or {})
     options = dict(claude.get("options") or {})
@@ -441,4 +496,11 @@ def _apply_session_hold(
         options["strictMcpConfig"] = True
     if not (hold.pending or hold.unreadable):
         return params
+    if "settings" in options:
+        # An envelope that named stdin keeps it. Any other request's settings go in the
+        # flag, measured again with what this hold adds, as on every release before: a
+        # probe, a parking load or a fork names no delivery of its own.
+        from kiro_crew.acp.harness.claude import name_settings_delivery
+
+        name_settings_delivery(options, over_stdin=over_stdin)
     return {**params, "_meta": {**meta, "claudeCode": {**claude, "options": options}}}

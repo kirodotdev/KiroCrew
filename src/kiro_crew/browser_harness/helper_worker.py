@@ -27,9 +27,13 @@ else ever reaches the pipe.
 from __future__ import annotations
 
 import base64
+import contextlib
+import functools
 import gzip
+import ipaddress
 import json
 import re
+import socket
 import sys
 import time
 import traceback
@@ -41,8 +45,8 @@ from typing import Any, Callable
 #: with ``_local_`` is a function in THIS file, built from Harness's ``cdp`` primitive
 #: (the mouse moves Harness has no helper for) or, for ``http_get``, from urllib.
 _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
-    "goto": ("goto_url", ("url",)),
-    "click": ("click_at_xy", ("x", "y", "button", "clicks")),
+    "goto": ("_local_goto", ("url",)),
+    "click": ("_local_click", ("x", "y", "button", "clicks")),
     "mouse_move": ("_local_mouse_move", ("x", "y")),
     "drag": ("_local_drag", ("x", "y", "to_x", "to_y")),
     "type_text": ("type_text", ("text",)),
@@ -63,11 +67,11 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "new_tab": ("new_tab", ("url",)),
     "switch_tab": ("switch_tab", ("target", "activate")),
     "list_tabs": ("list_tabs", ("include_chrome",)),
-    "close_tab": ("close_tab", ("target",)),
+    "close_tab": ("_local_close_tab", ("target",)),
     "current_tab": ("current_tab", ()),
     "js": ("js", ("expression", "target_id")),
     "cdp": ("_local_cdp", ("method", "params")),
-    "http_get": ("_local_http_get", ("url", "headers", "timeout")),
+    "http_get": ("_local_http_get", ("url", "headers", "timeout", "addresses")),
     "js_isolated": ("_local_js_isolated", ("expression",)),
     "frame_owner_count": ("_local_frame_owner_count", ()),
     "closed_secret_count": ("_local_closed_secret_count", ()),
@@ -95,6 +99,34 @@ REPLY_CAP_BYTES = 4 * 1024 * 1024
 #: Most body bytes one ``http_get`` reads. JSON-escaped at its worst (six bytes a
 #: character) it still fits :data:`REPLY_CAP_BYTES`.
 HTTP_BODY_CAP_BYTES = 512 * 1024
+#: How long ``goto`` waits for the daemon's ``Page.navigate`` reply. Harness's
+#: ``goto_url`` uses its 5 s default for every CDP call, which reports a slow page
+#: that renders a moment later as a failed navigate. Only ``goto`` gets this wait;
+#: every other helper keeps Harness's default. It stays inside the supervisor's helper
+#: round trip (``supervisor.CALL_TIMEOUT_SECS``) and the navigate op's budget
+#: (``budgets.SLOW_OP_TIMEOUT_S``). A sign-in re-open bounds its whole navigate,
+#: this wait plus the commit wait, by ``budgets.SIGN_IN_NAV_S``.
+NAVIGATE_RESPONSE_TIMEOUT_S = 10.0
+
+
+def _local_goto(helpers: Any, url: str) -> Any:
+    """Harness ``goto_url``'s ``Page.navigate``, with :data:`NAVIGATE_RESPONSE_TIMEOUT_S`.
+
+    ``goto_url``'s optional domain-skills listing is left out: the gateway reads only
+    ``errorText`` from the reply.
+    """
+    return helpers.cdp("Page.navigate", url=url, _response_timeout=NAVIGATE_RESPONSE_TIMEOUT_S)
+
+
+def _local_close_tab(helpers: Any, target: str) -> None:
+    """Close the tab *target*: a page the gateway listed as the chat's, its own or a
+    popup the chat never switched to.
+
+    Harness's ``close_tab`` closes only a tab its caller has switched to, so a popup
+    the chat opened and never drove would be refused; ``Target.closeTarget`` closes it
+    and the daemon forgets the tab when the browser reports it destroyed.
+    """
+    helpers.cdp("Target.closeTarget", targetId=target)
 
 
 def _local_mouse_move(helpers: Any, x: float, y: float) -> dict[str, float]:
@@ -121,8 +153,111 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+#: ``host_vet``'s inward answers, kept equal by a test: NAT64's prefix, ``0.0.0.0/8``
+#: and the cloud metadata addresses outside the link-local ranges.
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+_METADATA = frozenset(
+    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200", "fd20:ce::254")
+)
+
+
+def _answer_is_inward(address: str) -> bool:
+    """``host_vet._answer_is_inward``, kept equal by a test."""
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
+            address.strip("[]").split("%", 1)[0]
+        )
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if ip in _METADATA:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        return ip in _THIS_NETWORK or ip.is_loopback or ip.is_link_local
+    return ip.is_loopback or ip.is_unspecified
+
+
+class _InwardAnswer(OSError):
+    """This process's own lookup of a name answered an address the gateway refuses."""
+
+
+def _checked_answers(host: str) -> list[str]:
+    """*host*'s addresses from one lookup here, when none of them is inward.
+
+    For a name the gateway could not resolve: the same rule its own answers meet,
+    with an IPv6 scope kept as its interface index.
+    """
+    answers = []
+    for *_, sockaddr in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
+        address, scope = str(sockaddr[0]), sockaddr[3] if len(sockaddr) >= 4 else 0
+        answers.append(f"{address}%{scope}" if scope and "%" not in address else address)
+    if any(_answer_is_inward(a) for a in answers):
+        raise _InwardAnswer(f"{host} resolved to an address http_get does not open")
+    return list(dict.fromkeys(answers))
+
+
+def _pinned_connect(addresses: list[str]) -> Callable[..., socket.socket]:
+    """``HTTPConnection._create_connection`` dialing only *addresses*, in order.
+
+    With none (the gateway's lookup failed), the host is looked up here once and
+    only its checked answers are dialed (:func:`_checked_answers`).
+    """
+
+    def connect(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+        last: OSError = OSError(f"{address[0]} did not resolve to an approved address")
+        for ip in addresses or _checked_answers(address[0]):
+            try:
+                return socket.create_connection((ip, address[1]), *args, **kwargs)
+            except OSError as exc:
+                last = exc
+        raise last
+
+    return connect
+
+
+class _PinnedOpen:
+    """A handler whose DIRECT connection goes only to the addresses the gateway approved.
+
+    The gateway resolved the URL's host name and vetted every answer; dialing those
+    addresses, not the name, keeps a second lookup from landing somewhere else. With
+    none approved, the connection makes its own one lookup and checks it. The
+    TLS name check still uses the host name. A request through a proxy
+    (``HTTP(S)_PROXY``) is left alone: the proxy, not this process, reaches the host.
+    """
+
+    addresses: list[str] = []
+
+    def do_open(self, http_class: Any, req: Any, **kwargs: Any) -> Any:
+        if not (req.has_proxy() or req._tunnel_host):
+            http_class = functools.partial(_pinned_conn, http_class, self.addresses)
+        return super().do_open(http_class, req, **kwargs)  # type: ignore[misc]
+
+
+def _pinned_conn(base: Any, addresses: list[str], host: str, **kwargs: Any) -> Any:
+    conn = base(host, **kwargs)
+    conn._create_connection = _pinned_connect(addresses)
+    return conn
+
+
+class _PinnedHTTP(_PinnedOpen, urllib.request.HTTPHandler):
+    pass
+
+
+class _PinnedHTTPS(_PinnedOpen, urllib.request.HTTPSHandler):
+    pass
+
+
 def _local_http_get(
-    helpers: Any, url: str, headers: dict[str, str] | None = None, timeout: float = 20.0
+    helpers: Any,
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 20.0,
+    addresses: list[str] | None = None,
 ) -> Any:
     """Harness ``http_get``'s plain urllib GET, without following a redirect.
 
@@ -130,12 +265,21 @@ def _local_http_get(
     ``{"status", "location"}`` and the next hop is a new call that is judged and
     asked again. At most :data:`HTTP_BODY_CAP_BYTES` of the body are read (after
     gzip), so a huge response cannot fill this process; the gateway cuts far below
-    that. Harness's hosted fetch proxy is not used.
+    that. Harness's hosted fetch proxy is not used. *addresses*, when given, are the
+    only ones a direct connection may dial (:class:`_PinnedOpen`); an empty list
+    means the gateway could not resolve the name, so a direct connection dials only
+    this process's own answers, and an inward one is answered ``{"inward": true}``
+    for the gateway to refuse.
     """
     del helpers
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
     h.update(headers or {})
-    opener = urllib.request.build_opener(_NoRedirect)
+    pinned: list[Any] = []
+    if addresses is not None:
+        for handler in (_PinnedHTTP(), _PinnedHTTPS()):
+            handler.addresses = [str(a) for a in addresses]
+            pinned.append(handler)
+    opener = urllib.request.build_opener(_NoRedirect, *pinned)
     try:
         with opener.open(urllib.request.Request(url, headers=h), timeout=timeout) as r:
             body: Any = r
@@ -148,7 +292,51 @@ def _local_http_get(
             exc.close()
             return {"status": exc.code, "location": location}
         raise
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, _InwardAnswer):
+            return {"inward": True}
+        raise
     return data.decode("utf-8", errors="replace")
+
+
+#: ``buttons`` bit for each ``button`` (the DOM MouseEvent.buttons mask).
+_BUTTON_BITS = {"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
+
+
+def _local_click(
+    helpers: Any, x: float, y: float, button: str = "left", clicks: int = 1
+) -> dict[str, Any]:
+    """Click a viewport point the way a real pointer does: move there first, then
+    press and release, with ``buttons`` set while the button is down.
+
+    A press with no move before it reaches the page at a point the pointer never
+    entered: editors that place the caret from their own pointer tracking (Word
+    on the web) keep the caret where it was, so the keys that follow land
+    elsewhere or nowhere. A double click repeats the press/release pair with a
+    rising ``clickCount``, as Chrome does for a real one.
+    """
+    bit = _BUTTON_BITS.get(button, 0)
+    helpers.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    for count in range(1, max(1, int(clicks)) + 1):
+        helpers.cdp(
+            "Input.dispatchMouseEvent",
+            type="mousePressed",
+            x=x,
+            y=y,
+            button=button,
+            buttons=bit,
+            clickCount=count,
+        )
+        helpers.cdp(
+            "Input.dispatchMouseEvent",
+            type="mouseReleased",
+            x=x,
+            y=y,
+            button=button,
+            buttons=0,
+            clickCount=count,
+        )
+    return {"x": x, "y": y, "button": button, "clicks": clicks}
 
 
 def _local_drag(helpers: Any, x: float, y: float, to_x: float, to_y: float) -> dict[str, Any]:
@@ -678,10 +866,13 @@ def _split_camel(text: str) -> str:
 
 
 _LOCAL: dict[str, Callable[..., Any]] = {
+    "_local_goto": _local_goto,
     "_local_cdp": _local_cdp,
     "_local_http_get": _local_http_get,
     "_local_dialog": _local_dialog,
+    "_local_close_tab": _local_close_tab,
     "_local_mouse_move": _local_mouse_move,
+    "_local_click": _local_click,
     "_local_drag": _local_drag,
     "_local_page_clock": _local_page_clock,
     "_local_screenshot_clip": _local_screenshot_clip,
@@ -721,7 +912,10 @@ def _handle(helpers: Any, request: dict[str, Any]) -> dict[str, Any]:
         unknown = sorted(set(kwargs) - set(accepted))
         if unknown:
             raise ValueError(f"{name}: unexpected arguments {unknown}")
-        result = fn(**kwargs)
+        # stdout is the reply pipe; a helper's own print (``new_tab`` prints its
+        # target) goes to stderr, which the gateway discards.
+        with contextlib.redirect_stdout(sys.stderr):
+            result = fn(**kwargs)
         return _bounded({"id": rid, "ok": True, "result": _jsonable(result)})
     except Exception as exc:  # noqa: BLE001 - every failure is reported to the gateway
         detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()

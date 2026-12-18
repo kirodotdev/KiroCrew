@@ -1027,8 +1027,8 @@ def save(
 #: Key the slot payload's ``state`` rides under, holding the fold state as a JSON STRING.
 #:
 #: THE ORDER OF A STATE'S KEYS IS PART OF THE STATE. The kernel store serializes with
-#: ``sort_keys=True``, but ``ledger``'s artifact map and ``radar``'s ``last_update`` age
-#: out by INSERTION order (``next(iter(...))``); a state reloaded alphabetical would evict
+#: ``sort_keys=True``, but ``ledger``'s artifact map ages out by INSERTION order
+#: (``next(iter(...))``); a state reloaded alphabetical would evict
 #: the wrong key, e.g. the NEWEST artifact pointer, and disagree with a cold fold for the
 #: life of the unit. A string keeps the fold's order without changing the kernel's sort
 #: for its other clients.
@@ -1210,7 +1210,9 @@ def _decoded_slot_state(payload: Any, name: str) -> "dict[str, Any] | None":
         return None
     try:
         state = json.loads(encoded)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # ``RecursionError`` is a ``RuntimeError``: a state nested past the parser's
+        # stack is as unreadable as one that is not JSON, and this read never raises.
         logger.debug("crew log slot savepoint for %s has an unreadable state", name)
         return None
     return state if isinstance(state, dict) else None
@@ -1372,9 +1374,10 @@ def save_slot(
             # ``sort_keys`` cannot reorder a state whose key order is part of its
             # meaning. See :data:`_SLOT_STATE_JSON`.
             encoded = json.dumps(state, ensure_ascii=False)
-        except (TypeError, ValueError):
-            # A fold state that will not serialize loses its savepoint and nothing
-            # else, which is the kernel store's own answer to the same thing.
+        except (TypeError, ValueError, RecursionError):
+            # A fold state that will not serialize, or nests past the encoder's stack,
+            # loses its savepoint and nothing else, which is the kernel store's own
+            # answer to the same thing.
             log_exception_text(
                 logger, logging.DEBUG, "crew log slot fold %s has an unserializable state", name
             )

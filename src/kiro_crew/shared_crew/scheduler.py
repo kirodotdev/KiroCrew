@@ -95,6 +95,22 @@ class Ticket:
     expires_at: float = float("inf")
     enqueued_at: float = 0.0
     seq: int = 0
+    #: A person's message sent from an open chat: it waits while this answers
+    #: True and ends once it answers False. Set at admission, kept in memory only.
+    wait_while: Callable[[], bool] | None = None
+    #: A parked message whose queue entry names it: its send is done with it.
+    stamped: bool = False
+    #: A parked message whose queue entry a session drain took for its turn.
+    handed_off: bool = False
+
+    def waits(self) -> bool:
+        """Whether this ticket's sender still waits in its open chat. A failing check is False."""
+        if self.wait_while is None:
+            return False
+        try:
+            return bool(self.wait_while())
+        except Exception:  # noqa: BLE001 -- unknown keeps the plain expiry
+            return False
 
 
 @dataclass(frozen=True)
@@ -217,10 +233,17 @@ class FairScheduler:
             return ticket
 
     def expire(self, now: float | None = None) -> tuple[Ticket, ...]:
-        """Remove and return every queued ticket whose expiry has passed."""
+        """Remove and return every queued ticket whose expiry has passed.
+
+        A ticket with a check (``wait_while``) ends when the check says no, whatever its expiry.
+        """
         with self._lock:
             at = self._clock() if now is None else now
-            expired = [t for t in self._queued.values() if t.expires_at <= at]
+            expired = [
+                t
+                for t in self._queued.values()
+                if (t.expires_at <= at if t.wait_while is None else not t.waits())
+            ]
             for ticket in sorted(expired, key=lambda t: t.seq):
                 self.cancel_queued(ticket.work_id)
             return tuple(sorted(expired, key=lambda t: t.seq))

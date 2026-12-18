@@ -101,9 +101,9 @@ def _scan() -> list[str]:
     # Through the facade, at call time: the manager owners import this module.
     from kiro_crew.apps.manager import (
         _is_sidecar_entry,
+        _manifest_reader,
         _read_installed,
         apps_dir,
-        get_app_manifest,
     )
 
     origins: set[str] = set()
@@ -115,10 +115,17 @@ def _scan() -> list[str]:
         if _is_sidecar_entry(name) or not entry.is_dir():
             continue
         try:
-            meta = _read_installed(name)
+            # A disabled app needs nothing more from the scan, so its record is read
+            # first without the consent check, which can read the manifest.
+            unchecked = _read_installed(name, check_consent=False)
+            if unchecked is None or not unchecked.enabled:
+                continue
+            # The record's consent check and this check share one read of the manifest.
+            read_manifest = _manifest_reader(name)
+            meta = _read_installed(name, manifest=read_manifest)
             if meta is None or not meta.enabled:
                 continue
-            manifest = get_app_manifest(name)
+            manifest = read_manifest()
             # Re-validated here: app.json is in the app's own writable tree, and an
             # entry reaches a response header as written.
             if manifest is None or not manifest.ui.frameSources:

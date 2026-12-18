@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { renderWithProviders } from '../../test/helpers'
@@ -30,6 +30,8 @@ vi.mock('../../api/client', async (importOriginal) => {
   }
 })
 
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromOpenMenu } from '../chat-input/escapeOwners'
 import { fmtDate } from '../../i18n/format'
 import { installHighlightApiStub, registeredRanges } from '../../test/highlightApiStub'
 import { SEARCH_HL_MATCH } from '../../utils/domHighlight'
@@ -110,6 +112,19 @@ describe('ChatHistorySearch', () => {
     expect(mocks.chatHistorySearch).toHaveBeenCalledWith('chat-7', expect.objectContaining({ q: 'plum' }), expect.anything())
   })
 
+  it('draws the spans the gateway sent, not the words that were typed', async () => {
+    mocks.chatHistorySearch.mockResolvedValue({
+      hits: [{ index: 3, role: 'user', ts: '2026-11-18T09:00:00Z', mid: 'm-3', snippet: 'git push --force to main', marks: [[9, 16]] }],
+      next_before: null,
+      total: 5,
+    })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: '--force' } })
+
+    const [option] = await screen.findAllByRole('option')
+    expect([...option.querySelectorAll('.text-accent.font-medium')].map(n => n.textContent)).toEqual(['--force'])
+  })
+
   it('lists one type from its entry, under that tab', async () => {
     open()
     fireEvent.click(screen.getByRole('button', { name: 'Images' }))
@@ -168,6 +183,49 @@ describe('ChatHistorySearch', () => {
     expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
   })
 
+  it('shows the results, not the calendar, when a query is typed while the calendar is open', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+  })
+
+  it('opens the calendar from the Date entry again after a query was typed and cleared', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+
+    expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+  })
+
+  it('keeps the chosen day on screen as a chip and toggles it off, with the query typed after it', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    const label = NOW.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    fireEvent.click(await screen.findByRole('gridcell', { name: label }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7',
+      expect.objectContaining({ q: 'plum', since: dayEpoch(dayKey(NOW)), until: dayEpoch(dayKey(NOW), 1) }),
+      expect.anything(),
+    ))
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show every day' }))
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7', expect.objectContaining({ q: 'plum', since: undefined, until: undefined }), expect.anything(),
+    ))
+  })
+
   it('previews a hit in the panel with the rows around it and reads more on request', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })
@@ -200,6 +258,25 @@ describe('ChatHistorySearch', () => {
     expect(mocks.chatHistoryAround).toHaveBeenLastCalledWith('chat-7', 32, 49, expect.anything(), 'm-40')
     fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
     await waitFor(() => expect(mocks.chatHistoryAround).toHaveBeenLastCalledWith('chat-7', 0, 19, expect.anything(), undefined))
+  })
+
+  it('drops a Show earlier page read from another row layout and offers no more paging', async () => {
+    mocks.chatHistoryAround.mockResolvedValueOnce({ ...AROUND, row_layout: 'layout-1' })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    fireEvent.click((await screen.findAllByRole('option'))[0])
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show later messages' })).toBeInTheDocument()
+
+    // A rotation moved the rows: the "earlier" offsets now hold newer ones.
+    mocks.chatHistoryAround.mockResolvedValueOnce({ messages: [{ role: 'user', content: 'a newer row', cls: 'msg msg-u', ts: '2026-11-20T11:00:00Z', meta: { mid: 'm-48' } }], start: 19, end: 39, total: 30, has_earlier: true, row_layout: 'layout-2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show earlier messages' })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Show later messages' })).toBeNull()
+    expect(screen.queryByText('a newer row')).toBeNull()
+    expect(screen.getByText('before it')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-history-preview')).toHaveTextContent('the plum report is ready')
   })
 
   it('shows the preview error when a saved hit no longer exists', async () => {
@@ -495,6 +572,69 @@ describe('ChatHistorySearch', () => {
     expect(screen.getByTestId('chat-history-search')).not.toHaveAttribute('data-escape-owner')
   })
 
+  it('keeps the panel open on the Escape that cancels an IME composition, then closes on a plain Escape', () => {
+    const { onClose, input } = open()
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229, isComposing: true })
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on an Escape pressed on another control while a layer above yields it to the panel (#25202)', () => {
+    // A redaction card or the session control popover: it yields a press from
+    // inside an Escape owner, which ends the stack walk before the find's layer.
+    const above = vi.fn((e: KeyboardEvent) => (escapeFromOpenMenu(e) ? 'yield' as const : 'pass' as const))
+    const layer = renderHook(() => useEscapeLayer(true, above, ESCAPE_PRIORITY.flyout))
+    const { onClose } = open()
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false)
+    expect(above).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Images' }), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(2)
+    layer.unmount()
+  })
+
+  it('leaves an Escape that a control inside the panel claimed', () => {
+    const { onClose } = open()
+    const images = screen.getByRole('button', { name: 'Images' })
+    images.addEventListener('keydown', e => e.preventDefault())
+    fireEvent.keyDown(images, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('consumes a plain Escape so the browser and the host do not act on it too', () => {
+    const { onClose, input } = open()
+    expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not move the highlighted hit on an arrow key that belongs to an IME composition', async () => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229, isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(mocks.chatHistoryAround.mock.calls[0][4]).toBe('m-40')
+  })
+
+  it.each(['Enter', 'click'])('keeps the previous query’s hit closed on %s after replacing the input', async action => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    const [oldHit] = await screen.findAllByRole('option')
+    mocks.chatHistorySearch.mockResolvedValue({ ...HITS, hits: [] })
+
+    fireEvent.change(input, { target: { value: 'different' } })
+    if (action === 'Enter') fireEvent.keyDown(input, { key: 'Enter' })
+    else fireEvent.click(oldHit)
+
+    expect(screen.queryByTestId('chat-history-preview')).not.toBeInTheDocument()
+    expect(await screen.findByText('No messages match')).toBeVisible()
+    expect(mocks.chatHistoryAround).not.toHaveBeenCalled()
+  })
+
   it('does not open a hit on the Enter that commits an IME composition', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })
@@ -556,6 +696,50 @@ describe('ChatHistorySearch, older history with no recent hit', () => {
     expect(await screen.findAllByRole('option')).toHaveLength(2)
     expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(3)
     expect(screen.queryByTestId('chat-history-search-error')).toBeNull()
+  })
+
+  it('restarts the list once when a page was read from another row layout, then stops paging', async () => {
+    const moved = { index: 11, role: 'user', ts: '2026-11-21T09:00:00Z', mid: 'm-60', snippet: 'a newer plum listed as older' }
+    const replies = [
+      { ...HITS, next_before: 12, row_layout: 'layout-1' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-2' },
+      { ...HITS, next_before: 12, row_layout: 'layout-2' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-3' },
+    ]
+    // Past the four replies a read stays pending, so a loop cannot spin.
+    mocks.chatHistorySearch.mockImplementation(() => replies.shift() ?? new Promise(() => {}))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    await act(async () => {})
+    expect(mocks.chatHistorySearch.mock.calls.map(call => call[1].before)).toEqual([undefined, 12, undefined, 12])
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent('the plum report is ready')
+    expect(options[1]).toHaveTextContent('where is the plum report')
+    expect(screen.queryByText(/listed as older/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search older messages' })).toBeNull()
+  })
+
+  it('says no recent message matches when a second moved page ends the paging with no hit listed', async () => {
+    const moved = { index: 11, role: 'user', ts: '2026-11-21T09:00:00Z', mid: 'm-60', snippet: 'a newer plum listed as older' }
+    const replies = [
+      { hits: [], next_before: 12, total: 50, row_layout: 'layout-1' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-2' },
+      { hits: [], next_before: 12, total: 50, row_layout: 'layout-2' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-3' },
+    ]
+    // Past the four replies a read stays pending, so a loop cannot spin.
+    mocks.chatHistorySearch.mockImplementation(() => replies.shift() ?? new Promise(() => {}))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(4))
+    // Older rows were never read, so the list must not say nothing matches.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No recent messages match'))
+    expect(screen.queryByRole('option')).toBeNull()
   })
 
   it('offers to search older messages when the steps it runs alone found nothing', async () => {

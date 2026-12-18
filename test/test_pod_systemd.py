@@ -28,6 +28,7 @@ from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.service.common import systemd_quote
 
 # The invoking user's REAL home, captured at import time — before the autouse
 # ``_isolate_pod_host_state`` fixture pins HOME to a tmp dir. Used only to assert
@@ -154,10 +155,11 @@ class TestUnitExecSelfHeal:
     def test_dangling_binary_detected(self, tmp_path, monkeypatch):
         from kiro_crew.pod import unit as unit_mod
 
+        dangling = (tmp_path / "gone/.venv/bin/kirocrew").as_posix()
         cfg = self._cfg_with_unit(
             tmp_path,
             monkeypatch,
-            f"ExecStart={(tmp_path / 'gone/.venv/bin/kirocrew').as_posix()} pod _run %i",
+            f"ExecStart={systemd_quote(dangling)} pod _run %i",
         )
         assert unit_mod.unit_exec_ok(cfg) is False
 
@@ -167,7 +169,9 @@ class TestUnitExecSelfHeal:
         exe = tmp_path / "kirocrew"
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-        cfg = self._cfg_with_unit(tmp_path, monkeypatch, f"ExecStart={exe.as_posix()} pod _run %i")
+        cfg = self._cfg_with_unit(
+            tmp_path, monkeypatch, f"ExecStart={systemd_quote(exe.as_posix())} pod _run %i"
+        )
         assert unit_mod.unit_exec_ok(cfg) is True
 
     def test_missing_unit_file_detected(self, tmp_path, monkeypatch):
@@ -187,10 +191,14 @@ class TestUnitExecSelfHeal:
         exe = tmp_path / "kirocrew"
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-        cfg = self._cfg_with_unit(tmp_path, monkeypatch, f"ExecStart={exe.as_posix()} pod _run %i")
+        cfg = self._cfg_with_unit(
+            tmp_path, monkeypatch, f"ExecStart={systemd_quote(exe.as_posix())} pod _run %i"
+        )
         unit_path = tmp_path / "pod@.service"
         assert unit_mod.unit_is_current(cfg) is True  # what this build renders
-        unit_path.write_text(unit_path.read_text() + f"ExecStopPost={exe} pod _cleanup %i\n")
+        unit_path.write_text(
+            unit_path.read_text() + f"ExecStopPost={systemd_quote(str(exe))} pod _cleanup %i\n"
+        )
         assert unit_mod.unit_is_current(cfg) is False
 
     @requires_posix_pod_lifecycle
@@ -351,6 +359,88 @@ class TestPlatformGuard:
         with pytest.raises(rt.PodError, match="did not answer") as exc:
             rt.active_names(PodConfig.load())
         assert not isinstance(exc.value, rt.PodBackendAbsent)
+
+    def test_a_unit_listing_that_cannot_reach_the_manager_is_not_an_empty_list(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A failed listing printed nothing; `pod ls` read that as "no pods are active"."""
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        (tmp_path / "bus").touch()
+        refused = "Failed to connect to bus: Connection refused"
+        monkeypatch.setattr(rt, "_run", lambda _cmd, **_kw: _cp(returncode=1, stderr=refused))
+        with pytest.raises(rt.PodError, match="Connection refused"):
+            rt.active_names(PodConfig.load())
+        args = argparse.Namespace(json=True, usage=False, orphans=False)
+        with pytest.raises(rt.PodError, match="Connection refused"):
+            pod_cli._ls(PodConfig.load(), args)
+
+    def test_a_unit_listing_that_fails_with_the_manager_reachable_names_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        (tmp_path / "bus").touch()
+
+        def _run(cmd, **_kw):  # noqa: ANN001, ANN202
+            if "is-system-running" in cmd:
+                return _cp(stdout="running\n")
+            return _cp(returncode=1, stderr="Unknown operation list-units.")
+
+        monkeypatch.setattr(rt, "_run", _run)
+        with pytest.raises(rt.PodError, match="list-units` failed: Unknown operation"):
+            rt.active_names(PodConfig.load())
+
+    def test_an_empty_listing_that_succeeded_is_still_no_pods(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        (tmp_path / "bus").touch()
+        monkeypatch.setattr(rt, "_run", lambda _cmd, **_kw: _cp(stdout=""))
+        assert rt.active_names(PodConfig.load()) == set()
+
+    def test_the_crew_bus_mask_is_named_instead_of_the_host(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Kiro Crew's own launcher hid the bus: fixing the host is the wrong remedy.
+
+        A Dev Fleet installed before it named ``keep_session_services`` runs its pod
+        tools' CLI under the mask, so the answer names the app update.
+        """
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+        (tmp_path / "bus").touch()
+        monkeypatch.setattr(
+            rt,
+            "_run",
+            lambda _cmd, **_kw: _cp(
+                returncode=1, stderr="Failed to connect to bus: Connection refused"
+            ),
+        )
+        with pytest.raises(rt.PodError) as exc:
+            rt.require_backend()
+        message = str(exc.value)
+        assert not isinstance(exc.value, rt.PodBackendAbsent)
+        assert "`disabled:`" in message and "Kiro Crew's sandbox" in message
+        assert f"older than {rt.DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE}" in message
+        assert rt.AGENT_POD_TOOLS_HINT in message
+        assert "fix that error before using pod commands" not in message
+
+    def test_the_pinned_dev_fleet_keeps_the_session_services(self) -> None:
+        """A pin below the first release that asks would ship pod tools that cannot work."""
+        import json
+
+        from kiro_crew.apps import builtin_adoption_pins
+
+        document = json.loads(builtin_adoption_pins._PINS_PATH.read_text(encoding="utf-8"))
+        rows = [row for row in document["pins"] if row.get("name") == "dev-fleet"]
+        assert len(rows) == 1
+
+        def _key(version: str) -> tuple[int, ...]:
+            return tuple(int(part) for part in version.split("."))
+
+        assert _key(rows[0]["version"]) >= _key(rt.DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE)
 
     def test_user_bus_probe_classifies_outer_sandbox_denial(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import crew_mode
 from kiro_crew import members as members_mod
+from kiro_crew.config.sections_limits import WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard import warm_task_brief_facts as facts
 from kiro_crew.dashboard import warm_task_brief_inputs as inputs
 from kiro_crew.dashboard import warm_task_brief_welcome as welcome
@@ -62,7 +64,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
-WARM_TASK_BRIEF_AWAY_SECS = 30 * 60
+WARM_TASK_BRIEF_AWAY_SECS = WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT * 60
 # A return while a turn runs waits for the turn to end, at most this long, and
 # only while the owner keeps the thread on screen.
 WARM_TASK_BRIEF_DEFER_MAX_SECS = 30 * 60
@@ -87,17 +89,19 @@ def _digest_clock(epoch: float | None) -> str:
     return "" if epoch is None else f"{epoch:.0f}"
 
 
-# The quiet line is fixed text, never model output, picked by the script of
-# the owner's last three genuine messages; Latin-script and unknown text get
-# English. It is the whole welcome when nothing changed. It says only "nothing
-# new": a question asked in prose before the owner left is still the message
-# right above it.
+# The quiet line is fixed text, never model output, in the owner's set reply
+# language (``_preferred_language``), else picked by the script of the owner's
+# last three genuine messages; Latin-script and unknown text get English. It is
+# the whole welcome when nothing changed. It says only "nothing new": a
+# question asked in prose before the owner left is still the message right
+# above it.
 _QUIET_TEXT = {
     "en": "Nothing new since {at}.",
     "zh": "从 {at} 到现在没有新情况。",
     "ja": "{at} から新しいことはありません。",
     "ko": "{at} 이후 새 소식이 없어요.",
     "ru": "С {at} ничего нового.",
+    "uk": "З {at} нічого нового.",
     "hi": "{at} से कुछ नया नहीं है।",
     "bn": "{at} থেকে নতুন কিছু নেই।",
 }
@@ -117,7 +121,7 @@ class TaskSnapshot:
     # claim stored ("" when there was no earlier brief).
     ledger_digest: str = ""
     previous_digest: str = ""
-    previous_facts: str = ""  # the newest delivered brief's facts.facts_digest
+    previous_facts: str = ""  # the newest delivered welcome's facts.facts_digest
     # Worker sessions this thread created or revived that are running now;
     # not part of ``fingerprint``.
     running_workers: int = 0
@@ -186,17 +190,51 @@ def _skip(slot_key: str, reason: str) -> None:
     logger.debug("warm task brief skipped for %s: %s", slot_key, reason)
 
 
-def _remember_not_before(state: "DashboardState", slot_key: str, instant: float) -> None:
-    """Cache that *slot_key* cannot qualify before *instant*.
+def _away_secs() -> int:
+    """The away time in force: ``dashboard.warm_task_brief_away_minutes``, in seconds.
 
-    Safe because the away anchor only moves later: a new message or claim
-    pushes it forward, never back.  The cache only saves history reads.
+    Read from the live watcher's in-memory snapshot (boot primes it), so the loop
+    never reads ``config.json`` and a change applies from the next return. With
+    no snapshot the default applies.
+    """
+    from kiro_crew.config import live
+
+    cfg = live.snapshot()
+    if cfg is None:
+        return WARM_TASK_BRIEF_AWAY_SECS
+    return cfg.dashboard.warm_task_brief_away_minutes * 60
+
+
+def _preferred_language() -> str:
+    """The fixed-line language a set ``dashboard.preferred_language`` names, "" for auto.
+
+    The conductor's replies take their language from that setting, so the brief
+    does too, whatever script the owner writes in: ``zh-CN`` is the ``zh`` row,
+    and a language the brief has no row for (``es``, ``fr``, ...) gets English.
+    Read from the live snapshot like the away time; with none it is auto.
+    """
+    from kiro_crew.config import live
+
+    cfg = live.snapshot()
+    code = "" if cfg is None else cfg.dashboard.preferred_language
+    if not code:
+        return ""
+    row = {"zh-CN": "zh"}.get(code, code)
+    return row if row in _QUIET_TEXT else "en"
+
+
+def _remember_not_before(state: "DashboardState", slot_key: str, anchor: float) -> None:
+    """Cache *slot_key*'s away *anchor*: it cannot qualify before anchor + away time.
+
+    The anchor, not the instant, is kept so a changed away time applies to the
+    next return.  Safe because the anchor only moves later: a new message or
+    claim pushes it forward, never back.  The cache only saves history reads.
     """
     cache = getattr(state, "_warm_task_brief_not_before", None)
     if not isinstance(cache, dict):
         return
     cache.pop(slot_key, None)
-    cache[slot_key] = instant
+    cache[slot_key] = anchor
     while len(cache) > _MAX_NOT_BEFORE:
         cache.pop(next(iter(cache)))
 
@@ -281,11 +319,12 @@ def handle_focus_frame(
     if seen_at is None and announce:
         _skip(slot_key, "connect_announce")
         return
-    if seen_at is not None and now - seen_at < WARM_TASK_BRIEF_AWAY_SECS:
+    away_secs = _away_secs()
+    if seen_at is not None and now - seen_at < away_secs:
         _skip(slot_key, "short_away")
         return
-    not_before = getattr(state, "_warm_task_brief_not_before", {}).get(slot_key)
-    if isinstance(not_before, float) and now < not_before:
+    cached_anchor = getattr(state, "_warm_task_brief_not_before", {}).get(slot_key)
+    if isinstance(cached_anchor, float) and now - cached_anchor < away_secs:
         _skip(slot_key, "short_away")
         return
     slot = state.get_slot(slot_key)
@@ -507,18 +546,13 @@ def _has_open_task(
     return bool(conductor and conductor.get("goal") and not items)
 
 
-def _original_request_for_task(
-    turns: list[TranscriptTurn],
+def _task_start(
     session_state: dict[str, Any],
     conductor: dict[str, Any] | None,
     items: tuple[dict[str, Any], ...],
-) -> str:
-    """Pick the genuine request immediately preceding this task's durable start."""
-    user_turns = [
-        turn for turn in turns if turn.role == "user" and not turn.injected and turn.text.strip()
-    ]
-    if not user_turns:
-        return ""
+) -> float | None:
+    """The task's durable start: its open work items' first creation, else the
+    conductor record's, else the session's."""
     anchors = [
         epoch
         for item in items
@@ -526,24 +560,86 @@ def _original_request_for_task(
         for epoch in [_parse_epoch(item.get("created_at"))]
         if epoch is not None
     ]
-    if not anchors:
-        conductor_epoch = _parse_epoch((conductor or {}).get("created_at"))
-        if conductor_epoch is not None:
-            anchors.append(conductor_epoch)
-    if not anchors:
-        session_epoch = _parse_epoch(session_state.get("created_at"))
-        if session_epoch is not None:
-            anchors.append(session_epoch)
     if anchors:
-        task_start = min(anchors)
-        preceding = [
-            turn
-            for turn in user_turns
-            if (turn_epoch := _parse_epoch(turn.ts)) is not None and turn_epoch <= task_start
-        ]
+        return min(anchors)
+    conductor_epoch = _parse_epoch((conductor or {}).get("created_at"))
+    if conductor_epoch is not None:
+        return conductor_epoch
+    return _parse_epoch(session_state.get("created_at"))
+
+
+def _requests_by(turns: list[TranscriptTurn], task_start: float | None) -> list[TranscriptTurn]:
+    """The genuine requests in *turns*, only those at or before *task_start* when given."""
+    return [
+        turn
+        for turn in turns
+        if turn.role == "user"
+        and not turn.injected
+        and turn.text.strip()
+        and (
+            task_start is None
+            or ((turn_epoch := _parse_epoch(turn.ts)) is not None and turn_epoch <= task_start)
+        )
+    ]
+
+
+def _original_request_for_task(
+    turns: list[TranscriptTurn],
+    session_state: dict[str, Any],
+    conductor: dict[str, Any] | None,
+    items: tuple[dict[str, Any], ...],
+) -> str:
+    """Pick the genuine request immediately preceding this task's durable start,
+    redacted whole before the bound cuts it."""
+    user_turns = _requests_by(turns, None)
+    if not user_turns:
+        return ""
+    task_start = _task_start(session_state, conductor, items)
+    if task_start is not None:
+        preceding = _requests_by(user_turns, task_start)
         if preceding:
-            return _bounded_request(preceding[-1].text)
-    return _bounded_request(user_turns[-1].text)
+            return _bounded_request(redact_whole(preceding[-1].text))
+    return _bounded_request(redact_whole(user_turns[-1].text))
+
+
+def _task_turns(rows: list[dict[str, Any]]) -> list[TranscriptTurn]:
+    """*rows*' turns, the brief's own rows left out."""
+    task_rows_source = [
+        row
+        for row in rows
+        if not (
+            isinstance(row.get("meta"), dict)
+            and isinstance(row["meta"].get("kind"), str)
+            and row["meta"]["kind"] in _MESSAGE_KINDS
+        )
+    ]
+    # Keep every turn whole here: the prompt's transcript section budgets whole
+    # turns, and _bounded_request owns the exact 4,000 character quote.
+    return extract_turns(task_rows_source, assistant_excerpt_chars=2**62, max_user_chars=2**63 - 1)
+
+
+def _turns_with_archived_head(
+    log: Any, key: str, turns: list[TranscriptTurn], task_start: float | None
+) -> list[TranscriptTurn] | None:
+    """*key*'s turns with each chain member's archived head first, when the live
+    *turns* may not hold the request the task started from. BLOCKING.
+
+    That is when none of them is a genuine request at or before *task_start* (any
+    genuine request, with no start) and size rotation archived older rows, or when
+    a later chain member rotated, whose archived rows sit between live files.
+    ``None`` otherwise, and when the archive cannot be read: the live turns answer
+    then.
+    """
+    try:
+        if _requests_by(turns, task_start) and not log.chain_mid_rotation(key):
+            return None
+        if archived_prefix.count(log, key) == 0:
+            return None
+        rows, _chain = log.derive_messages_chained_full_with_keys(key)
+    except OSError:
+        logger.warning("warm task brief for %s could not read the archive", key, exc_info=True)
+        return None
+    return _task_turns(rows)
 
 
 def _running_workers(state: "DashboardState", slot_key: str) -> int:
@@ -597,19 +693,12 @@ def _snapshot_sync(
     ):
         return none("no_open_task")
     rows = log.derive_messages_chained(history_key)
-    task_rows_source = [
-        row
-        for row in rows
-        if not (
-            isinstance(row.get("meta"), dict)
-            and isinstance(row["meta"].get("kind"), str)
-            and row["meta"]["kind"] in _MESSAGE_KINDS
-        )
-    ]
-    # Keep every turn whole here: the prompt's transcript section budgets whole
-    # turns, and _bounded_request owns the exact 4,000 character quote.
-    turns = extract_turns(task_rows_source, assistant_excerpt_chars=2**62, max_user_chars=2**63 - 1)
-    original = _original_request_for_task(turns, session_state, conductor, items)
+    turns = _task_turns(rows)
+    # The live rows feed everything else: only the original request and the
+    # owner's last message time may sit in the archived head.
+    task_start = _task_start(session_state, conductor, items)
+    request_turns = _turns_with_archived_head(log, history_key, turns, task_start) or turns
+    original = _original_request_for_task(request_turns, session_state, conductor, items)
     if not original:
         return none("no_request")
 
@@ -664,7 +753,7 @@ def _snapshot_sync(
         last_user_at=max(
             (
                 epoch
-                for turn in turns
+                for turn in request_turns
                 if turn.role == "user" and not turn.injected
                 for epoch in [_row_epoch(turn.ts)]
                 if epoch is not None
@@ -1031,8 +1120,8 @@ async def _run_warm_task_brief(
     if anchor is None:
         _skip(slot.key, "no_user_time")
         return
-    if returned_at - anchor < WARM_TASK_BRIEF_AWAY_SECS:
-        _remember_not_before(state, slot.key, anchor + WARM_TASK_BRIEF_AWAY_SECS)
+    if returned_at - anchor < _away_secs():
+        _remember_not_before(state, slot.key, anchor)
         _skip(slot.key, "short_away")
         return
 
@@ -1056,7 +1145,9 @@ async def _run_warm_task_brief(
         return
     # The claim and every staleness check keep the first snapshot's
     # fingerprint; what the welcome SAYS comes from the settled re-read.
-    language = _language_of(" ".join(inputs.owner_samples(fresh.turns)) or fresh.original_request)
+    language = _preferred_language() or _language_of(
+        " ".join(inputs.owner_samples(fresh.turns)) or fresh.original_request
+    )
     quiet = _QUIET_TEXT[language].format(at=inputs.clock(anchor))
     if _is_quiet(fresh, snapshot.previous_digest, anchor):
         # Nothing to catch up on: one fixed line and no GitHub read. It claims
@@ -1075,9 +1166,9 @@ async def _run_warm_task_brief(
     # welcome replaces. It marks no turn (the deferral reads ``slot.running``).
     # Its caption names what is checked; the goal is redacted whole, before the cut.
     refs = _live_refs(fresh)
-    open_items = inputs.open_item_entries(fresh.work_items, anchor, work_item_is_terminal)
+    tasks = inputs.task_count(fresh.work_items, anchor, work_item_is_terminal)
     goal = _redact(redact_whole(_goal(fresh)))
-    caption = checking_text(language, goal, len(refs), len(open_items), fresh.running_workers)
+    caption = checking_text(language, goal, len(refs), tasks, fresh.running_workers)
     indicator.enter_context(preparing_message(state, slot, caption, language))
     # Leaving now keeps the welcome: only a typed row, a reset or a close cancels it.
     opened = getattr(state, "_warm_task_brief_opened", None)

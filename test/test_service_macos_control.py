@@ -685,6 +685,214 @@ class TestEnsureLiveProgram:
         assert svc.ensure_live_program() is False
         assert not launcher.exists()
 
+    def test_without_restore_a_missing_launcher_stays_missing(self, monkeypatch, tmp_path):
+        """The desktop bundle must never write a launcher that names itself."""
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        monkeypatch.setattr(svc.sys, "executable", str(Path(versioned).parent / "python3"))
+
+        assert svc.ensure_live_program(restore_missing=False) is False
+        assert not launcher.exists()
+
+    def test_without_restore_a_launcher_on_a_gone_version_is_still_repointed(
+        self, monkeypatch, tmp_path
+    ):
+        """The report: a launcher an older install wrote names a version folder a
+        Toolbox update removed, and only the bundle's gateway can start to heal it."""
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+        Path(versioned).unlink()
+
+        assert svc.ensure_live_program(restore_missing=False) is True
+        assert launcher.read_text() == svc.render_live_program(stable)
+
+
+class TestLauncherNotes:
+    """`service status` and `doctor` name a launcher that cannot start the gateway."""
+
+    _agent = TestEnsureLiveProgram._agent
+    _exe = staticmethod(TestEnsureLiveProgram._exe)
+    _toolbox = TestEnsureLiveProgram._toolbox
+
+    def test_a_launcher_on_a_removed_version_folder_names_the_reinstall(
+        self, monkeypatch, tmp_path
+    ):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+        Path(versioned).unlink()
+
+        notes = svc.launcher_notes()
+
+        assert len(notes) == 1
+        assert versioned in notes[0]
+        assert "`kirocrew service install`" in notes[0]
+
+    def test_a_headless_service_keeps_its_mode_in_the_command(self, monkeypatch, tmp_path):
+        svc, launcher, plist = self._agent(monkeypatch, tmp_path)
+        plist.write_bytes(
+            plistlib.dumps(
+                {"ProgramArguments": [str(launcher), "gateway", "--no-open", "--headless"]}
+            )
+        )
+        svc.write_live_program(svc.render_live_program(str(tmp_path / "gone" / "kirocrew")))
+
+        (note,) = svc.launcher_notes()
+
+        assert "`kirocrew service install --headless`" in note
+
+    def test_a_missing_launcher_names_the_reinstall(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+
+        (note,) = svc.launcher_notes()
+
+        assert str(launcher) in note
+        assert "`kirocrew service install`" in note
+
+    def test_a_launcher_whose_program_is_there_says_nothing(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        target = self._exe(tmp_path / "opt" / "kirocrew")
+        svc.write_live_program(svc.render_live_program(str(target)), launcher)
+
+        assert svc.launcher_notes() == []
+
+    def test_an_agent_that_bypasses_the_launcher_says_nothing(self, monkeypatch, tmp_path):
+        svc, _launcher, _plist = self._agent(monkeypatch, tmp_path, indirected=False)
+
+        assert svc.launcher_notes() == []
+
+    def test_no_agent_says_nothing(self, monkeypatch, tmp_path):
+        svc, _launcher, plist = self._agent(monkeypatch, tmp_path)
+        plist.unlink()
+
+        assert svc.launcher_notes() == []
+
+    def test_status_ends_with_the_note(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        svc.write_live_program(svc.render_live_program(str(tmp_path / "gone" / "kirocrew")))
+        loaded = MagicMock(returncode=0, stdout='{\n\t"LastExitStatus" = 32256;\n}', stderr="")
+
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=loaded):
+            out = svc.status()
+
+        assert out.startswith(loaded.stdout + "\n")
+        assert out.rstrip("\n").endswith(svc.launcher_notes()[0])
+
+    def test_doctor_repeats_the_note(self, monkeypatch, tmp_path):
+        from kiro_crew.service import controller
+
+        svc, _launcher, _plist = self._agent(monkeypatch, tmp_path)
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.LAUNCHD)
+
+        assert controller.stale_unit_notes() == svc.launcher_notes() != []
+
+
+class TestRestartRepairsADeadLauncher:
+    """`kirocrew restart` kickstarts the loaded agent, so it heals a dead launcher first."""
+
+    _agent = TestEnsureLiveProgram._agent
+    _exe = staticmethod(TestEnsureLiveProgram._exe)
+    _toolbox = TestEnsureLiveProgram._toolbox
+
+    def _dead(self, monkeypatch, tmp_path, *, launcher=True):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path, launcher=launcher)
+        svc.write_live_program(svc.render_live_program(versioned), live)
+        Path(versioned).unlink()
+        return svc, live, stable
+
+    def test_a_launcher_on_a_removed_folder_is_repointed(self, monkeypatch, tmp_path):
+        svc, live, stable = self._dead(monkeypatch, tmp_path)
+
+        assert svc.repair_dead_launcher() is True
+        assert live.read_text() == svc.render_live_program(stable)
+
+    def test_without_the_toolbox_launcher_nothing_is_written(self, monkeypatch, tmp_path):
+        svc, live, _stable = self._dead(monkeypatch, tmp_path, launcher=False)
+        before = live.read_text()
+
+        assert svc.repair_dead_launcher() is False
+        assert live.read_text() == before
+
+    def test_a_missing_launcher_is_not_created(self, monkeypatch, tmp_path):
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        self._toolbox(tmp_path)
+
+        assert svc.repair_dead_launcher() is False
+        assert not live.exists()
+
+    def test_a_launcher_whose_program_is_there_is_left_alone(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        contents = svc.render_live_program(versioned)
+        svc.write_live_program(contents, live)
+
+        assert svc.repair_dead_launcher() is False
+        assert live.read_text() == contents
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+    def test_a_symlinked_launcher_is_left_alone(self, monkeypatch, tmp_path):
+        svc, live, _stable = self._dead(monkeypatch, tmp_path)
+        real = tmp_path / "real-launcher"
+        live.rename(real)
+        live.symlink_to(real)
+        before = real.read_text()
+
+        assert svc.repair_dead_launcher() is False
+        assert live.is_symlink()
+        assert real.read_text() == before
+
+    def test_a_relative_target_is_left_alone(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        self._toolbox(tmp_path)
+        monkeypatch.chdir(tmp_path / "home")
+        contents = svc.render_live_program(".toolbox/tools/kirocrew/0.0.1/bin/kirocrew")
+        svc.write_live_program(contents, live)
+
+        assert svc.repair_dead_launcher() is False
+        assert live.read_text() == contents
+
+    def _restart(self, monkeypatch, *, default_home):
+        from kiro_crew import beacon
+        from kiro_crew.service import controller, macos
+
+        calls: list[str] = []
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.LAUNCHD)
+        monkeypatch.setattr(beacon, "is_default_home", lambda: default_home)
+        monkeypatch.setattr(macos, "is_loaded", lambda: True)
+        monkeypatch.setattr(macos, "repair_dead_launcher", lambda: calls.append("repair"))
+        monkeypatch.setattr(macos, "restart", lambda: calls.append("kickstart") or True)
+        controller.restart_service()
+        return calls
+
+    def test_restart_repairs_before_it_kickstarts(self, monkeypatch):
+        assert self._restart(monkeypatch, default_home=True) == ["repair", "kickstart"]
+
+    def test_a_dev_home_restart_never_touches_the_launcher(self, monkeypatch):
+        assert self._restart(monkeypatch, default_home=False) == ["kickstart"]
+
+    @pytest.mark.parametrize("error", [OSError, AttributeError])
+    def test_a_repair_that_fails_still_restarts(self, monkeypatch, error):
+        from kiro_crew import beacon
+        from kiro_crew.service import controller, macos
+
+        def boom():
+            raise error("unreadable plist")
+
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.LAUNCHD)
+        monkeypatch.setattr(beacon, "is_default_home", lambda: True)
+        monkeypatch.setattr(macos, "is_loaded", lambda: True)
+        monkeypatch.setattr(macos, "repair_dead_launcher", boom)
+        monkeypatch.setattr(macos, "restart", lambda: True)
+
+        assert controller.restart_service()
+
 
 class TestLauncherReconcileIsProductionOnly:
     """Only the real instance may repair the shared launchd launcher.
@@ -719,13 +927,13 @@ class TestLauncherReconcileIsProductionOnly:
 
         assert cli_server._should_reconcile_launchd_launcher() is False
 
-    def test_the_desktop_bundle_never_reconciles(self, monkeypatch, tmp_path):
-        """The packaged app must not own this artifact.
+    def test_the_desktop_bundle_never_restores_a_launcher(self, monkeypatch, tmp_path):
+        """The bundle may repoint a launcher, never write one naming itself.
 
         launchd would run the bundled interpreter WITHOUT the environment the app
         supplies it — notably PYTHONPYCACHEPREFIX — so bytecode would land inside
-        the signed bundle and invalidate its signature. The launchd agent belongs
-        to a `service install`, not to an app that manages its own backend.
+        the signed bundle and invalidate its signature. A Toolbox install runs
+        this bundle, so it still moves a launcher off a removed version folder.
         """
         from kiro_crew import cli_server, platform_compat
 
@@ -743,4 +951,12 @@ class TestLauncherReconcileIsProductionOnly:
         )
         monkeypatch.setattr(cli_server.sys, "executable", str(bundled_python))
 
-        assert cli_server._should_reconcile_launchd_launcher() is False
+        assert cli_server._should_reconcile_launchd_launcher() is True
+        assert cli_server._launchd_launcher_restore_allowed() is False
+
+    def test_outside_the_bundle_a_launcher_may_be_restored(self, monkeypatch):
+        from kiro_crew import cli_server, platform_compat
+
+        monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
+
+        assert cli_server._launchd_launcher_restore_allowed() is True

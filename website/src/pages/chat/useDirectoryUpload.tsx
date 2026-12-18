@@ -203,7 +203,12 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
     if (result.code === 'unsupported_file_type' || result.code === 'content_signature_mismatch') {
       return { error: i18nT('pages.chat.fileBrowserRail.new_file_unsupported', { name }) }
     }
-    return { error: `${i18nT('pages.chat.fileBrowserRail.new_file_failed', { name })}: ${result.error}`, retryable: true }
+    // A name the host cannot store (on Windows, `a:b.md`) is refused the same
+    // way on every try, so only a changed name can pass.
+    return {
+      error: `${i18nT('pages.chat.fileBrowserRail.new_file_failed', { name })}: ${result.error}`,
+      retryable: result.code !== 'invalid_filename',
+    }
   }, [attemptUpload, invalidate])
 
   const runningNames = running.flatMap(b => b.names)

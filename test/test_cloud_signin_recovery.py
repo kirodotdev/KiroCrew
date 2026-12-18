@@ -74,7 +74,7 @@ class TestCancelDeviceLogin:
             assert path.startswith("$KC_LOGIN_DIR/"), path
 
     def test_the_pattern_matches_every_login_the_box_may_run(self):
-        """`_run_login` runs `kiro-cli login --use-device-flow` for Pro/IdC and a
+        """The box runs `kiro-cli login --use-device-flow` for Pro/IdC and a
         plain `kiro-cli login` for the social flow. A pattern pinned to the device
         flag left the social login polling after a cancel, so it must match the
         common prefix and nothing else the box runs."""
@@ -1837,6 +1837,32 @@ class TestSigninPromptReprobe:
         assert calls == [1]
         assert state.cloud_launch_store.get(job.id).signin_detected is signed
 
+    @pytest.mark.parametrize(
+        "lane, answer",
+        [
+            ("aws_ec2", (502, "signin_probe_failed")),
+            ("aws_fargate", (409, "no_signin_pending")),
+            ("microvm", (409, "no_signin_pending")),
+            ("kiro_managed_env", (409, "no_signin_pending")),
+        ],
+    )
+    async def test_only_the_built_in_lane_is_reprobed(self, tmp_path, monkeypatch, lane, answer):
+        """The probe asks over SSM with an EC2 id and an AWS profile. Another lane keeps
+        its own values in those fields, so the probe could only fail: 502 on every retry."""
+        state, job = await self._preserved(tmp_path)
+        job.provider_id = lane
+        state.cloud_launch_store.save(job)
+        calls: list = []
+
+        def _unreachable(*_a, **_k):
+            calls.append(1)
+            raise RuntimeError("ssm unreachable")
+
+        monkeypatch.setattr(hc.login_mod, "signin_state", _unreachable)
+        resp = await self._fetch(state, job.id)
+        assert (resp.status, _read(resp)["code"]) == answer
+        assert calls == ([1] if lane == "aws_ec2" else [])
+
     async def test_an_already_signed_job_is_not_probed(self, tmp_path, monkeypatch):
         state, job = await self._preserved(tmp_path)
         job.signin_detected = True
@@ -1878,7 +1904,6 @@ class TestKillPatternMatchesWhatTheBoxLaunches:
         cmd = login._device_login_command(
             replace_existing=False,
             identity_provider="https://amzn.awsapps.com/start",
-            license_="pro",
             idp_region="us-east-1",
         )
         launch_lines = [ln for ln in cmd.splitlines() if "login --use-device-flow" in ln]

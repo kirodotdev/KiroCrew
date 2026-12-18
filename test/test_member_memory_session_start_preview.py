@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -9,6 +10,7 @@ from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
 
 from kiro_crew.dashboard.handlers import memory
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 env = _member_env
 pytestmark = pytest.mark.xdist_group("member_memory_api")
@@ -233,3 +235,102 @@ def test_a_private_member_previews_an_augmenting_providers_facts(
     assert "MEMBER_AUGMENT_FACT" in _family(parts, "provider")
     assert "MEMBER_AUGMENT_FACT" in started
     _assert_parts_in(parts, started)
+
+
+@pytest.mark.asyncio
+async def test_a_session_start_preview_that_outlives_its_deadline_is_504(env, monkeypatch):
+    """A preview stuck behind a busy embed pool answers 504 instead of holding the
+    request open."""
+    import asyncio
+
+    async def stuck(*args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(memory, "_session_start_preview", stuck)
+    monkeypatch.setattr(
+        memory,
+        "_SESSION_START_PREVIEW_TIMEOUT_SECS",
+        0.2,  # flake-ok: the stuck build never ends, so expiry is the only outcome
+    )
+    response = await asyncio.wait_for(
+        memory.api_memory_context_preview(
+            request(env, owner=True, session="dashboard:ui", query={"q": "x" * 4000})
+        ),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert response.status == 504
+    assert json.loads(response.text)["code"] == "memory_recall_timeout"
+
+
+def test_the_preview_deadline_outlasts_the_cold_model_load():
+    """The first preview after an idle unload waits for the model to load, as the
+    session-start build does, so its deadline must not cut that wait short."""
+    from kiro_crew import embeddings_settings
+
+    assert memory._SESSION_START_PREVIEW_TIMEOUT_SECS > embeddings_settings._COLD_LOAD_WAIT_SECS
+
+
+@pytest.mark.asyncio
+async def test_named_v1_store_answers_test_recall_and_recall_with_its_own_records(
+    env, monkeypatch, on_teardown
+):
+    """A hand-declared store with no owner answers both calls Test recall and the
+    records-search Recall make, from its own records and never Global's."""
+    from kiro_crew import context as ctx
+    from kiro_crew import memory_stores
+    from kiro_crew.config import loader
+    from kiro_crew.dashboard.handlers import memory_member
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    builder = _session_start_builder(env, monkeypatch, on_teardown)
+    # The real lookup, so the named store resolves to its own facade; the shared
+    # builder above always answers with the global store.
+    monkeypatch.setattr(builder, "get_memory_for", ctx.ContextBuilder.get_memory_for)
+    monkeypatch.setattr(ctx, "_memory_stores", {})
+    cfg = loader.KiroCrewConfig.load()
+    cfg.memory_stores["team-notes"] = loader.MemoryStoreConfig(memory_version=1)
+    # Off the event-loop thread, as `bind_session_async` writes, so the save's
+    # retry on a Windows sharing violation applies.
+    await asyncio.to_thread(cfg.save)
+    directory = env.home / "memory_stores" / "team-notes"
+    directory.mkdir(parents=True)
+    tier = VectorMemoryStore(db_path=directory / "memory.db")
+    tier.init()
+    env.tiers["team-notes"] = tier
+    monkeypatch.setattr(memory_stores, "_DECLARED_MEMO", None)
+    monkeypatch.setitem(ctx._vector_stores, "team-notes", tier)
+
+    def lesson(text: str) -> str:
+        return json.dumps({"rule": text, "applies": "always", "category": "tool"})
+
+    tier.set_semantic("project.database", "Quartzscope uses OWN_FACT", 1.0, "user_explicit")
+    tier.set_semantic("lesson.own", lesson("Quartzscope OWN_LESSON"), 1.0, "user_explicit")
+    env.tiers[""].set_semantic(
+        "project.database", "Quartzscope uses GLOBAL_FACT", 1.0, "user_explicit"
+    )
+    env.tiers[""].set_semantic(
+        "lesson.global", lesson("Quartzscope GLOBAL_LESSON"), 1.0, "user_explicit"
+    )
+
+    preview = await memory.api_memory_context_preview(
+        request(env, owner=True, session="dashboard:ui", query={"store": "team-notes"})
+    )
+    assert preview.status == 200, preview.text
+    parts = json.loads(preview.text)["session_start"]["parts"]
+    started = "".join(part["text"] for part in parts)
+    assert "OWN_LESSON" in started
+    assert "GLOBAL_LESSON" not in started and "GLOBAL_FACT" not in started
+
+    recalled = await memory_member.api_memory_recall(
+        request(
+            env,
+            owner=True,
+            session="dashboard:ui",
+            query={"store": "team-notes", "q": "Quartzscope database"},
+        )
+    )
+    assert recalled.status == 200, recalled.text
+    body = json.loads(recalled.text)
+    assert body["store"] == "team-notes"
+    assert "OWN_FACT" in recalled.text
+    assert "GLOBAL_FACT" not in recalled.text and "GLOBAL_LESSON" not in recalled.text

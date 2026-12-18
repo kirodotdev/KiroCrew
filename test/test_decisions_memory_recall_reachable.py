@@ -19,7 +19,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import session_surface
+from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import VectorMemoryStore
 
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
@@ -104,6 +106,9 @@ def wired(tmp_path, monkeypatch, opened):
     )
     monkeypatch.setattr("kiro_crew.config.loader.decisions_consent_path", lambda: keystone)
     monkeypatch.setattr(_log, "log_dir", lambda: tmp_path / "decisions")
+    # Tests read the day file once a call returns, so the gate waits for its own row
+    # instead of returning while the append still holds the lock a Windows read hits.
+    monkeypatch.setattr(_gate, "_LOG_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)
 
     provider = SimpleNamespace(endpoint=ENDPOINT, model="jev-1", timeout_ms=5000, api_key="")
     snapshot = SimpleNamespace(
@@ -395,10 +400,9 @@ class TestOnlyACommittedRecallLeavesAReceipt:
 
         monkeypatch.setattr(type(wired.store), "_recall_once", _discard_first)
 
-        # The RETRY finds nothing. Keyed on the ATTEMPT rather than on a call count,
-        # because `search_episodic` re-enters itself once to hold the identity check and
-        # the index read under one lock, so each attempt reaches this twice. `calls` is
-        # appended after an attempt returns, so it is empty for the whole first one.
+        # The RETRY finds nothing. Keyed on the ATTEMPT rather than on a call count:
+        # `calls` is appended after an attempt returns, so it is empty for the whole
+        # first one.
         real_search = wired.store.search_episodic
 
         def _empty_on_the_retry(*args, **kwargs):
@@ -573,8 +577,7 @@ class TestOnlyACommittedRecallLeavesAReceipt:
 
         monkeypatch.setattr(mr, "_wait_budget", _record_wait)
 
-        # Burned ONCE: `search_episodic` re-enters itself to hold the identity check
-        # and the index read under one lock, so an unguarded advance would be paid twice.
+        # Burned ONCE, however many times the search reaches this.
         burned: list[int] = []
         real_search = wired.store.search_episodic
 

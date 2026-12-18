@@ -82,6 +82,8 @@ elif program == '(.readiness.description? | type) == "string"':
     print(raw(described))
 elif program == ".comments_read == true":
     print(raw(data.get("comments_read") is True))
+elif program == ".dispositions_read == true":
+    print(raw(data.get("dispositions_read") is True))
 elif 'startswith("<!-- ai-review-disposition ")) | .updated_at]' in program:
     stamps = [
         comment.get("updated_at")

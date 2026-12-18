@@ -30,6 +30,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import data_home
@@ -85,9 +86,8 @@ def _write_private(target: Path, data: bytes) -> None:
 
 def _read_regular(path: Path, cap: int) -> bytes:
     """Read a regular file at *path*, refusing a link and anything over *cap*."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(path, flags)
+        fd = platform_compat.open_file_no_reparse(path, links_only=True)
     except FileNotFoundError:
         raise StageError("staged_copy_missing", "the checked file is no longer kept") from None
     except OSError:

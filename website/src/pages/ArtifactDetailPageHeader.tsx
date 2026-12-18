@@ -32,6 +32,7 @@ import { api } from '../api/client'
 import { artifactDocxUrl } from '../api/client/artifacts'
 import { downloadBlob, downloadUrl, isAndroidWebView } from '../utils/download'
 import { ArtifactPopoutMenuItems } from '../components/ArtifactPopoutMenuItems'
+import { ArtifactActionDetails, ArtifactActionMenuItems } from '../components/library/artifactActions'
 import { USER_SELECTABLE_KINDS } from '../lib/artifactKinds'
 import { COMPARE_NONE, compareChoices, isComparableKind, stateLabel } from '../lib/artifactCompare'
 import type { Artifact } from '../types'
@@ -289,7 +290,9 @@ export function ArtifactDetailPageHeader({
     setSelectedVersion, compareWith, setCompareWith, editing, previewDuringEdit, setPreviewDuringEdit, readingWidth, toggleReadingWidth,
     saving, saveConflict, showPublish, setShowPublish, ime,
   } = stateRead
-  const { versionsQuery, versions, isCurrent, editable, dirty, usesIframe } = documentRead
+  const {
+    versionsQuery, versions, isCurrent, kindChangeable, editable, renamable, tagsEditable, revertable, dirty, usesIframe,
+  } = documentRead
   const {
     addTag, removeTag, pinning, togglePin, changingKind, changeKind, titleButtonRef, startRenaming,
     commitRename, cancelRename, startEditing, endEditing, cancelEditing, handleSave, handleSnapshotLive,
@@ -329,7 +332,7 @@ export function ArtifactDetailPageHeader({
             })}
             className="px-2 py-0.5 text-2xl font-bold tracking-tight text-text-strong w-full max-w-[36rem]"
           />
-        ) : (
+        ) : !renamable ? artifact.name : (
           <HoverTip label={i18nT('pages.artifactDetailPage.rename_this_artifact')}>
             <Btn
               ref={titleButtonRef}
@@ -365,7 +368,7 @@ export function ArtifactDetailPageHeader({
           * render in a sandboxed iframe with no editor, so switching to one
           * would strand a document the user is typing in. Choosing a type also
           * PINS it, stopping the auto-detect from re-typing it later. */}
-        {editable ? (
+        {kindChangeable ? (
           <HoverTip label={i18nT('pages.artifactDetailPage.change_how_this_document_is_rendered')}>
             <SimpleSelect
               options={USER_SELECTABLE_KINDS}
@@ -404,7 +407,7 @@ export function ArtifactDetailPageHeader({
             </button>
           </HoverTip>
         )}
-        <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} stateRead={stateRead} />
+        <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} readOnly={!tagsEditable} stateRead={stateRead} />
         {/* `flex-wrap`: the parent row wraps, but this group did not, so at a
             narrow window the trailing controls (Download last) ran past the
             viewport edge and became unreachable. Wrapping keeps every action
@@ -473,6 +476,8 @@ export function ArtifactDetailPageHeader({
             title={i18nT('pages.artifactDetailPage.versions_failed_to_load')}
             message={versionsQuery.error ? (errMessage(versionsQuery.error) || i18nT('components.errorBoundary.something_went_wrong')) : null}
           />
+          {/* An edition action picked from the More menu reports back here. */}
+          <ArtifactActionDetails artifact={artifact} surface="viewer" />
 
           {/* At most two actions sit in the row: Save + Cancel while editing,
               otherwise Revert (historical version) or Edit, plus the
@@ -509,7 +514,7 @@ export function ArtifactDetailPageHeader({
             </>
           ) : (
             <>
-              {!isCurrent ? (
+              {!isCurrent ? revertable && (
                 <HoverTip label={i18nT('pages.artifactDetailPage.revert_to_v', { version: selectedVersion })}>
                   <button
                     type="button"
@@ -641,6 +646,8 @@ export function ArtifactDetailPageHeader({
                   {showPublish && <Check size={13} className="ml-auto shrink-0 text-accent" aria-hidden="true" />}
                 </DropdownMenuItem>
               )}
+              {/* Edition actions act on the saved artifact, not an unsaved edit. */}
+              {!editing && <ArtifactActionMenuItems artifact={artifact} surface="viewer" />}
               <DropdownMenuItem onSelect={downloadAsHtml}>
                 <Download size={13} className="shrink-0 text-muted" aria-hidden="true" />
                 <span>{i18nT('pages.artifactDetailPage.download')}</span>

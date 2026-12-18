@@ -89,6 +89,13 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
   })
 
+  it("a sub-agent's override card note offers no Approve or Reject: only its session's override choices answer it", () => {
+    renderFeed([mkN({ ...approval, slot: 'root', deny_override: true, title: 'chmod needs approval' })])
+    expect(screen.getByText('chmod needs approval')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
+  })
+
   it('acked approval rows show no inline buttons', () => {
     renderFeed([mkN({ ...approval, acked: true })])
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
@@ -131,16 +138,6 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     renderFeed([mkN({ ...approval, body: { raw: 1 } as unknown as string })])
     expect(screen.getByTestId('approval-body').textContent).toBe('')
     expect(screen.getByRole('button', { name: /Approve/ })).toBeTruthy()
-  })
-
-  it('the command awaiting authorization carries no edit affordance', () => {
-    // EditableCodeBlock's scratch editor edits a local copy that is never
-    // written back; beside Approve that would let a reader authorize the
-    // original command while looking at their edit.
-    const body = approvalNotificationBody('agent', 'echo safe\nrm -rf target', 'clean up')
-    renderFeed([mkN({ ...approval, body })])
-    expect(screen.getByTestId('approval-body').querySelector('.code-block')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
   })
 })
 

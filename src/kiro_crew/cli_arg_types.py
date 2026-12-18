@@ -38,3 +38,25 @@ def positive_int(raw: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be 1 or more, got {value}")
     return value
+
+
+_INTERVAL_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def interval_secs(raw: str) -> int:
+    """An interval in seconds, bare (``3600``) or with a unit (``1h``), as ``cron list`` prints it.
+
+    A bare number keeps ``int``'s meaning, so the value checks the cron handlers
+    already apply (``--every 0``, the 60 s minimum) still see what they saw.
+    """
+    text = raw.strip().lower()
+    scale = _INTERVAL_UNITS.get(text[-1:], 0)
+    digits = text[:-1] if scale else text
+    try:
+        value = int(digits)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"must be a number of seconds or a number with s, m, h or d "
+            f"(e.g. 3600 or 1h), got {raw!r}"
+        ) from None
+    return value * (scale or 1)

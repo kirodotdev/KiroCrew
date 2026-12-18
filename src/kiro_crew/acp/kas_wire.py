@@ -39,6 +39,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
@@ -49,6 +50,7 @@ from typing import Any, Iterable, Mapping
 # store existed at import time, which for a gateway that builds its store during
 # boot is none, and it could not be patched at its definition site either.
 from kiro_crew import hooks as hooks_mod
+from kiro_crew.acp.types import MAX_TURN_REQUEST_IDS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -117,6 +119,8 @@ FIELD_UNIT = "unit"
 FIELD_USAGE = "usage"
 FIELD_USER_MESSAGE_ID = "userMessageId"
 FIELD_STOP_REASON = "stopReason"
+# ``turn_completion``: the backend's id for each model request the turn made.
+FIELD_REQUEST_IDS = "requestIds"
 UNIT_CREDIT = "credit"
 # ``initialize``'s ``agentCapabilities._meta.kiro`` flag that announces the
 # ``_kiro/checkpoint/*`` verbs (``METHOD_KAS_CHECKPOINT_REVERT``).
@@ -203,6 +207,51 @@ def turn_credits(kiro: dict) -> float | None:
         if value is not None:
             total += float(value)
     return total
+
+
+# One request id: the characters a backend request id is made of (a uuid is the
+# shape recorded live), bounded. Anything else is dropped, not repaired.
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def turn_request_ids(kiro: dict) -> tuple[tuple[str, ...], int] | None:
+    """The backend request ids a ``turn_completion`` frame lists, and how many it cut.
+
+    The engine lists one id per model request whose response opened during the
+    turn, the turn's own and its native sub-agents' alike. Returned to ASSIGN,
+    like :func:`turn_credits`: a replayed frame lists the same ids. An entry that
+    is not a string of id characters is skipped, a repeat is kept once, and at
+    most ``MAX_TURN_REQUEST_IDS`` are kept; the count is every listed entry left
+    out (skipped or past the cap, repeats aside), logged once per frame so a cut
+    list is never silent. ``None`` when the field is absent or not a list, so the
+    caller leaves the prior value untouched.
+    """
+    raw = kiro.get(FIELD_REQUEST_IDS)
+    if not isinstance(raw, list):
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    dropped = 0
+    for rid in raw:
+        if isinstance(rid, str):
+            if rid in seen:
+                continue
+            seen.add(rid)
+        if (
+            isinstance(rid, str)
+            and _REQUEST_ID_RE.fullmatch(rid)
+            and len(out) < MAX_TURN_REQUEST_IDS
+        ):
+            out.append(rid)
+        else:
+            dropped += 1
+    if dropped:
+        logger.info(
+            "KAS turn_completion listed %d request id(s) not kept (malformed or past %d)",
+            dropped,
+            MAX_TURN_REQUEST_IDS,
+        )
+    return tuple(out), dropped
 
 
 # ── The hooks surface ──
@@ -446,18 +495,26 @@ def normalize_script_hook(hook: Any) -> NormalizedHook | None:
     )
 
 
-def crew_hooks() -> list[NormalizedHook]:
-    """Every Crew hook this surface can serve, normalized.
+def crew_hooks(session_key: str = "") -> list[NormalizedHook]:
+    """Every Crew hook this surface can serve to *session_key*, normalized.
 
     The store is the one the dashboard's hook UI writes. When it has not been
     initialized there are no hooks to serve, which answers as an empty list
     rather than an error: an unanswered request would park the agent's turn.
+    A hook scoped to a bot or a folder (:mod:`kiro_crew.hook_scope`)
+    is served only to a session in its scope.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     store = hooks_mod.get_global_hook_store()
     if store is None:
         return []
+    hooks = store.list_all()
+    scope = scope_of(session_key) if any(is_scoped(h) for h in hooks) else ("", "")
     out: list[NormalizedHook] = []
-    for hook in store.list_all():
+    for hook in hooks:
+        if is_scoped(hook) and not in_scope(hook, scope, session_key):
+            continue
         normalized = normalize_script_hook(hook)
         if normalized is not None:
             out.append(normalized)
@@ -645,7 +702,7 @@ def hooks_list_response(
     tool_id = _str_param(params, "toolId")
     include_disabled = params.get("includeDisabled") is True
     selected = select_hooks(
-        crew_hooks(),
+        crew_hooks(session_key),
         trigger=trigger,
         tool_id=tool_id,
         include_disabled=include_disabled,
@@ -755,6 +812,11 @@ def _resolve_listed_hook(session_key: str, hook_id: str, listed: ListedHookStore
         raise HookExecuteRefused("hook not found")
     if not normalized.enabled:
         raise HookExecuteRefused("hook is disabled")
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # Scope is read again here: a scope narrowed since the list answer stops the run.
+    if is_scoped(hook) and not hook_in_scope(hook, session_key=session_key):
+        raise HookExecuteRefused("hook is not scoped to this session")
     return hook
 
 
@@ -921,7 +983,8 @@ async def hooks_execute(
             raise HookExecuteRefused("no owning Kiro Crew session for this ACP session")
         if not hook_id:
             raise HookExecuteRefused("hookId is missing")
-        hook = _resolve_listed_hook(session_key, hook_id, listed)
+        # Off the loop: a scoped hook names the caller's bot from the config.
+        hook = await asyncio.to_thread(_resolve_listed_hook, session_key, hook_id, listed)
         label = f"kas_execute_hook:{hook.name or hook.id}"
         refusal = await asyncio.to_thread(
             _gate_hook_command, hook.command, session_key=session_key, agent=agent

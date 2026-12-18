@@ -280,4 +280,62 @@ describe('TelemetryPanel — conversations by spend', () => {
       expect(await screen.findByRole('radio', { name: 'Session' })).toBeChecked()
     })
   })
+
+  describe("Sub-agents' credits", () => {
+    const label = () => i18nT('pages.telemetryPanel.subagents_col')
+    const notReported = () => i18nT('pages.telemetryPanel.not_reported')
+
+    it('shows each session part and the window part beside the credits', async () => {
+      await mount(
+        [
+          convo({ title: 'Fanned out', credits: 2, credits_subagents: 18 }),
+          convo({ slot: 'chat-2-1700000001', credits: 1, credits_subagents: null }),
+        ],
+        { credits_subagents: 18.5 },
+      )
+      fireEvent.click(await screen.findByRole('button', { name: /full table/i }))
+      expect(await screen.findByRole('columnheader', { name: new RegExp(label()) })).toBeInTheDocument()
+      expect(screen.getByText('18.5')).toBeInTheDocument()
+      const rowOf = (el: HTMLElement) => el.closest('tr')
+      const cells = (row: HTMLElement | null | undefined) =>
+        Array.from(row?.querySelectorAll('td') ?? []).map(td => td.textContent)
+      const fanned = screen.getAllByRole('link', { name: 'Fanned out' }).map(rowOf).find(Boolean)
+      expect(cells(fanned)).toContain('18')
+      const unreported = screen.getAllByText(/^Untitled/).map(rowOf).find(Boolean)
+      expect(cells(unreported)).toContain(notReported())
+    })
+
+    it('keeps the per-session column at every width, since it is the only place the part shows', async () => {
+      await mount([convo({ title: 'Narrow', credits_subagents: 4 })], { credits_subagents: 4 })
+      fireEvent.click(await screen.findByRole('button', { name: /full table/i }))
+      const header = await screen.findByRole('columnheader', { name: new RegExp(label()) })
+      expect(header.className).not.toMatch(/(^|\s)\S*:hidden(\s|$)/)
+      const row = screen.getAllByRole('link', { name: 'Narrow' }).map(el => el.closest('tr')).find(Boolean)
+      const cell = Array.from(row?.querySelectorAll('td') ?? []).find(td => td.textContent === '4')
+      expect(cell?.className ?? 'missing').not.toMatch(/(^|\s)\S*:hidden(\s|$)/)
+    })
+
+    it('says Not reported, never 0, when no session reported a part', async () => {
+      await mount([convo({ credits_subagents: null })], { credits_subagents: null })
+      await screen.findAllByText(label())
+      expect(screen.getAllByText(notReported()).length).toBeGreaterThan(0)
+    })
+
+    it('shows neither the figure nor the column for an older gateway', async () => {
+      await mount([convo({ title: 'Older' })])
+      fireEvent.click(await screen.findByRole('button', { name: /full table/i }))
+      await screen.findAllByRole('link', { name: 'Older' })
+      expect(screen.queryByText(label())).toBeNull()
+      expect(screen.queryByRole('columnheader', { name: new RegExp(label()) })).toBeNull()
+    })
+
+    it('shows no sub-agent figure on a view counted in dollars', async () => {
+      await mount([convo({ title: 'Dollars', credits_subagents: null })], {
+        unit: 'usd',
+        credits_subagents: null,
+      })
+      await screen.findByRole('link', { name: 'Dollars' })
+      expect(screen.queryByText(label())).toBeNull()
+    })
+  })
 })

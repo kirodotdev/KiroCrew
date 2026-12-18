@@ -29,10 +29,14 @@ memory):
 - **A module-level memo of a whole-tree read lives for the worker.** An
   `lru_cache`d `(path, text)` corpus in a test module is never released: pytest keeps
   the module object for the session. Put the module in a `tree_scan_*` xdist group (the
-  conftest clears its module memos when the group ends), stream the read, or clear the
-  memo from a module-scoped fixture.
+  conftest clears its module memos, and those of the `test/` helpers it imports, when
+  the group ends), stream the read, or clear the memo from a module-scoped fixture. A
+  helper's memo of parsed `ast` trees outside such a group fails
+  `test/test_helper_tree_caches.py`, and so does a helper's module-level variable,
+  container or `cached_property` holding trees in any group: keep the trees for one
+  call, or cache what the callers extract.
 - **A closure over a test's state in a module global outlives the test.** A setter
-  such as `set_share_tree_reader(lambda key: ...)` keeps the state, and every mock call
+  such as `set_share_tree_placement_reader(lambda key: ...)` keeps the state, and every mock call
   it recorded, until something overwrites the global. Restore the global with
   `monkeypatch`, or have the floor restore it when production wires it once at boot.
 - **Collection is budgeted per item**

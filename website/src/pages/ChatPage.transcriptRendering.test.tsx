@@ -25,6 +25,7 @@ import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { UserMessage, AssistantMessage } from './chat'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../components/KiroSignInNotice'
 import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
+import ForkPointMarker from './chat/ForkPointMarker'
 
 type Props = Parameters<typeof useTranscriptRendering>[0]
 
@@ -36,7 +37,7 @@ function props(over: Partial<Props> = {}): Props {
   return {
     embedded: false, mode: '', popout: false, filteredSlots: [], connected: true, activeSlot: 'slot-a',
     voiceRecoverySlot: null, appToolCallIds: new Set(), mcpAppPanel: false, messages: [], messagesRef: { current: [] },
-    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), slotState: 'idle' as Props['slotState'], activityOpen: false,
+    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), activityOpen: false,
     slotHasMore: false, slotOldestIndex: 0, cursorIsForActiveSlot: true, loadingOlder: false, chatConfig: loadChatConfig(),
     activeSlotRemoteBound: false, automationId: undefined, setAutomationOpen: fn(), handleArtifactOpen: vi.fn(async () => undefined),
     handleFileOpen: fn() as never, handleFolderOpen: fn(), handleOpenDiff: fn(), handleSubagentPanelOpen: fn(), sessionTitles: new Map(),
@@ -251,7 +252,9 @@ describe('the jump mark on a run of messages that share a ts', () => {
   const third = msg('assistant', 'third twin', 'same', { mid: 'm-3' })
   const markOf = (node: ReactNode): { target: unknown; cls: string } => {
     const scope = el(node)
-    const row = el(scope.props.children as ReactNode)
+    // The row comes first; a fork-point marker may follow it as a sibling.
+    const children = scope.props.children as ReactNode
+    const row = el(Array.isArray(children) ? children[0] : children)
     return { target: row.props['data-jump-target'], cls: String(row.props.className ?? '') }
   }
 
@@ -404,5 +407,100 @@ describe('a signed-out row on the dashboard and in an embed or popout frame (#34
     status.mockResolvedValue(signedIn)
     await act(() => vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS))
     expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+  })
+})
+
+describe('fork-point marker', () => {
+  const point = msg('assistant', 'answer', 'r2', { mid: 'm-reply' })
+  const other = msg('user', 'later', 'r3', { mid: 'm-later' })
+  const parent = { key: 'slot-a', title: 'Parent', messages: 2, running: false }
+  const child = {
+    key: 'slot-b', title: 'The fork', messages: 1, running: false,
+    forked_from: 'dashboard:slot-a', fork_point_mid: 'm-reply', fork_point_ts: 'r2', fork_direction: 'head' as const,
+  }
+
+  it('draws under the row the fork was cut after, opening the child through the page', () => {
+    const { result, p } = render({ filteredSlots: [parent, child] as never, messages: [point, other], messagesRef: { current: [point, other] } })
+    const marker = findByType(result.current.renderMessage(0, point), ForkPointMarker)
+    expect(marker).not.toBeNull()
+    expect((marker!.props.forks as { key: string }[]).map(f => f.key)).toEqual(['slot-b'])
+    expect(marker!.props.onOpen).toBe(p.selectSessionTab)
+    expect(findByType(result.current.renderMessage(1, other), ForkPointMarker)).toBeNull()
+  })
+
+  it('draws under a compaction notice row the fork was cut at', () => {
+    const notice = { ...msg('assistant', 'summary', 'r4', { mid: 'm-notice' }), kind: 'compaction' } as unknown as ChatMessage
+    const atNotice = { ...child, fork_point_mid: 'm-notice', fork_point_ts: 'r4' }
+    const { result, p } = render({ filteredSlots: [parent, atNotice] as never, messages: [point, notice], messagesRef: { current: [point, notice] } })
+    const marker = findByType(result.current.renderMessage(1, notice), ForkPointMarker)
+    expect(marker).not.toBeNull()
+    expect((marker!.props.forks as { key: string }[]).map(f => f.key)).toEqual(['slot-b'])
+    expect(marker!.props.onOpen).toBe(p.selectSessionTab)
+  })
+
+  it('draws nothing for a fork made before the point was recorded', () => {
+    const legacy = { key: 'slot-b', title: 'Old fork', messages: 1, running: false, forked_from: 'dashboard:slot-a' }
+    const { result } = render({ filteredSlots: [parent, legacy] as never, messages: [point], messagesRef: { current: [point] } })
+    expect(findByType(result.current.renderMessage(0, point), ForkPointMarker)).toBeNull()
+  })
+
+  it('keeps the row renderer when a slot-list frame changes nothing about the forks', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const first = props({ filteredSlots: [parent, child] as never, messages: [point], messagesRef: { current: [point] } })
+    const hook = renderHook((q: Props) => useTranscriptRendering(q), { wrapper, initialProps: first })
+    const before = hook.result.current.renderMessage
+    hook.rerender({ ...first, filteredSlots: [{ ...parent, running: true }, { ...child, messages: 4 }] as never })
+    expect(hook.result.current.renderMessage).toBe(before)
+    hook.rerender({ ...first, filteredSlots: [parent, { ...child, title: 'Renamed fork' }] as never })
+    expect(hook.result.current.renderMessage).not.toBe(before)
+  })
+})
+
+describe('Mark as unread on a reply row (#52805)', () => {
+  const first = msg('assistant', 'answer', 'r2', { mid: 'm-first' })
+  const second = msg('assistant', 'same tick', 'r2', { mid: 'm-second' })
+
+  function mount(over: Partial<Props> = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const initial = props({ messages: [first, second], messagesRef: { current: [first, second] }, toggleUnreadReply: vi.fn(), ...over })
+    const hook = renderHook((p: Props) => useTranscriptRendering(p), { wrapper, initialProps: initial })
+    const row = (i: number, m: ChatMessage) => findByType(hook.result.current.renderMessage(i, m), AssistantMessage)!
+    return { hook, initial, row }
+  }
+
+  it('hands a finished reply a toggle that names that reply, and keeps it across page re-renders', () => {
+    const { hook, initial, row } = mount()
+    const before = row(1, second).props.onToggleUnread as () => void
+    const latest = vi.fn()
+    hook.rerender({ ...initial, toggleUnreadReply: latest })
+    const after = row(1, second).props.onToggleUnread as () => void
+    expect(after).toBe(before)
+    after()
+    expect(latest.mock.calls).toEqual([['r2', 'm-second']])
+    expect(initial.toggleUnreadReply).not.toHaveBeenCalled()
+  })
+
+  it('marks the one reply the mark names, by mid when two replies share a tick', () => {
+    const { row } = mount({ markedReply: { ts: 'r2', mid: 'm-second' } })
+    expect(row(0, first).props.markedUnread).toBe(false)
+    expect(row(1, second).props.markedUnread).toBe(true)
+  })
+
+  it('marks by ts when the mark carries no mid', () => {
+    const { row } = mount({ markedReply: { ts: 'r2' } })
+    expect(row(0, first).props.markedUnread).toBe(true)
+  })
+
+  it('offers no toggle on a streaming reply, a reply with no ts, a peer-served chat, or a page that passes none', () => {
+    const streaming = msg('streaming', 'partial', 'r4')
+    expect(mount().row(2, streaming).props.onToggleUnread).toBeUndefined()
+    const noTs = { role: 'assistant', content: 'no stored time', cls: '' } as unknown as ChatMessage
+    expect(mount().row(2, noTs).props.onToggleUnread).toBeUndefined()
+    expect(mount({ activeSlotRemoteBound: true }).row(0, first).props.onToggleUnread).toBeUndefined()
+    expect(mount({ toggleUnreadReply: undefined }).row(0, first).props.onToggleUnread).toBeUndefined()
+    // The control for the four cases above: the same row is offered it otherwise.
+    expect(mount().row(0, first).props.onToggleUnread).toBeTypeOf('function')
   })
 })

@@ -251,13 +251,15 @@ def pin_parent(
                 nxt = os.open(component, dir_flags(), dir_fd=dir_fd)
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    # "open", not a verb of its own: readers, writers and removals
+                    # all pin their parent here, and the caller names only *what*.
                     raise refusal(
-                        f"refusing to write the {what}: the directory {component!r} on "
+                        f"refusing to open the {what}: the directory {component!r} on "
                         "the way to it is not usable: it either became a symbolic "
                         "link after the path was checked, was one all along because "
                         "this path was handed in unresolved - which the walk cannot "
                         "tell apart - or is not a directory at all. Each of those "
-                        "redirects or blocks the write however carefully the final "
+                        "redirects or blocks the path however carefully the final "
                         "name is opened, so it is refused."
                     ) from exc
                 raise
@@ -376,6 +378,10 @@ def fd_real_path(fd: int) -> str | None:
 fd_real_path.__module__ = "kiro_crew.pinned_fs"
 
 
+#: How many opens :func:`open_fenced_for_read` makes of a name renamed over after each open.
+_REPLACED_OPENS = 3
+
+
 def open_fenced_for_read(
     resolved: Path | str,
     *,
@@ -399,28 +405,44 @@ def open_fenced_for_read(
     answered, and on the event loop every extra call is a resolver-pool
     submission. A missing kernel path fails closed.
 
-    *allow_hardlinked* skips the single-link check and nothing else. A caller
-    that sets it owns the decision about the bytes: it must ``fstat`` the
-    descriptor and refuse a multi-link inode unless the bytes it read are the
-    ones it can vouch for (``spec_reads._read_spec_bytes`` and its RECORD
-    digest check).
+    An opened regular file with no link left is not a hardlink: a writer renamed
+    another file onto the name between the open and the ``fstat`` (a tool that
+    saves by temp file and rename). The name is opened again, at most
+    :data:`_REPLACED_OPENS` times in all, and each file it opens goes through
+    every check here.
+
+    *allow_hardlinked* skips the single-link check, that reopen included, and
+    nothing else. A caller that sets it owns the decision about the bytes: it
+    must ``fstat`` the descriptor and refuse a multi-link inode unless the bytes
+    it read are the ones it can vouch for (``spec_reads._read_spec_bytes`` and
+    its RECORD digest check).
 
     The caller owns the returned descriptor. Every refusal closes it first and
     raises *refusal*; a missing file surfaces as the ordinary
     ``FileNotFoundError`` from the open.
     """
     resolved_str = os.fspath(resolved)
-    try:
-        fd = open_file_no_reparse(resolved_str, nonblocking=True)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise refusal(f"refusing to read through a link: {resolved_str}") from exc
-        raise
+    for _ in range(_REPLACED_OPENS):
+        try:
+            fd = open_file_no_reparse(resolved_str, nonblocking=True)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise refusal(f"refusing to read through a link: {resolved_str}") from exc
+            raise
+        try:
+            opened = os.fstat(fd)
+            if not _stat.S_ISREG(opened.st_mode):
+                raise refusal(f"refusing to read a non-regular file: {resolved_str}")
+        except BaseException:
+            os.close(fd)
+            raise
+        if opened.st_nlink or allow_hardlinked:
+            break
+        os.close(fd)  # no link left: the name was replaced after the open
+    else:
+        raise refusal(f"refusing to read a file replaced on every open: {resolved_str}")
 
     try:
-        opened = os.fstat(fd)
-        if not _stat.S_ISREG(opened.st_mode):
-            raise refusal(f"refusing to read a non-regular file: {resolved_str}")
         if opened.st_nlink != 1 and not allow_hardlinked:
             raise refusal(f"refusing to read a hardlinked file: {resolved_str}")
         fd_real = fd_real_path(fd)

@@ -66,7 +66,7 @@ const marker = () => screen.queryByTestId('tool-payload-truncated')
 
 describe('ToolDetails — a clamped payload keeps Formatted/Raw rendering', () => {
   it('Formatted mode renders the JSON escaped line breaks as real newlines', () => {
-    renderWithProviders(<ToolCallLine message={MSG} running={false} disclosure />, {
+    renderWithProviders(<ToolCallLine message={MSG} disclosure />, {
       store: clampedInputStore(),
     })
     // The marker still sits at the seam — this does not undo #12930.
@@ -79,7 +79,7 @@ describe('ToolDetails — a clamped payload keeps Formatted/Raw rendering', () =
   })
 
   it('the Raw/Formatted toggle it still offers actually changes the payload', () => {
-    renderWithProviders(<ToolCallLine message={MSG} running={false} disclosure />, {
+    renderWithProviders(<ToolCallLine message={MSG} disclosure />, {
       store: clampedInputStore(),
     })
     const formatted = panelText()
@@ -96,7 +96,7 @@ describe('ToolDetails — a clamped payload keeps Formatted/Raw rendering', () =
   it('still refuses to draw either half of a clamped diff as a patch card', () => {
     const dHead = '--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n-old line\n+new line'
     const dTail = ' trailing context\n+another add'
-    renderWithProviders(<ToolCallLine message={MSG} running={false} disclosure />, {
+    renderWithProviders(<ToolCallLine message={MSG} disclosure />, {
       store: createTestStore({
         chat: {
           messages: [MSG],

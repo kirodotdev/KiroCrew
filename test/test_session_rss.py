@@ -7,6 +7,8 @@ its guards, and ``reset()``'s ``expect_session`` and ``skip_if_busy`` guards.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +34,9 @@ def _session_stub(*, busy: bool):
     sess = MagicMock()
     sess.semaphore = MagicMock()
     sess.semaphore.locked.return_value = busy
+    # Quiet since long before any tick reads it; a reading right after a turn
+    # is its own case (``TestRssSettleAfterTurn``).
+    sess.last_used = float("-inf")
     return sess
 
 
@@ -397,6 +402,34 @@ class TestRssThresholdCheck:
         assert manager.reset.await_count == 2
         recycled = {key: rec.rss for key, rec in _rss_recycled(manager).items()}
         assert recycled == {"dashboard:a": 2048, "dashboard:b": 2048}
+
+    @pytest.mark.asyncio
+    async def test_windows_tick_reading_adds_job_members_outside_the_tree(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A process whose parent exited is out of the lineage walk but still in the
+        runtime's Job object: the tick's reading counts it, and only once; the plain
+        tree reading, which the background recycle uses, does not."""
+        from kiro_crew import session_cleanup_spare
+
+        mib = 1024 * 1024
+        sizes = {100: 10 * mib, 200: 20 * mib, 300: 300 * mib}
+        pc = session.platform_compat
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "proc_rss_bytes_for_pid", sizes.get)
+        monkeypatch.setattr(pc, "proc_rss_tree_mb_for_pid", lambda pid: 30.0)
+        monkeypatch.setattr(
+            pc, "windows_lineage_tree_pids", lambda pid: contextlib.nullcontext({100, 200})
+        )
+        monkeypatch.setattr(pc, "windows_tree_job_member_pids", lambda pid: [100, 200, 300])
+        manager = _make_manager(rss_max_mb=1000)
+
+        measure = await session_cleanup_spare.build_rss_measure(
+            manager._cleanup_boundary(), asyncio.get_running_loop()
+        )
+
+        assert measure(100) == 330
+        assert session_pid.get_session_rss_mb(100) == 30
 
     @pytest.mark.asyncio
     async def test_one_failed_victim_does_not_skip_the_rest(self) -> None:
@@ -1228,6 +1261,136 @@ class TestRssFootprintAtTheRealTickSpacing(TestRssFootprint):
     """
 
     TICK_SECS = 302.0
+
+
+class TestRssSettleAfterTurn:
+    """A reading taken seconds after a turn ended is the turn's size, not the session's.
+
+    An agent harness holds the memory a turn used until it next collects. On one
+    host a Bot chat's tree read 1,422 to 1,485 MiB for up to 22 s after a turn
+    and 1,233 to 1,243 MiB from then on, and each of its three RSS recycles came
+    3.5 to 10.5 s after a turn ended. Each test drives ``_rss_threshold_check``
+    one tick per reading on an installed clock, sets the session's ``last_used``
+    to when its last turn released it, and counts resets. The first two readings
+    settle the runtime's footprint under the ceiling, so a later crossing is
+    judged as growth, as on the host.
+    """
+
+    CEILING = 1536
+    PID = 4242
+    TICK_SECS = 300.0
+    SETTLED = 1240
+    OVER = 1625
+    #: Seconds a session has been quiet before its settled readings: past any settle time.
+    LONG_QUIET = float("inf")
+
+    def _watched(self):
+        manager = _make_manager(rss_max_mb=self.CEILING)
+        self.session = _session_stub(busy=False)
+        manager._sessions["dashboard:member-bot"] = self.session
+        manager.get_pid = MagicMock(return_value=self.PID)
+        manager.reset = AsyncMock(return_value=True)
+        self.clock = [5000.0]
+        TestRssThresholdCheck._clocked(manager, self.clock)
+        return manager
+
+    async def _ticks(self, manager, *later: tuple[int, float], settled=None) -> None:
+        """*settled* readings (two under the ceiling by default), then one tick per
+        ``(tree MiB, seconds since the turn)``."""
+        rss = [0]
+        if settled is None:
+            settled = [(self.SETTLED, self.LONG_QUIET)] * 2
+        with (
+            patch.object(session.platform_compat, "IS_WINDOWS", False),
+            patch("kiro_crew.session._build_child_map", return_value={}),
+            patch("kiro_crew.session._rss_mb_from_tree", side_effect=lambda *_: rss[0]),
+        ):
+            for reading, quiet in [*settled, *later]:
+                rss[0] = reading
+                self.session.last_used = self.clock[0] - quiet
+                await manager._rss_threshold_check()
+                self.clock[0] += self.TICK_SECS
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("quiet_secs", [3.5, 6.4, 10.5])
+    async def test_a_reading_seconds_after_a_turn_does_not_recycle(self, quiet_secs) -> None:
+        """The three recycles seen on the host, each read that long after a turn ended."""
+        manager = self._watched()
+        await self._ticks(manager, (self.OVER, quiet_secs))
+        manager.reset.assert_not_awaited()
+        assert _rss_recycled(manager) == {}
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_reading_does_not_settle_the_footprint(self) -> None:
+        """Judged, the turn's memory would become the runtime's held footprint."""
+        manager = self._watched()
+        await self._ticks(manager, settled=[(self.SETTLED, self.LONG_QUIET)])
+        footprint = manager._cleanup_boundary().state.rss_footprints[self.PID]
+        await self._ticks(manager, (self.OVER, 5.0), settled=())
+        assert manager._cleanup_boundary().state.rss_footprints == {self.PID: footprint}
+
+    @pytest.mark.asyncio
+    async def test_a_tree_at_exactly_the_hard_factor_still_waits(self) -> None:
+        from kiro_crew.session_rss_rebound import RSS_SETTLE_HARD_FACTOR
+
+        manager = self._watched()
+        await self._ticks(manager, (self.CEILING * RSS_SETTLE_HARD_FACTOR, 5.0))
+        manager.reset.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_reading_leaves_a_shared_runtime_open_to_joins(self) -> None:
+        """Only a judged reading closes a shared runtime to new chats."""
+        from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+        manager = self._watched()
+        leases = 2
+        with (
+            patch.object(RUNTIME_OWNERSHIP, "leases_on_pid", return_value=leases),
+            patch.object(RUNTIME_OWNERSHIP, "close_to_joins", return_value=0) as close,
+        ):
+            await self._ticks(manager, (self.OVER * leases, 5.0))
+            close.assert_not_called()
+            await self._ticks(manager, (self.OVER * leases, 5.0 + self.TICK_SECS), settled=())
+        close.assert_called_once_with(self.PID)
+
+    @pytest.mark.asyncio
+    async def test_a_tree_that_settles_under_the_ceiling_is_kept(self) -> None:
+        manager = self._watched()
+        await self._ticks(manager, (self.OVER, 5.0), (self.SETTLED, 5.0 + self.TICK_SECS))
+        manager.reset.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_next_tick_still_recycles_a_tree_that_stays_over(self) -> None:
+        """Deferred, not dropped: a tree still over the ceiling a tick later is recycled."""
+        manager = self._watched()
+        await self._ticks(manager, (self.OVER, 5.0), (self.OVER, 5.0 + self.TICK_SECS))
+        manager.reset.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_session_quiet_past_the_settle_time_is_recycled_at_once(self) -> None:
+        from kiro_crew.session_rss_rebound import RSS_SETTLE_SECS
+
+        manager = self._watched()
+        await self._ticks(manager, (self.OVER, RSS_SETTLE_SECS))
+        manager.reset.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_tree_past_the_hard_factor_is_recycled_right_after_a_turn(self) -> None:
+        from kiro_crew.session_rss_rebound import RSS_SETTLE_HARD_FACTOR
+
+        manager = self._watched()
+        await self._ticks(manager, (self.CEILING * RSS_SETTLE_HARD_FACTOR + 1, 5.0))
+        manager.reset.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_quiet_co_tenant_waits_with_the_chat_whose_turn_just_ended(self) -> None:
+        """One tree, read once for both chats: it holds the memory of whichever ran last."""
+        manager = self._watched()
+        quiet = _session_stub(busy=False)
+        quiet.last_used = float("-inf")
+        manager._sessions["dashboard:member-other"] = quiet
+        await self._ticks(manager, (self.OVER, 5.0))
+        manager.reset.assert_not_awaited()
 
 
 class TestRssThresholdSpareRuntime:

@@ -187,6 +187,7 @@ describe('SidePanel tab middle-click-to-close', () => {
     const mouseDown = (el: HTMLElement, button: number): MouseEvent => {
       const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button })
       fireEvent(el, ev)
+      fireEvent.mouseUp(el, { button })
       return ev
     }
 

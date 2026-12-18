@@ -1,4 +1,4 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, memo, useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { OverlayPortal } from './overlayRoot'
 import { useQuery } from '@tanstack/react-query'
 import { Component, Copy, ExternalLink, MessageSquare, Loader2, Maximize2, Minimize2 } from 'lucide-react'
@@ -26,7 +26,8 @@ import type { MarkdownPanelHandle } from './MarkdownPanel'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isEditableTarget } from '../utils/editableTarget'
-import { useLocalCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { overlayCaptionClearancePx } from '../lib/electron'
 interface Props {
   slug: string
@@ -53,6 +54,8 @@ interface Props {
    *  send path would silently refuse it. Defaults true for embeddings
    *  without a chat send path. */
   connected?: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** Render as a SidePanel tab body (fills parent, no resize handle/border). */
   embedded?: boolean
   /** Stable cross-remount identity (slot + tab id) for the embedded body's
@@ -68,6 +71,10 @@ interface Props {
 export type ArtifactPanelHandle = Pick<MarkdownPanelHandle, 'requestClose'>
 
 const BODY_HEIGHT_STYLE: React.CSSProperties = { height: '100%', minHeight: 0 }
+
+/** The full-screen toolbar's Escape rank: just under the full-screen panel's
+ *  own dialog rank, which passes it the press while the box is open. */
+const FS_TOOLBAR_ESCAPE_PRIORITY = ESCAPE_PRIORITY.dialog - 1
 
 // Non-fullscreen sidebar stacks below content (not beside it) and is
 // height-capped so content stays the primary region in the narrow panel.
@@ -86,7 +93,7 @@ const STACKED_SIDEBAR_STYLE: React.CSSProperties = { maxHeight: 280, minHeight: 
  * `onSubmitComments` (the local-file user-message path) rather than the
  * full-page `iterateWithAgent` navigate — and only for human comments.
  */
-export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPanel({ slug, kind, content, onClose, active: visible = true, onSubmitComments, connected = true, embedded, scrollMemoryKey }: Props, ref) {
+export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPanel({ slug, kind, content, onClose, active: visible = true, onSubmitComments, connected = true, connecting = false, embedded, scrollMemoryKey }: Props, ref) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const navigate = useNavigate()
   const previewRef = useRef<HTMLDivElement>(null)
@@ -94,8 +101,9 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   const fsPreviewRef = useRef<HTMLDivElement>(null)
   const fsScrollRef = useRef<HTMLDivElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
-  // True while a remote Crew covers the local dashboard this panel lives in.
-  const crewHidden = useLocalCrewHidden()
+  // The full-screen overlay: a role="dialog" that is the panel's own, so a
+  // press from inside it is still the panel's Escape.
+  const fsRootRef = useRef<HTMLDivElement | null>(null)
   // Shared IME latch for the full-screen preview's Tab trap: a Tab that lands
   // during an IME composition (or its post-`compositionend` window) is
   // choosing a candidate, not leaving the field, so the trap must decline it
@@ -122,6 +130,22 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   useArtifactLiveReload(slug, artifact?.source_path, visible)
   const effectiveKind = artifact?.kind ?? kind
   const effectiveContent = artifact?.content ?? content
+  // The natively-rendered body commits at low priority, so a republish of a
+  // large document does not block typing in the chat beside it: that body is
+  // parsed and laid out whole in one commit, and the panel is read-only, so the
+  // only writer is a republish or a refetch — an artifact read that arrives in
+  // one piece, never a stream. The first render is not deferred (useDeferredValue
+  // returns the current value with no previous one), so opening a tab is
+  // unchanged. Scoped to this surface on purpose: the iframe kinds build their
+  // document from `artifact.content` themselves, and the chat transcript has its
+  // own deferral in `hooks/useSlotDeferredValue`, which this must not reach.
+  // Kind and content are deferred as one value, and a deferred value of
+  // another kind is never shown: the urgent render already picks the body for
+  // the new kind, and old text read as that kind is a false parse error.
+  const currentBody = useMemo(() => ({ kind: effectiveKind, content: effectiveContent }), [effectiveKind, effectiveContent])
+  const deferredBody = useDeferredValue(currentBody)
+  const shownBody = deferredBody.kind === effectiveKind ? deferredBody : currentBody
+  const deferredContent = shownBody.content
   const name = artifact?.name ?? slug
   const usesIframe = effectiveKind === 'widget' || effectiveKind === 'html'
   // Where a selection can become an anchored comment: an iframe body (through
@@ -177,14 +201,17 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   // Code-block threads (source-offset anchors, see codeComments.ts) show no
   // chips here, and the prose overlay must not paint them on a prose copy of
   // the code line: each layer's overlay gets its comments without them.
+  // Read off the DEFERRED content, the same text the body it paints over is
+  // rendering: an overlay anchored against a newer document than the one on
+  // screen resolves its quotes against prose that is not there yet.
   const isMarkdownBody = effectiveKind === 'markdown'
   const faProse = useMemo(
-    () => (isMarkdownBody ? proseOverlayComments(effectiveContent ?? '', fa.comments) : fa.comments),
-    [isMarkdownBody, effectiveContent, fa.comments],
+    () => (isMarkdownBody ? proseOverlayComments(deferredContent ?? '', fa.comments) : fa.comments),
+    [isMarkdownBody, deferredContent, fa.comments],
   )
   const faFullProse = useMemo(
-    () => (isMarkdownBody ? proseOverlayComments(effectiveContent ?? '', faFull.comments) : faFull.comments),
-    [isMarkdownBody, effectiveContent, faFull.comments],
+    () => (isMarkdownBody ? proseOverlayComments(deferredContent ?? '', faFull.comments) : faFull.comments),
+    [isMarkdownBody, deferredContent, faFull.comments],
   )
   // The active comment layer for the visible surface.
   const active = fullscreen ? faFull : fa
@@ -269,35 +296,51 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   }, [connected, onSubmitComments, pendingComments, slug, name, markSent])
   useEffect(() => () => clearTimeout(submitResetTimer.current), [])
 
-  // Esc closes fullscreen first, then the panel; lock body scroll while the
-  // fullscreen overlay is open — mirrors MarkdownPanel.
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // A background tab, or any tab in a closed-but-mounted panel, is still
-      // listening — closing it would dismiss an artifact that is nowhere on
-      // screen. Aliased from the `active` prop: a local `active` in this file
-      // already names the fullscreen icon. While a remote Crew is showing, the
-      // whole local dashboard is off screen too.
-      if (!visible || crewHidden) return
-      // While the discard prompt is open, Escape belongs to it: this document
-      // listener runs before Modal's window one, so re-running the guard here
-      // would ask again under the prompt. Mirrors MarkdownPanel.
-      if (confirmOpen) return
-      // Don't hijack Esc while the user is in an editable field (e.g. the
-      // add-instruction textarea) — let the field handle it instead of
-      // closing/exiting the panel out from under them.
-      if (isEditableTarget(e)) return
-      // An open annotation box owns Escape: the toolbar closes it (and hands the
-      // selection back) on its own, and the box need not hold focus (a touch or
-      // Shift+Arrow open leaves the caret elsewhere) — the panel must not ALSO
-      // close or exit full screen out from under it. Mirrors MarkdownPanel.
-      if (active.isComposerOpen()) return
-      if (fullscreen) exitFullscreen(); else requestClose()
-    }
-    document.addEventListener('keydown', h)
-    return () => document.removeEventListener('keydown', h)
-  }, [visible, fullscreen, exitFullscreen, requestClose, active, crewHidden, confirmOpen])
+  // Esc closes fullscreen first, then the panel, through the page-wide Escape
+  // stack (#25202) at panel rank: a menu, flyout, card or popover opened over
+  // the panel closes first, and the press the panel takes reaches nothing
+  // else. Only the visible tab listens: a background tab, or any tab in a
+  // closed-but-mounted panel, would dismiss an artifact that is nowhere on
+  // screen (aliased from the `active` prop: a local `active` in this file
+  // already names the fullscreen icon). The stack stands the layer down while
+  // a remote Crew is showing. Every case below that does not act yields, so
+  // the press stays with its owner and no other layer acts on it either.
+  useEscapeLayer(visible, e => {
+    if (e.isComposing) return 'yield'
+    // A held key's auto-repeats are not a next press: the first keydown may
+    // have closed an annotation box, and the repeats would then close or exit
+    // the panel right behind it. Only the first keydown of a press acts.
+    // Mirrors MarkdownPanel.
+    if (e.repeat) return 'yield'
+    // While the discard prompt is open, Escape belongs to it: Modal answers on
+    // window bubble, after the stack, so re-running the guard here would ask
+    // again under the prompt. Mirrors MarkdownPanel.
+    if (confirmOpen) return 'yield'
+    // A press from inside a dialog in front of the panel (a Modal opened over
+    // it) is that dialog's. The full-screen overlay is the panel's own.
+    if (escapeFromAnotherDialog(e, fullscreen ? fsRootRef.current : null)) return 'yield'
+    // An open menu or listbox answers its own Escape off the stack (a Radix
+    // menu skips a defaultPrevented press), so the panel leaves it the press.
+    if (escapeFromOpenMenu(e)) return 'yield'
+    // Don't hijack Esc while the user is in an editable field (e.g. the
+    // add-instruction textarea) — let the field handle it instead of
+    // closing/exiting the panel out from under them.
+    if (isEditableTarget(e)) return 'yield'
+    // An open annotation box owns Escape: the toolbar closes it (and hands the
+    // selection back) on its own, and the box need not hold focus (a touch or
+    // Shift+Arrow open leaves the caret elsewhere) — the panel must not ALSO
+    // close or exit full screen out from under it. Mirrors MarkdownPanel.
+    // Full screen, this layer ranks above the toolbar's default rank, so it
+    // passes the press on to the full-screen toolbar, which ranks just under
+    // it (FS_TOOLBAR_ESCAPE_PRIORITY) and so ahead of anything left open
+    // under the overlay.
+    if (active.isComposerOpen()) return fullscreen ? 'pass' : 'yield'
+    if (fullscreen) exitFullscreen(); else requestClose()
+    return 'take'
+  // Full screen, the panel is a modal dialog over everything, so it ranks as
+  // one: a card or popover left open under it must not answer (or yield) first.
+  }, fullscreen ? ESCAPE_PRIORITY.dialog : ESCAPE_PRIORITY.panel)
+  // Lock body scroll while the fullscreen overlay is open — mirrors MarkdownPanel.
   useEffect(() => {
     if (!fullscreen) return
     document.body.style.overflow = 'hidden'
@@ -347,7 +390,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           heightStyle={BODY_HEIGHT_STYLE}
         />
       ) : effectiveKind === 'canvas' && artifact ? (
-        <CanvasPanelView content={effectiveContent ?? ''} heightStyle={BODY_HEIGHT_STYLE} />
+        <CanvasPanelView content={effectiveContent ?? ''} heightStyle={BODY_HEIGHT_STYLE} slug={slug} />
       ) : usesIframe && artifact ? (
         <ArtifactBodyIframe
           artifact={artifact}
@@ -366,7 +409,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
       ) : (
         <ArtifactBodyNative
           kind={effectiveKind}
-          content={effectiveContent}
+          content={deferredContent}
           editing={false}
           onChange={() => { /* read-only in the side panel */ }}
           previewRef={bodyPreviewRef}
@@ -378,6 +421,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           unreadRootIds={layer.unreadRootIds}
           flush={flush}
           scrollMemoryKey={bodyScrollMemoryKey}
+          headingRail
         />
       )}
     </div>
@@ -449,7 +493,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <div className="mt-3 pr-2 shrink-0">{fa.sidebar}</div>
         )}
         {showSubmitBar && (
-          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} hostReportsRefusal bleed />
+          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed />
         )}
       </div>
       {/* Listens on the preview itself, not the scroll box around it, so the
@@ -468,7 +512,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
     {fullscreen && <OverlayPortal>{
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- `dialog` is a structural role, and this onKeyDown is the modal focus trap the house a11y contract requires, not an activation: it only redirects a boundary Tab back inside. The operable controls are the buttons and the artifact body within.
       <div className="fixed inset-0 z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.artifactPanel.full_screen_artifact_preview')}
-        ref={el => { if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
+        ref={el => { fsRootRef.current = el; if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
         onKeyDown={e => {
           if (e.key !== 'Tab') return
           const focusable = e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])')
@@ -518,12 +562,12 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
             {faFull.sidebarOpen && faFull.sidebar}
           </div>
         </div>
-        {canAnchorComments && <SelectionToolbar containerRef={usesIframe ? fsScrollRef : fsPreviewRef} actions={selectionActions} composer={faFull.selectionComposer} externalSelection={faFull.iframeSelection} externalOnly={usesIframe} suspended={!visible} />}
+        {canAnchorComments && <SelectionToolbar containerRef={usesIframe ? fsScrollRef : fsPreviewRef} actions={selectionActions} composer={faFull.selectionComposer} externalSelection={faFull.iframeSelection} externalOnly={usesIframe} suspended={!visible} escapePriority={FS_TOOLBAR_ESCAPE_PRIORITY} />}
         {showCopyOnlyToolbar && <SelectionToolbar containerRef={fsScrollRef} actions={copyOnlyActions} suspended={!visible} />}
         {faFull.popovers}
         {showSubmitBar && (
           <div className="shrink-0 px-16 pb-3">
-            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} hostReportsRefusal />
+            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal />
           </div>
         )}
         <Clickable className="shrink-0 flex items-center px-16 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.artifactPanel.click_to_copy_slug')} onClick={() => copyToClipboard(slug)}>{i18nT('components.artifactPanel.artifacts')}{slug}</Clickable>

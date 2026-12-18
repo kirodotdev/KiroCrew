@@ -27,11 +27,11 @@ const waiting = (key: string, extra: Record<string, unknown> = {}) => ({
 
 /** Mount the stack and let its worker-list read settle inside act, so no state
  *  update lands after a test has ended (edge review R2 F8: no act() warnings). */
-async function renderCards(slots: unknown[]) {
+async function renderCards(slots: unknown[], compact = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = createTestStore({ dashboard: { slots } } as never)
   await act(async () => {
-    render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" /></Provider></QueryClientProvider>)
+    render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" compact={compact} /></Provider></QueryClientProvider>)
   })
   return store
 }
@@ -197,6 +197,22 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(pre.textContent).toBe(long)
   })
 
+  it('keeps a first-use AWS card on the full form in the compact stack, its text beside Approve', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const aws = waiting('aws')
+    const text = 'Account: 000000000000\nRole: MadeUpVerifyRole'
+    await renderCards([
+      waiting('plain'),
+      { ...aws, pending_approval_info: { ...aws.pending_approval_info, tool: '@kirocrew-core/aws_access', tool_input: text, trust_grantable: undefined, aws_first_use: '1' } },
+    ], true)
+    const [plain, card] = screen.getAllByTestId('crew-approval-card')
+    // The compact row folds its input behind Details.
+    expect(within(plain).getByTestId('crew-approval-details')).not.toHaveAttribute('open')
+    expect(within(card).queryByTestId('crew-approval-details')).not.toBeInTheDocument()
+    expect(within(card).getByRole('region', { name: 'The exact tool input' }).textContent).toBe(text)
+    expect(within(card).getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+  })
+
   it('styles an edit diff line by line and still shows every character of it', async () => {
     const diff = [
       '--- /home/u/project/src/app.ts',
@@ -240,5 +256,19 @@ describe('CrewApprovalCards (owner decision B)', () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     await renderCards([{ key: 'root', crew_mode_root: true }])
     expect(screen.queryByTestId('crew-approval-cards')).toBeNull()
+  })
+
+  it.each([false, true])('draws hidden characters in the tool name, purpose, task and input as their code (compact %s)', async compact => {
+    const rlo = String.fromCodePoint(0x202e)
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', summary: `Fix${rlo} the build`, group: 'approval' }] })
+    const slot = waiting('w1')
+    const info = { ...slot.pending_approval_info, tool: `Shell${rlo}`, tool_input: `echo hi #${rlo} x`, tool_purpose: `list${rlo} files` }
+    await renderCards([{ key: 'root', crew_mode_root: true }, { ...slot, pending_approval_info: info }], compact)
+    const card = screen.getByTestId('crew-approval-card')
+    expect(await within(card).findByText('Fix[U+202E] the build')).toBeInTheDocument()
+    const shown = [card.textContent ?? '', ...Array.from(card.querySelectorAll('[title]'), el => el.getAttribute('title') ?? '')].join('\n')
+    expect(shown).toContain('Shell[U+202E]')
+    expect(shown).toContain('list[U+202E] files')
+    expect(shown).not.toContain(rlo)
   })
 })

@@ -7,7 +7,7 @@ the functions that answer a question about ONE record (is it a structured monito
 has its runtime budget run out, which session keys name a channel conversation, what
 its cycle header says) live here with it, because each is a reading of the record's
 fields and nothing else. Nothing here touches a service, a clock beyond ``time.time``
-or a file.
+and :func:`platform_compat.awake_now`, or a file.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew import platform_compat
 from kiro_crew.monitoring.models import MonitorOutcome, MonitorState, retained_outcome_blocks_rearm
 
 if TYPE_CHECKING:
@@ -142,6 +143,27 @@ CLAIM_UNSAVED_REASON = "claim_unsaved"
 # Persisted reason for a loop ``_load`` held stopped because a restart caught it
 # mid-delivery with an unresolved cycle claim. Resumable like ``claim_unsaved``.
 INTERRUPTED_CYCLE_REASON = "interrupted_cycle"
+
+
+# Persisted reason for a loop ``_load`` held stopped because its stored row is not one
+# the gateway committed. Kept as evidence: the dashboard resumes it, a re-arm does not.
+UNVERIFIED_ROW_REASON = "unverified_row"
+
+#: Why an ``UNVERIFIED_ROW_REASON`` loop is held and how its owner clears it: the stop
+#: record's detail, a refused re-arm and the arm tool's preflight all say this. The two
+#: buttons are the goal popover's (``AutoNudgePopover.tsx``).
+UNVERIFIED_ROW_HOLD_DETAIL = (
+    "its saved record was changed outside the gateway, so the gateway loaded it stopped "
+    "for its owner to review; in the dashboard's goal popover, press 'Resume loop and "
+    "nudge now' to run it again or 'Clear stopped goal' to remove it, then arm again"
+)
+#: The same for a structured watch, held terminal ``blocked``: the goal popover does not
+#: resume one, its monitor card's Restart does, and a re-arm from its session replaces it.
+UNVERIFIED_WATCH_HOLD_DETAIL = (
+    "its saved record was changed outside the gateway, so the gateway loaded it stopped "
+    "for its owner to review; press 'Restart monitor' to watch it again, or arm a new "
+    "watch from its session to replace it"
+)
 
 
 def new_goal_token() -> str:
@@ -270,6 +292,17 @@ SENTINEL_DROPPED_REASON = "sentinel_dropped"
 # Persisted reason for a paused loop that recorded no reason of its own —
 # ``update(active=False)`` stores this default.
 MANUAL_STOP_REASON = "manual"
+
+
+#: The prefix of a stop an app recorded on its own loop (``app:<name>:<marker>``,
+#: ``AppNudges.update``). No host reason starts with it. The marker is the app's durable
+#: verdict on why the loop stopped, so a later stop of the already stopped loop keeps it.
+APP_STOP_MARKER_PREFIX = "app:"
+
+
+def is_app_stop_marker(value: object) -> bool:
+    """Whether a STORED stop reason is a marker an app recorded on its own loop."""
+    return isinstance(value, str) and value.startswith(APP_STOP_MARKER_PREFIX)
 
 
 #: Stops the SYSTEM imposed on a legacy loop, which a directive re-arm may
@@ -647,14 +680,18 @@ def runtime_budget_exceeded(loop: "NudgeLoop", now: float | None = None) -> bool
     return runtime_elapsed(loop, loop.created_ts) >= loop.max_runtime_secs
 
 
-def runtime_elapsed(loop: "NudgeLoop", created_ts: float) -> float:
+def runtime_elapsed(loop: "NudgeLoop | MonitorState", created_ts: float) -> float:
     """Seconds of the runtime budget spent since *created_ts*.
+
+    *loop* is a prompt loop, or a structured watch's state, whose budget the
+    monitor controller keeps on the same clock.
 
     ``created_ts`` is wall-clock and persisted, which is what lets the budget
     survive a restart. The time spent is read from it once per process -- on
-    the first read after a load -- and advanced on the monotonic clock from
-    there, so a wall-clock step while the gateway runs neither spends the budget
-    nor gives it back. A writer that moves ``created_ts`` in this process moves
+    the first read after a load -- and advanced on
+    :func:`platform_compat.awake_now` from there, so a host suspend while the
+    gateway runs spends none of the budget on any platform, and a wall-clock step
+    neither spends it nor gives it back. A writer that moves ``created_ts`` in this process moves
     the anchor with it (:func:`restart_runtime_clock`,
     :func:`credit_held_runtime`); a ``created_ts`` the anchor was not taken for
     is read again as after a load. The anchor lives in the instance's
@@ -663,13 +700,13 @@ def runtime_elapsed(loop: "NudgeLoop", created_ts: float) -> float:
     """
     anchor = loop.__dict__.get(_RUNTIME_ANCHOR)
     if anchor is None or anchor[0] != created_ts:
-        anchor = (created_ts, max(0.0, time.time() - created_ts), time.monotonic())
+        anchor = (created_ts, max(0.0, time.time() - created_ts), platform_compat.awake_now())
         loop.__dict__[_RUNTIME_ANCHOR] = anchor
-    return max(0.0, float(anchor[1] + (time.monotonic() - anchor[2])))
+    return max(0.0, float(anchor[1] + (platform_compat.awake_now() - anchor[2])))
 
 
 #: Where :func:`runtime_elapsed` keeps the budget's anchor on a loop, and where
-#: :func:`note_hold_start` keeps each hold's monotonic start. Both live in the
+#: :func:`note_hold_start` keeps each hold's start on the same clock. Both live in the
 #: instance's ``__dict__``, outside the dataclass fields, so neither is stored.
 _RUNTIME_ANCHOR = "_runtime_anchor"
 _HOLD_STARTS = "_hold_monotonic_starts"
@@ -685,7 +722,7 @@ def restart_runtime_clock(loop: "NudgeLoop") -> None:
     resume that re-anchors a spent budget), so the first read does not take the
     spent time from the wall clock, which may have stepped since the write.
     """
-    loop.__dict__[_RUNTIME_ANCHOR] = (loop.created_ts, 0.0, time.monotonic())
+    loop.__dict__[_RUNTIME_ANCHOR] = (loop.created_ts, 0.0, platform_compat.awake_now())
 
 
 def snapshot_runtime_anchor(loop: "NudgeLoop") -> tuple[float, float, float] | None:
@@ -711,22 +748,22 @@ def restore_runtime_anchor(loop: "NudgeLoop", anchor: tuple[float, float, float]
 def note_hold_start(
     loop: "NudgeLoop", kind: str, since: float, *, mono: float | None = None
 ) -> None:
-    """Pair the start of *loop*'s *kind* hold, wall stamp *since*, with a monotonic reading."""
+    """Pair the start of *loop*'s *kind* hold, wall stamp *since*, with an awake-clock reading."""
     loop.__dict__.setdefault(_HOLD_STARTS, {})[kind] = (
         since,
-        time.monotonic() if mono is None else mono,
+        platform_compat.awake_now() if mono is None else mono,
     )
 
 
 def hold_span(loop: "NudgeLoop", kind: str, since: float, now: float) -> tuple[float, float]:
-    """The monotonic start of *loop*'s *kind* hold, and how many seconds it has lasted.
+    """The awake-clock start of *loop*'s *kind* hold, and how many seconds it has lasted.
 
     Measured from :func:`note_hold_start`'s reading when the hold began in this
     process. A hold that began before a restart has none, and the wall clock's
     span from *since* to *now* is all there is; a stamp that is not a positive
     number at or before *now* spans nothing.
     """
-    mono = time.monotonic()
+    mono = platform_compat.awake_now()
     start = loop.__dict__.get(_HOLD_STARTS, {}).get(kind)
     if start is not None and start[0] == since:
         return start[1], max(0.0, mono - start[1])
@@ -735,7 +772,9 @@ def hold_span(loop: "NudgeLoop", kind: str, since: float, now: float) -> tuple[f
     return mono - (now - since), now - since
 
 
-def credit_held_runtime(loop: "NudgeLoop", previous_created: float, held: float) -> None:
+def credit_held_runtime(
+    loop: "NudgeLoop | MonitorState", previous_created: float, held: float
+) -> None:
     """Hand *held* seconds of a hold that just ended back to the budget's anchor.
 
     The caller has moved ``created_ts`` forward by the hold's wall-clock span,
@@ -749,6 +788,34 @@ def credit_held_runtime(loop: "NudgeLoop", previous_created: float, held: float)
     anchor = loop.__dict__.get(_RUNTIME_ANCHOR)
     if anchor is not None and anchor[0] == previous_created:
         loop.__dict__[_RUNTIME_ANCHOR] = (loop.created_ts, anchor[1] - held, anchor[2])
+
+
+#: How far the wall clock must have moved away from a watch's awake time before
+#: :func:`keep_monitor_budget_awake` moves its ``created_ts``. The gap is measured
+#: from the budget's anchor, not from the last read, so a slower drift is credited
+#: in full once it reaches this; the floor only keeps a read from rewriting
+#: ``created_ts`` for jitter between the two clock reads.
+_MONITOR_CLOCK_GAP_FLOOR_SECS = 1.0
+
+
+def keep_monitor_budget_awake(state: MonitorState) -> None:
+    """Move a structured watch's ``created_ts`` so its wall-clock budget reads awake time.
+
+    The watch's budget readers take ``now - created_ts`` on the wall clock. Moving
+    ``created_ts`` by the wall clock's gain over :func:`runtime_elapsed` hands a
+    suspend or a wall-clock step back the way a released hold does, and the anchor
+    is re-keyed to the moved ``created_ts`` with its awake time unchanged. The first
+    call on a state takes the anchor and moves nothing, unless the stored
+    ``created_ts`` is in the future, when the budget starts again at now, as
+    :func:`runtime_elapsed` reads it.
+    """
+    created = state.created_ts
+    awake = runtime_elapsed(state, created)
+    gap = (time.time() - created) - awake
+    if abs(gap) < _MONITOR_CLOCK_GAP_FLOOR_SECS:
+        return
+    state.created_ts = max(0.0, created + gap)
+    credit_held_runtime(state, created, 0.0)
 
 
 def cap_reached(loop: "NudgeLoop") -> bool:

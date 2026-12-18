@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import threading
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -10,11 +12,22 @@ from managed_env_fake_box import FakeBox, FakeRegistry
 from managed_env_fake_service import FakeService
 
 from kiro_crew.cloud.launch_job import RegistrationUnavailable
-from kiro_crew.managed_env import PROVISIONER_ID, remote
+from kiro_crew.config import KiroCrewConfig
+from kiro_crew.managed_env import PROVISIONER_ID
+from kiro_crew.managed_env import engine as engine_mod
+from kiro_crew.managed_env import remote
 from kiro_crew.managed_env.client import Credential, SandboxClient
 from kiro_crew.managed_env.engine import SandboxEngineError, SandboxLaunchEngine
 from kiro_crew.managed_env.guard import SandboxGuard
 from kiro_crew.managed_env.settings import LaneSettings
+from kiro_crew.platform import build_default_context
+from kiro_crew.platform import context as context_mod
+from kiro_crew.platform import set_context
+from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER, PlatformCompositionError
+from kiro_crew.platform.defaults import DefaultCredentialPolicy
+from kiro_crew.security import redact
+from kiro_crew.security.redaction_structured.checks import base62_crc32
+from kiro_crew.testing.synthetic_credentials import synth
 
 TAG = "kc-0a1b2c"
 
@@ -129,6 +142,169 @@ def test_a_failed_install_step_deletes_the_environment_by_its_id(world, svc, ste
         engine.provision(tag=TAG, profile="crew-a")
     assert ei.value.code == "install_failed" and "could not be installed" in str(ei.value)
     assert svc.ops()[-1] == "DeleteSandbox" and "env-001" not in svc.sandboxes
+
+
+def test_a_failed_install_names_the_installers_own_line_with_credentials_redacted(
+    world, svc, caplog
+):
+    engine, box, *_ = world
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    # A bare GitHub token in the last line, and one behind a header, both scrubbed by the
+    # repo's own redactor. Built from parts so the file carries no token-shaped literal;
+    # a GitHub token is only one with its CRC32 tail.
+    body = "Zq8vN3tLm0Rx5Yb2Kc7Wd1Hf4Pj6Ga"
+    secret = "ghp" + "_" + body + base62_crc32(body)
+    header = "Bearer " + "sk8Qw2Er4Ty6Ui8Op0As2Df4Gh6Jk8Lz0Xc2Vb4"
+    cause = "kirocrew-install: installing the wheel into /projects/.crew/home-venv failed."
+    stdout = "".join(f"progress {i}\n" for i in range(40)) + "Resolving the wheel\n"
+    stderr = f"> Authorization: {header}\ncurl: (22) retry with {secret}\n{cause}\n"
+
+    def run(host, script, **kw):
+        if box.step_of(script) == "install":
+            return remote.RemoteResult(1, stdout, stderr)
+        return box(host, script, **kw)
+
+    engine._run = run
+    with caplog.at_level("WARNING", logger="kiro_crew.managed_env.engine"):
+        with pytest.raises(SandboxEngineError) as ei:
+            engine.provision(tag=TAG, profile="crew-a")
+    message = str(ei.value)
+    assert "install exit 1: " in message and cause in message
+    logged = caplog.text
+    assert cause in logged and "Resolving the wheel" in logged and "progress 0\n" not in logged
+    assert "(install exit 1: curl: (22) retry with [REDACTED" in message
+    for value in (secret, header.split()[1]):
+        assert value not in message and value not in logged
+    assert svc.ops()[-1] == "DeleteSandbox"
+
+
+@pytest.mark.parametrize("terminated", [True, False], ids=["terminated", "unterminated"])
+def test_a_failed_install_redacts_a_private_key_before_taking_the_tail(
+    world, svc, caplog, terminated
+):
+    engine, box, *_ = world
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    body = [synth(64, seed=i) for i in range(25)]
+    end = ["-" * 5 + "END " + "PRIVATE KEY" + "-" * 5] if terminated else []
+    # Unterminated, the last body line is the error's fallback cause line.
+    stderr = "\n".join(["-" * 5 + "BEGIN " + "PRIVATE KEY" + "-" * 5, *body, *end])
+
+    def run(host, script, **kw):
+        if box.step_of(script) == "install":
+            return remote.RemoteResult(1, "", stderr)
+        return box(host, script, **kw)
+
+    engine._run = run
+    with caplog.at_level("WARNING", logger="kiro_crew.managed_env.engine"):
+        with pytest.raises(SandboxEngineError) as ei:
+            engine.provision(tag=TAG, profile="crew-a")
+    message = str(ei.value)
+    logged = caplog.text
+    assert ei.value.code == "install_failed" and "install exit 1" in message
+    for line in body:
+        assert line not in message and line not in logged
+    assert "[REDACTED: credential]" in logged
+    assert svc.ops()[-1] == "DeleteSandbox"
+
+
+def test_a_failed_step_hands_its_output_to_the_launch_card(world, svc):
+    """The environment is deleted next, so the error carries what the step printed;
+    ``run_launch`` keeps it on the job as ``failure_log``."""
+    engine, *_ = world
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    engine._run = lambda *a, **kw: remote.RemoteResult(
+        1, "python=/usr/bin/python3", "curl: (6) no host"
+    )
+    with pytest.raises(SandboxEngineError) as ei:
+        engine.provision(tag=TAG, profile="crew-a")
+    assert ei.value.code == "install_failed"
+    assert ei.value.failure_log.splitlines() == ["python=/usr/bin/python3", "curl: (6) no host"]
+
+
+@pytest.fixture
+def failed_step_output(world, svc, caplog):
+    engine, *_ = world
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+
+    def fail(stdout="", stderr=""):
+        engine._run = lambda *args, **kwargs: remote.RemoteResult(1, stdout, stderr)
+        with caplog.at_level("WARNING", logger="kiro_crew.managed_env.engine"):
+            with pytest.raises(SandboxEngineError) as ei:
+                engine.provision(tag=TAG, profile="crew-a")
+        (record,) = [r for r in caplog.records if r.name == "kiro_crew.managed_env.engine"]
+        assert ei.value.code == "install_failed"
+        assert svc.ops()[-1] == "DeleteSandbox"
+        return str(ei.value), record.getMessage()
+
+    return fail
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("line_count", [1, 25])
+def test_a_failed_step_bounds_each_logged_line(failed_step_output, stream, line_count):
+    line_chars = 1024 * 1024 if line_count == 1 else 1000
+    line = "progress " * (line_chars // len("progress "))
+    _, logged = failed_step_output(**{stream: "\n".join([line] * line_count)})
+    block = logged.split("last output:\n", 1)[1]
+    marker = " [truncated]"
+    # The fallback keeps the regression an output assertion on an engine without the bound.
+    limit = getattr(engine_mod, "LOG_LINE_CHARS", 400)
+    assert len(block) <= engine_mod.TAIL_LINES * (limit + len(marker) + 1)
+    assert len(block.splitlines()) == min(line_count, engine_mod.TAIL_LINES)
+    assert all(len(part) <= limit + len(marker) for part in block.splitlines())
+    assert all(part.endswith(marker) for part in block.splitlines())
+    prefix = logged.split("last output:\n", 1)[0] + "last output:\n"
+    assert len(logged) <= len(prefix) + engine_mod.TAIL_LINES * (limit + len(marker) + 1)
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_failed_step_applies_the_installed_credential_policy(failed_step_output, stream):
+    secret = "EXTRA-CREDENTIAL-ONLY"
+    assert redact(secret) == secret
+
+    class Policy(DefaultCredentialPolicy):
+        def redact(self, text):
+            return re.sub(re.escape(secret), "[REDACTED: extra]", super().redact(text))
+
+    set_context(replace(build_default_context(KiroCrewConfig()), credentials=Policy()))
+    message, logged = failed_step_output(**{stream: f"ERROR: {secret}"})
+    for output in (message, logged):
+        assert secret not in output
+        assert "[REDACTED: extra]" in output
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_failed_step_withholds_output_when_policy_composition_fails(failed_step_output, stream):
+    secret = "EXTRA-CREDENTIAL-ONLY"
+
+    class Policy(DefaultCredentialPolicy):
+        def redact(self, text):
+            raise PlatformCompositionError("credential policy could not be composed")
+
+    set_context(replace(build_default_context(KiroCrewConfig()), credentials=Policy()))
+    message, logged = failed_step_output(**{stream: f"ERROR: {secret}"})
+    for output in (message, logged):
+        assert secret not in output
+        assert LOG_WITHHELD_PLACEHOLDER in output
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_failed_step_withholds_output_when_no_context_can_be_composed(
+    failed_step_output, monkeypatch, stream
+):
+    secret = "EXTRA-CREDENTIAL-" + synth(20, seed=44757)
+    assert redact(secret) == secret
+    context_mod.reset_context()
+    assert context_mod.installed_context() is None
+
+    def cannot_compose():
+        raise PlatformCompositionError("credential policy could not be composed")
+
+    monkeypatch.setattr(context_mod, "current_context", cannot_compose)
+    message, logged = failed_step_output(**{stream: f"ERROR: {secret}"})
+    for output in (message, logged):
+        assert secret not in output
+        assert LOG_WITHHELD_PLACEHOLDER in output
 
 
 def test_an_environment_that_never_runs_is_deleted(world, svc):

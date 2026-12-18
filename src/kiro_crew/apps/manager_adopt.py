@@ -50,6 +50,7 @@ from kiro_crew.apps.manager_tree import (
     _restore_old_entries,
     _update_trees,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.platform_compat import is_link_or_junction, pid_exists
 
 if TYPE_CHECKING:
@@ -71,7 +72,9 @@ def adopt_builtin_record(
 
     Refuses (``not_builtin_owned``) a record a user installed under the name, and
     (``adoption_would_widen``, from ``update_app``) a tree whose manifest would hold
-    back a grant or add ``sessionApproval``. Nothing is mutated on a refusal.
+    back a grant the adoption does not carry
+    (``builtin_adoption_checks.held_outside_carried``) or widen session control. Nothing
+    is mutated on a refusal.
     *baseline* is the pin row's frozen copy once the wheel copy is gone, compared
     and carried in place of the record's copy and approved set, as E9 compared it.
     """
@@ -193,16 +196,16 @@ def _recover_whole_tree_swap(name: str, retired: Path) -> bool:
     # anything preserved that was already put back into it is moved aside again.
     if dest.exists():
         if _owned_data_dir(partial_data):
-            shutil.move(str(partial_data), str(tmp_data))
+            rename_with_retry(partial_data, tmp_data)
         partial_secret = dest / ".app_secret"
         if partial_secret.is_file() and not tmp_secret.exists():
-            shutil.move(str(partial_secret), str(tmp_secret))
+            rename_with_retry(partial_secret, tmp_secret)
         shutil.rmtree(dest)
     retired.rename(dest)
     if _owned_data_dir(tmp_data) and not (dest / "data").exists():
-        shutil.move(str(tmp_data), str(dest / "data"))
+        rename_with_retry(tmp_data, dest / "data")
     if tmp_secret.is_file() and not (dest / ".app_secret").exists():
-        shutil.move(str(tmp_secret), str(dest / ".app_secret"))
+        rename_with_retry(tmp_secret, dest / ".app_secret")
     return True
 
 

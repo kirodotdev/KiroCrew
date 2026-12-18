@@ -131,6 +131,7 @@ def test_full_history_jobs_moved_off_a_tight_budget_stay_blobless() -> None:
         ("internal-content-scan.yml", "scan"),
         ("release.yml", "stable-gate"),
         ("fork-internal-content-scan.yml", "fork-internal-content-scan"),
+        ("security-scope-review.yml", "diff"),
         ("security-scope-review.yml", "generate"),
         ("security-scope-review.yml", "validate"),
         ("security-scope-review.yml", "adjudicate"),

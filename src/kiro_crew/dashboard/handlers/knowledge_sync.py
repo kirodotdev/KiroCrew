@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -46,6 +47,18 @@ from kiro_crew.knowledge.url_fetch import UrlFetchRefused, fetch_page, url_fetch
 from kiro_crew.security import is_sensitive_path, redact
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
+
+#: Ids of the sources this process has moved into 'syncing'. A row that reads
+#: 'syncing' and is not named here was claimed by a gateway that is gone, which is
+#: how ``_reclaim_interrupted_syncs`` tells a dead claim from a live one without a
+#: claim timestamp. An id stays after its sync settles: only this process can move
+#: the row into 'syncing' again. Guarded by ``_LIVE_SYNC_CLAIMS_LOCK``.
+_LIVE_SYNC_CLAIMS: set[str] = set()
+#: Held by a worker thread across its 'syncing' write and the set change that goes
+#: with it, and by the sweep across its read of the set and its UPDATE, so a claim
+#: lands wholly before the sweep (and is spared) or wholly after it. Taken only in
+#: the synchronous DB workers, never on the event loop.
+_LIVE_SYNC_CLAIMS_LOCK = threading.Lock()
 
 
 class DocIngestHostsUnavailable(RuntimeError):
@@ -124,9 +137,26 @@ def _set_sync_status(store, source_id: str, status: str) -> None:
     and to stay correct if that ever changes. What one take buys is that the
     statements of ONE logical write cannot interleave with another caller's.
     ``store.db`` is thread-local, so the worker gets its own connection.
+
+    A ``'synced'`` is not stamped over a row that reads ``'paused'``: a sync
+    that finishes is not the person's Resume, so a pause clicked while it ran
+    keeps the row reading paused.
     """
-    store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
-    store.db.commit()
+    if status == "synced":
+        store.db.execute(
+            "UPDATE sources SET sync_status = ? WHERE id = ? AND sync_status IS NOT 'paused'",
+            (status, source_id),
+        )
+        store.db.commit()
+        return
+    if status != "syncing":
+        store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
+        store.db.commit()
+        return
+    with _LIVE_SYNC_CLAIMS_LOCK:
+        _LIVE_SYNC_CLAIMS.add(source_id)
+        store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
+        store.db.commit()
 
 
 def _finalize_sync_status_write(
@@ -220,14 +250,51 @@ def _claim_sync(store, source_id: str) -> bool:
 
     Claimed by the background task rather than the handler, so a client
     disconnect cannot commit 'syncing' and then fail to schedule the work that
-    clears it.
+    clears it. The id joins ``_LIVE_SYNC_CLAIMS`` under the same lock as the
+    UPDATE, so the start-up sweep never resets a claim this process holds.
     """
-    cur = store.db.execute(
-        "UPDATE sources SET sync_status = 'syncing' " "WHERE id = ? AND sync_status <> 'syncing'",
-        (source_id,),
-    )
-    store.db.commit()
-    return cur.rowcount > 0
+    with _LIVE_SYNC_CLAIMS_LOCK:
+        added = source_id not in _LIVE_SYNC_CLAIMS
+        _LIVE_SYNC_CLAIMS.add(source_id)
+        won = False
+        try:
+            cur = store.db.execute(
+                "UPDATE sources SET sync_status = 'syncing' "
+                "WHERE id = ? AND sync_status <> 'syncing'",
+                (source_id,),
+            )
+            store.db.commit()
+            won = cur.rowcount > 0
+        finally:
+            # A claim this call lost is someone else's: a sibling of this
+            # process already named the id, or a dead gateway's, which the
+            # sweep must still see.
+            if not won and added:
+                _LIVE_SYNC_CLAIMS.discard(source_id)
+    return won
+
+
+def _reclaim_interrupted_syncs(store) -> int:  # type: ignore[no-untyped-def]
+    """Move the sources a previous gateway left 'syncing' to 'error'; return how many.
+
+    A claim (``_claim_sync``) is settled by the task that took it on every way
+    out, a cancel included, but a gateway that is killed settles nothing, and the
+    claim then answers every later sync of the source 409. 'error' is where a
+    cancelled sync lands, and a sync from it is allowed again. A row this process
+    moved into 'syncing' is named in ``_LIVE_SYNC_CLAIMS`` and left alone, so no
+    claim timestamp is needed and the sweep can run after the app serves requests.
+    """
+    with _LIVE_SYNC_CLAIMS_LOCK:
+        live = tuple(_LIVE_SYNC_CLAIMS)
+        # shortcut: one bound parameter per claim since boot, a handful when the
+        # sweep runs just after start-up; bind a temp table if it ever runs later.
+        spared = f" AND id NOT IN ({', '.join('?' for _ in live)})" if live else ""
+        cur = store.db.execute(
+            f"UPDATE sources SET sync_status = 'error' WHERE sync_status = 'syncing'{spared}",
+            live,
+        )
+        store.db.commit()
+    return cur.rowcount
 
 
 def _add_source_unique(store, **kwargs) -> tuple[str, bool]:
@@ -249,8 +316,10 @@ def _add_source_unique(store, **kwargs) -> tuple[str, bool]:
 
 
 def _is_syncable(source) -> bool:  # type: ignore[no-untyped-def]
-    """False for the aggregate Auto-added source, whose uri is a control uri."""
-    return source["uri"] != AGENT_SOURCE_URI
+    """False for a row with nothing to re-read: the Auto-added source (a control
+    uri) and an uploaded document (``upload://`` names it; the staged copy is gone)."""
+    uri = source["uri"] or ""
+    return uri != AGENT_SOURCE_URI and not uri.startswith("upload://")
 
 
 async def _claim_sync_for_task(  # type: ignore[no-untyped-def]
@@ -341,7 +410,7 @@ async def _ingest_local_file_task(  # type: ignore[no-untyped-def]
             logger.warning("Sensitive path detected at ingest time: %s", path)
             await asyncio.to_thread(_set_sync_status, store, source_id, "error")
             return
-        await pipeline.ingest_file(path, source_id=source_id)
+        await pipeline.ingest_file(path, source_id=source_id, keep_edited_group=True)
         await asyncio.to_thread(_set_sync_status, store, source_id, "synced")
     except ImportChunkBudgetError as exc:
         # A budget deferral is transient, so it must not land in 'error': sync_all
@@ -442,7 +511,10 @@ async def _sync_source_body(request: web.Request) -> web.Response:
     # The aggregate Auto-added source has nothing to fetch: its documents arrive
     # only when the agent submits text through knowledge_add_document. 'agent://'
     # is a control uri, so the URL-fetch fallback below could only fail and leave
-    # the row in a sticky 'error'. Refuse, and leave the status as it is.
+    # the row in a sticky 'error'. An uploaded document's 'upload://' uri is a
+    # label too: its staged copy is removed when the upload ends, so the
+    # local_file branch below could only fail the same way. Refuse, and leave
+    # the status as it is.
     if not _is_syncable(source):
         return web.json_response(
             {
@@ -647,7 +719,9 @@ async def _background_url_sync(  # type: ignore[no-untyped-def]
             # Drained, so a cancel mid-write cannot reach the unlink before
             # the worker has created the file.
             await drained_to_thread(_write_tmp)
-            await pipeline.ingest_file(str(staged), original_name=name, source_id=source_id)
+            await pipeline.ingest_file(
+                str(staged), original_name=name, source_id=source_id, keep_edited_group=True
+            )
         finally:
             await asyncio.to_thread(_remove_staged_file, staged)
         await asyncio.to_thread(_set_sync_status, store, source_id, "synced")

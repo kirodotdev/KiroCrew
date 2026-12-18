@@ -70,6 +70,7 @@ from kiro_crew.messaging.display_safety import (
     redact_for_display,
     safe_split_offset,
     severs_a_credential,
+    telegram_fallback_fence_text,
     telegram_fallback_heading_text,
 )
 from kiro_crew.messaging.outbound_files import (
@@ -113,6 +114,7 @@ from kiro_crew.telegram.client import (
     TELEGRAM_RICH_MAX_CHARS,
     truncate_html_safe,
 )
+from kiro_crew.telegram.html_nesting import nest_tags
 from kiro_crew.telegram.renderer_display import (
     _MIN_SPLIT_LIMIT,
     _delivered_form,
@@ -121,6 +123,7 @@ from kiro_crew.telegram.renderer_display import (
     _may_exceed_rendered,
     _neutralize_md,
     _shrunk_limit,
+    _stash_fences,
     _utf16_len,
 )
 from kiro_crew.telegram.renderer_tables import (
@@ -153,6 +156,11 @@ _GENERIC_ERROR_TEXT = "⚠️ Error — please try again"
 #: Sent in place of a part of a reply whose every send failed, so the later parts
 #: do not read as the whole reply.
 _LOST_PART_NOTICE = "Part of this reply may not have been delivered."
+#: The 429 wait a segment seal's edits and sends allow, against the client's 5 s
+#: default: a seal refused here loses that part of the answer, where a streaming
+#: edit only stutters. The Discord client holds a server-imposed wait to the same
+#: 30 s.
+_SEAL_MAX_RETRY_AFTER = 30.0
 
 
 def md_to_telegram_html_safe(text: str) -> str:
@@ -342,8 +350,16 @@ def _md_to_telegram_html(text: str) -> str:
         stash.append(fragment)
         return f"\x00{len(stash) - 1}\x00"
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(
-        lambda m: _keep(f"<pre>{html.escape((m.group(1) or '').rstrip(chr(10)))}</pre>"), text
+    def _keep_fence(m: re.Match[str]) -> str:
+        inner = telegram_fallback_fence_text(m)
+        if m.group(1) is None:  # ```x``` on one line is a code span, not an empty block
+            return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
+        return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+
+    text = _stash_fences(
+        text,
+        lambda _source, body: _keep(f"<pre>{html.escape(body.rstrip(chr(10)))}</pre>"),
+        _keep_fence,
     )
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
         lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
@@ -382,7 +398,7 @@ def _md_to_telegram_html(text: str) -> str:
         text,
     )
     text = re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], text)
-    return text
+    return nest_tags(text)
 
 
 def _rendered_len(source: str) -> int:
@@ -493,7 +509,7 @@ def _strip_md(text: str) -> str:
     display-safety screen's own objects and replacements, in the order its
     ``_plain_reading`` applies them. The bullet pass keeps a visible bullet
     between surrounding text and remains this renderer's own."""
-    text = TELEGRAM_FALLBACK_FENCE.sub(lambda m: m.group(1) or "", text)
+    text = TELEGRAM_FALLBACK_FENCE.sub(telegram_fallback_fence_text, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
     text = TELEGRAM_FALLBACK_BOLD_STAR.sub(lambda m: m.group(1), text)
@@ -654,6 +670,13 @@ class TelegramRenderer(Renderer):
         self._buf = []
         if sealed:
             self._open_new_message()
+        else:
+            # Nothing was sealed, so a live bubble here carries only a transient
+            # frame (a "🔧 {tool}…" line). It was posted before the follow-up, so
+            # reusing it would put the answer above the follow-up, edited in
+            # silently. Delete it instead: the answer opens a new message below
+            # the follow-up and no tool-line message is left behind.
+            await self._retire_live_frame()
 
     async def _rotate_on_length(self) -> None:
         """Rotate when the segment exceeds one Telegram message. Uses
@@ -1035,10 +1058,9 @@ class TelegramRenderer(Renderer):
             # belonged to a turn in progress. Leaving it makes that footer the
             # turn's final message, sitting above the picture forever.
             #
-            # Gated on ``files`` deliberately: an empty segment with NOTHING to
-            # ship is the separate case where a tool-footer bubble must be KEPT,
-            # so a steered continuation replaces it in place rather than orphaning
-            # it (pinned by test_tool_only_message_not_orphaned_at_steer_boundary).
+            # Gated on ``files``: an empty segment with NOTHING to ship leaves the
+            # bubble to the caller. At a steer, ``on_steer_consumed`` retires it
+            # (pinned by test_tool_only_message_retired_at_steer_boundary).
             await self._retire_live_frame()
         await self._send_uploads(files)
 
@@ -1138,6 +1160,7 @@ class TelegramRenderer(Renderer):
                         parse_mode="HTML",
                         reply_markup=keyboard,
                         retry_plain=False,
+                        max_retry_after=_SEAL_MAX_RETRY_AFTER,
                     )
                     if not ok:  # malformed HTML -> clean plaintext, never raw tags
                         ok = await self._client.edit_message(
@@ -1145,6 +1168,7 @@ class TelegramRenderer(Renderer):
                             self._stream_mid,
                             _strip_md(text),
                             reply_markup=keyboard,
+                            max_retry_after=_SEAL_MAX_RETRY_AFTER,
                         )
                     if ok:
                         self._tally_redactions(text)
@@ -1165,6 +1189,7 @@ class TelegramRenderer(Renderer):
                     retry_plain=False,
                     message_thread_id=self._thread_id,
                     reply_to_message_id=self._consume_reply_to(),
+                    max_retry_after=_SEAL_MAX_RETRY_AFTER,
                 )
                 if mid is None:
                     mid = await self._client.send_message(
@@ -1172,6 +1197,7 @@ class TelegramRenderer(Renderer):
                         _strip_md(text),
                         reply_markup=keyboard,
                         message_thread_id=self._thread_id,
+                        max_retry_after=_SEAL_MAX_RETRY_AFTER,
                     )
                 if mid is not None:
                     self._tally_redactions(text)
@@ -1236,8 +1262,10 @@ class TelegramRenderer(Renderer):
         self._materialize_chip()  # chip lands only if real post-steer text exists
         # Extract the trailing [OPTIONS:] BEFORE length rotation: if the body
         # overflows, rotation would otherwise seal the options text into an
-        # earlier message and the keyboard would never attach.
-        body_raw, opts = _extract_options(strip_control_comments("".join(self._buf)))
+        # earlier message and the keyboard would never attach. The seal is sent
+        # once and no frame follows it, so this reads the buffered default: an
+        # unclosed [OPTIONS: tail is the assistant's own text and is kept.
+        body_raw, opts = split_options_trailer(strip_control_comments("".join(self._buf)))
         # Trailing control-tag lines are protocol on either side of the trailer;
         # complete tags only -- a partial tail at the seal is prose.
         body_raw = strip_control_comments(body_raw)
@@ -1256,15 +1284,28 @@ class TelegramRenderer(Renderer):
                 self._buf = [summary + ("\n\n" + body if body else "")]
         await self._rotate_on_length()
         if not self._segment_text().strip():
-            # Nothing to post. Earlier rotated segments carried the turn -> stay
-            # silent; otherwise show a placeholder. An extracted keyboard (an
-            # options-only body) is user-facing content and must ALWAYS reach
-            # the user — attach it to the placeholder instead of dropping it.
-            if self._seal_count > 0 and keyboard is None:
-                await self._post_thinking()
-                await self._maybe_send_redaction_notice()
-                return
-            placeholder = "…" if ok else (self._failure_reason or _GENERIC_ERROR_TEXT)
+            # Nothing to post. Earlier rotated segments carried a turn that ended well -> stay
+            # silent; otherwise show a placeholder. An extracted keyboard (an options-only body)
+            # is user-facing content and must ALWAYS reach the user — attach it to the placeholder.
+            failed = not ok
+            # A seal count alone does not prove a segment carried text: an acked steer
+            # seals an empty pre-steer segment, so the driver's verdict decides whether
+            # the turn had no text at all.
+            if self._seal_count > 0 and keyboard is None and not self.empty_turn_notice:
+                # A synthesised ``error:`` stop (a tool stall) fails too. A good end retires
+                # the bubble a tool call or stall mark opened after the last steer: no answer.
+                from kiro_crew.agent_sdk.drivers import acp_vocab as vocab
+
+                stop_class = vocab.classify_stop_reason(stop_reason).name
+                if stop_class in (vocab.STOP_CLASS_SUCCEEDED, vocab.STOP_CLASS_CANCELLED):
+                    await self._retire_live_frame()
+                    await self._post_thinking()
+                    await self._maybe_send_redaction_notice()
+                    return
+                failed = True
+            placeholder = self.empty_turn_notice or (
+                (self._failure_reason or _GENERIC_ERROR_TEXT) if failed else "…"
+            )
             # A failed edit falls through to a send that replaces the frame, as the seal does.
             async with self._frame_lock:
                 stale_mid = self._stream_mid
@@ -1383,12 +1424,19 @@ class TelegramRenderer(Renderer):
             mid = self._stream_mid
             self._stream_mid = None
             ok = await self._client.edit_message(
-                self._chat_id, mid, html_text, parse_mode="HTML", retry_plain=False
+                self._chat_id,
+                mid,
+                html_text,
+                parse_mode="HTML",
+                retry_plain=False,
+                max_retry_after=_SEAL_MAX_RETRY_AFTER,
             )
             if ok:
                 self._record_sent(chunk)
                 return True, None
-            if await self._client.edit_message(self._chat_id, mid, _strip_md(chunk)):
+            if await self._client.edit_message(
+                self._chat_id, mid, _strip_md(chunk), max_retry_after=_SEAL_MAX_RETRY_AFTER
+            ):
                 self._record_sent(chunk)
                 return True, None
             # The frame may still exist; the chunk goes out below it.
@@ -1399,10 +1447,14 @@ class TelegramRenderer(Renderer):
             parse_mode="HTML",
             retry_plain=False,
             message_thread_id=self._thread_id,
+            max_retry_after=_SEAL_MAX_RETRY_AFTER,
         )
         if mid2 is None:
             if await self._client.send_message(
-                self._chat_id, _strip_md(chunk), message_thread_id=self._thread_id
+                self._chat_id,
+                _strip_md(chunk),
+                message_thread_id=self._thread_id,
+                max_retry_after=_SEAL_MAX_RETRY_AFTER,
             ):
                 self._record_sent(chunk)
                 return True, stale_mid
@@ -1488,6 +1540,7 @@ class TelegramRenderer(Renderer):
 
     # Bound from renderer_live: chunk intake and the live frame.
     on_text_chunk = _renderer_live.on_text_chunk
+    on_refusal_hop = _renderer_live.on_refusal_hop
     _materialize_chip = _renderer_live._materialize_chip
     _rotate_at_markers = _renderer_live._rotate_at_markers
     _open_new_message = _renderer_live._open_new_message

@@ -13,6 +13,7 @@ resolve second, close every connection at teardown.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import json
 from pathlib import Path
@@ -334,6 +335,17 @@ class TestAFailedImportLeavesNoDatabaseBehind:
         assert "could not be read as JSON" in capsys.readouterr().err
         assert not db_path.exists()
 
+    def test_a_utf16_export_is_named_and_creates_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Windows PowerShell 5.1's `memory export > rows.json` saves UTF-16 with a mark."""
+        db_path = self._deleted_db_store()
+        dump = tmp_path / "rows.json"
+        dump.write_bytes(codecs.BOM_UTF16_LE + '{"semantic": []}'.encode("utf-16-le"))
+        err = _refused(capsys, mem_action="import", file=str(dump), store=_ACME)
+        assert err == f"Error: {dump}: it is saved as UTF-16; re-save it as UTF-8\n"
+        assert not db_path.exists()
+
     def test_a_non_object_payload_creates_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -540,6 +552,17 @@ class TestImportWritesToTheStoreItWasGiven:
         # The degraded resolution's target, checked explicitly: a refusal that
         # still wrote would have put the row here.
         assert _semantic_keys(DEFAULT_MEMORY_STORE) == [_GLOBAL_KEY]
+
+    def test_an_export_saved_with_a_utf8_byte_order_mark_imports(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes the mark."""
+        dump = tmp_path / "rows.json"
+        rows = json.dumps({"semantic": [{"key": _BETA_KEY, "value": "x"}]})
+        dump.write_bytes(codecs.BOM_UTF8 + rows.encode("utf-8"))
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert "Import complete" in capsys.readouterr().out
+        assert _semantic_keys(_BETA) == [_BETA_KEY]
 
 
 class TestTheMarkdownLayerIsRefusedRatherThanReportedEmpty:
@@ -789,8 +812,12 @@ class TestAnImportThatWritesNothingLeavesNoDatabase:
         dump = tmp_path / "rows.json"
         dump.write_text(json.dumps({"semantic": [None]}), encoding="utf-8")
 
-        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
-        out = capsys.readouterr().out
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        out = captured.out
+        assert "no row in" in captured.err
         assert "still has no" not in out
         assert db_path.exists()
         assert _semantic_keys(_ACME) == [_ACME_KEY]
@@ -1087,15 +1114,16 @@ class TestCleanupTouchesOnlyWhatThisImportCreated:
 
 
 class TestFacetsDroppedOnImportAreReported:
-    """A V1 destination cannot hold facets, so the drop has to be said out loud.
+    """An import writes no facets, so the drop has to be said out loud.
 
-    A V2 export reads the canonical relation, so its rows carry scope, surface, crew,
-    session_key and derived_from, and ``import_memory`` writes none of them. The rows
-    still land -- that is what makes a V1 store the recovery destination -- but an
-    operation reporting only success would make the attribution loss invisible.
+    An export's rows carry scope, surface, crew, session_key and derived_from (a V2
+    store's from the canonical relation, a named V1 store's copied on from
+    ``memory_items``), and ``import_memory`` writes none of them. The rows still land
+    -- that is what makes a V1 store the recovery destination -- but an operation
+    reporting only success would make the attribution loss invisible.
     """
 
-    def test_a_facet_bearing_payload_reports_what_the_destination_cannot_hold(
+    def test_a_facet_bearing_payload_reports_the_attribution_the_import_drops(
         self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         dump = tmp_path / "rows.json"
@@ -1103,8 +1131,8 @@ class TestFacetsDroppedOnImportAreReported:
             json.dumps(
                 {
                     "semantic": [
-                        {"key": "k1", "value": "v1", "scope": "repo:x", "crew": "acme"},
-                        {"key": "k2", "value": "v2"},
+                        {"key": "pref.k1", "value": "v1", "scope": "repo:x", "crew": "acme"},
+                        {"key": "pref.k2", "value": "v2"},
                     ]
                 }
             ),
@@ -1119,12 +1147,22 @@ class TestFacetsDroppedOnImportAreReported:
         assert "1 payload row(s) carried carve facets" in out
         assert "the export file still holds it" in out
 
+    @pytest.mark.parametrize(
+        "facets",
+        [{}, dict.fromkeys(cc._IMPORT_FACET_KEYS, "")],
+        ids=["no-facet-keys", "every-facet-empty"],
+    )
     def test_a_payload_without_facets_says_nothing(
-        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str], facets: dict
     ) -> None:
-        """Control: the note must not fire on an ordinary V1-to-V1 copy."""
+        """Control: the note must not fire on an ordinary V1-to-V1 copy.
+
+        A named V1 store's export writes every facet key, ``""`` on a row no writer
+        stamped, and an empty facet attributes nothing.
+        """
         dump = tmp_path / "rows.json"
-        dump.write_text(json.dumps({"semantic": [{"key": "k1", "value": "v1"}]}), "utf-8")
+        row = {"key": "pref.k1", "value": "v1", **facets}
+        dump.write_text(json.dumps({"semantic": [row]}), "utf-8")
 
         cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
         out = capsys.readouterr().out
@@ -1142,6 +1180,76 @@ class TestFacetsDroppedOnImportAreReported:
         from kiro_crew import memory_schema
 
         assert cc._IMPORT_FACET_KEYS == tuple(memory_schema.FACET_NAMES)
+
+
+class TestASkippedRowIsExplained:
+    """A skip names the rule it broke, and an import that landed nothing exits 1."""
+
+    def test_a_file_that_is_not_an_export_is_refused(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"hello": 1}), encoding="utf-8")
+        err = _refused(capsys, mem_action="import", file=str(dump), store=_BETA)
+        assert "is not a Kiro Crew memory export" in err
+        assert _semantic_keys(_BETA) == []
+
+    def test_every_row_skipped_names_the_prefixes_and_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"semantic": [{"key": "k1", "value": "v1"}]}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        out, err = capsys.readouterr()
+        assert "Skipped:  1" in out
+        assert "Skipped 1 row(s)" in err
+        assert "pref.*" in err and "confidence" in err and "kirocrew -v memory import" in err
+        assert "Error: no row in" in err
+        assert _semantic_keys(_BETA) == []
+
+    def test_a_partial_import_explains_the_skip_and_exits_zero(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        rows = [{"key": _BETA_KEY, "value": "x"}, {"key": "k1", "value": "v1"}]
+        dump.write_text(json.dumps({"semantic": rows}), "utf-8")
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        out, err = capsys.readouterr()
+        assert "Semantic: 1" in out
+        assert "Skipped 1 row(s)" in err
+        assert "Error:" not in err
+        assert _semantic_keys(_BETA) == [_BETA_KEY]
+
+    def test_re_importing_stored_episodes_lands_none_and_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        episodes = [{"text": "the deploy runs every friday afternoon"}]
+        dump.write_text(json.dumps({"episodic": episodes * 2}), "utf-8")
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        out, err = capsys.readouterr()
+        assert "Episodic: 1" in out and "Skipped:  1" in out
+        assert "Error:" not in err
+        dump.write_text(json.dumps({"episodic": episodes}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "the store already holds it" in err and "Error: no row in" in err
+
+    def test_every_episode_rejected_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"episodic": [{"text": "tiny"}, None]}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Skipped 2 row(s)" in err and "Error: no row in" in err
+        assert '"text" of 10 to 2000 characters' in err
 
 
 class TestAnInterruptedImportIsReportedNotDeleted:

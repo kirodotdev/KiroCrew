@@ -362,6 +362,10 @@ async function postShutdown({
   // True for a stop the user chose (Quit). The body then says so, and the gateway
   // ends the YOLO and chat trust it would keep across any other exit.
   userStop = false,
+  // True when the app relaunches right after this stop. The gateway then records
+  // the chats it cuts as a planned restart's, so the next start resumes them even
+  // on the same build.
+  restart = false,
 }) {
   const target = dialTarget(backendUrl);
   if (!target || !kirocrewHome) return false;
@@ -379,7 +383,9 @@ async function postShutdown({
   let u;
   try { u = new URL(`${target.origin}/api/shutdown`); } catch { return false; }
 
-  const body = userStop ? JSON.stringify({ user_stop: true }) : "";
+  const body = userStop
+    ? JSON.stringify({ user_stop: true })
+    : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
     const headers = { "X-Local-Secret": secret };
     if (body) {
@@ -408,6 +414,140 @@ async function postShutdown({
     }
     return false;
   })();
+}
+
+// The HTTP answers that mean the gateway has no idle check this app can use: an
+// older build without the route (an unknown path answers 404 or an auth
+// refusal, depending on its middleware), one without the committing body (400),
+// or one that runs no orchestrator to ask (503).
+const IDLE_CHECK_UNSUPPORTED = new Set([400, 401, 403, 404, 405, 503]);
+// An idle answer is a few counts; a body past this is not one.
+const IDLE_ANSWER_MAX_BYTES = 64 * 1024;
+// A commit answers only after the gateway paused and drained admission, and
+// the gateway lets that drain run for 30 seconds (_UPDATE_DRAIN_TIMEOUT_SECS).
+// It finishes a commit whose caller hung up, so an ask that gave up sooner
+// would read "no answer" for a hold the gateway takes afterwards.
+const IDLE_COMMIT_TIMEOUT_MS = 40_000;
+
+/**
+ * POST /api/restart/when-idle: whether stopping this gateway now would cut
+ * running work. `commit` makes an idle answer a promise: the gateway pauses
+ * and fences new turns until it stops or `release` reopens them.
+ *
+ * The secret goes in `X-Internal-Secret`, the header that path checks, and is
+ * chosen exactly as postShutdown chooses it: only the entries the gateway
+ * published for the dialed loopback listener, each tried in order, never the
+ * home-wide `.local_secret`.
+ *
+ * Resolves to plain data and never rejects:
+ * `{state: "idle"}`; `{state: "busy", turns, background}`; either with
+ * `heldOff`, the gateway's non-empty `held_off` reason, when it sent one;
+ * an idle answer with `cronClaims`, the gateway's `cron_claims` count, when it
+ * sent one (a commit answer from a gateway that counts them);
+ * `{state: "released", released}` for a release the gateway answered, where
+ * `released` is false when the gateway held no new turns back at that moment;
+ * `{state: "unsupported"}` for a route or body this gateway does not know, or
+ * a plain or release answer it cannot read; `{state: "down"}` when no usable
+ * secret or target exists, no answer came back, or a commit's answer cannot
+ * be read.
+ *
+ * @returns {Promise<{state: string, turns?: number, background?: number, heldOff?: string, released?: boolean}>}
+ */
+async function askGatewayIdle({
+  backendUrl,
+  kirocrewHome,
+  httpMod = http,
+  fsMod = fs,
+  pathMod = path,
+  commit = false,
+  release = false,
+  timeoutMs = commit ? IDLE_COMMIT_TIMEOUT_MS : 5000,
+}) {
+  const down = { state: "down" };
+  const unsupported = { state: "unsupported" };
+  // A 200 the app cannot read: after a commit the gateway may have taken the
+  // hold, so it counts as no answer rather than a refusal.
+  const unreadable = commit ? down : unsupported;
+  try {
+    const target = dialTarget(backendUrl);
+    if (!target || !kirocrewHome) return down;
+    const secretList = listenerSecretsFor({
+      target, home: kirocrewHome, path: pathMod, fs: fsMod,
+    });
+    if (!secretList || !secretList.length) return down;
+    const u = new URL(`${target.origin}/api/restart/when-idle`);
+    const body = JSON.stringify(commit ? { commit: true } : release ? { release: true } : {});
+    const count = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
+    const read = (req, res, resolve) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        resolve(IDLE_CHECK_UNSUPPORTED.has(res.statusCode) ? unsupported : down);
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > IDLE_ANSWER_MAX_BYTES) { req.destroy(); resolve(unreadable); return; }
+        chunks.push(chunk);
+      });
+      res.on("error", () => resolve(down));
+      res.on("end", () => {
+        let answer = null;
+        try { answer = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* unreadable */ }
+        // Why the gateway would refuse a stop right now (a worktree removal
+        // or a cutover); older gateways never send it.
+        const heldOff = typeof answer?.held_off === "string" && answer.held_off ? { heldOff: answer.held_off } : {};
+        // The cron runs `idle` leaves out (claimed, unfinished fires), on a
+        // commit answer from a gateway that counts them; absent on older ones.
+        const cronClaims = Number.isInteger(answer?.cron_claims) && answer.cron_claims >= 0
+          ? { cronClaims: answer.cron_claims } : {};
+        if (release && typeof answer?.released === "boolean") resolve({ state: "released", released: answer.released });
+        else if (answer?.idle === true) resolve({ state: "idle", ...heldOff, ...cronClaims });
+        else if (answer?.idle === false) {
+          resolve({ state: "busy", turns: count(answer.turns), background: count(answer.background), ...heldOff });
+        } else resolve(unreadable);
+      });
+    };
+    const attempt = (secret) => new Promise((resolve) => {
+      const req = httpMod.request(
+        {
+          hostname: u.hostname,
+          port: u.port,
+          path: u.pathname,
+          method: "POST",
+          headers: {
+            "X-Internal-Secret": secret,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          try { read(req, res, resolve); } catch { resolve(down); }
+        },
+      );
+      req.on("error", () => resolve(down));
+      req.on("timeout", () => { req.destroy(); resolve(down); });
+      req.end(body);
+    });
+    // A stale entry is refused like an unknown route, so every candidate is
+    // tried and a readable answer from any of them wins. A candidate that got
+    // no answer may be the live one, so its "down" outranks another's refusal,
+    // and a commit is never sent again under another secret after one.
+    let sawDown = false;
+    for (const secret of secretList) {
+      const answer = await attempt(secret);
+      if (answer.state === "idle" || answer.state === "busy" || answer.state === "released") return answer;
+      if (answer.state === "down") {
+        sawDown = true;
+        if (commit) break;
+      }
+    }
+    return sawDown ? down : unsupported;
+  } catch {
+    return down;
+  }
 }
 
 function pidIsAlive(pid, signalPidFn) {
@@ -573,6 +713,8 @@ function syncDir(dir, fsMod) {
  *   fit inside this function's deadline — it is awaited, never pre-empted, since
  *   cutting it short would kill the parent alone and orphan the very descendants
  *   it exists to reap.
+ * @param {(line:string) => void} [opts.log] where a rejected tree kill is
+ *   reported, once per rejection, before the single-pid kill it falls back to.
  * @param {(pid:number) => Promise<number[]>} [opts.listDescendantsFn] POSIX:
  *   every live descendant of pid, deepest first. With getCommandFn, turns on
  *   the shim handling above; without either, POSIX signals the child alone.
@@ -606,11 +748,14 @@ async function stopGatewayGracefully(
     listDescendantsFn = null,
     getCommandFn = null,
     signalPidFn = (pid, signal) => process.kill(pid, signal),
+    log = () => {},
     survivorPollMs = 200,
     survivorGraceMs = 10000,
     termGraceMs = survivorGraceMs,
     // A stop the user chose (Quit): passed to postShutdown, see there.
     userStop = false,
+    // A stop before the app's own relaunch: passed to postShutdown, see there.
+    restart = false,
   } = {}
 ) {
   // A Quit marks its stop first, before anything is sent, and also when the child
@@ -661,7 +806,17 @@ async function stopGatewayGracefully(
       const killPid = () => {
         if (proc.exitCode === null) { try { proc.kill(signal); } catch {} }
       };
-      if (useTreeKill) { treeKillInFlight = killTreeFn(proc.pid).catch(killPid); return; }
+      if (useTreeKill) {
+        treeKillInFlight = killTreeFn(proc.pid).catch((err) => {
+          // The code only: an exec error's message carries taskkill's path and
+          // output. A rejection with neither code nor signal was refused before
+          // taskkill ran, as windowsTaskkill's identity check does.
+          const code = (err && (err.code ?? err.signal)) ?? "refused";
+          log(`gateway tree kill failed for pid=${proc.pid}: ${code}; falling back to a single-pid kill`);
+          killPid();
+        });
+        return;
+      }
       if (!listsTree || !proc.pid || signal !== "SIGTERM") { killPid(); return; }
       // List BEFORE signalling: the signal re-parents the tree to init.
       termPending = true;
@@ -701,7 +856,7 @@ async function stopGatewayGracefully(
     armEscalation(deadline);
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
-    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop }).then((ok) => {
+    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });
@@ -1169,6 +1324,7 @@ async function isServiceManaged(pid, getPpid, isLaunchdJob = null) {
 }
 
 module.exports = {
+  askGatewayIdle,
   confirmedFree,
   markUserStop,
   postShutdown,

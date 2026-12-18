@@ -5,6 +5,7 @@ import { useAppSelector, useAppDispatch } from '../store'
 import { triggerRefresh } from '../store/dashboardSlice'
 import type { RootState } from '../store'
 import { api } from '../api/client'
+import { readThroughRestart } from '../api/queryClient'
 import { ApiError } from '../api/apiError'
 import ApprovalCard from '../components/ApprovalCard'
 import ErrorNotice from '../components/ErrorNotice'
@@ -17,6 +18,7 @@ import AgentSelector from '../components/AgentSelector'
 import { useAgents } from '../hooks/useAgents'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useMenuKeyboard, menuItemsOf } from '../hooks/useMenuKeyboard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { AnimatePresence } from 'framer-motion'
 import DetailPanel from '../components/DetailPanel'
 
@@ -25,6 +27,7 @@ import { useListDetailView } from '../hooks/useListDetailView'
 import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ListDetailBack from '../components/ListDetailBack'
 import { fmtDateFields, fmtList } from '../i18n/format'
+import { showInvisible } from '../utils/invisibleText'
 // ── Types ──
 
 interface ChannelAgent {
@@ -34,6 +37,10 @@ interface ChannelAgent {
   state: 'pending' | 'working' | 'listening' | 'done' | 'failed' | 'tool_running'
   listenMode: 'all' | 'mention' | 'silent'
   approvalPolicy: 'all' | 'writes' | 'trusted'
+  isOrchestrator: boolean
+  /** Dismissed from the room: listed as done and named on messages addressed to
+   *  it, but no longer a seat the server routes to or can change. */
+  departed?: boolean
 }
 
 interface ChannelMessage {
@@ -85,6 +92,7 @@ const mapAgent = (a: any): ChannelAgent => ({
   id: a.id, role: a.role, agentName: a.agent_name || a.agentName || '', state: a.state || 'pending',
   listenMode: a.listen_mode || a.listenMode || 'mention',
   approvalPolicy: a.approval_policy || a.approvalPolicy || 'writes',
+  isOrchestrator: !!(a.is_orchestrator ?? a.isOrchestrator),
 })
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mapMsg = (m: any): ChannelMessage => ({
@@ -95,10 +103,13 @@ const mapMsg = (m: any): ChannelMessage => ({
   replyCount: m.reply_count || m.replyCount || 0,
   meta: m.meta && typeof m.meta === 'object' ? m.meta : undefined,
 })
+// The server's record of a dismissed seat carries only its id, role and agent name.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mapDeparted = (a: any): ChannelAgent => ({ ...mapAgent(a), state: 'done', isOrchestrator: false, departed: true })
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mapChannel = (c: any): Channel => ({
   id: c.id, topic: c.topic,
-  agents: Object.values(c.members || {}).map(mapAgent),
+  agents: [...Object.values(c.members || {}).map(mapAgent), ...(Array.isArray(c.departed) ? c.departed : []).map(mapDeparted)],
   messages: (c.messages || []).map(mapMsg),
 })
 
@@ -243,7 +254,7 @@ export function MessageBubble({ msg, agents, onReply, onOpenThread, onApprove }:
             crash (an unmodeled nesting spelling past the depth bound, an
             unknown HTML element) degrades this one message instead of
             escalating to the app-level ErrorBoundary and replacing the view. */}
-        <div className="text-sm text-text">{msg.msgType === 'approval' ? <span className="whitespace-pre-wrap">{msg.content}</span> : <MessageErrorBoundary rawContent={msg.content}><MarkdownRenderer content={msg.content} /></MessageErrorBoundary>}</div>
+        <div className="text-sm text-text">{msg.msgType === 'approval' ? <span className="whitespace-pre-wrap">{showInvisible(msg.content)}</span> : <MessageErrorBoundary rawContent={msg.content}><MarkdownRenderer content={msg.content} softBreaks /></MessageErrorBoundary>}</div>
         {/* Approval card. The title is the tool name the backend embedded in
             the message — the TrustDropdown derives its trust_command /
             trust_base patterns from it, so the agent ROLE (fromRole) is only
@@ -306,7 +317,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
   // navigation with wrap, Home/End, Tab containment). The shared hook owns it
   // for all role="menu" surfaces rather than re-spelled here.
   // The rows are native <button>s (`Btn`), so the hook's item discovery finds
-  // them with no extra markup. Escape stays owned by the dismiss effect below:
+  // them with no extra markup. Escape stays owned by the Escape layer below:
   // what "close" means here — menu state, focus restore — is this host's
   // business. Focus ENTRY is host-owned too (`focusFirstOnOpen: false`): this
   // menu is not portalled and sits inside the agents rail's scroll container,
@@ -319,21 +330,22 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
     if (menu) menuItemsOf(menuListRef.current)[0]?.focus({ preventScroll: true })
   }, [menu])
 
+  // Escape closes the menu through the page-wide Escape stack (#25202), so one
+  // press closes this menu and nothing under it.
+  useEscapeLayer(menu, () => {
+    setMenu(false)
+    // Focus lives inside the menu at this point (focus entry on open, Tab
+    // containment while open, and any outside mousedown already closed the
+    // menu) — hand it back to the trigger before its row unmounts.
+    triggerRef.current?.focus()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
     if (!menu) return
     const close = (e: MouseEvent) => { if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(false) }
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMenu(false)
-        // Focus lives inside the menu at this point (focus entry on open, Tab
-        // containment while open, and any outside mousedown already closed the
-        // menu) — hand it back to the trigger before its row unmounts.
-        triggerRef.current?.focus()
-      }
-    }
     document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', esc)
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
+    return () => document.removeEventListener('mousedown', close)
   }, [menu])
 
   return (
@@ -342,7 +354,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
       <div className="flex-1 min-w-0">
         <div className="text-sm font-medium text-text truncate">{agent.role}</div>
         {agent.agentName && <div className="text-[11px] text-muted font-mono truncate">{agent.agentName}</div>}
-        <div className="relative inline-block" ref={menuRef}>
+        {!agent.departed && <div className="relative inline-block" ref={menuRef}>
           <Btn ref={triggerRef} onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu} className="!p-0 !border-none !rounded-none text-[13px] text-muted hover:text-text">
             <Badge variant={LISTEN_BADGE[agent.listenMode]?.variant || 'warn'}>{LISTEN_BADGE[agent.listenMode]?.label || agent.listenMode}</Badge>
           </Btn>
@@ -361,7 +373,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
               </Btn>
             ))}
           </div>}
-        </div>
+        </div>}
       </div>
       {/* One button across both states, never unmounted: it holds the focus of the user who
           pressed it, and reusing its slot keeps the role name from truncating to a glyph. */}
@@ -386,7 +398,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
               : <RotateCcw className="lucide-inline" />}
         </Btn>
       )}
-      <Btn onClick={onDismiss} aria-label={i18nT('pages.channelPage.dismiss')} danger title={i18nT('pages.channelPage.dismiss')}><X className="lucide-inline" /></Btn>
+      {!agent.departed && <Btn onClick={onDismiss} aria-label={i18nT('pages.channelPage.dismiss')} danger title={i18nT('pages.channelPage.dismiss')}><X className="lucide-inline" /></Btn>}
     </div>
   )
 }
@@ -703,7 +715,7 @@ function ChannelListItem({ ch, active, onClick }: { ch: Channel; active: boolean
     <Btn onClick={onClick} className={`w-full text-left px-3 py-2.5 !rounded-lg !border-none ${active ? 'bg-accent/15 text-text-strong' : 'text-muted hover:bg-bg-hover hover:text-text'}`}>
       <div className="text-sm font-medium truncate">{ch.topic}</div>
       <div className="flex items-center gap-2 mt-1 text-[13px] text-muted">
-        <span>{i18nT('pages.channelPage.agent_2', { count: ch.agents.length })}</span>
+        <span>{i18nT('pages.channelPage.agent_2', { count: ch.agents.filter(a => !a.departed).length })}</span>
         {working > 0 && <Badge variant="ok"><span className="inline-block w-2.5 h-2.5 rounded-full bg-[var(--ok)]" /> {working} {i18nT('pages.channelPage.active')}</Badge>}
       </div>
     </Btn>
@@ -834,7 +846,9 @@ export default function ChannelPage() {
   // Load channels on mount
   const reload = useCallback(async () => {
     try {
-      const res = await api.channelsList()
+      // A page opened while the gateway boots gets 503 until channels load:
+      // ride that out on the shared restart ladder before reporting a failure.
+      const res = await readThroughRestart(() => api.channelsList())
       const mapped = (res.channels || []).map(mapChannel)
       setChannels(mapped)
       setListFailed(false)
@@ -903,6 +917,28 @@ export default function ChannelPage() {
     }).catch(e => fail('pages.channelPage.failed_to_load_channel', e))
   }, [activeId, fail])
 
+  // Re-read one channel from the server and let ITS answer replace the row: after
+  // a refused optimistic change, when a departure moved the orchestrator seat
+  // (see the `channel_agent_left` handler), and after a context clear. A
+  // hand-rolled rollback cannot tell the optimistic value from one a socket event
+  // (`channel_agent_left`) or a newer request wrote in the meantime, so it could
+  // resurrect a genuinely removed agent or overwrite a later, successful change.
+  // If the re-read fails too, the row is left as is; the notice already names
+  // the failure. `agentsOnly` takes just the member list from the answer and
+  // keeps the held transcript: the read returns only the newest messages, so a
+  // full replacement would drop older ones the page already shows. Only a
+  // channel-wide context clear, which wipes the shared history, takes the
+  // whole answer.
+  const reconcileChannel = useCallback(async (channelId: string, { agentsOnly = false } = {}) => {
+    try {
+      const res = await api.channelGet(channelId)
+      const fresh = mapChannel(res)
+      setChannels(prev => prev.map(c => c.id !== channelId ? c : agentsOnly ? { ...c, agents: fresh.agents } : fresh))
+    } catch (e) {
+      fail('pages.channelPage.failed_to_load_channel', e, { keepExisting: true })
+    }
+  }, [fail])
+
   // Channel WS events dispatched via existing useWebSocket in shell/appShell.tsx
   // Listen for custom events on window
   useEffect(() => {
@@ -932,8 +968,13 @@ export default function ChannelPage() {
       } else if (type === 'channel_agent_joined') {
         reload()
       } else if (type === 'channel_agent_left') {
+        // The server hands a dismissed orchestrator's seat to another member and
+        // switches it to listen to all messages, but broadcasts only the departure,
+        // so the successor's row is re-read from the server.
+        const left = channelsRef.current.find(c => c.id === data.channel_id)?.agents.find(a => a.id === data.agent_id)
+        if (left?.isOrchestrator) reconcileChannel(data.channel_id, { agentsOnly: true })
         setChannels(prev => prev.map(c => c.id === data.channel_id ? {
-          ...c, agents: c.agents.map(a => a.id === data.agent_id ? { ...a, state: 'done' as const } : a)
+          ...c, agents: c.agents.map(a => a.id === data.agent_id ? { ...a, state: 'done' as const, departed: true } : a)
         } : c))
       } else if (type === 'channel_context_cleared' && data.scope === 'all') {
         // Another client cleared shared context — drop our stale message buffer.
@@ -942,7 +983,7 @@ export default function ChannelPage() {
     }
     window.addEventListener('kirocrew-channel', handler)
     return () => window.removeEventListener('kirocrew-channel', handler)
-  }, [reload])
+  }, [reload, reconcileChannel])
 
   // Scroll the list itself: `scrollIntoView` would also scroll every scrollable
   // ancestor, dragging the page past the composer.
@@ -956,7 +997,7 @@ export default function ChannelPage() {
   const sendMessage = async (text: string, tid?: string): Promise<boolean> => {
     if (!text.trim() || !channel) return false
     const msg = text.trim()
-    const mentionIds = channel.agents.filter(a => msg.toLowerCase().includes('@' + a.role.toLowerCase())).map(a => a.id)
+    const mentionIds = channel.agents.filter(a => !a.departed && msg.toLowerCase().includes('@' + a.role.toLowerCase())).map(a => a.id)
     setPostError(null)
     try {
       await api.channelPost(channel.id, msg, mentionIds.length ? mentionIds : undefined, tid)
@@ -988,21 +1029,6 @@ export default function ChannelPage() {
     if (await sendMessage(input)) setInput('')
   }
 
-  // After a refused optimistic change, re-read the channel from the server and
-  // let ITS answer replace the row. A hand-rolled rollback cannot tell the
-  // optimistic value from one a socket event (`channel_agent_left`) or a
-  // newer request wrote in the meantime, so it could resurrect a genuinely
-  // removed agent or overwrite a later, successful change. If the re-read
-  // fails too, the row is left as is; the notice already names the failure.
-  const reconcileChannel = useCallback(async (channelId: string) => {
-    try {
-      const res = await api.channelGet(channelId)
-      setChannels(prev => prev.map(c => c.id === channelId ? mapChannel(res) : c))
-    } catch (e) {
-      fail('pages.channelPage.failed_to_load_channel', e, { keepExisting: true })
-    }
-  }, [fail])
-
   // One entry per outstanding clear, so a per-agent clear settling while the channel-wide one
   // is still open does not re-enable the destructive button.
   const [clearBusyTargets, setClearBusyTargets] = useState<string[]>([])
@@ -1014,7 +1040,7 @@ export default function ChannelPage() {
           ? await api.channelClearContext(target, 'agent', agentId)
           : await api.channelClearContext(target, 'all')
         noteClearResult(target, r, scope, agentId)
-        await reconcileChannel(target)
+        await reconcileChannel(target, { agentsOnly: scope === 'agent' })
         return r
       } catch (e) {
         failClearContext(target, e, agentId)
@@ -1084,9 +1110,9 @@ export default function ChannelPage() {
   // contradict itself until the next reload.
   const handleDismiss = async (agentId: string) => {
     if (!channel) return
-    setChannels(prev => prev.map(c => c.id !== channel.id ? c : { ...c, agents: c.agents.map(a => a.id === agentId ? { ...a, state: 'done' as const } : a) }))
+    setChannels(prev => prev.map(c => c.id !== channel.id ? c : { ...c, agents: c.agents.map(a => a.id === agentId ? { ...a, state: 'done' as const, departed: true } : a) }))
     try { await api.channelDismissAgent(channel.id, agentId) } catch (e) {
-      await reconcileChannel(channel.id)
+      await reconcileChannel(channel.id, { agentsOnly: true })
       fail('pages.channelPage.failed_to_dismiss_agent', e)
     }
   }
@@ -1095,7 +1121,7 @@ export default function ChannelPage() {
     if (!channel) return
     setChannels(prev => prev.map(c => c.id !== channel.id ? c : { ...c, agents: c.agents.map(a => a.id === agentId ? { ...a, listenMode: mode } : a) }))
     try { await api.channelUpdateAgent(channel.id, agentId, { listen: mode }) } catch (e) {
-      await reconcileChannel(channel.id)
+      await reconcileChannel(channel.id, { agentsOnly: true })
       fail('pages.channelPage.failed_to_update_agent', e)
     }
   }
@@ -1186,7 +1212,7 @@ export default function ChannelPage() {
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <Btn onClick={() => { setShowAgents(v => !v); if (isMobile) setThreadId(null) }}>
-                <Users className="lucide-inline" /> {i18nT('pages.channelPage.agent_2', { count: channel.agents.length })}
+                <Users className="lucide-inline" /> {i18nT('pages.channelPage.agent_2', { count: channel.agents.filter(a => !a.departed).length })}
                 {channel.agents.some(a => a.state === 'working' || a.state === 'tool_running') && <Badge variant="ok"><Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} aria-label={i18nT('pages.channelPage.state_working')} /></Badge>}
               </Btn>
               {/* `aria-disabled` plus an early return, NOT `disabled`: the dialog's focus trap

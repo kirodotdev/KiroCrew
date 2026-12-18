@@ -1205,3 +1205,21 @@ def test_a_remote_grant_is_masked_once_the_crews_policy_denies_trust(monkeypatch
     # Only the remote scope stands in for Trust; another scoped grant is unchanged.
     assert _slot_is_trusted(app) is True
     assert slot_projection.live_trust_scope(app) == app._trust_scope
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_pane_cannot_start_a_trusted_worker(state, preview):
+    # A trusted item grants a standing auto-approval that outlives the pane's
+    # capability; a relayed approval is one call only, so the create is refused.
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots",
+            json={"work_item": _work_item(trust=True)},
+            headers={PANE_RELAY_MARKER: "1"},
+        )
+        body = await resp.json()
+    assert resp.status == 403, body
+    assert body["code"] == "relayed_pane_one_call_only"
+    assert not mailbox.item_exists(mailbox.parse_work_item(_work_item(trust=True)))

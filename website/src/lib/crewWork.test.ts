@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
-import { crewNeedsYou, crewWorkCounts, longestStalledWork, nextCrewWorkDeadline, stalledWorkKeys, useCrewWorkClock } from './crewWork'
+import { crewNeedsYou, crewWorkCounts, hasModelTurn, longestStalledWork, nextCrewWorkDeadline, stalledWorkKeys, useCrewWorkClock } from './crewWork'
 import type { CrewWorkItemFacts } from '../types'
 
 const NOW = 1_800_000_000_000
@@ -76,18 +76,39 @@ describe('stalledWorkKeys / longestStalledWork — who has been quiet longest', 
 
   it('crewNeedsYou counts a worker in both sources once and distinct ones apart', () => {
     const listed = [{ key: 'a', group: 'approval' }, { key: 'b', group: 'waiting' }]
-    expect(crewNeedsYou(listed, ['a'], 1, ['a'])).toBe(1)
-    expect(crewNeedsYou(listed, ['a'], 1, ['b'])).toBe(2)
+    expect(crewNeedsYou(listed, ['a'], 1, ['a'], [])).toBe(1)
+    expect(crewNeedsYou(listed, ['a'], 1, ['b'], [])).toBe(2)
     // No keys from the gateway (or an unbound worker): the item adds its own count.
-    expect(crewNeedsYou(listed, ['a'], 1, undefined)).toBe(2)
-    expect(crewNeedsYou(listed, [], 2, ['a', ''])).toBe(2)
+    expect(crewNeedsYou(listed, ['a'], 1, undefined, [])).toBe(2)
+    expect(crewNeedsYou(listed, [], 2, ['a', ''], [])).toBe(2)
     // Before the list answers, the live rows' approval keys stand, deduped against the ledger.
-    expect(crewNeedsYou(undefined, ['b', 'c'], 0, [])).toBe(2)
-    expect(crewNeedsYou(undefined, ['b'], 1, ['b'])).toBe(1)
-    // A worker whose turn runs again moved on: its ledger ask is not counted.
-    expect(crewNeedsYou([{ key: 'a', group: 'working' }], [], 1, ['a'])).toBe(0)
+    expect(crewNeedsYou(undefined, ['b', 'c'], 0, [], [])).toBe(2)
+    expect(crewNeedsYou(undefined, ['b'], 1, ['b'], [])).toBe(1)
+    // A worker whose model turn runs again moved on: its ledger ask is not counted.
+    expect(crewNeedsYou([{ key: 'a', group: 'working' }], [], 1, ['a'], ['a'])).toBe(0)
+    expect(crewNeedsYou(undefined, [], 1, ['a'], ['a'])).toBe(0)
     // A list that still shows the worker as waiting while its live row asks: one.
-    expect(crewNeedsYou([{ key: 'b', group: 'waiting' }], ['b'], 1, ['b'])).toBe(1)
+    expect(crewNeedsYou([{ key: 'b', group: 'waiting' }], ['b'], 1, ['b'], [])).toBe(1)
+    // An approval and a model turn on the same worker with an ask: the approval, once.
+    expect(crewNeedsYou([{ key: 'a', group: 'approval' }], ['a'], 1, ['a'], ['a'])).toBe(1)
+  })
+
+  it('crewNeedsYou keeps an ask whose worker is working with no model turn (#47488)', () => {
+    // Sub-agents, a workflow or the worker's own loop: the list says working, no turn runs.
+    expect(crewNeedsYou([{ key: 'a', group: 'working' }], [], 1, ['a'], [])).toBe(1)
+    // Another worker's model turn does not drop this one's ask.
+    expect(crewNeedsYou([{ key: 'a', group: 'working' }], [], 1, ['a'], ['b'])).toBe(1)
+    // The live-row mirror before the list answers.
+    expect(crewNeedsYou(undefined, [], 1, ['a'], [])).toBe(1)
+  })
+
+  it('hasModelTurn is a running row that names its turn', () => {
+    expect(hasModelTurn({ running: true, turn: 3 })).toBe(true)
+    // A reserved send with no task yet, or a turn held only on a linked session.
+    expect(hasModelTurn({ running: true })).toBe(false)
+    // At rest the row still names its last turn.
+    expect(hasModelTurn({ running: false, turn: 3 })).toBe(false)
+    expect(hasModelTurn({})).toBe(false)
   })
 
   it('falls back to the stale moment for a worker with no known activity, and is null for none', () => {

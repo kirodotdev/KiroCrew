@@ -251,6 +251,13 @@ async def _feishu_config_save_locked(request: web.Request) -> web.Response:
         _audit_denial(msg)
         return web.json_response({"error": msg, "code": code}, status=400)
 
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "feishu.config.update")
+    if owner_denied is not None:
+        return owner_denied
+
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with a
     # valid dashboard token) cannot widen Feishu access or plant credentials.
@@ -492,6 +499,15 @@ async def _feishu_config_save_locked(request: web.Request) -> web.Response:
                 )
             except ConfigReadError:
                 return _corrupt_config()
+            except OSError:
+                # Full disk, read-only storage: the atomic write left the file as
+                # it was, so this is a refusal the caller can report and retry.
+                logger.warning("feishu config save: config.json write failed", exc_info=True)
+                message = "failed to write config file"
+                _audit_denial(message)
+                return web.json_response(
+                    {"error": message, "code": "config_write_failed"}, status=500
+                )
 
         if env_updates:
             # A failed .env write undoes the config commit above, so a refused

@@ -24,7 +24,18 @@ import base64
 import binascii
 import logging
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Dict, List, Optional, Union
+from typing import (
+    AbstractSet,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Dict,
+    List,
+    Optional,
+    Union,
+)
 
 from kiro_crew.relay_client.ingress import (
     CrewIngress,
@@ -63,6 +74,7 @@ from kiro_crew.relay_client.protocol import (
     response_head_problem,
     split_ws_data,
 )
+from kiro_crew.relay_client.services import answer_service_request
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +82,8 @@ SendFrame = Callable[[Dict[str, Any]], Awaitable[None]]
 #: Send a frame unless the predicate is true once the connection's send lock is held.
 SendUnless = Callable[[Dict[str, Any], Callable[[], bool]], Awaitable[None]]
 StreamDone = Callable[[int], None]
+#: Told how each hand-off to the web server went: ``None`` when it answered.
+HandoffOutcome = Callable[[Optional[BaseException]], None]
 
 #: Methods whose request carries no body unless a framing header says otherwise.
 _BODYLESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -170,13 +184,18 @@ class HttpStream:
         request_credit: bool = False,
         send_unless: Optional[SendUnless] = None,
         on_error: Optional[StreamDone] = None,
+        on_handoff: Optional[HandoffOutcome] = None,
+        services: AbstractSet[str] = frozenset(),
     ) -> None:
         self.id: int = head["id"]
         self._head = head
+        #: The service sources this connection agreed (``relay_client.services``).
+        self._services = services
         self._send = send
         self._send_unless = send_unless
         #: Told the stream's id before its own error frame is queued.
         self._on_error = on_error
+        self._on_handoff = on_handoff or _ignore_handoff
         self._ingress = ingress
         self._on_done = on_done
         self.credit = credit
@@ -368,19 +387,36 @@ class HttpStream:
 
     async def _open(self) -> Optional[IngressResponse]:
         head = self._head
-        request = RelayedRequest(
-            method=head["method"],
-            path=head["path"],
-            query=head["query"],
-            headers=tuple(head["headers"].items()),
-            user=head["user"],
-            user_email=head.get("userEmail", ""),
-            user_name=head.get("userName", ""),
-            access_token=head.get("accessToken"),
-            credited_body=self._request_granted is not None,
-        )
         body = self._iter_body() if self._has_body() else None
-        opening = asyncio.ensure_future(self._ingress.open_http(request, body))
+        opening: "asyncio.Future[IngressResponse]"
+        service = head.get("service")
+        if service is not None:
+            # The relay's own request for one of its doors: served or refused by
+            # its source's handler, never handed to the dashboard.
+            opening = asyncio.ensure_future(
+                answer_service_request(
+                    source=service,
+                    agreed=service in self._services,
+                    access_token=head.get("accessToken"),
+                    method=head["method"],
+                    path=head["path"],
+                    user=head["user"],
+                    body=body,
+                )
+            )
+        else:
+            request = RelayedRequest(
+                method=head["method"],
+                path=head["path"],
+                query=head["query"],
+                headers=tuple(head["headers"].items()),
+                user=head["user"],
+                user_email=head.get("userEmail", ""),
+                user_name=head.get("userName", ""),
+                access_token=head.get("accessToken"),
+                credited_body=self._request_granted is not None,
+            )
+            opening = asyncio.ensure_future(self._ingress.open_http(request, body))
         handed_over = False
         try:
             while True:
@@ -397,9 +433,14 @@ class HttpStream:
                     break
             response = opening.result()
             handed_over = True
+            if service is None:
+                # A service answer never reached the web server, so it says
+                # nothing about the loopback hand-off.
+                self._on_handoff(None)
             return response
         except (IngressUnreachable, IngressUnavailable) as exc:
             await self._send_error(ERR_CREW_UNREACHABLE, str(exc))
+            self._on_handoff(exc)
             return None
         finally:
             if not opening.done():
@@ -558,6 +599,7 @@ class WsStream:
         on_done: StreamDone,
         pause_watchdog_seconds: float,
         budget: Optional[BufferBudget] = None,
+        on_handoff: Optional[HandoffOutcome] = None,
     ) -> None:
         self.id: int = head["id"]
         #: The relayed caller this viewer belongs to, checked when the frame was read.
@@ -565,6 +607,7 @@ class WsStream:
         self._head = head
         self._send = send
         self._ingress = ingress
+        self._on_handoff = on_handoff or _ignore_handoff
         self._on_done = on_done
         self._pause_watchdog_seconds = pause_watchdog_seconds
         self._budget = budget or BufferBudget()
@@ -702,8 +745,10 @@ class WsStream:
             access_token=head.get("accessToken"),
         )
         try:
-            return await self._ingress.open_websocket(request)
+            local = await self._ingress.open_websocket(request)
         except IngressRefused as exc:
+            # The web server answered, only not with an upgrade: the hand-off works.
+            self._on_handoff(None)
             await self._send(
                 build_ws_close(
                     self.id,
@@ -711,18 +756,23 @@ class WsStream:
                     f"Crew refused the WebSocket upgrade ({exc.status})",
                 )
             )
-        except IngressUnreachable:
+        except IngressUnreachable as exc:
             await self._send(
                 build_ws_close(self.id, WS_CLOSE_CREW_REFUSED, "Crew web server unreachable")
             )
+            self._on_handoff(exc)
         except IngressForbidden:
             await self._send(
                 build_ws_close(self.id, WS_CLOSE_CREW_REFUSED, "Crew refused the access token")
             )
-        except IngressUnavailable:
+        except IngressUnavailable as exc:
             await self._send(
                 build_ws_close(self.id, WS_CLOSE_CREW_REFUSED, "Crew relay hand-off unavailable")
             )
+            self._on_handoff(exc)
+        else:
+            self._on_handoff(None)
+            return local
         return None
 
     async def _write_to_crew(self, local: IngressWebSocket) -> None:
@@ -756,6 +806,10 @@ class WsStream:
                 if index < len(pieces) - 1:
                     frame["partial"] = True
                 await self._send(frame)
+
+
+def _ignore_handoff(_exc: Optional[BaseException]) -> None:
+    return None
 
 
 async def _quietly(awaitable: Awaitable[Any]) -> None:

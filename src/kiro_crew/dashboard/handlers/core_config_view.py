@@ -27,6 +27,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.dashboard.handlers._shared import (
     body_not_object_error,
     require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
 from kiro_crew.external_text import redact_external_text as _redact_external
@@ -78,6 +79,19 @@ _AGENT_UNTRUSTED_TEXT_FIELDS = (
     "source",
     "telegram_account",
 )
+
+# Agent-record fields that hold a LIST of free text, masked element by element: a
+# value the field mask would change is left out of the list rather than shown as the
+# sentinel, because a press on a conversation starter sends its text. Same ratchet as
+# the tuple above, over the ``list[str]`` fields.
+_AGENT_UNTRUSTED_TEXT_LIST_FIELDS = ("starters",)
+
+
+def _mask_agent_free_text_list(value: object) -> object:
+    """*value* with each item :func:`_mask_agent_free_text` would change left out."""
+    if not isinstance(value, list):
+        return _mask_agent_free_text(value)
+    return [item for item in value if _mask_agent_free_text(item) == item]
 
 
 def _mask_agent_free_text(value: object) -> object:
@@ -212,6 +226,22 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
     _walk(masked, JSON_SCHEMA)
 
+    # ``agent.strands_providers[].key`` and each ``headers`` value hold a
+    # ``secret://`` reference, which the card reads to show the value as saved. A
+    # hand-edited plain-text value is masked: the list is not a sensitive field as a
+    # whole, because its URLs, models and header names are not.
+    for entry in (masked.get("agent") or {}).get("strands_providers") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("key")
+        if isinstance(key, str) and key and not key.startswith("secret://"):
+            entry["key"] = _SENSITIVE_MASK
+        headers = entry.get("headers")
+        if isinstance(headers, dict):
+            for name, value in list(headers.items()):
+                if not (isinstance(value, str) and value.startswith("secret://")):
+                    headers[name] = _SENSITIVE_MASK
+
     # ``hooks`` is a free-form dict outside the schema, so the walk above cannot
     # see the legacy bearer token kept there. Masked the same way. No write path
     # of this endpoint can echo the mask back: the PATCH allowlist names no
@@ -253,6 +283,9 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
             for field_name in _AGENT_UNTRUSTED_TEXT_FIELDS:
                 if field_name in record:
                     record[field_name] = _mask_agent_free_text(record[field_name])
+            for field_name in _AGENT_UNTRUSTED_TEXT_LIST_FIELDS:
+                if field_name in record:
+                    record[field_name] = _mask_agent_free_text_list(record[field_name])
         if removed:
             if masked.get("default_agent") in removed:
                 masked["default_agent"] = _SENSITIVE_MASK
@@ -462,17 +495,6 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                     await asyncio.to_thread(
                         update_config_locked, cfg_path, mutate=_mutate_config_put
                     )
-                except ConfigReadError:
-                    _sel().log_api_access(
-                        caller=caller,
-                        operation="config.update",
-                        outcome="error",
-                        error="config.json is corrupt",
-                    )
-                    return web.json_response(
-                        {"error": "config.json is corrupt", "code": "config_corrupt"},
-                        status=500,
-                    )
                 except ConfigWriteRefused as exc:
                     # The publish floor refused the document this write would land
                     # (a plaintext ``agent.deepseek_env`` value the write introduces
@@ -492,6 +514,33 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                     outcome="ok",
                     resources=",".join(applied),
                 )
+        except ConfigReadError:
+            # config.json can't be read as one settings object (it does not parse,
+            # is not one object or not UTF-8, or can't be opened): nothing was
+            # written. Answered with the PATCH route's code, and the note rung,
+            # once the config lock is released.
+            _sel().log_api_access(
+                caller=caller,
+                operation="config.update",
+                outcome="error",
+                error="config_unreadable",
+            )
+            from kiro_crew.config.syntax_report import config_unreadable_fields
+            from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+            await ring_for_refused_save(request.app.get("state"))
+            where = await asyncio.to_thread(config_unreadable_fields)
+            return web.json_response(
+                {
+                    "error": "failed to read config file",
+                    "code": "config_unreadable",
+                    "path": where["path"],
+                    "line": where.get("line"),
+                    "column": where.get("column"),
+                    "reason": where.get("reason"),
+                },
+                status=500,
+            )
         except OSError:
             _sel().log_api_access(
                 caller=caller,
@@ -508,6 +557,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
         await _hot_apply_after_write()
         return web.json_response({"ok": True, "restart_required": restart_required})
 
+    denied = await require_owner_for_dashboard_caller(request, "config.read")
+    if denied is not None:
+        return denied
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     return web.json_response(_config_body(cfg, await _kas_in_use(cfg)))
 
@@ -543,11 +595,19 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     *kas_in_use* (from :func:`_kas_in_use`) says whether any session here runs on
     KAS, Bots included, so the dashboard shows the Kiro sign-in wherever something
     signs in with it, not only on a KAS main harness. ``None`` leaves it out.
+
+    Where the security policy turns MCP registry mode on, ``agent.mcp_registry_mode``
+    reads ``true`` here, as every reader of the mode takes it; the stored value is
+    left as it is.
     """
     from kiro_crew.edition_locks import feature_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
 
     body = _masked_config_dict(cfg)
+    agent = body.get("agent")
+    if isinstance(agent, dict) and registry_mode_set_by_policy():
+        agent["mcp_registry_mode"] = True
     if kas_in_use is not None:
         body["kas_in_use"] = kas_in_use
     # Whether Settings offers the Kiro Managed Environments preview: only the boolean,

@@ -42,9 +42,9 @@ else, and it is omitted altogether unless a caller asks for it. Command lines go
 through the canonical credential redactor before they leave this module.
 
 The module is deliberately PURE: it imports no recorder and holds no background
-state. :func:`roster_diff` is the history hook the recorder drives and
-:class:`RateBaseline` is the rate equivalent; the caller owns the ring, the
-cadence and the storage.
+state. :func:`roster_diff` is the history hook for a caller that keeps earlier
+rosters and :class:`RateBaseline` is the rate equivalent; the caller owns the
+ring, the cadence and the storage.
 """
 
 from __future__ import annotations
@@ -545,9 +545,8 @@ def _allowlisted_env(proc_root: Path, pid: int, roster: Roster) -> dict[str, str
     :func:`kiro_crew.session_pid._env_value`: that helper returns ``None`` off
     Linux whatever ``proc_root`` says, unlike the cmdline and marker readers
     beside it, which honour an explicit root on every host. Routing through it
-    made this map come back EMPTY WITH NO NOTE on macOS and Windows, and made
-    this module's tests accidentally Linux-only -- caught by the macOS and
-    Windows CI shards, not locally.
+    would make this map come back EMPTY WITH NO NOTE on macOS and Windows, and
+    this module's fixture tests pass only on Linux.
 
     An unreadable environ is counted, never guessed, and is kept distinct from
     a key that is simply unset (which is just absent from the result).
@@ -577,9 +576,12 @@ def _allowlisted_env(proc_root: Path, pid: int, roster: Roster) -> dict[str, str
 def _classify(pid: int, cmdline: bytes, gateway_pid: int | None, owner: str | None) -> str:
     """The process kind, narrowest match first.
 
-    Every argv test is the reaper's own, reached through
-    :mod:`kiro_crew.session_pid` rather than spelled again here, so a fix to one
-    of those tests reaches this view too.
+    The reaper's own tests (gatewayd, the gateway markers, the test-runner command line, the
+    stubs, the marked launchers and the harness names) are reached through
+    :mod:`kiro_crew.session_pid` rather than spelled again here, so a fix to one of those
+    tests reaches this view too. The rest (the CLI subcommand read, the gateway entry tokens
+    and the browser, test-runner, cron and pod names) are this view's own: a kind is only a
+    label, and no orphan verdict, owner or kill reads it.
     """
     flat = cmdline.replace(b"\x00", b" ")
     basename = session_pid._work_orphan_basename(cmdline)
@@ -590,6 +592,11 @@ def _classify(pid: int, cmdline: bytes, gateway_pid: int | None, owner: str | No
         return "gatewayd"
     if any(marker in flat for marker in session_pid._GATEWAY_MARKERS):
         return "gateway"
+    # A managed MCP server runs the gateway's own CLI, so in its ``-m kiro_crew``
+    # form the entry tokens below match it too; its subcommand tells the two apart.
+    subcommand = _kirocrew_subcommand(cmdline)
+    if subcommand is not None and subcommand.startswith(b"mcp-"):
+        return "cron" if subcommand == b"mcp-cron" else "mcp-server"
     if any(token in flat for token in _GATEWAY_ENTRY_TOKENS):
         return "gateway"
     if basename.startswith((b"chrome", b"chromium", b"headless")):
@@ -613,6 +620,44 @@ def _classify(pid: int, cmdline: bytes, gateway_pid: int | None, owner: str | No
             return "subagent"
         return "chat"
     return "other"
+
+
+def _kirocrew_subcommand(cmdline: bytes) -> bytes | None:
+    """The Kiro Crew CLI subcommand *cmdline* runs, else ``None``.
+
+    Read only where ``_kirocrew_mcp_invocation`` puts it: after a ``kirocrew`` program, or
+    after a Python interpreter's options as ``-m kiro_crew <sub>`` or ``<bin>/kirocrew <sub>``.
+    That is argv0's own command, or the command Crew's sandbox launcher script
+    (``kirocrew_sandbox_*``) runs; after a runtime swap the launcher's argv0 is the gateway's
+    own program, ``/proc/<pid>/exe``, and then only a ``-m kiro_crew <sub>`` is read. Any
+    other program, script or module, ``-c`` or ``-`` ends the read, so a ``kiro_crew`` in a
+    test runner's arguments or a path a browser opens is not read as a launch.
+    """
+    tokens = session_pid._argv_tokens(cmdline)
+    by_pid = bool(tokens) and session_pid._names_a_running_program_by_pid(tokens[0])
+    index = 0
+    while index + 1 < len(tokens):
+        program = session_pid._basename_of(tokens[index])
+        if program == b"kirocrew" and not by_pid:
+            return tokens[index + 1]
+        if not program.startswith(b"python") and not (by_pid and index == 0):
+            return None
+        index += 1
+        while index + 1 < len(tokens) and tokens[index].startswith(b"-"):
+            if tokens[index] in (b"-", b"-c", b"-m"):
+                break
+            index += 2 if tokens[index] in (b"-X", b"-W") else 1
+        if index + 1 >= len(tokens) or tokens[index] in (b"-", b"-c"):
+            return None
+        if tokens[index] == b"-m":
+            launched = tokens[index + 1] == b"kiro_crew" and index + 2 < len(tokens)
+            return tokens[index + 2] if launched else None
+        script = session_pid._basename_of(tokens[index])
+        if script.startswith(session_pid._SANDBOX_LAUNCHER_MARKER):
+            index += 1  # the launcher runs the command after it
+        elif script != b"kirocrew" or by_pid:
+            return None
+    return None
 
 
 def _matches_family_cmdline(cmdline: bytes) -> bool:
@@ -1175,9 +1220,9 @@ def _build_linux_node(
     former = _as_str(past.get("former_owner"))
     if former is not None:
         # Bounded even though it arrives from a caller rather than from the
-        # process table. A recorder may only ever store an already-bounded owner
-        # label, but that recorder does not exist yet, and one `_bounded` call is cheaper
-        # than depending on a module nobody has written behaving well.
+        # process table. A caller that keeps earlier rosters should only ever
+        # store an already-bounded owner label, but one `_bounded` call is
+        # cheaper than depending on every such caller behaving well.
         former = _bounded(former, MAX_OWNER_CHARS, roster, "former owner label")
     futex = threads.futex_wait or 0
     hint = bool(
@@ -1286,14 +1331,14 @@ def _as_float(value: object) -> float | None:
 def _darwin_parent_edges() -> dict[int, int] | None:
     """``{pid: ppid}`` on macOS, from the sanctioned ``ps`` snapshot.
 
-    Deliberately NOT ``acp.runtime._ps_process_table``, which the spec first
-    pointed at: the repo's agent-SDK import boundary is a blocking gate and
-    forbids application code from importing the ACP layer, so that helper is
-    unreachable from here however convenient it looks. CI caught it.
+    Deliberately NOT ``acp.runtime._ps_process_table``: the repo's agent-SDK
+    import boundary is a blocking gate and forbids application code from
+    importing the ACP layer, so that helper is unreachable from here however
+    convenient it looks.
     :func:`kiro_crew.platform_compat._posix_process_snapshot` sits in a
     sanctioned layer and answers the same question.
 
-    The trade is RSS: the ACP helper read ``rss=`` and this one reads
+    The trade is RSS: the ACP helper reads ``rss=`` and this one reads
     ``lstart=``, so this snapshot carries no memory column at all. ``rss_kb``
     comes from :func:`_darwin_footprint_bytes` instead, an in-process libproc
     read that spawns nothing, so no second ``ps`` is needed to fill it.

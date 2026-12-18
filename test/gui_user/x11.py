@@ -32,9 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-# --------------------------------------------------------------------------
 # Vocabulary
-# --------------------------------------------------------------------------
 
 #: Actions the backend executes. Mirrors the Anthropic ``computer_2025*`` tool's
 #: action names so a native computer-use tool call maps 1:1; the custom-tool
@@ -253,9 +251,7 @@ def verify_virtual_display(
     return name
 
 
-# --------------------------------------------------------------------------
 # Geometry
-# --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -299,9 +295,7 @@ def parse_screen(spec: str) -> tuple[int, int]:
     return int(m.group(1)), int(m.group(2))
 
 
-# --------------------------------------------------------------------------
 # Key names
-# --------------------------------------------------------------------------
 
 
 def normalize_key(name: str) -> str:
@@ -365,9 +359,7 @@ def check_key_allowed(chord: str) -> str:
     return canonical
 
 
-# --------------------------------------------------------------------------
 # xdotool argv builders (pure)
-# --------------------------------------------------------------------------
 
 
 def _coord(value: Any) -> tuple[float, float]:
@@ -474,9 +466,7 @@ def wait_seconds(params: dict[str, Any]) -> float:
     return max(0.0, min(MAX_WAIT_SECONDS, s))
 
 
-# --------------------------------------------------------------------------
 # Live backend
-# --------------------------------------------------------------------------
 
 Runner = Callable[[Sequence[str], dict[str, str]], None]
 

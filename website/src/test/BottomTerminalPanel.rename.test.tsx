@@ -130,7 +130,7 @@ describe('terminal pointer selection', () => {
   })
 
   it.each(['new first click', 'Enter', ' ', 'assistive click', 'pointer cancel', 'native drag', 'reorder', 'F2', 'context menu', 'another selection and back'])(
-    'does not restore a stale prior selection after %s', (action) => {
+    'does not restore a stale prior selection after %s', async (action) => {
       const { id, tab, activeId } = inactive()
       fireEvent.click(tab, { detail: 1 })
       if (action === 'new first click') fireEvent.click(tab, { detail: 1 })
@@ -143,6 +143,8 @@ describe('terminal pointer selection', () => {
       } else if (action === 'context menu') {
         fireEvent.contextMenu(tab)
         fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+        // The closed menu hands focus back to the terminal on a later tick.
+        await waitFor(() => expect(screen.getByTestId(`cli-${id}`)).toHaveFocus())
       } else if (action === 'another selection and back') {
         act(() => setActiveTab(activeId))
         act(() => setActiveTab(id))
@@ -652,6 +654,7 @@ describe('terminal tab middle-button mousedown (autoscroll guard)', () => {
   const mouseDown = (el: Element, button: number) => {
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button })
     fireEvent(el, ev)
+    fireEvent.mouseUp(el, { button })
     return ev
   }
 

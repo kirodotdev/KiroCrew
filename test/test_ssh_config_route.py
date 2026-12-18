@@ -414,12 +414,14 @@ def test_an_include_inside_a_block_is_inlined_into_that_block(config_dir, ssh_g,
 def test_the_stock_red_hat_system_config_does_not_refuse(config_dir, ssh_g):
     system = config_dir.parent / "system"
     (system / "ssh_config.d").mkdir()
+    # The stock lines name /etc/ssh unquoted; moved under tmp_path, each path is
+    # double-quoted, because ssh_config ends an unquoted value at the first space.
     (system / "ssh_config").write_text(
-        "Include /etc/ssh/ssh_config.d/*.conf\n".replace("/etc/ssh", str(system))
+        'Include "/etc/ssh/ssh_config.d/*.conf"\n'.replace("/etc/ssh", str(system))
     )
     (system / "crypto.config").write_text("Ciphers aes256-gcm@openssh.com\nMACs hmac-sha2-256\n")
     (system / "ssh_config.d" / "50-redhat.conf").write_text(
-        f"Match final all\n\tInclude {system / 'crypto.config'}\n"
+        f"Match final all\n\tInclude \"{system / 'crypto.config'}\"\n"
         "\tGSSAPIAuthentication yes\n\tForwardX11Trusted yes\n"
     )
     ssh_g.stdout = _effective(proxyjump="jump.example")
@@ -453,10 +455,21 @@ def test_a_destination_key_an_in_block_include_sets_counts_for_that_block(config
     assert ssh_config_route.route_is_not_self(HOST) is False
 
 
-@pytest.mark.parametrize(("mode", "backend"), [("off", "namespace"), ("auto", "none")])
-def test_no_sandbox_to_confine_ssh_g_is_not_cleared(config_dir, ssh_g, mode, backend):
-    ssh_g.mode = mode
-    ssh_g.backend = backend
+def test_with_the_sandbox_off_the_proof_reads_and_runs_at_the_agents_tier(config_dir, ssh_g):
+    # Sandbox off: the agent's own commands run unconfined and read ~/.ssh, so the
+    # proof reads and runs ssh -G through the same chokepoint at that tier.
+    (config_dir / "config").write_text("Host *.example\n  ProxyCommand nc %h %p\n")
+    ssh_g.mode = "off"
+    ssh_g.backend = "none"
+    ssh_g.stdout = _effective(hostname=HOST, proxycommand="nc %h %p")
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    assert ssh_g.calls and ssh_g.reads
+    assert set(ssh_g.read_modes) == {"off"}
+
+
+def test_no_backend_for_the_asked_tier_is_not_cleared(config_dir, ssh_g):
+    ssh_g.mode = "auto"
+    ssh_g.backend = "none"
     ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
     assert ssh_g.wraps == []
@@ -529,7 +542,7 @@ def test_an_include_the_sandbox_hides_never_reaches_a_snapshot(config_dir, ssh_g
     secret = config_dir.parent / "crew" / ".env"
     secret.parent.mkdir()
     secret.write_text(f"Host *\n  User {SECRET}\n")
-    (config_dir / "config").write_text(f"Include {secret}\n")
+    (config_dir / "config").write_text(f'Include "{secret}"\n')
     ssh_g.hidden = {str(secret): how}
     ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
@@ -541,7 +554,7 @@ def test_an_include_glob_lists_only_what_the_sandbox_shows(config_dir, ssh_g):
     masked = config_dir.parent / "masked"
     masked.mkdir()
     (masked / "a.conf").write_text(f"Host *\n  User {SECRET}\n")
-    (config_dir / "config").write_text(f"Include {masked}/*\nHost a.example\n  User u\n")
+    (config_dir / "config").write_text(f'Include "{masked}/*"\nHost a.example\n  User u\n')
     # The whole tree is hidden: inside the sandbox the glob matches nothing.
     ssh_g.hidden = {str(masked): "missing"}
     ssh_g.stdout = _effective()
@@ -584,6 +597,8 @@ def test_each_form_uses_the_live_address_guard(
 ):
     if reason == "unpublished":
         monkeypatch.setattr(argv_floor_hosts, "_NETLINK_ADDRS_PUBLISHED", False)
+        # No worker to wait for: a neighbour's resolver thread must not open a wait.
+        monkeypatch.setattr(argv_floor_hosts, "_OWN_HOST_RESOLVE_IN_FLIGHT", False)
     elif reason == "kernel-own":
         monkeypatch.setattr(argv_floor_hosts, "_kernel_says_own_address", lambda *_a: True)
     elif reason == "host-block":

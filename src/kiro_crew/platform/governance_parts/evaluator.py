@@ -236,7 +236,7 @@ def resolve(
     if not profile_dec.permitted:
         return Decision(
             False,
-            f"profile denies: {profile_dec.reason}",
+            f"profile denies: {(profile and profile.fallback_reason) or profile_dec.reason}",
             rule=profile_dec.rule,
             layer="profile",
             explicit_deny=profile_dec.explicit_deny,
@@ -254,6 +254,18 @@ def resolve(
     return Decision(True, "permitted", rule="rule2-intersect", layer=layer)
 
 
+def _mcp_title_restates_ref(tool_title: str, mcp_ref: str) -> bool:
+    """Whether *tool_title* is ``mcp__<server>__<tool>`` for ``mcp_ref`` ``@<server>/<tool>``.
+
+    Neither segment of a canonical reference contains ``/``, so the first ``/``
+    separates them.
+    """
+    if not (tool_title.startswith("mcp__") and mcp_ref.startswith("@")):
+        return False
+    server, sep, tool = mcp_ref[1:].partition("/")
+    return bool(sep and server and tool) and tool_title == f"mcp__{server}__{tool}"
+
+
 def gate_decision(
     ceiling: Optional[GovernanceCeiling],
     profile: Optional[Profile],
@@ -263,6 +275,7 @@ def gate_decision(
     raw_params: Optional[Mapping[str, object]] = None,
     diff_path: str = "",
     mcp_ref: str = "",
+    mcp_identity_trusted: bool = False,
     extra_titles: Tuple[str, ...] = (),
     alias_groups: Tuple[Tuple[str, ...], ...] = (),
     deny_aliases: Tuple[str, ...] = (),
@@ -291,7 +304,11 @@ def gate_decision(
     ``mcp__<server>__<tool>`` title form is read by splitting on the LAST ``__``,
     so it cannot represent a tool name containing ``__``, and a caller holding
     the untangled fields must not be made to encode them into a form that loses
-    the distinction.
+    the distinction. When ``mcp_identity_trusted`` says the fields came from a
+    provenance-verified source and the title is exactly their ``mcp__`` spelling,
+    the title's pair may refuse the call only by an explicit deny: its split would
+    read tool ``a__b`` as server ``<server>__a``, which an allow list naming the
+    server refuses, while a deny written in that spelling still binds.
 
     ``extra_titles`` carries any further NON-model-authored names the caller holds
     for the SAME call (the trusted ``_meta.kiro.toolName`` beside a prose display
@@ -369,9 +386,12 @@ def gate_decision(
         return kept
 
     _grouped = {s for group in alias_groups for s in group if s}
-    pairs = (
-        _own(classify_tool_title(tool_title), identity=False) if tool_title not in _grouped else []
-    )
+    title_pairs = classify_tool_title(tool_title) if tool_title not in _grouped else ()
+    if mcp_identity_trusted and _mcp_title_restates_ref(tool_title, mcp_ref):
+        # The ``mcp__`` spelling of the trusted identity: deny-only (docstring).
+        off_scope.extend(title_pairs)
+        title_pairs = ()
+    pairs = _own(title_pairs, identity=False)
     # Additional NON-model-authored titles the caller holds for the same call --
     # e.g. the trusted ``_meta.kiro.toolName`` beside an LLM-authored display
     # title. They are classified here, in ONE decision, rather than asked as
@@ -457,6 +477,7 @@ def gate_decision(
             raw_params=raw_params,
             diff_path=diff_path,
             mcp_ref=mcp_ref,
+            mcp_identity_trusted=mcp_identity_trusted,
             extra_titles=(*extra_titles, f"{_RUNNING_PREFIX}{shell_command}"),
             alias_groups=alias_groups,
             deny_aliases=deny_aliases,

@@ -27,6 +27,7 @@ from kiro_crew.mcp_tools.catalog.server_request import (  # noqa: F401
 )
 
 REQUEST_SERVER_PATH = "/api/cards/agent/request-server"
+REQUEST_HOOK_PATH = "/api/cards/agent/request-hook"
 
 
 def request_server(name: str, args: dict[str, Any]) -> str:
@@ -60,6 +61,32 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     return json.dumps({"card": card}, ensure_ascii=False)
 
 
+def propose_hook(name: str, args: dict[str, Any]) -> str:
+    session, refusal = mcp_core.require_strict_session_key(
+        "Error: propose_hook needs an identified session"
+    )
+    if not session:
+        return refusal
+    keys = ("name", "does", "matcher", "command", "block_message", "reason")
+    body = {k: args[k] for k in keys if k in args}
+    result = mcp_core._post(REQUEST_HOOK_PATH, body, session_key=session)
+    if not isinstance(result, dict):
+        return "Error: unexpected gateway answer"
+    if result.get("error"):
+        code = result.get("code")
+        return f"Error: {result['error']}" + (f" ({code})" if code else "") + "\nNo card was shown."
+    card = {k: result[k] for k in ("id", "status", "title", "risk") if k in result}
+    return json.dumps(
+        {
+            "card": card,
+            "next": "The card is in this chat. The user picks where the hook runs and "
+            "presses Create; refer to the card once and end your turn.",
+        },
+        ensure_ascii=False,
+    )
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "request_server": request_server,
+    "propose_hook": propose_hook,
 }

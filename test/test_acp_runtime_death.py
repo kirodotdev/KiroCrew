@@ -184,8 +184,8 @@ async def test_eof_inside_an_oversize_line_retires_the_same_way(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_observed_exit_on_windows_drains_the_tree_instead(monkeypatch):
-    """A Windows descendant has no registry line of its own, so the confirmed
-    exit drains the root's tree, which retires the root's lines itself."""
+    """A sweep ends only the Windows descendants a registry line names, so the
+    confirmed exit drains the root's tree, which retires the root's lines itself."""
     import kiro_crew.acp.runtime as rt_mod
 
     rt, reader, proc = _make_runtime()
@@ -872,6 +872,94 @@ def test_exit_reason_redacts_the_demoted_tail_too(caplog):
         rt._exit_reason(1)
     assert "exit stderr tail" in caplog.text
     assert SECRET not in caplog.text
+
+
+#: A fake labelled 40-character key, and where the child's stderr wrapped it.
+_WRAPPED_KEY = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4bC6d"
+_WRAP_A, _WRAP_B = _WRAPPED_KEY[:18], _WRAPPED_KEY[18:]
+
+
+@pytest.mark.parametrize(
+    "signature", ["no space left on device", "registration failed HTTP 429"], ids=["enospc", "429"]
+)
+def test_exit_reason_quotes_no_half_of_a_key_wrapped_over_two_lines(signature):
+    """The joined tail holds a line break inside the key, so the contiguous-run
+    patterns miss both halves; a cause matched on the second half would quote it."""
+    rt, _reader, _proc = _make_runtime()
+    rt._stderr_lines = [f"secret_access_key={_WRAPPED_KEY} {signature}"]
+    assert _WRAPPED_KEY not in rt._exit_reason(1), "the unsplit key must be redacted"
+    rt._stderr_lines = [f"secret_access_key={_WRAP_A}", f"{_WRAP_B} {signature}"]
+    msg = rt._exit_reason(1)
+    assert _WRAP_A not in msg
+    assert _WRAP_B not in msg
+    # The cause still names the death: only the key is gone from its line.
+    assert msg.startswith("process exited (rc=1): ")
+    assert signature in msg
+
+
+def test_exit_reason_keeps_the_signature_after_a_key_that_ends_its_own_line():
+    """Nothing wrapped: removing the break only glues the next line's first word
+    onto the key, and that word belongs to the signature."""
+    rt, _reader, _proc = _make_runtime()
+    rt._stderr_lines = [f"api_key={_WRAPPED_KEY}QQ", "no space left on device"]
+    msg = rt._exit_reason(1)
+    assert _WRAPPED_KEY not in msg
+    assert "kirocrew doctor" in msg
+
+
+def test_exit_reason_quotes_no_piece_of_a_key_wrapped_over_three_lines():
+    rt, _reader, _proc = _make_runtime()
+    pieces = [_WRAPPED_KEY[:13], _WRAPPED_KEY[13:26], _WRAPPED_KEY[26:]]
+    rt._stderr_lines = [
+        f"secret_access_key={pieces[0]}",
+        pieces[1],
+        f"{pieces[2]} no space left on device",
+    ]
+    msg = rt._exit_reason(1)
+    for piece in pieces:
+        assert piece not in msg
+
+
+def test_exit_reason_keeps_its_cause_when_no_key_is_wrapped():
+    rt, _reader, _proc = _make_runtime()
+    rt._stderr_lines = ["warming up", "no space left on device"]
+    assert "kirocrew doctor" in rt._exit_reason(1)
+    rt.recording_allowed = False
+    assert rt._exit_reason(1) == "process exited (rc=1)"
+
+
+def test_exit_reason_keeps_a_throttle_cause_after_a_bare_label():
+    """The join reads the throttle line's first word as the value of the label the
+    line before ends with; the cause is classified on the lines as written."""
+    rt, _reader, _proc = _make_runtime()
+    rt._stderr_lines = ["api_key=", "registration failed HTTP 429"]
+    msg = rt._exit_reason(1)
+    assert msg.startswith("process exited (rc=1): ")
+    assert msg.endswith(" failed HTTP 429")
+
+
+def test_shown_stderr_line_quotes_no_half_of_a_key_wrapped_over_two_lines():
+    """Its readers classify per line (a registration throttle, a launcher refusal),
+    so the tail reads as it always did; a line published from it goes through
+    ``shown_stderr_line``, so the key goes and the signature keeps its own line."""
+    from kiro_crew.acp.transport_errors import registration_throttle_line
+    from kiro_crew.security import redact
+
+    rt, _reader, _proc = _make_runtime()
+    throttle = "Dynamic registration failed: Registration failed: HTTP 429 Too Many Requests"
+    rt._stderr_lines = ["warming up", f"secret_access_key={_WRAP_A}", f"{_WRAP_B} {throttle}"]
+    tail = rt.redacted_stderr_tail()
+    assert tail == redact("\n".join(rt._stderr_lines))
+    assert tail.splitlines()[0] == "warming up"
+    cause = registration_throttle_line(tail)
+    assert cause is not None and cause.endswith(throttle)
+    shown = rt.shown_stderr_line(cause)
+    assert shown.endswith(throttle)
+    assert _WRAP_A not in shown
+    assert _WRAP_B not in shown
+    rt._stderr_lines = ["warming up", "no space left on device"]
+    assert rt.redacted_stderr_tail() == "warming up\nno space left on device"
+    assert rt.shown_stderr_line("no space left on device") == "no space left on device"
 
 
 def test_exit_reason_cause_is_bounded_to_one_line():

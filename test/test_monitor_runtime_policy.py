@@ -177,6 +177,8 @@ async def test_persisted_legacy_budget_above_the_absolute_maximum_is_left_as_sto
     assert row["active"] is True
     row["max_runtime_secs"] = 5_000_000
     store.write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record: the store an older build left, which the first start adopts.
+    service._store.row_digests_path.unlink()
 
     restored = AutoNudgeService(base_dir=tmp_path)
     restored._load()

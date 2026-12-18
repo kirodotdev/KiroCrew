@@ -93,6 +93,21 @@ def test_the_first_terminal_frame_of_a_child_call_carries_its_outcome() -> None:
     assert "hi" in event.tool_output
 
 
+def test_a_child_call_the_acp_hold_cut_keeps_its_longer_copy() -> None:
+    handle = _handle()
+    _call(handle)
+    frame = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "child-tc",
+        "status": "completed",
+        "rawOutput": {"stdout": "x" * 9000},
+        "_meta": _CHILD,
+    }
+    activity = _activity(_update(handle, frame))
+    assert activity.hook_tool_output.startswith(activity.tool_output)
+    assert "x" * 9000 in activity.hook_tool_output and activity.hook_tool_output_cut is False
+
+
 def test_a_generic_wire_title_carries_the_parsed_command() -> None:
     # A hook matching ``git*`` must see the command, as for the parent's own call.
     handle = _handle()
@@ -209,7 +224,9 @@ def test_the_dashboard_turn_fires_post_tool_use_once_with_the_shell_id(monkeypat
 
     monkeypatch.setattr(chat_runner, "_fire", _record)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, _finished_event()))
     unmarked = _finished_event()
@@ -240,11 +257,15 @@ def test_the_dashboard_turn_redacts_the_output_as_for_its_own_call(monkeypatch) 
 
     secret = github_classic(seed=11)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, _finished_event(f"key {secret}")))
     assert fired and secret not in fired[0]["tool_response"]["output"]
     assert fired[0]["tool_response"]["output"] == chat_runner._redact_tool_field(f"key {secret}")
+    # The spec's own hooks get the same redacted text, uncut.
+    assert fired[0]["extra_hooks_tool_response"]["output"] == fired[0]["tool_response"]["output"]
 
 
 def test_a_channel_turn_fires_post_tool_use_once(monkeypatch) -> None:
@@ -411,7 +432,9 @@ def test_each_turn_loop_meets_a_git_hook_with_the_childs_command(monkeypatch) ->
 
     monkeypatch.setattr(chat_runner, "_fire", _record)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, _git_status_event()))
 
@@ -459,6 +482,7 @@ def test_the_dashboard_keeps_the_name_the_childs_permission_request_gave(monkeyp
     turn = SimpleNamespace(
         client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
         _pending_tool_ids={"child-tc": PostToolIdentity(tool_id="read_file")},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, event))
     assert fired and fired[0]["tool_id"] == "read_file"
@@ -540,7 +564,9 @@ def _dashboard_name(monkeypatch, event: AcpEvent) -> str:
 
     monkeypatch.setattr(chat_runner, "_fire", _record)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, event))
     [name] = names

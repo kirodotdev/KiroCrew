@@ -20,9 +20,7 @@ from kiro_crew.apps.lifecycle import LifecycleDispatcher
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.testing.wait import async_wait_until, await_until
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -60,9 +58,7 @@ def _make_app_info(name: str, *, on_startup: str = "", on_shutdown: str = "") ->
     }
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 def _app_names() -> st.SearchStrategy[list[str]]:
     """Generate lists of unique app names the admission contract actually accepts.
@@ -101,9 +97,7 @@ def test_generator_cannot_sample_an_inadmissible_app_name() -> None:
     assert app_name_error("null-app") is None, "ordinary names stay in the domain"
 
 
-# ---------------------------------------------------------------------------
 # Property 9: Lifecycle hook invocation order is deterministic
-# ---------------------------------------------------------------------------
 
 
 class TestLifecycleHookOrdering:
@@ -176,9 +170,7 @@ class TestLifecycleHookOrdering:
         assert invocation_order == sorted(names, reverse=True)
 
 
-# ---------------------------------------------------------------------------
 # Property 14: Shell-before-Python hook ordering
-# ---------------------------------------------------------------------------
 
 
 class TestShellBeforePython:
@@ -242,9 +234,7 @@ class TestShellBeforePython:
         assert call_order == ["shell", "python"], f"Expected shell before python, got: {call_order}"
 
 
-# ---------------------------------------------------------------------------
 # Additional unit tests
-# ---------------------------------------------------------------------------
 
 
 class TestLifecycleDispatcherEdgeCases:
@@ -273,9 +263,7 @@ class TestLifecycleDispatcherEdgeCases:
             loop.close()
 
 
-# ---------------------------------------------------------------------------
 # Per-hook timeout at the dispatch boundary
-# ---------------------------------------------------------------------------
 
 
 class TestLifecycleHookTimeout:
@@ -1386,9 +1374,7 @@ class TestGatewayShutdownBackendSweep:
             pool.shutdown(wait=True)
 
 
-# ---------------------------------------------------------------------------
 # Shutdown resolves the LOADED code, not disk (reconciler teardown)
-# ---------------------------------------------------------------------------
 
 
 class TestShutdownResolvesLoadedCode:

@@ -56,6 +56,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import provider as _provider
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import (
     SCORE_MAX_LEVELS,
     SCORE_MIN_LEVELS,
@@ -180,6 +181,10 @@ _LOG_COMMIT_GRACE_SECS = 0.10
 #: a provider message, which is unbounded and can quote the request back.
 ERROR_TIMEOUT = "timeout"
 ERROR_PROVIDER = "provider"
+#: What starts the ``error`` of a decision an edition entry's provider refused
+#: (``DecisionRefused``): ``refused:<reason word>``. Nothing was sent. Apart from
+#: :data:`ERROR_PROVIDER`, so a refusal and a real failure can be counted apart.
+ERROR_REFUSED_PREFIX = "refused:"
 ERROR_INVALID_RESULT = "invalid-result"
 ERROR_SCRUBBED_CREDENTIAL = "scrubbed:credential"
 ERROR_SCRUBBED_URL = "scrubbed:exfiltration-url"
@@ -349,11 +354,15 @@ def _capability_denied(
     ``platform.governance_profiles``, which only an install past consent should pay for.
     """
     global _capability_denied_warned
+    from kiro_crew.decisions import audit_batch
     from kiro_crew.decisions.capability import DASHBOARD_SURFACE_KEY, is_decisions_denied
 
-    if not is_decisions_denied(
-        session_key or DASHBOARD_SURFACE_KEY, local=local, provider=provider
-    ):
+    # The send path: an all-permitted check is one SEL row (``audit_batch``).
+    with audit_batch.coalescing():
+        denied = is_decisions_denied(
+            session_key or DASHBOARD_SURFACE_KEY, local=local, provider=provider
+        )
+    if not denied:
         return False
     if not _capability_denied_warned:
         _capability_denied_warned = True
@@ -386,18 +395,25 @@ def _targets_denied(
         jev = lane == LANE_JEV
         endpoint = configured_endpoint(config) if jev else None
         if endpoint is not None:
+            from kiro_crew import decision_models
             from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint, policy_endpoint
 
-            # The ceiling is asked about the AWS host the request reaches, not the
+            # The ceiling is asked about the host the request reaches, not the
             # endpoint name; an address that names no host raises and denies below.
-            if is_sagemaker_endpoint(endpoint):
+            if decision_models.is_entry_endpoint(endpoint):
+                endpoint = decision_models.policy_endpoint(endpoint)
+            elif is_sagemaker_endpoint(endpoint):
                 endpoint = policy_endpoint(endpoint)
-        return targets_denied(
-            session_key or DASHBOARD_SURFACE_KEY,
-            point=point,
-            model=model if jev else None,
-            endpoint=endpoint,
-        )
+        from kiro_crew.decisions import audit_batch
+
+        # The send path: an all-permitted check is one SEL row (``audit_batch``).
+        with audit_batch.coalescing():
+            return targets_denied(
+                session_key or DASHBOARD_SURFACE_KEY,
+                point=point,
+                model=model if jev else None,
+                endpoint=endpoint,
+            )
     except Exception as exc:
         logger.debug("decisions: %s target check failed (%s)", point, type(exc).__name__)
         return True
@@ -436,6 +452,13 @@ def _consented_for(
     # "No decision model" chosen: nothing to send to, whatever the keystone says --
     # so the keystone is not even read.
     if endpoint == ENDPOINT_NONE:
+        return False
+    from kiro_crew import decision_models
+
+    # An edition entry's address that names no registered entry, or an entry whose
+    # last check in this process said it is not available: nothing is sent, and the
+    # keystone is not read. A memory read; the entry's check is never run here.
+    if decision_models.blocks(endpoint):
         return False
     state = _consent.load_state()
     if _consent.permits(endpoint, state):
@@ -575,6 +598,9 @@ REQUEST_SCOPES: dict[str, tuple[str, str]] = {
         "consented_browser_images",
         "screenshots of the agent's browser tab",
     ),
+    # A browser request that carries site notes kept from earlier runs
+    # (``browser_harness.judge``): retained text, so the recalled-memory consent.
+    _consent.STATE_KEY_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
 }
 
 
@@ -701,6 +727,15 @@ def lane_model(config: Any | None = None, *, lane: str) -> str:
             configured = ""
         return configured or JUDGE_MODEL_DEFAULT
     provider = getattr(_decisions_config(config), "provider", None)
+    from kiro_crew import decision_models
+
+    # An edition's registered entry answers with its own model, whatever
+    # ``provider.model`` says: the provider route writes the entry's model, but
+    # config.json has other writers, and the id named here is the one the ceiling's
+    # ``models`` list is asked about and the one the entry's provider is built with.
+    entry = decision_models.for_endpoint(getattr(provider, "endpoint", ""))
+    if entry is not None:
+        return str(entry.model)
     return str(getattr(provider, "model", "") or _DEFAULT_MODEL)
 
 
@@ -719,6 +754,52 @@ def _oracle(lane: str, provider: Any, model: str = "") -> _provider.DecisionProv
         lane, endpoint=endpoint, model=str(getattr(provider, "model", "") or "")
     )
     return spec.build(provider, model)
+
+
+def _takes_call(lane: str, provider: Any) -> bool:
+    """Whether the provider that answers declares :data:`provider.CAPABILITY_CALL`.
+
+    Only such a provider gets the ``call=`` keyword (the decision point and the
+    time left), so every other one keeps the call it has always had. Unreadable
+    reads as no.
+    """
+    if lane != LANE_ENDPOINT:
+        return False
+    try:
+        from kiro_crew import decision_models
+
+        # Only an edition's registered entry can declare it, so the entry is looked
+        # up directly: the registry is not asked to select a second time.
+        entry = decision_models.for_endpoint(getattr(provider, "endpoint", ""))
+        return (
+            entry is not None and _provider.CAPABILITY_CALL in _provider.entry_spec(entry).supports
+        )
+    except Exception:
+        return False
+
+
+#: A refusal's reason word: a lowercase slug, so it is one countable token on the
+#: row and can carry no decision text.
+_REFUSAL_REASON_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
+
+
+def _refusal_error(exc: BaseException) -> str | None:
+    """The row's ``error`` for a provider's :class:`DecisionRefused`, else ``None``.
+
+    ``refused:<reason>`` for a reason that is a slug, ``refused:unspecified`` for
+    any other, so the row carries one word the provider chose and no other text.
+    The word written is the text the pattern matched, not the reason object: a
+    ``str`` subclass can format as something else.
+    """
+    from kiro_crew.platform.interfaces import DecisionRefused
+
+    if not isinstance(exc, DecisionRefused):
+        return None
+    reason = getattr(exc, "reason", None)
+    matched = _REFUSAL_REASON_RE.fullmatch(reason) if isinstance(reason, str) else None
+    if matched is not None:
+        return ERROR_REFUSED_PREFIX + matched.group(0)
+    return f"{ERROR_REFUSED_PREFIX}unspecified"
 
 
 def _point_scope_granted(point: str, state: dict) -> bool:
@@ -1026,13 +1107,13 @@ async def warm(point: str, *, session_key: str | None = None) -> bool:
         cfg = _snapshot()
         if cfg is None:
             return False
-        consented = await asyncio.to_thread(_consented_for, cfg, session_key, point)
+        consented = await off_loop(_consented_for, cfg, session_key, point)
         if point == JUDGE_POINT or not _sampled(point, session_key, cfg, consented=consented):
             return False
         provider = getattr(_decisions_config(cfg), "provider", None)
         model = lane_model(cfg, lane=LANE_ENDPOINT)
         # The fleet's lists bind the HEAD too: a warm-up is a request to the endpoint.
-        if await asyncio.to_thread(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
+        if await off_loop(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
             return False
         oracle = _oracle(LANE_ENDPOINT, provider, model)
         opener = getattr(oracle, "warm", None)
@@ -1200,7 +1281,7 @@ async def decide(
             return None
         # The keystone is a file read, so it leaves the event loop; everything
         # else `_sampled` checks is attribute reads on the snapshot.
-        consented = await asyncio.to_thread(_consented_for, cfg, session_key, point, scopes)
+        consented = await off_loop(_consented_for, cfg, session_key, point, scopes)
         # Which provider answers, and on whose authority. Every point but the judge
         # has exactly one lane and exactly one authority -- the keystone -- so this
         # is inert for all of them. The judge's LLM lane runs on its provider key
@@ -1210,7 +1291,7 @@ async def decide(
         # governed capability probe, which reads from disk.
         lane, authorized = LANE_ENDPOINT, consented
         if point == JUDGE_POINT:
-            lane, authorized = await asyncio.to_thread(
+            lane, authorized = await off_loop(
                 _judge_authority, cfg, session_key, endpoint_consented=consented
             )
         if not _sampled(point, session_key, cfg, consented=authorized):
@@ -1260,9 +1341,9 @@ async def decide(
             row_written = None
             append_started = time.monotonic()
             append_task = asyncio.create_task(
-                asyncio.to_thread(_log.append, row)
+                off_loop(_log.append, row)
                 if commit_event is None
-                else asyncio.to_thread(_log.append, row, commit_event=commit_event)
+                else off_loop(_log.append, row, commit_event=commit_event)
             )
             try:
                 row_written = await asyncio.wait_for(asyncio.shield(append_task), _LOG_BUDGET_SECS)
@@ -1272,10 +1353,13 @@ async def decide(
                     # what this call waits for.
                     return
                 commit_wait = asyncio.create_task(
-                    asyncio.to_thread(commit_event.wait, _LOG_COMMIT_GRACE_SECS)
+                    off_loop(commit_event.wait, _LOG_COMMIT_GRACE_SECS)
                 )
+                # Bounded on the loop: the waiter can queue behind other decision
+                # work on the pool, and the grace must not start only when it runs.
                 await asyncio.wait(
                     (append_task, commit_wait),
+                    timeout=_LOG_COMMIT_GRACE_SECS,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if commit_event.is_set():
@@ -1316,7 +1400,7 @@ async def decide(
     # the capability row in ``_consented_for``, a refusal here writes no decision
     # row (its audit is the SEL ``governance_decision`` row) and costs nothing on
     # an unconsented install, which never reaches this line.
-    if await asyncio.to_thread(_targets_denied, cfg, session_key, point, model, lane):
+    if await off_loop(_targets_denied, cfg, session_key, point, model, lane):
         return None
 
     started = time.monotonic()
@@ -1339,6 +1423,15 @@ async def decide(
                 # every other provider keeps the two-argument call.
                 if images:
                     return await oracle.ask(state, questions, assets=images)
+                # An edition entry's provider is told which decision it answers and
+                # how long it has, so it can refuse or pause one kind of decision
+                # and stay inside a caller's shorter wait. Text only, by its spec.
+                if _takes_call(lane, provider):
+                    from kiro_crew.platform.interfaces import DecisionCall
+
+                    left = max(0.0, budget - (time.monotonic() - started))
+                    call = DecisionCall(point=point, time_left_s=left)
+                    return await oracle.ask(state, questions, call=call)
                 return await oracle.ask(state, questions)
             except asyncio.CancelledError:
                 raise
@@ -1371,8 +1464,14 @@ async def decide(
         cause = (point, type(exc).__name__)
         level = logging.INFO if cause in _provider_error_warned else logging.WARNING
         _provider_error_warned.add(cause)
-        logger.log(level, "decisions: %s provider call failed (%s)", *cause)
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=ERROR_PROVIDER)
+        # An edition entry's provider that REFUSED sent nothing and says why in one
+        # word: the row carries that word in place of "provider", so a refusal and
+        # a real failure are counted apart. The log line says which of the two it
+        # was and names the class only, either way, at the same once-then-INFO level.
+        refused = _refusal_error(exc)
+        what = "refused the decision" if refused else "call failed"
+        logger.log(level, "decisions: %s provider %s (%s)", cause[0], what, cause[1])
+        await _write(latency_ms=_elapsed_ms(started), answers=None, error=refused or ERROR_PROVIDER)
         return None
 
     latency_ms = _elapsed_ms(started)

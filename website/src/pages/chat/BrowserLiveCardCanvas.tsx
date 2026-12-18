@@ -2,7 +2,8 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 
 import { browserLiveStore } from '../../hooks/useBrowserLive'
 import { createImeLatch, type ImeLatch } from '../../hooks/useImeGuard'
-import type { DecodedBrowserFrame } from '../../hooks/useBrowserLive.frame'
+import { decodeJpeg, newestWinsPump } from '../../live/livePaint'
+import type { DecodedBrowserFrame, MaskRect } from '../../hooks/useBrowserLive.frame'
 import {
   desktopProxyKeyIsForwarded, diffToEvents, focusOfReply, isHandBackKey, isImePlaceholderKey, isSwipe, keyboardHints,
   keyToEvent, keyUpFor, MULTI_CLICK_PX, nextClickCount, pointerToEvent, proxyKeyIsForwarded, swipeToWheel, TEXT_CHUNK,
@@ -49,14 +50,52 @@ function isCoarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
+/** A frame on the canvas: its size and its password boxes. */
+interface ShownFrame { w: number; h: number; mask: readonly MaskRect[] }
+
+/** The password box under a point given as fractions of the frame. */
+function boxAt({ w, h, mask }: ShownFrame, at: Pt): MaskRect | undefined {
+  const px = at.x * w
+  const py = at.y * h
+  return mask.find(([x, y, rw, rh]) => px >= x && px < x + rw && py >= y && py < y + rh)
+}
+
+/**
+ * The focused password box during the person's own takeover, drawn inside the
+ * box over its solid fill: a ring, one dot per character the card typed into
+ * it, and a still caret after them. Nothing of the page under the box is drawn.
+ */
+function paintSecretFocus(ctx: CanvasRenderingContext2D, [x, y, w, h]: MaskRect, typed: number, ring: string, ink: string) {
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(x, y, w, h)
+  ctx.clip()
+  ctx.strokeStyle = ring
+  ctx.lineWidth = 2
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2)
+  const r = Math.max(1.5, Math.min(4, h / 8))
+  const pad = Math.max(4, h / 4)
+  const step = r * 3
+  // Dots past the box's end are not drawn; the caret stays at that end.
+  const shown = Math.min(typed, Math.max(0, Math.floor((w - 2 * pad) / step)))
+  ctx.fillStyle = ink
+  for (let i = 0; i < shown; i += 1) {
+    ctx.beginPath()
+    ctx.arc(x + pad + r + i * step, y + h / 2, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillRect(x + pad + shown * step, y + h * 0.2, Math.max(1, h / 20), h * 0.6)
+  ctx.restore()
+}
+
 /**
  * The picture in the live-browser card: a `<canvas>` painted from the frame
  * ring OUTSIDE React's render cycle, so 60 frames a second cost no React work.
  *
- * Painting. Each frame is decoded with `createImageBitmap` and drawn; while a
- * decode is in flight the newest arrival waits and every frame between is
- * dropped, so a slow machine shows the latest picture rather than falling
- * behind. The password-field boxes the relay reports are painted over AFTER
+ * Painting. Each frame is decoded and drawn through the shared newest-wins
+ * pump (`live/livePaint`): while a decode is in flight the newest arrival
+ * waits and every frame between is dropped, so a slow machine shows the
+ * latest picture rather than falling behind. The password-field boxes the relay reports are painted over AFTER
  * the frame, in the card's own background colour, so a password never shows
  * even for one frame. Nothing paints while the card is off screen: the owner
  * tells this component so through `visible`.
@@ -69,7 +108,11 @@ function isCoarsePointer(): boolean {
  * IME can compose into it; on a desktop every other key still goes to the
  * page as a real key. Esc hands the browser back (unless an IME is using it)
  * and never reaches the page. Keystrokes are posted and
- * forgotten: nothing here logs, stores or renders what was typed.
+ * forgotten: nothing here logs, stores or renders what was typed. A password
+ * box shows only how much: after a click or tap whose reply says a password
+ * field took focus, the box under that point gets a ring, a caret and one dot
+ * per character the card typed into it (`paintSecretFocus`) until focus
+ * leaves. The count stays in this canvas.
  *
  * Replay. `replay(frames)` repaints a recorded sequence with its original
  * spacing (gaps capped so a long pause does not stall the replay); a live
@@ -109,22 +152,6 @@ interface Props {
 const REPLAY_MAX_GAP_MS = 500
 const REPLAY_MIN_GAP_MS = 16
 
-/** A frame's JPEG as something a 2D context can draw (also the replay's in-memory frames). */
-export async function decode(frame: DecodedBrowserFrame): Promise<ImageBitmap | HTMLImageElement> {
-  const blob = new Blob([frame.jpeg as BlobPart], { type: 'image/jpeg' })
-  if (typeof createImageBitmap === 'function') return createImageBitmap(blob)
-  // A host without createImageBitmap (an old shim, the test DOM): the Image route.
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(blob)
-    const img = new Image()
-    img.onload = () => { URL.revokeObjectURL(url); resolve(img) }
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')) }
-    // An image, not a script: url is a blob: URL made from the frame bytes above.
-    // nosemgrep: semgrep.kirocrew.frontend-external-script-inject
-    img.src = url
-  })
-}
-
 const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(function BrowserLiveCardCanvas(
   { sessionKey, turnId, visible, interactive, onHandBack, onClaim, onFrameSize, className, 'aria-label': ariaLabel },
   ref,
@@ -134,20 +161,84 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const sizeRef = useRef<FrameSize | null>(null)
   const latestRef = useRef<DecodedBrowserFrame | null>(null)
-  const pendingRef = useRef<DecodedBrowserFrame | null>(null)
-  const decodingRef = useRef(false)
   const replayingRef = useRef(false)
   const replayTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const replayDone = useRef<(() => void) | null>(null)
   const visibleRef = useRef(visible)
   visibleRef.current = visible
+  const interactiveRef = useRef(interactive)
+  interactiveRef.current = interactive
+  const shownRef = useRef<ShownFrame>({ w: 0, h: 0, mask: [] })
+  /** The password field the person is typing into: where their click or tap
+   *  landed, as fractions of the frame (a sharper frame is wider), how many
+   *  characters the card has typed into it, and whether the card's keyboard
+   *  still has focus (a blur hides the ring, a click back shows it again). */
+  const secretRef = useRef<{ at: Pt; typed: number; focused: boolean } | null>(null)
 
-  const maskColor = useCallback((): string => {
+  const tokenColor = useCallback((name: string): string => {
     const c = canvasRef.current
     if (!c) return '#000'
-    const v = getComputedStyle(c).getPropertyValue('--card').trim()
+    const v = getComputedStyle(c).getPropertyValue(name).trim()
     return v || '#000'
   }, [])
+
+  /** Cover the password boxes; in a takeover, the focused one also shows its ring, dots and caret. */
+  const paintMask = useCallback((ctx: CanvasRenderingContext2D, shown: ShownFrame) => {
+    shownRef.current = shown
+    if (!shown.mask.length) return
+    ctx.fillStyle = tokenColor('--card')
+    for (const [x, y, rw, rh] of shown.mask) ctx.fillRect(x, y, rw, rh)
+    const s = secretRef.current
+    if (!s?.focused || !interactiveRef.current) return
+    const box = boxAt(shown, s.at)
+    if (box) paintSecretFocus(ctx, box, s.typed, tokenColor('--ring'), tokenColor('--card-fg'))
+  }, [tokenColor])
+
+  /** Paint the boxes again over the frame already on the canvas: a static page sends no new frame. */
+  const repaintMask = useCallback(() => {
+    const ctx = canvasRef.current?.getContext('2d')
+    if (ctx) paintMask(ctx, shownRef.current)
+  }, [paintMask])
+
+  /** A click or tap reply says a password field took focus at `at` (fractions of
+   *  the frame). Back in the same box, its count stays: the field kept its text.
+   *  `ring` says the card's keyboard types there now; without it, the same box
+   *  keeps the ring it has and another box gets none. */
+  const focusSecret = useCallback((at: Pt, ring: boolean) => {
+    const s = secretRef.current
+    const box = boxAt(shownRef.current, at)
+    const kept = s && box && box === boxAt(shownRef.current, s.at) ? s : null
+    secretRef.current = { at, typed: kept?.typed ?? 0, focused: ring || !!kept?.focused }
+    repaintMask()
+  }, [repaintMask])
+
+  /** The card's keyboard blurred: the page's field keeps its focus and text, so the ring goes and the count stays. */
+  const leaveSecret = useCallback(() => {
+    const s = secretRef.current
+    if (!s?.focused) return
+    s.focused = false
+    repaintMask()
+  }, [repaintMask])
+
+  /** Focus moved on in the page (a reply naming anything else, a Tab), or the field
+   *  may have changed under the count (an Enter, a wheel or swipe, the hand-back): forget it. */
+  const endSecret = useCallback(() => {
+    if (!secretRef.current) return
+    secretRef.current = null
+    repaintMask()
+  }, [repaintMask])
+
+  /** An event the page took: a key's text adds to the password field's count
+   *  and a Backspace takes one off, ring or not (a key sent before a blur lands
+   *  after it, in the field that still has the page's focus). */
+  const noteSent = useCallback((ev: BrowserInputEvent) => {
+    const s = secretRef.current
+    if (!s) return
+    if (ev.type === 'wheel' || ev.key === 'Tab' || ev.key === 'Enter') { endSecret(); return }
+    if (ev.type !== 'key' || ev.action === 'up') return
+    s.typed = Math.max(0, s.typed + (ev.key === 'Backspace' ? -1 : Array.from(ev.text ?? '').length))
+    repaintMask()
+  }, [endSecret, repaintMask])
 
   const draw = useCallback(async (frame: DecodedBrowserFrame) => {
     const canvas = canvasRef.current
@@ -163,35 +254,21 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     let img: ImageBitmap | HTMLImageElement
-    try { img = await decode(frame) } catch { return }
+    try { img = await decodeJpeg(frame.jpeg) } catch { return }
     ctx.drawImage(img, 0, 0, w, h)
     if ('close' in img) img.close()
-    if (mask.length) {
-      ctx.fillStyle = maskColor()
-      for (const [x, y, rw, rh] of mask) ctx.fillRect(x, y, rw, rh)
-    }
-  }, [maskColor])
+    paintMask(ctx, { w, h, mask })
+  }, [paintMask])
 
+  const drawRef = useRef(draw)
+  drawRef.current = draw
   /** Paint the newest waiting frame; one decode in flight at a time. */
-  const pump = useCallback(async () => {
-    if (decodingRef.current) return
-    decodingRef.current = true
-    try {
-      while (pendingRef.current) {
-        const next = pendingRef.current
-        pendingRef.current = null
-        await draw(next)
-      }
-    } finally {
-      decodingRef.current = false
-    }
-  }, [draw])
+  const [pump] = useState(() => newestWinsPump<DecodedBrowserFrame>((frame) => drawRef.current(frame)))
 
   const onLiveFrame = useCallback((frame: DecodedBrowserFrame) => {
     latestRef.current = frame
     if (replayingRef.current || !visibleRef.current) return
-    pendingRef.current = frame
-    void pump()
+    pump.offer(frame)
   }, [pump])
 
   useEffect(() => browserLiveStore.subscribeFrames(sessionKey, turnId, onLiveFrame), [sessionKey, turnId, onLiveFrame])
@@ -199,8 +276,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   // Coming back on screen paints the frame that arrived while hidden.
   useEffect(() => {
     if (visible && latestRef.current && !replayingRef.current) {
-      pendingRef.current = latestRef.current
-      void pump()
+      pump.offer(latestRef.current)
     }
   }, [visible, pump])
 
@@ -209,7 +285,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     replayingRef.current = false
     replayDone.current?.()
     replayDone.current = null
-    if (latestRef.current) { pendingRef.current = latestRef.current; void pump() }
+    if (latestRef.current) pump.offer(latestRef.current)
   }, [pump])
 
   useImperativeHandle(ref, () => ({
@@ -221,8 +297,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       let i = 0
       const step = () => {
         const f = frames[i]
-        pendingRef.current = f
-        void pump()
+        pump.offer(f)
         i += 1
         if (i >= frames.length) {
           replayTimer.current = setTimeout(() => stopReplay(), REPLAY_MAX_GAP_MS)
@@ -234,7 +309,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       step()
     }),
     stop: stopReplay,
-    show: (frame) => { stopReplay(); pendingRef.current = frame; void pump() },
+    show: (frame) => { stopReplay(); pump.offer(frame) },
     frameSize: () => sizeRef.current,
     // No scroll on focus: the card places itself (see `browserLiveClearance`).
     focus: () => canvasRef.current?.focus({ preventScroll: true }),
@@ -264,8 +339,6 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   // retake. Key and mouse-button releases are the exception: they only undo a
   // press the page already has (each checks that its press went out), and
   // dropping one would leave the key or button held there.
-  const interactiveRef = useRef(interactive)
-  interactiveRef.current = interactive
   const genRef = useRef(0)
   const ordered = useRef<Promise<unknown>>(Promise.resolve())
   /** Jobs on the chain not yet finished: a hand-back waits only when there are some. */
@@ -298,6 +371,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
             const out = await browserLiveStore.sendInput(sessionKey, ev)
             sent = sent && out.sent
             reply = out.reply
+            if (out.sent) noteSent(ev)
           }
           return reply
         } finally {
@@ -308,7 +382,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       .finally(() => { inFlight.current -= 1 })
     ordered.current = next
     return next
-  }, [sessionKey])
+  }, [sessionKey, noteSent])
 
   /** Put a move or wheel in the open coalescing job (opening one on the chain if none is). */
   const coalesce = useCallback((kind: CoalescedKind, ev: BrowserInputEvent) => {
@@ -487,16 +561,25 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   }
   const [proxyFocused, setProxyFocused] = useState(false)
 
-  const afterTap = (reply: Promise<unknown>) => {
+  /** Where a release landed, as fractions of the frame it was mapped against. */
+  const releaseAt = (up: BrowserInputEvent, size: FrameSize): Pt => ({ x: (up.x ?? 0) / size.w, y: (up.y ?? 0) / size.h })
+
+  const afterTap = (reply: Promise<unknown>, at: Pt) => {
     const p = proxyRef.current
     if (!p) return
     const seq = ++tapSeq.current
     const gen = genRef.current
     void reply.then((r) => {
       // A reply from before a hand-back belongs to a takeover that has ended.
-      if (seq !== tapSeq.current || gen !== genRef.current || document.activeElement !== p) return
+      if (gen !== genRef.current) return
       const focus = focusOfReply(r)
-      if (!focus?.editable) { p.blur(); return }
+      // An earlier tap's reply, or one after the keyboard closed, only moves the count.
+      if (seq !== tapSeq.current || document.activeElement !== p) {
+        if (focus?.editable && focus.kind === 'password') focusSecret(at, false)
+        else endSecret()
+        return
+      }
+      if (!focus?.editable) { endSecret(); p.blur(); return }
       const { inputMode, enterKeyHint } = keyboardHints(focus)
       // A password field gets a password box: no keyboard learns, suggests
       // or composes what is typed into it.
@@ -508,6 +591,9 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       // Android takes the new keyboard type on a refocus (the tap's activation
       // still holds); iOS would close the keyboard, so it keeps the text one.
       if (changed && !isIOS()) { p.blur(); p.focus({ preventScroll: true }); resetProxy() }
+      // After the refocus, whose blur hides the ring.
+      if (type === 'password') focusSecret(at, true)
+      else endSecret()
     })
   }
 
@@ -517,15 +603,19 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
    * keeps focus whatever was clicked: a desktop keyboard still types into the
    * page (shortcuts, games) when no field has focus there.
    */
-  const afterDesktopClick = (reply: Promise<unknown>) => {
+  const afterDesktopClick = (reply: Promise<unknown>, at: Pt) => {
     const seq = ++tapSeq.current
     const gen = genRef.current
     void reply.then((r) => {
       const p = proxyRef.current
       const focus = focusOfReply(r)
-      if (!p || !focus || seq !== tapSeq.current || gen !== genRef.current || !desktopRef.current) return
+      if (!p || !focus || gen !== genRef.current || !desktopRef.current) return
       const type = focus.editable && focus.kind === 'password' ? 'password' : 'text'
-      if (p.type !== type) { p.type = type; resetProxy() }
+      // Every reply moves the count; only the latest sets the proxy and shows a ring.
+      const latest = seq === tapSeq.current
+      if (latest && p.type !== type) { p.type = type; resetProxy() }
+      if (type === 'password') focusSecret(at, latest && document.activeElement === p)
+      else endSecret()
     })
   }
 
@@ -539,7 +629,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     focusProxyAt(clientX, clientY)
     void sendInOrder(down)
     const up: BrowserInputEvent = { ...down, action: 'up' }
-    afterTap(sendInOrder(up))
+    afterTap(sendInOrder(up), releaseAt(up, size))
   }
 
   // The listeners below outlive a render (re-binding would drop a swipe mid-way).
@@ -643,7 +733,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     const size = sizeRef.current
     // The release carries its press's count.
     const up = size ? pointerToEvent('up', e.nativeEvent, box(), size, press.count) : null
-    if (up) afterDesktopClick(sendJobInOrder(() => (press.sent ? [up] : [])))
+    if (up && size) afterDesktopClick(sendJobInOrder(() => (press.sent ? [up] : [])), releaseAt(up, size))
   }
   /** A cancelled pointer (the OS took it) ends any multi-click, and lets go of the page's button. */
   const onPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -734,13 +824,15 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     }
     // A blur with keys still down (the keyboard closed mid-press, focus left
     // the card) sends the page a key-up for each, and the proxy lets go of any
-    // word: the page already has it (every edit was sent as it happened).
+    // word: the page already has it (every edit was sent as it happened). The
+    // password box it typed into loses its ring.
     const onBlur = () => {
       releaseKeys()
       composingRef.current = false
       ime.reset()
       if (commitTimer) { clearTimeout(commitTimer); commitTimer = null }
       resetProxy()
+      leaveSecret()
     }
     const onCompositionStart = () => { composingRef.current = true; ime.onCompositionStart() }
     p.addEventListener('input', onInput)
@@ -758,7 +850,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       composingRef.current = false
       resetProxy()
     }
-  }, [interactive, sendInOrder, releaseKeys])
+  }, [interactive, sendInOrder, releaseKeys, leaveSecret])
 
   // Handing back ends this takeover: what it holds is released, what it still
   // has queued or waiting on a tick is dropped (the next takeover is a new
@@ -777,7 +869,8 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     wheelRef.current = null
     lastPress.current = null
     desktopRef.current = false
-  }, [interactive, releaseKeys, releaseMouse])
+    endSecret()
+  }, [interactive, releaseKeys, releaseMouse, endSecret])
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!interactive || isTouch(e)) return
     // A drag is no click: the next press after it starts a new count.

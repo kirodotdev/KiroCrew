@@ -137,12 +137,19 @@ class TestEntryPointsRefresh:
         spec.write_text("do a thing", encoding="utf-8")
         seen: list[str] = []
 
-        def _refresh() -> None:
+        cfg = KiroCrewConfig()
+
+        def _refresh(live_cfg: KiroCrewConfig, auto_cap: int) -> None:
+            assert live_cfg is cfg and auto_cap == 9
             seen.append("refreshed")
             raise RuntimeError("stop here")
 
         runner._refresh_from_config = _refresh  # type: ignore[method-assign]
-        with pytest.raises(RuntimeError, match="stop here"):
+        with (
+            _snapshot(cfg),
+            patch("kiro_crew.taskrunner.compute_memory_sized_parallel_cap", return_value=9),
+            pytest.raises(RuntimeError, match="stop here"),
+        ):
             await runner.run(spec)
         assert seen == ["refreshed"]
         assert runner._runs == {}

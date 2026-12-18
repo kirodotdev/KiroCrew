@@ -45,7 +45,8 @@ The per-item record is the same store on both sides, namespaced by item kind, an
 `store._merge_findings` merges findings per key. The agent writes into it through
 the `issue_radar_record_investigation` MCP tool rather than a raw HTTP call,
 because an agent session holds no dashboard credential
-(`docs/system-specs/modules/issue-radar.md`, "Recording findings").
+(the Issue Radar module spec, "Recording findings", deleted from core with the
+built-in copy).
 
 So the dispatch machinery, the per-item record, and the write-back path are all
 already built. What both existing verbs produce is a *reading*: a verdict, a root

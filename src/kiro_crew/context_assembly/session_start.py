@@ -92,6 +92,21 @@ def _emit_context_section_timings(
         logger.debug("Context section metric emission failed", exc_info=True)
 
 
+def current_date_block() -> str:
+    """The ``[CURRENT DATE]`` line: now, in ``KiroCrewConfig.timezone``, naming that zone.
+
+    The gateway host is often UTC, which would make "today" wrong for the user.
+    ``%Z`` alone is ambiguous (``CST`` is Chicago and Shanghai), so the IANA name
+    follows it; a zone whose abbreviation is already its name (``UTC``) gets none.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    tz_name, tz = ctx.get_local_tz()
+    now = ctx.datetime.now(tz)
+    named = "" if tz_name == now.strftime("%Z") else f" ({tz_name})"
+    return f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}{named}\n\n"
+
+
 def build_session_context(
     self,
     session_key: str | None = None,
@@ -121,6 +136,7 @@ def build_session_context(
     conversation_reset: bool = False,
     native_documents: Mapping[str, str] | None = None,
     _keeps_stored_context: bool | None = None,
+    loads_project_memory: bool = False,
 ) -> str:
     """Build context for a new session (memory + skills + history).
 
@@ -154,6 +170,11 @@ def build_session_context(
     (:func:`kiro_crew.agent_sdk.served_model_identity.crew_states_served_model`);
     it becomes the ``[ACTIVE MODEL]`` block, in a minimal start too. Empty adds
     nothing.
+
+    *loads_project_memory* is the live provider's record that this session's harness
+    loads the project's own memory files (``LLMProvider.loads_project_memory``); it
+    only decides whether the steering load and a member's essentials leave
+    ``AGENTS.md`` out on Claude Code.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -211,14 +232,13 @@ def build_session_context(
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            loads_project_memory=loads_project_memory,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
     # run). Private V2 also carries the full essential envelope.
     if minimal_context:
-        _, tz = ctx.get_local_tz()
-        now = ctx.datetime.now(tz)
-        parts.append(f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}\n\n")
+        parts.append(current_date_block())
         agent_label = agent or "kirocrew"
         parts.append(f"[CURRENT AGENT] {agent_label}\n")
         if session_key:
@@ -227,7 +247,9 @@ def build_session_context(
         parts.append("\n")
         # Minimal runs still render tool-call pills in the dashboard, so the
         # UI-language contract (chrome, not style) is kept; empty on "auto".
-        _min_cfg = ctx.KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        _min_cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         parts.append(
             ctx._build_ui_language_section(
                 _min_cfg,
@@ -236,7 +258,7 @@ def build_session_context(
         )
         # A minimal run still calls Kiro Crew's tools, so it gets the same
         # naming and loading rule for its harness.
-        parts.append(_tool_names.tool_names_block(provider_type))
+        parts.append(_tool_names.tool_names_block(provider_type, agent))
         # A cron run can be asked which model it is too; nothing when no id came.
         parts.append(_sections.active_model_block(served_model))
         logger.debug(
@@ -296,11 +318,8 @@ def build_session_context(
         else:
             append_required(rules)
 
-    # Date/time for ALL agents, in KiroCrewConfig.timezone: the gateway host
-    # is often UTC, which would make "today" wrong for the user.
-    _, tz = ctx.get_local_tz()
-    now = ctx.datetime.now(tz)
-    append_required(f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}\n\n")
+    # Date/time for ALL agents.
+    append_required(current_date_block())
 
     # Agent identity and runtime for ALL agents; without it the model may tell
     # a dashboard user to "go to the dashboard". The dispatcher's trusted
@@ -313,7 +332,7 @@ def build_session_context(
     # How this harness names and loads an MCP tool; prompts and skills point
     # here instead of naming a loader. Required, not budgeted: without it a
     # worker's first ``work_brief`` call can fail and it never reports.
-    tool_names = _tool_names.tool_names_block(provider_type)
+    tool_names = _tool_names.tool_names_block(provider_type, agent)
     if tool_names and _session_head.holds(held, _session_head.TOOL_NAMES_KEY, tool_names):
         blocks.charge_held(tool_names)
     elif tool_names:
@@ -329,10 +348,11 @@ def build_session_context(
     # Crew-member operating mode: only for a member's pinned DM session, and
     # only where the backend can mount the session_* tools the block teaches.
     # circular import: this file sits below kiro_crew.members in the layering.
+    from kiro_crew.config import load_memo
     from kiro_crew.members import DM_SLOT_MODE as _member_mode
 
     # One config read per build, shared by every gate below.
-    _cfg = ctx.KiroCrewConfig.load()
+    _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # Config toggles (memory.inject_memory / memory.inject_lessons, under
     # memory.persistence_enabled) are applied here, the one method every
@@ -447,6 +467,7 @@ def build_session_context(
         context_groups=context_groups,
         project=project,
         steering_off=steering_off,
+        loads_project_memory=loads_project_memory,
     )
     if steering_ctx:
         append_required(

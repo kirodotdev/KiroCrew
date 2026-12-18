@@ -48,6 +48,11 @@ describe('markdown media references', () => {
     expect(video.style.width).toBe('420px')
     expect(video.style.height).toBe('236px')
     expect(video.className).not.toContain('mc-img-reserve')
+    // Only a pressed chat attachment starts itself; a markdown reference never does.
+    expect(video.autoplay).toBe(false)
+    // The pressed-attachment player's black, letterboxed look stays out of markdown.
+    expect(video.className).toContain('bg-bg-elevated')
+    expect(video.className).not.toContain('bg-black')
 
     Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1280 })
     Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 })
@@ -83,6 +88,15 @@ describe('markdown media references', () => {
     expect(audio).not.toBeNull()
     expect(audio!.getAttribute('src')).toBe(streamUrl(LOCAL_AUDIO))
     expect(container.querySelector('img')).toBeNull()
+  })
+
+  // A width of its own, capped by the box: a percentage width resolves to 0 in
+  // a box that fits its content, such as a crewmate's reply bubble.
+  it('a local audio player has a width of its own, capped by its box', () => {
+    const { container } = render(<MarkdownRenderer content={`![voice note](${LOCAL_AUDIO})`} />)
+    const audio = container.querySelector('audio')!
+    expect(audio).toHaveClass('w-[28rem]', 'max-w-full')
+    expect(audio).not.toHaveClass('w-full')
   })
 
   it('an image reference still renders an image', () => {

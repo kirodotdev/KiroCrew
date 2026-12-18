@@ -54,7 +54,6 @@ def setup(tmp_path, monkeypatch):
         ("profiles", "bad"),
         ("sprites_profiles", "bad"),
         ("boxd_profiles", "bad"),
-        ("kiro_cloud_profiles", "bad"),
         ("coder_url", "ready"),
     ],
 )
@@ -332,7 +331,7 @@ async def test_disabled_connected_computer_spawns_local_runtime(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remote_provider", [None, "coder", "sprites", "boxd", "kiro_cloud"])
+@pytest.mark.parametrize("remote_provider", [None, "coder", "sprites", "boxd"])
 async def test_developer_off_keeps_local_start_for_other_placements(
     setup, tmp_path, monkeypatch, remote_provider
 ):

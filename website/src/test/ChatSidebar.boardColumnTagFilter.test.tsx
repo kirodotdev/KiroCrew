@@ -117,6 +117,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
+import { pressMouse } from './mousePress'
 
 const TAGGED_KEY = 'chat-tagged-1'
 const UNTAGGED_KEY = 'chat-untagged-1'
@@ -187,7 +188,7 @@ describe('board column tag filter', () => {
     fireEvent.click(button)
     const dialog = await screen.findByRole('dialog', { name: 'Delete tag' })
     expect(dialog.parentElement).toHaveClass('z-[10001]')
-    fireEvent.mouseDown(within(dialog).getByRole('button', { name: 'Delete tag' }))
+    pressMouse(within(dialog).getByRole('button', { name: 'Delete tag' }))
     await confirmAction('Delete tag')
     await waitFor(() => expect(deleteChatTag).toHaveBeenCalledWith(TAG_JIRA))
     expect(document.querySelector(`[data-column-popover="${COL_FILTERED}"]`)).toBeInTheDocument()
@@ -209,7 +210,7 @@ describe('board column tag filter', () => {
           const target = dismissal === 'Cancel'
             ? within(dialog).getByRole('button', { name: 'Cancel' })
             : dialog.parentElement!.previousElementSibling!
-          fireEvent.mouseDown(target)
+          pressMouse(target)
           fireEvent.click(target)
         }
       })

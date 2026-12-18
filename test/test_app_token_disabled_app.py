@@ -8,7 +8,9 @@ app token through the real ``token_auth_middleware`` against a real
 * a disabled or uninstalled app's token is refused the way an invalid token is;
 * a token minted before a disable stays refused after the app is enabled again,
   while a fresh exchange works;
-* an enabled app's token and a dashboard token are unaffected.
+* an enabled app's token and a dashboard token are unaffected;
+* a cutoff a disable stamped while the clock ran ahead refuses no token minted after
+  the enable, and such a token still dies at the next disable and at an uninstall.
 
 One injected clock drives both the token mint and the record write, so the
 order of "minted" and "disabled" is set by the test, never by timer resolution.
@@ -29,9 +31,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.apps import manager_records, protected_app_state
+from kiro_crew.apps import host_exec_grants, manager_records, protected_app_state
 from kiro_crew.apps.manager_records import InstalledApp, _write_installed, app_dir
 from kiro_crew.dashboard import revocation_gen, token_auth
+from kiro_crew.dashboard.handlers import core
 
 _APP = "token-app"
 
@@ -364,3 +367,150 @@ def test_a_signed_token_with_an_invalid_app_name_reads_nothing(clock, monkeypatc
 
     assert not _valid(token)
     assert reads == []
+
+
+def _disable_while_the_clock_runs_ahead(clock: _Clock) -> None:
+    # The start-time rewrite of an app that is off, on a clock 3 hours ahead; then time
+    # sync steps the clock back and the owner enables the app.
+    clock.now += 3 * 3600
+    _write_installed(_APP, InstalledApp(name=_APP, version="1.0.0", enabled=False))
+    clock.now -= 3 * 3600
+    _set_enabled(clock, True)
+
+
+@pytest.fixture
+def mintable(monkeypatch) -> None:
+    # The owner-enable marker and the secret check: what the two mints ask besides the
+    # install record, which stays real.
+    quiet = types.SimpleNamespace(log_api_access=lambda **_kw: None)
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: name == _APP)
+    monkeypatch.setattr(token_auth, "validate_app_secret", lambda name, _secret: name == _APP)
+    monkeypatch.setattr(token_auth, "_sel_fn", lambda: quiet)
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: quiet)
+
+
+async def _exchanged() -> str:
+    app = web.Application()
+    app.router.add_post("/api/apps/{name}/token", core.api_app_token)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(f"/api/apps/{_APP}/token", headers={"X-App-Secret": "s"})
+        assert resp.status == 200
+        return (await resp.json())["token"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mint", ["in_process", "exchange"])
+async def test_a_cutoff_stamped_while_the_clock_ran_ahead_admits_tokens_minted_after_the_enable(
+    clock, mintable, mint
+) -> None:
+    _set_enabled(clock, True)
+    old = _mint(clock)
+    _disable_while_the_clock_runs_ahead(clock)
+
+    if mint == "exchange":
+        fresh = await _exchanged()
+    else:
+        fresh = token_auth.issue_in_process_app_token(_APP)
+    assert _valid(fresh)
+    assert not _valid(old)
+
+
+def test_a_token_minted_while_the_cutoff_is_ahead_dies_at_the_next_disable(clock, mintable) -> None:
+    _set_enabled(clock, True)
+    _disable_while_the_clock_runs_ahead(clock)
+    raised = token_auth.issue_in_process_app_token(_APP)
+    assert _valid(raised)
+
+    _set_enabled(clock, False)
+    _set_enabled(clock, True)
+    assert not _valid(raised)
+    assert _valid(token_auth.issue_in_process_app_token(_APP))
+
+
+def test_a_raised_token_dies_at_the_next_disable_after_the_app_lowers_its_cutoff(
+    clock, mintable
+) -> None:
+    _set_enabled(clock, True)
+    _disable_while_the_clock_runs_ahead(clock)
+    raised = token_auth.issue_in_process_app_token(_APP)
+    assert _valid(raised)
+
+    # The app's own folder holds the record, so the app can lower its cutoff there.
+    record = app_dir(_APP) / "installed.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["appTokensNotBefore"] = 0
+    record.write_text(json.dumps(data), encoding="utf-8")
+    _set_enabled(clock, False)
+    _set_enabled(clock, True)
+    assert not _valid(raised)
+    assert _valid(token_auth.issue_in_process_app_token(_APP))
+
+
+def test_a_floor_that_cannot_be_read_does_not_stop_a_disable(clock, mintable) -> None:
+    def _garbled(_name: str) -> float:
+        raise ValueError("garbled")
+
+    _set_enabled(clock, True)
+    # Not ``monkeypatch.undo()``: that would also lift the fixture's data-home pins.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(protected_app_state, "token_floor", _garbled)
+        _set_enabled(clock, False)
+        assert manager_records.app_token_cutoff(_APP) is None
+    _set_enabled(clock, True)
+    assert _valid(token_auth.issue_in_process_app_token(_APP))
+
+
+def test_a_token_minted_while_the_cutoff_is_ahead_dies_at_an_uninstall(clock, mintable) -> None:
+    from kiro_crew.apps.manager_uninstall import uninstall_app
+
+    _set_enabled(clock, True)
+    _disable_while_the_clock_runs_ahead(clock)
+    raised = token_auth.issue_in_process_app_token(_APP)
+    assert _valid(raised)
+
+    assert uninstall_app(_APP).ok
+    _set_enabled(clock, True)
+    assert not _valid(raised)
+    assert _valid(token_auth.issue_in_process_app_token(_APP))
+
+
+def test_a_floor_that_cannot_be_recorded_stamps_no_iat_past_the_clock(
+    clock, mintable, monkeypatch
+) -> None:
+    _set_enabled(clock, True)
+    _disable_while_the_clock_runs_ahead(clock)
+
+    def _unwritable(_name: str, _floor: float) -> None:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(protected_app_state, "raise_token_floor", _unwritable)
+    assert manager_records.app_token_iat_floor(_APP) == 0.0
+    assert not _valid(token_auth.issue_in_process_app_token(_APP))
+
+
+@pytest.mark.parametrize(
+    "cutoff",
+    [
+        lambda _now: 10**400,  # an int too large for a float reads as an infinite cutoff
+        lambda _now: 1e16,  # 1 ms past it rounds back to it
+        lambda _now: 2**44 - 2**-9,  # 1 ms past it rounds to 2**44, where 1 ms is lost
+        lambda now: now + 31 * 24 * 3600,
+    ],
+    ids=["infinite", "past_the_step", "at_the_step_limit", "a_month_ahead"],
+)
+def test_a_cutoff_far_ahead_of_the_clock_records_no_floor(clock, mintable, cutoff) -> None:
+    # The app's own folder holds the record, so the app can write any cutoff there.
+    from kiro_crew.apps.manager_uninstall import uninstall_app
+
+    _set_enabled(clock, True)
+    record = app_dir(_APP) / "installed.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["appTokensNotBefore"] = cutoff(clock.now)
+    record.write_text(json.dumps(data), encoding="utf-8")
+
+    assert manager_records.app_token_iat_floor(_APP) == 0.0
+    assert not _valid(token_auth.issue_in_process_app_token(_APP))
+    assert protected_app_state.token_floor(_APP) == 0.0
+    assert uninstall_app(_APP).ok
+    _set_enabled(clock, True)
+    assert _valid(token_auth.issue_in_process_app_token(_APP))

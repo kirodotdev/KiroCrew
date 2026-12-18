@@ -107,7 +107,8 @@ const TOOL_CLASS: Record<
 }
 
 export function toolMeta(id: string): ToolMeta {
-  const cls = TOOL_CLASS[id]
+  // Own keys only: an id such as `toString` or `__proto__` is an unknown tool.
+  const cls = Object.hasOwn(TOOL_CLASS, id) ? TOOL_CLASS[id] : undefined
   if (!cls) return { label: id, description: '', category: 'other' }
   return {
     label: i18nT(cls.labelKey),

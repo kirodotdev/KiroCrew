@@ -15,31 +15,63 @@
  *
  * `expandSteps` opens the transcript's reasoning and tool rows for this panel
  * only, through ExpandStepsContext, without writing the user's chat settings.
+ * `hide` removes parts of this panel's chat through ChatPanelHideContext; a
+ * hidden part is not mounted, and the chat page and other panels keep theirs.
+ * `onStatus` tells the app what the chat shows (`ChatPanelStatus`), so an app
+ * that reads the same session can tell the chat has caught up by row id.
  *
  * Usage:
  *   const { ChatPanel } = window.__kirocrew_modules['@kirocrew/app-sdk']
  *   <ChatPanel slotKey="coder-abc123" />
  */
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { useAppDispatch, useAppStore } from '../store'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useAppDispatch, useAppSelector, useAppStore } from '../store'
 import { addSlotOptimistic, fetchSlots } from '../store/dashboardSlice'
-import type { ChatSlot } from '../types'
+import type { ChatMessage, ChatSlot } from '../types'
 import ChatPage from '../pages/ChatPage'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn } from '../components/ui'
 import { useOwnSlotChat } from '../hooks/useOwnSlotChat'
 import { ExpandStepsContext } from '../hooks/useToolCallsStartExpanded'
 import { AppSdkContext } from './scopedApi'
+import type { ChatPanelHideKey } from './chatEmbedHide'
+import { ChatPanelHideContext } from './chatPanelHideContext'
+import { ChatPanelTranscriptContext } from './chatPanelTranscriptContext'
+import { midKeyOf, useReportStatus } from './reportStatus'
 
 import { i18nT } from '../i18n/t'
+
+/** What the panel's chat shows, as `onStatus` reports it (level 45). */
+export type ChatPanelStatus =
+  /** The panel's session is not on screen yet. */
+  | { state: 'opening' }
+  /** The chat drew the session: `mids` are its rows' `meta.mid`, oldest first. */
+  | { state: 'shown'; mids: string[] }
+  /** The session failed to open; `error` is the message the panel shows. */
+  | { state: 'failed'; error: string }
+  /** The session no longer exists. */
+  | { state: 'gone' }
+
+const warnStatusThrew = (err: unknown) => {
+  // eslint-disable-next-line no-console -- the app's own callback failed; the chat stays up
+  console.warn('ChatPanel: onStatus threw', err)
+}
 
 export interface ChatPanelProps {
   slotKey: string
   conversationOnly?: boolean
   expandSteps?: boolean
+  hide?: readonly ChatPanelHideKey[]
+  /** Called once the panel is on screen and again whenever what it shows changes. */
+  onStatus?: (status: ChatPanelStatus) => void
 }
 
-export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false }: ChatPanelProps) {
+const NOTHING_HIDDEN: readonly ChatPanelHideKey[] = []
+
+export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false, hide, onStatus }: ChatPanelProps) {
+  // Keyed on the content, so an app passing a fresh array literal each render does not re-render the chat.
+  const hideKey = hide?.join('\n') ?? ''
+  const hidden = useMemo(() => (hideKey ? hideKey.split('\n') as ChatPanelHideKey[] : NOTHING_HIDDEN), [hideKey])
   const dispatch = useAppDispatch()
   const store = useAppStore()
   // Off screen (a kept app page the person left), the panel leaves the visible chat
@@ -76,6 +108,24 @@ export default function ChatPanel({ slotKey, conversationOnly = false, expandSte
     active: hostActive,
   })
 
+  // Read only for an app that asked. The ids come from the snapshot the chat page's
+  // rows committed (ChatPanelTranscriptContext), which can trail the store's list.
+  const reports = onStatus !== undefined
+  const switching = useAppSelector(state => reports && state.chat.slotSwitchRequestId !== null)
+  const [drawnMids, setDrawnMids] = useState<string | null>(null)
+  const reportDrawn = useCallback(
+    (messages: readonly ChatMessage[] | null) => setDrawnMids(messages ? midKeyOf(messages) : null),
+    [],
+  )
+  const status = useMemo<ChatPanelStatus>(() => {
+    if (goneKey === ownKey) return { state: 'gone' }
+    if (failure) return { state: 'failed', error: failure }
+    // While a switch is in flight the transcript may still be the last session's.
+    if (showChat && !switching && drawnMids !== null) return { state: 'shown', mids: drawnMids ? drawnMids.split('\n') : [] }
+    return { state: 'opening' }
+  }, [goneKey, ownKey, failure, showChat, switching, drawnMids])
+  useReportStatus(onStatus, hostActive, status, warnStatusThrew)
+
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden">
       {goneKey === ownKey ? (
@@ -91,11 +141,15 @@ export default function ChatPanel({ slotKey, conversationOnly = false, expandSte
         />
       ) : showChat ? (
         <ExpandStepsContext.Provider value={expandSteps}>
-          <ChatPage
-            embedded
-            embedMode={conversationOnly ? 'chat' : undefined}
-            noUrlSync={conversationOnly || undefined}
-          />
+          <ChatPanelHideContext.Provider value={hidden}>
+            <ChatPanelTranscriptContext.Provider value={reports ? reportDrawn : null}>
+              <ChatPage
+                embedded
+                embedMode={conversationOnly ? 'chat' : undefined}
+                noUrlSync={conversationOnly || undefined}
+              />
+            </ChatPanelTranscriptContext.Provider>
+          </ChatPanelHideContext.Provider>
         </ExpandStepsContext.Provider>
       ) : null}
     </div>

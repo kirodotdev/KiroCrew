@@ -31,11 +31,11 @@ The `spawn_run` tool accepts:
 - `task` — single task description
 - `tasks` — array of tasks for parallel execution
 - `agent` / `agents` — optional agent name(s) for each task
-- `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit
+- `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
 - `model` — model override for this spawn (e.g. `deepseek-3.2`)
 - `reasoning_effort` — `low` / `medium` / `high` / `xhigh` / `max`, batch-wide
-- `backend` — the agent harness the run starts on instead of the gateway default (`kiro`, `claude`, `codex`, or any other backend installed and allowed on this gateway), batch-wide. A `tasks` entry can set its own `backend` (and `model`) so one wave can send each task to a different harness. A backend that is not allowed here, not installed on this machine, or installed only after the gateway started (restart the gateway to use it), is refused at spawn time with the list of backends that can start (and, for an allowed one that is missing, the command that installs it) rather than replaced by the default. Pass `model` as an id from that backend's own list. A `spawn_continue` follow-up, and a retry, ask for the same backend as the original run
+- `backend` — the agent harness the run starts on instead of the gateway default (`kiro`, `claude`, `codex`, or any other backend installed and allowed on this gateway), batch-wide. A `tasks` entry can set its own `backend` (and `model`) so one wave can send each task to a different harness. A backend that is not allowed here, not installed on this machine, or installed only after the gateway started (restart the gateway to use it), is refused at spawn time with the list of backends that can start (and, for an allowed one that is missing, the command that installs it) rather than replaced by the default. Pass `model` as an id from that backend's own list. A run on a backend that does not run the target agent's own guards (its `preToolUse` hooks or its `toolsSettings` limits) starts with no prompt when the backend is one configuration gives your chat or this run (the default harness, the member route, or a bot's own harness setting; a `backend` your chat was created with does not count), and the first time a line in your chat says so; on any other backend a person confirms it first, even under Trust, YOLO or auto-approval, and where nobody can be asked it is refused, so start it on a backend that runs those guards. A workflow step under the same rule fails instead of asking. A `spawn_continue` follow-up, and a retry, ask for the same backend as the original run
 - `light` — mark a helper job (search, lookup, run-and-report, summarize) as light, batch-wide; a `tasks` entry's own `true` or `false` wins for that task. See [Light helpers](#light-helpers)
 - `keep` — make the run a continuable conversation with guaranteed resumability and longer retention
 - `cwd` — absolute launch directory, which must be under a configured `subagent_cwd_allowed_roots` entry
@@ -64,10 +64,12 @@ them yet:
              "role_efforts": { "subagent_light": "low" } } }
 ```
 
-- A `model` or `reasoning_effort` the call names always wins; the light pin fills
-  only the one it left unset.
+- A `model` or `reasoning_effort` the call names always wins. For each field,
+  the pin of the kind of work the call names (`task_kind`, which picks the role
+  `subagent_coding`, `subagent_research`, `subagent_writing` or `subagent_review`)
+  is next, then the light pin fills only what both higher tiers left unset.
 - A light spawn beats the plain `agent.role_models.subagent` pin; any other spawn
-  keeps it.
+  keeps it. A pinned kind beats both.
 - A spawn that names an `agent`, a `crew` or a `backend` is not changed.
 - A pinned model or effort decides whether the sub-agent shares its parent's
   process the way any per-spawn pin does (see above).
@@ -123,9 +125,12 @@ The other spawn tools:
 - `spawn_continue` — dispatch a follow-up turn into a completed run's conversation (`conversation`, `task`, optional `agent` / `max_turns` / `model`); context scope is inherited, so the `include_*` flags are not accepted
 - `spawn_steer` — inject a message into a RUNNING subagent's in-flight turn (`agent_id`, `message`, `mode`: `interrupt` default or `follow_up`). A spawn that was accepted but has not started yet answers `queued — not started` (HTTP 409 `queued_not_started`)
 - `spawn_release` — end a continuable conversation (`conversation`) so it can no longer be continued. A backend that keeps its own session store answers `Not disposed` instead, since its session was not deleted and may still resume. On a run of yours that is still queued (accepted, not started) it cancels the run instead, so it never starts
+- `spawn_stop` — stop a run you started that is running or still queued (`agent_id`), the same stop as the dashboard card's Stop. A run it stops ends as stopped, not failed, so it offers no Retry failed, and a `follow_up` queued for it is not delivered; the run's completion event carries its outcome. A run another session started is refused as not found, a finished run answers `not_running`, and a harness-native sub-agent (`native:*`) answers `not_stoppable`
 - `spawn_list` — list running, queued (accepted, not yet started) and completed subagents
 - `spawn_status` — read a run's transcript: the live partial view while it runs, the retained full transcript once complete (see below). A spawn that was accepted but has not started yet answers `QUEUED` with the reason it waits; it starts on its own, so do not spawn it again
 - `resource_status` — advisory host headroom (available memory, CPU load, posture, the current concurrent sub-agent cap, and the agent slice's task count against its `pids.max` ceiling). In a nested container whose memory limit sits above the visible cgroup, an ample host reading shows the posture as `unknown` and says the container's limit cannot be read; tight and critical readings still show, and admission keeps using the host figure
+
+When a backend does not run an agent's own guards and the chat the work came from has no tab, the first such run carries one line that says so, as its `guard_note`. A blocking batch returns it beside that member's result, `spawn_status` and `spawn_list` print it, and the completion notification starts with it. `kirocrew spawn run` prints it to stderr, so a pipe still receives only the result, and `kirocrew spawn list` prints it under the run's row.
 
 ## How It Works
 
@@ -148,7 +153,11 @@ The other spawn tools:
    agent or trust the chat; to keep a helper asking, give its file an `ask`
    rule. An `ask` rule also holds for every helper started below its agent,
    one on the chat's own agent included. A helper already running keeps what
-   it started with
+   it started with. When a helper's shell command hits a denied-command rule
+   that offers an override card, it follows the mode of the chat that started
+   it: under YOLO the call runs once and is written to the audit log, and under
+   Normal or Trust the card shows in that chat for you to answer (see
+   [Security model](security-model.md#denied-command-rules))
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 
@@ -160,6 +169,16 @@ After a gateway restart the dashboard's Subagents panel is rebuilt with recent
 finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
 `dismissal_unwritable` could not be saved, and the card may come back.
+
+A planned restart, or a stop whose next start runs another build (an update),
+records the sub-agent runs it cuts off; a crash records nothing. On the next start,
+each recorded run whose conversation survived continues the way `spawn_continue`
+would, with its own model and turn limit, when its parent chat's tab was restored.
+The run is told its last tool call may not have finished. Only the parent agent is
+told, with the new run id, so it tracks that run instead of starting the work
+again. A finished, stopped or parentless run, one with a live child of its own,
+one on a shared crew, and one already resumed twice in the last day get the usual
+interrupted-run notice with its `spawn_continue` hint instead.
 
 ## Limits
 
@@ -300,6 +319,44 @@ than they name: `rm \| .*` refuses every shell command (the agent may then have
 no shell tool at all), `rm [|] .*` every command
 matching `rm * *`, and `rm .*|shred +x` every command matching `rm *` or `shred *x`.
 The chat's notice says what each refuses.
+
+## An agent that can't be used from this chat
+
+On KAS, an agent whose file lists other agents under
+`toolsSettings.subagent.availableAgents` can hand them work inside its own chat.
+When a chat starts and one of those agents cannot be used that way because of its
+hooks, the chat says so: "reviewer can't be used from this chat: this chat doesn't
+run all of its preToolUse hooks. Open a new chat session with reviewer instead."
+
+**Why hooks keep an agent out.** In a chat, Kiro Crew runs the hooks of the agent
+the chat runs, on every tool call made there. An agent that is handed work in that
+chat makes its calls there too, so the hooks in its own file would not run. Rather
+than run it without them, Kiro Crew leaves it out.
+
+**What to do.** Any one of these:
+
+- Open a new chat session with that agent. Its own hooks run there.
+- Have the chat's agent start it with `spawn_run`. It then runs in a session of its
+  own, with its own hooks and limits. The first time such a run starts, one line
+  names any limit KAS does not carry (see `backend` under
+  [Via MCP Tool](#via-mcp-tool)).
+- To use it inside this chat: give the chat's agent the same `preToolUse` hooks.
+  Copy each `preToolUse` entry of the other agent's file into the chat agent's
+  file unchanged (same `matcher`, `command` and `timeout_ms`), in the same order.
+  The chat then runs those hooks on the other agent's calls as well, so it can be
+  used from the chat. Both files must be in your own agents folder,
+  `~/.kiro/agents/`. An agent from a project's `.kiro/agents/` folder can't be
+  used this way: Kiro Crew checks a project file's hooks as project hooks, so
+  they don't count as the same entry as a hook in your own folder. This works
+  only when the other agent has
+  no hook on another event (`postToolUse`, `stop`, `agentSpawn`,
+  `userPromptSubmit`): those run only
+  in a chat of its own. Where a security policy lists the hooks that may run, it
+  must allow the other agent's hooks under that agent's own name too. Start a new
+  chat session after the change.
+
+Hooks from the Hooks page and from `~/.kiro/hooks` run for every agent in every
+chat, so they never keep an agent out.
 
 ## Named Agents
 

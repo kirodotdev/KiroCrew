@@ -242,6 +242,35 @@ class TestStdioLoopCallerIdentity:
         finally:
             harness.close()
 
+    def test_identity_unattested_without_a_caller_keeps_its_text_for_a_shared_backend(
+        self, monkeypatch
+    ):
+        """No gateway caller, no token, no launcher pid, and the pool marker: a
+        backend the MCP gateway daemon spawned. The daemon started it, not an
+        editor config, so the editor note stays off, as it does for the strict
+        identity refusals of the same backend."""
+        from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
+
+        harness = _LoopHarness(monkeypatch, lambda n, a: "ok")
+        monkeypatch.setattr(
+            mcp_shared,
+            "_resolve_tool_policy",
+            lambda *a, **k: mcp_shared.ToolPolicy(frozenset(), "identity_unattested"),
+        )
+        monkeypatch.setenv(POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE)
+        monkeypatch.delenv("KIROCREW_STUB_SESSION_TOKEN", raising=False)
+        monkeypatch.delenv("KIROCREW_HOST_PID", raising=False)
+        monkeypatch.delenv("KIROCREW_SESSION_KEY", raising=False)
+        try:
+            harness.send(_tools_call(56, "echo"))
+            assert harness.wait_for(lambda: len(harness.responses) >= 1)
+            body = harness.responses[0][1]["content"][0]["text"]
+            assert "identity_unattested" in body
+            assert body.endswith("operator's exclusion list.")
+            assert mcp_shared.external_client_identity_note("test-server") not in body
+        finally:
+            harness.close()
+
     def test_identity_unattested_quotes_the_daemons_denial_when_the_frame_carries_it(
         self, monkeypatch
     ):

@@ -1,10 +1,12 @@
 """GATE: Kiro Crew core does not depend on the Design Critique app's code.
 
-Design Critique is to leave this repository whole. That is only possible while
-nothing outside ``src/kiro_crew/apps/builtins/`` imports it or names it. What the
-core needs from the app it reads through a seam that is empty by default: the
-worker slot mode the chat create paths accept comes from ``kiro_crew.apps.seams``,
-where the app's own ``seams.py`` registers it.
+Design Critique has left this repository: it installs from its own repository at
+the commit its adoption pin names. It stays out only while nothing in core imports
+it or names it. What the core needs from the app it reads through a seam that is
+empty by default: the worker slot mode the chat create paths accept comes from
+``kiro_crew.apps.seams``, which registers the mode the app's pin row froze
+(``deletedCopy.workerSlotModes``), and an installed copy that declares
+``permissions.hiddenSessions`` has its own mode accepted without it.
 
 Two properties are pinned:
 
@@ -19,8 +21,7 @@ Two properties are pinned:
    reaches the app as surely as an import does. Docstrings and comments are prose
    and are not read.
 
-The scans are the shared ones in ``test/core_app_independence.py``. The
-dashboard half is ``website/src/apps/design-critique/designCritiqueBoundary.test.ts``.
+The scans are the shared ones in ``test/core_app_independence.py``.
 
 If this goes red because core reached for the app, add a generic, app-keyed seam
 the app fills instead. Do not add an exemption.

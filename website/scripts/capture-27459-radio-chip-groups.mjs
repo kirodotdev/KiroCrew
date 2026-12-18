@@ -46,7 +46,7 @@ try {
         tabIndex: el.tabIndex,
         focused: el === document.activeElement,
       })
-      const sel = '[data-testid="settings-group"] [role], [data-testid="settings-group"] button, [data-testid="cc-settings"] .cc-every [role], [data-testid="cc-settings"] .cc-every button'
+      const sel = '[data-testid="settings-group"] [role], [data-testid="settings-group"] button'
       return [...new Set(document.querySelectorAll(sel))].map(describe)
     })
   }

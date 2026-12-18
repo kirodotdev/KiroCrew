@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat
 from kiro_crew.instances import diagnostics
@@ -131,7 +132,8 @@ async def _remote_run(argv: list[str]) -> None:
 
 
 async def _probe_ok(argv: list[str]) -> None:
-    assert await diagnostics._run_ok(["ssh", "crew-host", "true"], FALLBACK_TIMEOUT_SECS) is False
+    ok, _ = await diagnostics._run_ok(["ssh", "crew-host", "true"], FALLBACK_TIMEOUT_SECS)
+    assert ok is False
 
 
 async def _probe_stdout(argv: list[str]) -> None:
@@ -267,11 +269,12 @@ async def test_the_leader_passes_a_term_on_to_ssh_and_returns_its_status(
     """A SIGTERM sent to the leader alone (the reclaim path) still ends ssh."""
     ready = tmp_path / "ready"
     child = f"open({str(ready)!r}, 'w').close()\n" + _IDLE
-    proc = await asyncio.create_subprocess_exec(
-        *tm.under_group_leader([sys.executable, "-c", child]),
-        stdin=asyncio.subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    with unblocked_signals():
+        proc = await asyncio.create_subprocess_exec(
+            *tm.under_group_leader([sys.executable, "-c", child]),
+            stdin=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
     try:
         await async_wait_until(ready.exists, off_loop=True)
         os.kill(proc.pid, signal.SIGTERM)

@@ -48,9 +48,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-# ---------------------------------------------------------------------------
 # run_marker: the single-address withdrawal
-# ---------------------------------------------------------------------------
 
 
 class TestWithdrawPublishedListener:
@@ -154,9 +152,7 @@ class TestWithdrawPublishedListener:
         assert path.read_text(encoding="utf-8") == "live-generation-secret"
 
 
-# ---------------------------------------------------------------------------
 # ListenerGuard: the lifecycle hooks and the replaceable terminal action
-# ---------------------------------------------------------------------------
 
 
 async def _live(_request: web.Request) -> web.Response:
@@ -406,9 +402,7 @@ class TestReplaceableTerminalAction:
             assert binds == 1, "a stopped guard must not attempt another rebind"
 
 
-# ---------------------------------------------------------------------------
 # Two guards on one loop: chaining and the reverse-order detach
-# ---------------------------------------------------------------------------
 
 
 class TestTwoGuardsChain:
@@ -466,9 +460,7 @@ class TestTwoGuardsChain:
         assert stopped == ["secondary", "primary"]
 
 
-# ---------------------------------------------------------------------------
 # The secondary helper must hand back something guardable
-# ---------------------------------------------------------------------------
 
 
 def _loopback_pair_available() -> bool:
@@ -563,9 +555,7 @@ class TestSecondaryLoopbackReturnsItsSite:
             await runner.cleanup()
 
 
-# ---------------------------------------------------------------------------
 # A withdrawal that did NOT land is not cleanup
-# ---------------------------------------------------------------------------
 
 
 class TestWithdrawalIsAPreconditionForRecovery:

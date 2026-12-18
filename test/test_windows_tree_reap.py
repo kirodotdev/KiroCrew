@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import logging
 import threading
 import weakref
 from types import SimpleNamespace
@@ -161,6 +162,57 @@ def test_a_tree_slower_than_one_pass_is_named_pending_and_the_sweep_still_reaps_
     assert sorted(kernel.closed) == [1000, 2000]
     assert pc._PENDING_WINDOWS_TREE_CLEANUPS == {}
     assert pc._WINDOWS_TREE_ADMISSIONS == set(), "a reaped tree kept its admission"
+
+
+def test_a_retired_tree_writes_one_line_with_its_counts_and_earlier_failure(
+    kernel, monkeypatch, tmp_path, caplog
+):
+    """A drain that finishes says what it did, at WARNING after a failed pass.
+
+    The first pass runs out of its deadline, so the sweep completes the tree:
+    one WARNING carrying only the root pid, the counts and two booleans. A tree
+    whose first pass completes writes the same line at DEBUG with
+    ``earlier_failed_pass=False``. Exact equality shows nothing else is in it.
+    """
+    from kiro_crew import session_pid
+
+    monkeypatch.setattr(session_pid, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        pc, "terminate_process_handle", lambda handle: kernel.killed.append(handle) or True
+    )
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+
+    with pytest.raises(pc.WindowsTreeDrainPending):
+        pc.terminate_windows_process_tree_owned(1000)
+    for handle in (1000, 2000):
+        pid, created, _ = kernel.identities[handle]
+        kernel.identities[handle] = (pid, created, created + 100)
+    caplog.clear()
+
+    assert pc.retry_pending_windows_process_trees() == (100,)
+    assert [
+        (r.levelno, r.getMessage()) for r in caplog.records if r.name == "kiro_crew.platform_compat"
+    ] == [
+        (
+            logging.WARNING,
+            "windows tree retired: root=100 members_scanned=2 members_signalled=2 "
+            "job_ended=False earlier_failed_pass=True",
+        )
+    ]
+
+    kernel.identities[3000] = (300, 30, None)
+    monkeypatch.setattr(pc, "terminate_process_handle", kernel.terminate)
+    caplog.clear()
+    assert pc.terminate_windows_process_tree_owned(3000) is True
+    assert [
+        (r.levelno, r.getMessage()) for r in caplog.records if r.name == "kiro_crew.platform_compat"
+    ] == [
+        (
+            logging.DEBUG,
+            "windows tree retired: root=300 members_scanned=1 members_signalled=1 "
+            "job_ended=False earlier_failed_pass=False",
+        )
+    ]
 
 
 def test_scan_error_preserves_failure_and_retains_owned_descendant_handles(kernel, monkeypatch):

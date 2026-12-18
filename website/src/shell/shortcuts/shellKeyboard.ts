@@ -27,7 +27,8 @@ import { modelsQueryKey } from '../../hooks/useAvailableModels'
 import { i18nT } from '../../i18n/t'
 import { modelSupportsEffort } from '../../lib/effort'
 import { useAgents } from '../../hooks/useAgents'
-import { SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
+import { PREVIOUS_PROJECT_UNAVAILABLE, SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
+import { DEFAULT_MODE_REFUSED_EVENT } from '../../lib/defaultModeNotice'
 
 const REASONING_EFFORT_LEVELS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
 
@@ -50,14 +51,17 @@ const APPROVAL_MODE_LEVELS = ['normal', 'trust_reads', 'trust', 'yolo']
  * palette, the new-chat chord, the agent / model / effort / approval-mode cycles
  * on the active session (and the notice a failed switch leaves), the panel
  * toggles, and the instance-pane and auto-connect hooks registered once here.
+ * With `chordsOff` (the desktop agent's panel window) none of them answers.
  */
-export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, isPopout, isEmbed, terminalPoppedOut }: {
+export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, isPopout, isEmbed, terminalPoppedOut, chordsOff = false }: {
   toggleFocusMode: () => void
   toggleNav: () => void
   terminalEnabled: boolean
   isPopout: boolean
   isEmbed: boolean
   terminalPoppedOut: boolean
+  /** This window answers no shell chord and opens no palette. */
+  chordsOff?: boolean
 }) {
   // The new-chat create can take seconds, so its navigate asks when it runs.
   const navigate = useAskingNavigate()
@@ -70,7 +74,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   const toggleShortcutsModal = useCallback(() => setShortcutsOpen(p => !p), [])
   // Search Everywhere command palette — global double-Shift / ⌘K
   // trigger + open state. Mounted once at the app shell (`shell/appShell.tsx`).
-  const commandPalette = useCommandPalette()
+  const commandPalette = useCommandPalette({ enabled: !chordsOff })
   const newChatMutation = useMutation({
     // The active chat's folder wins over the default folder (#16041).
     mutationFn: (args: ReturnType<typeof newChatShortcutArgs>) => createChatForView(dispatch, appStore.getState, args),
@@ -111,29 +115,45 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   const { agents: installedAgents, defaultAgent } = useAgents(catalogRefreshTrigger)
   const provider = useProvider()
   // The model a slot runs before it reports: its own pick, else what the composer resolved its crew
-  // to -- the composer's own key (composerChips), app included, so the cache entry it wrote is read.
-  const slotModel = (slot: { model?: string; agent?: string; app?: string | null } | undefined) => slot?.model
-    || queryClient.getQueryData<string>(['resolved-model', slot?.agent || defaultAgent || 'default', provider.id, slot?.app || '']) || ''
+  // to -- the composer's own key (composerChips), app and stamped kind included, so the cache
+  // entry it wrote is read.
+  const slotModel = (slot: { model?: string; agent?: string; app?: string | null; agent_kind?: string } | undefined) => slot?.model
+    || queryClient.getQueryData<string>(['resolved-model', slot?.agent || defaultAgent || 'default', provider.id, slot?.app || '', slot?.agent_kind || '']) || ''
   const agentSwitchNotice = useAppSelector(s => s.chat.agentSwitchNotice)
   useEffect(() => {
     // A notice that offers a new chat stays until the user dismisses it or uses
     // the offer: expiring it would unmount the banner while its create runs and
     // hide a failed create. A notice that offers to open a session started in
     // the background stays too: it is the one place that names that session,
-    // and the banner drops a plain one once the user is on it. A popout or embed frame
-    // shows no such offer, so there it expires like plain status.
-    if (!agentSwitchNotice || agentSwitchNotice.newChatAgent || (agentSwitchNotice.openSlot && !isPopout && !isEmbed)) return
+    // and the banner drops a plain one once the user is on it. An Undo for a
+    // closed session runs on the banner's own held undo clock. A popout or embed
+    // frame shows neither offer, so there both expire like plain status.
+    const offersInDashboard = !!(agentSwitchNotice?.openSlot || agentSwitchNotice?.undoClose) && !isPopout && !isEmbed
+    if (!agentSwitchNotice || agentSwitchNotice.newChatAgent || offersInDashboard) return
     const timer = window.setTimeout(() => dispatch(setAgentSwitchNotice(null)), 6000)
     return () => window.clearTimeout(timer)
   }, [agentSwitchNotice, dispatch, isPopout, isEmbed])
-  // A new chat that could not get its own session folder opened on the default
-  // project; the API client announces it for every create path (see
-  // lib/sessionFolderNotice), and it shares this transient notice. The folder
-  // create failed on the gateway, so it is an error, not status.
+  // A new chat that could not get its own session folder, or could not use the
+  // previous chat's working directory, opened where new chats start; the API client
+  // announces it for every create path with the notice's value (see
+  // lib/sessionFolderNotice), and it shares this transient notice. Each value keeps
+  // its own sentence. The gateway could not use the directory, so it is an error.
   useEffect(() => {
-    const onFolderUnavailable = () => dispatch(setAgentSwitchNotice({ message: i18nT('store.chatSlice.session_folder_unavailable'), error: true }))
+    const onFolderUnavailable = (event: Event) => dispatch(setAgentSwitchNotice({
+      message: (event as CustomEvent<unknown>).detail === PREVIOUS_PROJECT_UNAVAILABLE
+        ? i18nT('store.chatSlice.previous_project_unavailable')
+        : i18nT('store.chatSlice.session_folder_unavailable'),
+      error: true,
+    }))
     window.addEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
     return () => window.removeEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
+  }, [dispatch])
+  // The owner's stored Reads or Trust start mode did not apply to a new chat: the
+  // policy keeps it on Normal (lib/defaultModeNotice). Nothing failed, so it is status.
+  useEffect(() => {
+    const onDefaultModeRefused = () => dispatch(setAgentSwitchNotice({ message: i18nT('store.chatSlice.default_start_mode_refused') }))
+    window.addEventListener(DEFAULT_MODE_REFUSED_EVENT, onDefaultModeRefused)
+    return () => window.removeEventListener(DEFAULT_MODE_REFUSED_EVENT, onDefaultModeRefused)
   }, [dispatch])
   const switchActiveSlotAgent = useCallback(async (slot: string, agent: string) => {
     dispatch(setAgentSwitchNotice(null))
@@ -161,7 +181,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: () => {
     const s = appStore.getState()
     newChatMutation.mutate(newChatShortcutArgs(s.dashboard.slots, s.chat.activeSlot, queryClient.getQueryData<ChatFolder[]>(['chat-folders'])))
-  }, disabled: shortcutsOpen,
+  }, disabled: shortcutsOpen, off: chordsOff,
     onToggleFocusMode: toggleFocusMode,
     onCycleAgent: () => {
       const slots = store.getState().dashboard.slots
@@ -211,6 +231,8 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
             return r?.reasoning_effort ?? level
           },
           (value) => store.dispatch(updateSlot({ key: activeSlot, reasoning_effort: value })))
+        // The chip names the level that runs from this answer; ask again for the new pick.
+        void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', activeSlot] })
       } catch (e) {
         store.dispatch(setAgentSwitchNotice(agentSwitchErrorNotice(e)))
         // eslint-disable-next-line no-console -- failure diagnostic; the notice above already told the user
@@ -238,6 +260,8 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
             return r?.reasoning_effort ?? level
           },
           (value) => store.dispatch(updateSlot({ key: activeSlot, reasoning_effort: value })))
+        // The chip names the level that runs from this answer; ask again for the new pick.
+        void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', activeSlot] })
       } catch (e) {
         store.dispatch(setAgentSwitchNotice(agentSwitchErrorNotice(e)))
         // eslint-disable-next-line no-console -- failure diagnostic; the notice above already told the user
@@ -382,7 +406,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   // 2=first remote, … — matching the InstanceTabBar left-to-right tab order.
   // Registered here (once) rather than in InstanceTabBar, which can mount more
   // than once (strip + inline header copies).
-  useInstanceShortcuts()
+  useInstanceShortcuts(!chordsOff)
 
   // Proactively bring remote-crew tunnels up on web-app load and on tab focus
   // (behind the default-on mc-auto-connect setting), so a crew is live without

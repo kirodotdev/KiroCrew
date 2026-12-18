@@ -1,14 +1,24 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 
 vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
 vi.mock("@radix-ui/react-popover", async () => await import("./__mocks__/@radix-ui/react-popover"))
+// The mirror draws the command through a lazily loaded code view. Its chunk
+// would finish loading in whichever test runs next, so the plain text view
+// that the real one shows while it loads stands in for it.
+vi.mock('../pierre', async () => {
+  const actual = await vi.importActual<typeof import('../pierre')>('../pierre')
+  const { PlainCodeFallback } = await vi.importActual<typeof import('../pierre/PlainCodeFallback')>('../pierre/PlainCodeFallback')
+  return { ...actual, PierreCode: ({ file }: { file: { contents: string } }) => <PlainCodeFallback text={file.contents} /> }
+})
 
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
+import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { api } from '../api/client'
 import type { RootState } from '../store'
 import { sseChatMessage } from '../store/chatSlice'
+import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 
 // A security-rule override card: the server refused the command by
 // a deny rule and asks the owner whether to let that one rule step aside.
@@ -26,6 +36,7 @@ vi.mock('../api/client', () => {
     api: {
       resolveApproval: vi.fn(() => Promise.resolve({})),
       approveChatSlot: vi.fn(() => Promise.resolve({})),
+      decideApproval: vi.fn(() => Promise.resolve({})),
       spawnList: vi.fn(() => Promise.resolve({ agents: [] })),
       sharedCrewCapabilities: vi.fn(() => Promise.resolve(null)),
       sharedCrewMode: vi.fn(() => Promise.resolve(null)),
@@ -83,6 +94,12 @@ beforeEach(() => {
 })
 
 describe('ChatInput security-rule override card', () => {
+  it('shows the refused command once, in its warning, not again as the call payload', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard()) })
+    expect(screen.getByTestId('deny-override-warning').textContent).toContain('rm -rf /')
+    expect(screen.queryByTestId('approval-input')).not.toBeInTheDocument()
+  })
+
   it('names the rule and offers no Allow once or Trust control', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard()) })
     expect(screen.getByTestId('deny-override-warning').textContent).toContain('rm -rf /.*')
@@ -169,6 +186,22 @@ describe('ChatInput security-rule override card', () => {
     expect(api.resolveApproval).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['Allow once', 'deny_override_once'],
+    ['Allow for this session', 'deny_override_session'],
+  ])('sends %s on a sub-agent\'s card to its coordinator decide route', async (label, decision) => {
+    const target = { origin: 'coordinator', id: 'ap-1', slot: 'slot-1', instance: 'inst-1' }
+    renderWithProviders(<ChatInput {...defaultProps} />, {
+      store: createTestStore(stateWithOverrideCard({ registry: 'coordinator', source: 'subagent', approval_target: target as unknown as string })),
+    })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    fireEvent.click(screen.getAllByRole('menuitem').find(b => b.textContent?.startsWith(label))!)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.decideApproval).mock.calls[0][0]).toMatchObject(target)
+    expect(vi.mocked(api.decideApproval).mock.calls[0][1]).toBe(decision)
+    expect(api.approveChatSlot).not.toHaveBeenCalled()
+  })
+
   it('a 404 on an override retires only the clicked row, not a newer one reusing its id', async () => {
     const { ApiError } = await import('../api/client')
     let rejectCall: (e: unknown) => void = () => {}
@@ -180,7 +213,7 @@ describe('ChatInput security-rule override card', () => {
     await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledTimes(1))
     // A replaced connection reuses the id for a new, still pending request.
     const first = store.getState().chat.messages.find(m => m.meta?.mid === 'mid-1')!
-    store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: first.content, meta: { ...first.meta, mid: 'mid-2' } }))
+    act(() => { store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: first.content, meta: { ...first.meta, mid: 'mid-2' } })) })
     rejectCall(new (ApiError as unknown as new (s: number, m: string) => Error)(404, 'gone'))
     await waitFor(() => {
       const rows = store.getState().chat.messages.filter(m => m.meta?.approval_id === 'ap-1')
@@ -211,5 +244,118 @@ describe('ChatInput security-rule override card', () => {
     })
     const older = store.getState().chat.messages.find(m => m.meta?.mid === 'mid-0')
     expect(older?.meta?.resolved).toBe('approved')
+  })
+
+  // A pane too short for the whole card, such as one half of a stacked split.
+  const LONG_COMMAND = `rm -rf ${Array.from({ length: 200 }, (_, i) => `/srv/demo/cache-${i}`).join(' ')}`
+  const longCard = () => stateWithOverrideCard({ tool_input: JSON.stringify({ command: LONG_COMMAND, cwd: '/srv/demo' }), tool_title: `Running: ${LONG_COMMAND}`, deny_override_command: LONG_COMMAND })
+
+  it('caps an override card to its pane: the buttons keep their height and the warning under them gives way', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
+    const card = screen.getByTestId('approval-card')
+    expect(card).toHaveClass('flex', 'flex-col', DOCK_CARD_MAX_H)
+    // Marked for the dock's measurement, which subtracts the card from the rest of the dock.
+    expect(card).toHaveAttribute(DOCK_CARD_ATTR)
+    const buttons = screen.getByTestId('approval-actions-row')
+    expect(buttons).toHaveClass('shrink-0')
+    expect(screen.getByTestId('approval-header')).toHaveClass('shrink-0')
+    expect(buttons.contains(screen.getByTestId('deny-override-trigger'))).toBe(true)
+    const warning = screen.getByTestId('deny-override-warning')
+    expect(warning).toHaveClass('min-h-0', 'overflow-y-auto')
+    expect(warning.contains(buttons)).toBe(false)
+    // The whole command is still there to scroll to, from the keyboard too.
+    const command = warning.querySelector('code')!
+    expect(command.textContent).toBe(LONG_COMMAND)
+    expect(command).toHaveAttribute('tabindex', '0')
+  })
+
+  function measureScroll(box: HTMLElement, scrollHeight: number, scrollTop = 0) {
+    Object.defineProperties(box, {
+      clientHeight: { configurable: true, value: 80 },
+      scrollHeight: { configurable: true, value: scrollHeight },
+    })
+    box.scrollTop = scrollTop
+    fireEvent.scroll(box)
+  }
+
+  it('fades the warning only while content remains below', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
+    const box = screen.getByTestId('deny-override-warning')
+    measureScroll(box, 80)
+    expect(box).not.toHaveClass(MORE_BELOW_MASK)
+    measureScroll(box, 200)
+    expect(box).toHaveClass(MORE_BELOW_MASK)
+    measureScroll(box, 200, 120)
+    expect(box).not.toHaveClass(MORE_BELOW_MASK)
+  })
+
+  // The request region is this card's mirror of the call: the warning repeats
+  // the refused command whole, so the region is the part that gives way first.
+  it('gives the request region up first in a capped card, so the warning that holds the refused command keeps its room', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
+    const region = screen.getByTestId('approval-request-region')
+    expect(region).toHaveClass('min-h-0', 'shrink-[999]', 'overflow-y-auto')
+    expect(region.contains(screen.getByTestId('approval-actions-row'))).toBe(false)
+    // What the call carries beyond the command stays in it, to scroll to.
+    expect(region.contains(screen.getByTestId('approval-input'))).toBe(true)
+    const card = screen.getByTestId('approval-card')
+    for (let el: HTMLElement | null = screen.getByTestId('deny-override-warning'); el && el !== card; el = el.parentElement) {
+      expect(el).not.toHaveClass('shrink-[999]')
+    }
+  })
+
+  it('leaves an ordinary approval card as it was: no cap and no region that gives way', () => {
+    const state = longCard()
+    const meta = (state.chat!.messages as unknown as { meta: Record<string, unknown> }[])[1].meta
+    for (const key of Object.keys(meta)) if (key.startsWith('deny_override_')) delete meta[key]
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-card')).not.toHaveClass(DOCK_CARD_MAX_H)
+    expect(screen.getByTestId('approval-card')).not.toHaveClass('flex-col')
+    expect(screen.getByTestId('approval-request-region')).not.toHaveClass('shrink-[999]')
+  })
+
+  it('prints the refused call in the menu when it carries more than the command, which the menu covers', () => {
+    const command = 'rm -rf /'
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ tool_input: JSON.stringify({ command, cwd: '/srv' }) })) })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('deny-override-pending-call')).toHaveTextContent('Either option runs this now')
+    // Two blocks, as on the card: the working directory never reads as a second command line.
+    expect(screen.getByTestId('deny-override-pending-call-command').textContent).toBe(command)
+    expect(screen.getByTestId('deny-override-pending-call-text').textContent).toBe('{"cwd":"/srv"}')
+  })
+
+  it('the override menu cues its own scroll on a short screen', () => {
+    const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const ch = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const menu = (el: Element) => (el as HTMLElement).dataset?.testid === 'deny-override-menu'
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return menu(this) ? 400 : 0 } })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return menu(this) ? 200 : 0 } })
+    onTestFinished(() => {
+      if (sh) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', sh)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (ch) Object.defineProperty(HTMLElement.prototype, 'clientHeight', ch)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ tool_input: JSON.stringify({ command: 'ls', cwd: '/srv' }) })) })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('deny-override-menu')).toHaveAttribute('data-more-below')
+  })
+
+  it('an override menu left open closes when the next request takes the card', () => {
+    const store = createTestStore(stateWithOverrideCard())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('deny-override-menu')).toBeInTheDocument()
+    act(() => {
+      store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: curl x', meta: { approval_id: 'ap-2', mid: 'mid-2', tool_input: '{"command":"curl x"}', is_shell: '1', tool_call_id: 'tc-2', deny_override_rule: 'curl .*', deny_override_reason: 'Blocked by security policy: curl .*', deny_override_command: 'curl x' } }))
+    })
+    expect(screen.getByTestId('deny-override-command')).toHaveTextContent('curl x')
+    expect(screen.queryByTestId('deny-override-menu')).not.toBeInTheDocument()
+  })
+
+  it('leaves the refused command to the warning when it is the whole call', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard()) })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.queryByTestId('deny-override-pending-call')).not.toBeInTheDocument()
   })
 })

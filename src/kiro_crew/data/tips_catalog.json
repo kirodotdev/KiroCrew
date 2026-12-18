@@ -142,13 +142,6 @@
       "mtime": 1794080652.0
     },
     {
-      "feature": "Research Lab",
-      "title": "Research Lab",
-      "summary": "Research Lab (the `auto-research` builtin app) runs autonomous, multi-cycle campaigns: you define a research question, a **grill tree** interactively clarifies scope and sub-questions, then the system investigates cycle-by-cycle until it satisfies a success criterion or exhausts its cycle budget.",
-      "doc": "research-lab.md",
-      "mtime": 1792302545.0
-    },
-    {
       "feature": "Secrets vault",
       "title": "Secrets vault",
       "summary": "The secrets vault stores credentials encrypted on disk, where the agent cannot read them.",

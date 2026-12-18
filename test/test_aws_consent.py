@@ -1191,6 +1191,16 @@ class TestIdentityProbeInputs:
     def test_flag_shaped_region_is_refused(self):
         assert aws_consent._inputs_are_safe("", "--endpoint-url=http://x") is False
 
+    def test_trailing_newline_region_is_refused(self, home):
+        assert aws_consent.target_is_well_formed("voice", "us-east-1\n") is False
+        assert aws_consent._inputs_are_safe("voice", "us-east-1\n") is False
+        with patch.object(aws_consent, "_run_aws") as run:
+            identity = asyncio.run(
+                aws_consent.probe_identity("voice", "us-east-1\n", use_cache=False)
+            )
+        assert identity.ok is False
+        assert run.call_count == 0
+
     def test_ordinary_values_pass(self):
         assert aws_consent._inputs_are_safe("voice", "us-east-1") is True
 

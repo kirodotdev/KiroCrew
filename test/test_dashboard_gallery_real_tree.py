@@ -108,6 +108,17 @@ def page() -> dict[str, Any]:
     return dp.parse_package(GALLERY.read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def _borrowed_node_child() -> Any:
+    """Reap the ``node`` that ``test_dashboard_frame_subscribe._run`` starts here."""
+    import test_dashboard_frame_subscribe as frame_subscribe
+
+    try:
+        yield
+    finally:
+        frame_subscribe._CHILD.close()
+
+
 def test_the_real_fold_emits_the_keys_the_page_reads(page: dict[str, Any]) -> None:
     """THE CHECK THAT WOULD HAVE CAUGHT IT. The keys come off a folded value, so a name
     only this repository believes in cannot satisfy it."""
@@ -123,6 +134,7 @@ def test_the_real_fold_emits_the_keys_the_page_reads(page: dict[str, Any]) -> No
     )
 
 
+@pytest.mark.usefixtures("_borrowed_node_child")
 def test_the_page_draws_the_planted_fleet(page: dict[str, Any]) -> None:
     """End to end over real data: the page's own script, the real fold's output, and the
     board names and goals the logs recorded appear on screen.

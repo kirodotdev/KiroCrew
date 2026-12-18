@@ -12,6 +12,7 @@ member context reads.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ from kiro_crew.members_parts.member_space import (
 
 if TYPE_CHECKING:
     from kiro_crew.crewmate_harness import StartableCrewPin
+    from kiro_crew.required_harness import StartableRequiredPick
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.members")
@@ -39,10 +41,77 @@ def is_member_session_key(session_key: str | None) -> bool:
     and ``dashboard:member-<slug>`` (the canonical session-map alias, which is
     what reaches the provider factory). Accepts all three spellings so the
     predicate works at every layer a key travels through.
+
+    An app's turn for one of its own Bots (:func:`is_member_app_turn_key`) is keyed
+    under the Bot's thread but is not the thread: it answers False, so nothing the
+    thread mounts (session control, the crew panel) reaches it.
     """
     if not session_key:
         return False
-    return _slot_part(session_key).startswith(DM_SLOT_KEY_PREFIX)
+    slot = _slot_part(session_key)
+    return slot.startswith(DM_SLOT_KEY_PREFIX) and not _APP_TURN_SLOT_RE.fullmatch(slot)
+
+
+#: What follows a Bot's thread key in the key of an app's turns for that Bot.
+APP_TURN_SLOT_SEPARATOR = ".app-"
+
+#: The slot part of an app's turn key: the Bot's private-store thread key and the app's
+#: name (:func:`member_app_turn_session_key`). A slug and a store name hold no ``.``, so
+#: no thread key has this shape.
+_APP_TURN_SLOT_RE = re.compile(
+    r"member-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?"
+    r"\.memory-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?"
+    r"\.app-[a-z0-9]+(?:-[a-z0-9]+)*"
+)
+
+
+#: Longest app part of an app turn key. A slug is at most 80 characters and a private
+#: store's name 72, so with this the key's transcript file name stays well inside the
+#: 255 bytes a file name may take, whatever the app's name.
+_APP_TURN_APP_PART_MAX = 24
+
+
+def _app_turn_part(app: str) -> str:
+    """*app* as it appears in its turn keys: itself, or when longer than
+    :data:`_APP_TURN_APP_PART_MAX`, a prefix of it and eight hex digits of its hash."""
+    if len(app) <= _APP_TURN_APP_PART_MAX:
+        return app
+    import hashlib
+
+    digest = hashlib.sha256(app.encode("utf-8")).hexdigest()[:8]
+    return f"{app[: _APP_TURN_APP_PART_MAX - 9].rstrip('-')}-{digest}"
+
+
+def member_app_turn_session_key(slug: str, memory_store: str, app: str) -> str:
+    """The session key of app *app*'s turns for the Bot with *slug* and its private store.
+
+    The Bot's thread alias (:func:`member_thread_session_alias`) with the app appended,
+    so the crew delete's thread teardown, which ends every mapped session past the
+    thread key's ``.memory-`` boundary, ends it too. A long app name is shortened to a
+    prefix and a hash of it (:func:`_app_turn_part`), so the key stays one file name. A
+    Bot on its private store only: a V1 thread key has no such boundary. Raises
+    :class:`ValueError` for a part out of its grammar.
+    """
+    if not memory_store:
+        raise ValueError(f"Bot {slug!r} has no private store, so no app turn key")
+    key = (
+        f"{member_thread_session_alias(slug, memory_store)}"
+        f"{APP_TURN_SLOT_SEPARATOR}{_app_turn_part(app)}"
+    )
+    if not _APP_TURN_SLOT_RE.fullmatch(_slot_part(key)):
+        raise ValueError(f"not an app turn key: {key!r}")
+    return key
+
+
+def is_member_app_turn_key(session_key: str | None) -> bool:
+    """Whether *session_key* is an app's turn key for one of its own Bots.
+
+    Positive identity: the shape only :func:`member_app_turn_session_key` derives,
+    which no other door mints (an app's ``ctx.turns`` keys are ``<app>-<id>``, a
+    hand-off's are chat slots). Such a session runs the Bot's worker with no tool that
+    starts or schedules other work (``mate_worker_app_turns``).
+    """
+    return bool(session_key) and bool(_APP_TURN_SLOT_RE.fullmatch(_slot_part(str(session_key))))
 
 
 def _slot_part(session_key: str) -> str:
@@ -165,10 +234,13 @@ def select_provider_backend(
     backend_override: str | None = None,
     *,
     crew_backend: StartableCrewPin | None = None,
+    required_pick: StartableRequiredPick | None = None,
 ) -> str:
     """The per-session half of the ONE backend-selection gate (H3/H13).
 
-    Precedence: the caller's explicit backend (``backend_override``: a
+    Precedence: a required run's confirmed pick (``required_pick``, from
+    ``required_harness.required_backend_pick``: the second pre-gate value, H3/H17),
+    returned as is with no refusal here; then the caller's explicit backend (``backend_override``: a
     sub-agent spawned with ``spawn_run(backend=...)``, or a dashboard session
     created with ``session_create(backend=...)``, read through
     :func:`session_backend_pick`), then the crewmate's own
@@ -204,6 +276,16 @@ def select_provider_backend(
     """
     from kiro_crew.acp_backends import resolve_selected_backend
 
+    if required_pick is not None:
+        # Confirmed before the gate, like a Bot's pin: never re-judged, never degraded.
+        logger.info(
+            "session %s: required run on acp_backend=%r (require=%s, route=%r)",
+            session_key,
+            required_pick.backend,
+            ",".join(required_pick.require),
+            required_pick.route,
+        )
+        return required_pick.backend
     if backend_override is not None:
         backend = resolve_selected_backend(backend_override)
         logger.info(

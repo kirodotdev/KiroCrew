@@ -8,6 +8,7 @@ import { SettingsLink } from '../../components/SettingsLink'
 import { SettingsCard, SettingsToggle } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 /** The config path this card's switch writes, joined as `previewFlagConfigPath` does. */
 const configPath = ['work_ledger', 'remote_dispatch'].join('.')
@@ -39,7 +40,7 @@ export function RemoteDispatchCard() {
     path: () => configPath,
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, configPath, value),
-    onFailure: () => setSaveError(i18nT('pages.developer.featurePreviewsTab.remote_dispatch_save_failed')),
+    onFailure: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.developer.featurePreviewsTab.remote_dispatch_save_failed'))),
     onSupersede: () => setSaveError(null),
   }))
 
@@ -66,7 +67,6 @@ export function RemoteDispatchCard() {
         <SettingsToggle
           configKey="work_ledger.remote_dispatch"
           label={i18nT('pages.developer.featurePreviewsTab.remote_dispatch')}
-          description={i18nT('pages.developer.featurePreviewsTab.remote_dispatch_desc_summary')}
           hint={i18nT('pages.developer.featurePreviewsTab.remote_dispatch_desc')}
           checked={shown}
           onChange={value => toggleMut.mutate(value)}

@@ -1,0 +1,245 @@
+"""Local authorization: the owner pauses, narrows and resumes a grant.
+
+A paused grant keeps its record and its tokens. Its access token still verifies, marked
+paused, so token auth can refuse it ``grant_paused``; its refresh token still rotates and
+the app can still give it up. A revoke and the grant's own expiry win over a pause.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from test_local_authorization import (
+    ASK,
+    ISSUER,
+    REDIRECT,
+    SUBJECT,
+    VERIFIER,
+    _code,
+    _pending,
+    _tokens,
+)
+from test_local_authorization import audit as _audit_fixture
+from test_local_authorization import clock as _clock_fixture
+from test_local_authorization import store as _store_fixture
+
+from kiro_crew.dashboard import local_authorization as la
+
+audit = _audit_fixture
+clock = _clock_fixture
+store = _store_fixture
+
+BOTS = ["alpha", "beta", "gamma"]
+MEMBER_IDS = {"alpha": "m-alpha", "beta": "m-beta", "gamma": "m-gamma"}
+
+
+def _bot_grant(store: la.LocalAuthorization, clock) -> dict[str, Any]:
+    """A grant holding ``bots:chat`` and ``bots:read`` with three Bots."""
+    query = {**ASK, "scope": "bots:chat bots:read"}
+    kind, view = store.authorize(query, bots=BOTS)
+    assert kind == "created"
+    request_id = str(view["request_id"])
+    store.decide(
+        request_id,
+        True,
+        ["bots:chat", "bots:read"],
+        bots=BOTS,
+        identities=MEMBER_IDS,
+        caller=SUBJECT,
+    )
+    clock.now += la.POLL_INTERVAL_SECS
+    kind, location = store.authorize({**query, "request_id": request_id}, bots=BOTS)
+    assert kind == "redirect"
+    code = location.split("code=")[1].split("&")[0]
+    return store.exchange_code("notely-desktop", code, REDIRECT, VERIFIER, ISSUER)
+
+
+def _pause(store: la.LocalAuthorization, grant_id: str, bots=None):
+    return store.update(grant_id, pause=True, bots=bots, caller=SUBJECT)
+
+
+def _record(store: la.LocalAuthorization) -> dict[str, Any]:
+    return json.loads(store._path.read_text(encoding="utf-8"))
+
+
+def test_a_pause_is_stored_and_the_token_verifies_marked_paused(store, clock, audit):
+    tokens = _tokens(store, clock)
+    clock.now += 7
+    audit.reset_mock()
+    view, newly = _pause(store, tokens["grant_id"])
+    assert newly is True
+    assert (view["status"], view["pause"]) == ("paused", {"by": "user", "at": int(clock.now)})
+    stored = _record(store)["grants"][tokens["grant_id"]]
+    assert (stored["status"], stored["pause"]) == ("paused", {"by": "user", "at": int(clock.now)})
+    credential = store.verify(tokens["access_token"])
+    assert credential is not None and credential.paused is True
+    assert audit.log_api_access.call_args.kwargs["operation"] == "local_auth.pause"
+    assert audit.log_api_access.call_args.kwargs["critical"] is True
+
+
+def test_a_pause_holds_across_a_restart(store, clock, tmp_path):
+    tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    again = la.LocalAuthorization(store._path, b"k" * 32, clock)
+    credential = again.verify(tokens["access_token"])
+    assert credential is not None and credential.paused is True
+    assert again.grant(tokens["grant_id"])["status"] == "paused"
+
+
+def test_a_record_written_without_a_pause_reads_active(store, clock):
+    tokens = _tokens(store, clock)
+    stored = _record(store)["grants"][tokens["grant_id"]]
+    assert "pause" not in stored and stored["status"] == "active"
+    credential = store.verify(tokens["access_token"])
+    assert credential is not None and credential.paused is False
+    assert store.grant(tokens["grant_id"])["pause"] is None
+
+
+def test_a_status_this_build_does_not_know_is_refused_everywhere(store, clock):
+    tokens = _tokens(store, clock)
+    record = _record(store)
+    record["grants"][tokens["grant_id"]]["status"] = "throttled"
+    store._write(json.dumps(record))
+    assert store.verify(tokens["access_token"]) is None
+    assert store.grants() == []
+    assert store.resume(tokens["grant_id"], caller=SUBJECT) is None
+    with pytest.raises(la.AuthError):
+        store.refresh("notely-desktop", tokens["refresh_token"], "", ISSUER)
+
+
+def test_pausing_a_paused_grant_writes_nothing_and_keeps_its_first_time(store, clock, audit):
+    tokens = _tokens(store, clock)
+    first, _ = _pause(store, tokens["grant_id"])
+    clock.now += 60
+    audit.reset_mock()
+    store._write = Mock(side_effect=AssertionError("no write"))
+    again, newly = _pause(store, tokens["grant_id"])
+    assert newly is False and again["pause"] == first["pause"]
+    audit.log_api_access.assert_not_called()
+
+
+def test_resume_makes_it_active_and_is_idempotent(store, clock, audit):
+    tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    audit.reset_mock()
+    view = store.resume(tokens["grant_id"], caller=SUBJECT)
+    assert (view["status"], view["pause"]) == ("active", None)
+    assert "pause" not in _record(store)["grants"][tokens["grant_id"]]
+    assert store.verify(tokens["access_token"]).paused is False
+    assert audit.log_api_access.call_args.kwargs["operation"] == "local_auth.resume"
+    audit.reset_mock()
+    store._write = Mock(side_effect=AssertionError("no write"))
+    assert store.resume(tokens["grant_id"], caller=SUBJECT)["status"] == "active"
+    audit.log_api_access.assert_not_called()
+
+
+@pytest.mark.parametrize("how", ["owner", "app", "replayed-refresh", "replayed-code"])
+def test_every_revoke_ends_a_paused_grant_and_it_cannot_be_resumed(store, clock, how):
+    if how == "replayed-code":
+        request_id = _pending(store)
+        store.decide(request_id, True, None, caller=SUBJECT)
+        code = _code(store, clock, request_id)
+        tokens = store.exchange_code("notely-desktop", code, REDIRECT, VERIFIER, ISSUER)
+    else:
+        tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    if how == "owner":
+        assert store.revoke_grant(tokens["grant_id"], caller=SUBJECT) is True
+    elif how == "app":
+        assert store.revoke_token(tokens["refresh_token"]) is True
+    elif how == "replayed-refresh":
+        store.refresh("notely-desktop", tokens["refresh_token"], "", ISSUER)
+        with pytest.raises(la.AuthError):
+            store.refresh("notely-desktop", tokens["refresh_token"], "", ISSUER)
+    else:
+        with pytest.raises(la.AuthError):
+            store.exchange_code("notely-desktop", code, REDIRECT, VERIFIER, ISSUER)
+    assert _record(store)["grants"][tokens["grant_id"]]["status"] == "revoked"
+    assert "pause" not in _record(store)["grants"][tokens["grant_id"]]
+    assert store.verify(tokens["access_token"]) is None
+    assert store.refused_as(tokens["access_token"]) == (la.REVOKED, tokens["grant_id"])
+    assert store.resume(tokens["grant_id"], caller=SUBJECT) is None
+    assert _pause(store, tokens["grant_id"]) is None
+
+
+def test_a_paused_grant_refreshes_and_the_new_token_is_paused_too(store, clock):
+    tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    fresh = store.refresh("notely-desktop", tokens["refresh_token"], "", ISSUER)
+    credential = store.verify(fresh["access_token"])
+    assert credential is not None and credential.paused is True
+
+
+def test_a_pause_stops_no_clock(store, clock):
+    tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    # The refresh runs out unused while paused: the grant is gone.
+    clock.now += la.REFRESH_IDLE_SECS + 1
+    assert store.grant(tokens["grant_id"]) is None
+    assert store.resume(tokens["grant_id"], caller=SUBJECT) is None
+    assert _pause(store, tokens["grant_id"]) is None
+
+
+def test_a_paused_grant_past_its_expiry_is_gone(store, clock):
+    tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    record = _record(store)
+    record["grants"][tokens["grant_id"]]["expires_at"] = clock.now + 10
+    store._write(json.dumps(record))
+    clock.now += 11
+    assert store.grant(tokens["grant_id"]) is None
+    assert store.verify(tokens["access_token"]) is None
+    assert store.resume(tokens["grant_id"], caller=SUBJECT) is None
+    assert _pause(store, tokens["grant_id"]) is None
+
+
+def test_a_paused_grant_runs_no_turn_and_resume_gives_its_bots_back(store, clock):
+    tokens = _bot_grant(store, clock)
+    assert store.bots_a_turn_may_run(tokens["grant_id"], MEMBER_IDS) == BOTS
+    _pause(store, tokens["grant_id"])
+    assert store.bots_a_turn_may_run(tokens["grant_id"], MEMBER_IDS) == []
+    # The list a paused grant shows still holds its Bots.
+    assert store.grant(tokens["grant_id"])["bots"]["ids"] == BOTS
+    store.resume(tokens["grant_id"], caller=SUBJECT)
+    assert store.bots_a_turn_may_run(tokens["grant_id"], MEMBER_IDS) == BOTS
+
+
+def test_removing_bots_drops_them_with_their_member_ids(store, clock, audit):
+    tokens = _bot_grant(store, clock)
+    audit.reset_mock()
+    view, newly = store.update(tokens["grant_id"], pause=False, bots=["gamma"], caller=SUBJECT)
+    assert newly is False and view["status"] == "active"
+    assert view["bots"] == {"mode": "selected", "ids": ["gamma"]}
+    stored = _record(store)["grants"][tokens["grant_id"]]
+    assert stored["bot_member_ids"] == {"gamma": "m-gamma"}
+    assert store.bots_in_range(tokens["grant_id"], MEMBER_IDS) == ["gamma"]
+    assert audit.log_api_access.call_args.kwargs["operation"] == "local_auth.update_bots"
+
+
+def test_bots_can_only_be_removed(store, clock):
+    tokens = _bot_grant(store, clock)
+    before = _record(store)
+    with pytest.raises(la.BotsNotHeld):
+        store.update(tokens["grant_id"], pause=True, bots=["alpha", "delta"], caller=SUBJECT)
+    # Nothing is changed, the pause in the same call included.
+    assert _record(store) == before
+
+
+def test_an_update_that_cannot_be_written_leaves_the_grant_active(store, clock):
+    tokens = _tokens(store, clock)
+    store._write = Mock(side_effect=OSError("disk"))
+    with pytest.raises(OSError):
+        _pause(store, tokens["grant_id"])
+    fresh = la.LocalAuthorization(store._path, b"k" * 32, clock)
+    assert fresh.verify(tokens["access_token"]).paused is False
+
+
+def test_an_owner_change_needs_a_subject(store, clock):
+    tokens = _tokens(store, clock)
+    with pytest.raises(ValueError):
+        store.update(tokens["grant_id"], pause=True, bots=None, caller="")
+    with pytest.raises(ValueError):
+        store.resume(tokens["grant_id"], caller="")

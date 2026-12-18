@@ -14,9 +14,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
-import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { sseSlots } from '../store/dashboardSlice'
+import { switchSlot } from '../store/chatSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
@@ -64,13 +65,22 @@ Object.defineProperty(window, 'matchMedia', {
     addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   })),
 })
+vi.mock('../lib/pendingMessageJump', async importOriginal => {
+  const real = await importOriginal<typeof import('../lib/pendingMessageJump')>()
+  return { ...real, requestMessageJump: vi.fn(real.requestMessageJump) }
+})
 import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
+import { requestMessageJump } from '../lib/pendingMessageJump'
 import { i18nT } from '../i18n/t'
 
 const OPEN = 'chat-1-100'
 const CLOSED = 'chat-9-900'
 const slot = (key: string): ChatSlot => ({ key, title: key, messages: 0, running: false, mode: '', created: '', last_ts: '' })
+
+/** The router's navigate, for a second link followed while the chat page stays mounted. */
+let navigateTo: NavigateFunction = () => {}
+function NavProbe() { navigateTo = useNavigate(); return null }
 
 function renderLink(route: string) {
   const store = createTestStore({
@@ -95,7 +105,7 @@ function renderLink(route: string) {
       <Provider store={store}>
         <ThemeProvider>
           <MemoryRouter initialEntries={[route]}>
-            <Routes><Route path="/chat/:slug?" element={<ChatPage />} /></Routes>
+            <NavProbe /><Routes><Route path="/chat/:slug?" element={<ChatPage />} /></Routes>
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
@@ -138,6 +148,82 @@ describe('a full-key ?sid= link to a session that is not open', () => {
     expect(api.resumeChatSlot).toHaveBeenCalledWith(`dashboard_${CLOSED}`, 'Old work')
     expect(store.getState().chat.activeSlot).toBe(CLOSED)
     expect(screen.queryByTestId('sid-error')).toBeNull()
+  })
+
+  it('Resume then asks for the jump to the message the link pointed at', async () => {
+    vi.mocked(api.sessionMeta).mockResolvedValueOnce({ key: `dashboard_${CLOSED}`, title: 'Old work' })
+    vi.mocked(api.resumeChatSlot).mockResolvedValueOnce({ ok: true, key: CLOSED, mode: '', messages: [] } as never)
+    await openPastDeadline(`/chat?sid=${CLOSED}&msg=2026-11-01T10:00:05Z&mid=m-5`)
+    expect(requestMessageJump).not.toHaveBeenCalled()
+
+    await act(async () => { fireEvent.click(resumeButton()!) })
+    await advance(50)
+
+    expect(requestMessageJump).toHaveBeenCalledTimes(1)
+    expect(requestMessageJump).toHaveBeenCalledWith({ slotKey: CLOSED, ts: '2026-11-01T10:00:05Z', mid: 'm-5' })
+  })
+
+  it('Resume asks for no jump when the resume did not succeed', async () => {
+    vi.mocked(api.sessionMeta).mockResolvedValueOnce({ key: `dashboard_${CLOSED}`, title: 'Old work' })
+    vi.mocked(api.resumeChatSlot).mockResolvedValueOnce({ ok: false, key: CLOSED, mode: '', messages: [] } as never)
+    await openPastDeadline(`/chat?sid=${CLOSED}&msg=2026-11-01T10:00:05Z&mid=m-5`)
+
+    await act(async () => { fireEvent.click(resumeButton()!) })
+    await advance(50)
+
+    expect(api.resumeChatSlot).toHaveBeenCalled()
+    expect(requestMessageJump).not.toHaveBeenCalled()
+  })
+
+  it('Resume asks for no jump when the person switched to another chat while it ran', async () => {
+    vi.mocked(api.sessionMeta).mockResolvedValueOnce({ key: `dashboard_${CLOSED}`, title: 'Old work' })
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const store = await openPastDeadline(`/chat?sid=${CLOSED}&msg=2026-11-01T10:00:05Z&mid=m-5`)
+
+    await act(async () => { fireEvent.click(resumeButton()!) })
+    // The person switches to the open chat before the resume answers.
+    await act(async () => { store.dispatch(switchSlot(OPEN)) })
+    await act(async () => { answer({ ok: true, key: CLOSED, mode: '', messages: [] }) })
+    await advance(50)
+
+    expect(store.getState().chat.activeSlot).not.toBe(CLOSED)
+    expect(requestMessageJump).not.toHaveBeenCalled()
+  })
+
+  it('Resume asks for no jump when the link named no message', async () => {
+    vi.mocked(api.sessionMeta).mockResolvedValueOnce({ key: `dashboard_${CLOSED}`, title: 'Old work' })
+    vi.mocked(api.resumeChatSlot).mockResolvedValueOnce({ ok: true, key: CLOSED, mode: '', messages: [] } as never)
+    await openPastDeadline(`/chat?sid=${CLOSED}`)
+
+    await act(async () => { fireEvent.click(resumeButton()!) })
+    await advance(50)
+
+    expect(requestMessageJump).not.toHaveBeenCalled()
+  })
+
+  it('a second message link followed while the page stays mounted never jumps to the first link\'s message', async () => {
+    const OTHER = 'chat-8-800'
+    // Only the mount-time link is probed: the page captures `?sid=` once.
+    vi.mocked(api.sessionMeta).mockResolvedValueOnce({ key: `dashboard_${CLOSED}`, title: 'Old work' })
+    vi.mocked(api.resumeChatSlot).mockResolvedValueOnce({ ok: true, key: CLOSED, mode: '', messages: [] } as never)
+    await openPastDeadline(`/chat?sid=${CLOSED}&msg=2026-11-01T10:00:05Z&mid=m-first`)
+    expect(resumeButton()).not.toBeNull()
+
+    // The same mounted page follows a link to another closed chat, then Resume is pressed.
+    await act(async () => { navigateTo(`/chat?sid=${OTHER}&msg=2026-11-02T09:00:00Z&mid=m-second`) })
+    await advance(5100)
+    const resume = resumeButton()
+    await act(async () => { fireEvent.click(resume!) })
+    await advance(50)
+
+    // The notice and the capture both come from the mount-time link, so Resume reopens the first
+    // chat at the first link's message, and never files a jump for the second chat.
+    expect(resume).not.toBeNull()
+    expect(api.sessionMeta).toHaveBeenCalledTimes(1)
+    expect(api.resumeChatSlot).toHaveBeenCalledWith(`dashboard_${CLOSED}`, 'Old work')
+    expect(requestMessageJump).toHaveBeenCalledTimes(1)
+    expect(requestMessageJump).toHaveBeenCalledWith({ slotKey: CLOSED, ts: '2026-11-01T10:00:05Z', mid: 'm-first' })
   })
 
   it('keeps "not found" and offers nothing when the key has no transcript', async () => {

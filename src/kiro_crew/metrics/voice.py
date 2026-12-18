@@ -248,6 +248,9 @@ def stt_session_begin(provider: Any) -> None:
         session = SttSession(provider=provider_label(KIND_STT, provider))
         _SESSION.set(session)
         _emit(VOICE_STT_STARTED, {"provider": session.provider})
+        from kiro_crew.feature_days import record_feature
+
+        record_feature("voice_dictation")
     except Exception:
         logger.debug("voice stt begin failed", exc_info=True)
 

@@ -3,7 +3,8 @@
 The run loop sends its thinking, stream-redacted, as ``subagent_thinking`` frames and keeps
 it in ``SubagentInfo.streaming_thinking``, never in the reply; ``GET /api/spawn/{id}``
 carries it as ``thinking`` while the run is live; and above the coalescer's threshold the
-frame rides the same ``subagent_batch_chunks`` item as the agent's text.
+frame rides the same ``subagent_batch_chunks`` item as the agent's text. The run's text is
+stream-redacted the same way, so a link cut across two chunks reaches its card hidden.
 """
 
 from __future__ import annotations
@@ -24,10 +25,10 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_CALL,
     LLMEvent,
 )
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG
+from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_scale import SubagentEventCoalescer
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import ALNUM, SAMPLE_AWS_SECRET, synth
 from kiro_crew.testing.wait import await_until
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
@@ -37,6 +38,35 @@ pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_mana
 
 # A synthetic 40-character AWS secret access key beside its key ID.
 _KEY = f"{aws_key_id()} {SAMPLE_AWS_SECRET}"
+
+
+async def _run_managed(events: list[LLMEvent]) -> tuple[SubagentInfo, list[tuple[str, dict]]]:
+    """Run one managed child whose provider streams *events*; return it and its frames."""
+
+    async def _stream(*_a, **_kw):  # type: ignore[no-untyped-def]
+        for event in events:
+            yield event
+
+    provider = AsyncMock()
+    provider.context_usage_pct = lambda: 0.0
+    provider.stream = MagicMock(side_effect=lambda *a, **kw: _stream())
+    sessions = _mock_sessions()
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    manager = SubagentManager(sessions=sessions, ctx_builder=_mock_ctx_builder_auto_spawn())
+    info = SubagentInfo(execution_context=execution_for_store(""), id="th1", task="t")
+    manager._log_spawned(info)
+    frames: list[tuple[str, dict]] = []
+
+    async def _record(etype: str, _info: object, extra: dict | None = None) -> None:
+        frames.append((etype, extra or {}))
+
+    with (
+        patch.object(manager, "_fire_event", side_effect=_record),
+        patch("kiro_crew.subagent.Stats"),
+        patch("kiro_crew.subagent.sel"),
+    ):
+        await manager._run_inner(info, "subagent:th1")
+    return info, frames
 
 
 @pytest.mark.asyncio
@@ -59,34 +89,15 @@ async def test_a_managed_run_streams_its_thinking_apart_from_its_reply(
 ) -> None:
     # The secret is split across two thinking chunks: each alone matches nothing.
     half = len(SAMPLE_AWS_SECRET) // 2
-
-    async def _stream(*_a, **_kw):  # type: ignore[no-untyped-def]
-        yield LLMEvent(kind=EVENT_THINKING_CHUNK, text=f"Reading the config: {aws_key_id()} ")
-        yield LLMEvent(kind=EVENT_THINKING_CHUNK, text=SAMPLE_AWS_SECRET[:half])
-        for event in between:
-            yield event
-        yield LLMEvent(kind=EVENT_THINKING_CHUNK, text=f"{SAMPLE_AWS_SECRET[half:]} is set.")
-        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
-
-    provider = AsyncMock()
-    provider.context_usage_pct = lambda: 0.0
-    provider.stream = MagicMock(side_effect=lambda *a, **kw: _stream())
-    sessions = _mock_sessions()
-    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
-    manager = SubagentManager(sessions=sessions, ctx_builder=_mock_ctx_builder_auto_spawn())
-    info = SubagentInfo(execution_context=execution_for_store(""), id="th1", task="t")
-    manager._log_spawned(info)
-    frames: list[tuple[str, dict]] = []
-
-    async def _record(etype: str, _info: object, extra: dict | None = None) -> None:
-        frames.append((etype, extra or {}))
-
-    with (
-        patch.object(manager, "_fire_event", side_effect=_record),
-        patch("kiro_crew.subagent.Stats"),
-        patch("kiro_crew.subagent.sel"),
-    ):
-        await manager._run_inner(info, "subagent:th1")
+    info, frames = await _run_managed(
+        [
+            LLMEvent(kind=EVENT_THINKING_CHUNK, text=f"Reading the config: {aws_key_id()} "),
+            LLMEvent(kind=EVENT_THINKING_CHUNK, text=SAMPLE_AWS_SECRET[:half]),
+            *between,
+            LLMEvent(kind=EVENT_THINKING_CHUNK, text=f"{SAMPLE_AWS_SECRET[half:]} is set."),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+        ]
+    )
 
     sent = "".join(extra["text"] for etype, extra in frames if etype == "subagent_thinking")
     assert sent.startswith("Reading the config: ") and sent.endswith(" is set.")
@@ -101,6 +112,40 @@ async def test_a_managed_run_streams_its_thinking_apart_from_its_reply(
     assert ("subagent_tool" in kinds) == any(e.kind == EVENT_TOOL_CALL for e in between)
     assert info.streaming_thinking == sent
     assert info.streaming_text == "Done."
+
+
+_TOKEN = synth(600, ALNUM, 7)
+_SIGNATURE = synth(64, "0123456789abcdef", 8)
+_LINK = (
+    "https://my-bucket.s3.us-east-1.amazonaws.com/report.csv?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+    f"&X-Amz-Security-Token={_TOKEN}&X-Amz-SignedHeaders=host&X-Amz-Signature={_SIGNATURE}"
+)
+_REPLY = f"Here is your link:\n\n{_LINK}\n\nIt expires in one hour."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cut",
+    [
+        _REPLY.index("X-Amz-Security-Token=") + 30,
+        _REPLY.index("&X-Amz-Signature"),
+        _REPLY.index(_SIGNATURE) + 20,
+    ],
+    ids=["in-token", "before-signature", "in-signature"],
+)
+async def test_a_managed_runs_text_cut_inside_a_link_reaches_its_card_hidden(cut: int) -> None:
+    # Each half alone reads as an ordinary link and plain text; the whole reply hides both values.
+    info, frames = await _run_managed(
+        [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=_REPLY[:cut]),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=_REPLY[cut:]),
+        ]
+    )
+
+    sent = "".join(extra["text"] for etype, extra in frames if etype == "subagent_chunk")
+    assert sent == info.streaming_text == redact(_REPLY)
+    for value in (_TOKEN, _SIGNATURE):
+        assert all(value[i : i + 12] not in sent for i in range(len(value) - 11))
 
 
 @pytest.mark.parametrize("query", [{}, {"offset": "1", "limit": "1"}])

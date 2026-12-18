@@ -10,7 +10,7 @@ banner sentence carries no jargon; a pending confirm survives a deploy that rais
 from __future__ import annotations
 
 import json as _j2
-import os
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -227,9 +227,9 @@ def test_reaper_remediation_is_a_runnable_absolute_command(monkeypatch, tmp_path
     fake_skills = tmp_path / "skills"
     monkeypatch.setattr(skills_mod, "skills_dir", lambda: fake_skills)
     cmd = handlers._reaper_remediation("myprofile", "us-west-2")
-    assert cmd.startswith(str(fake_skills))
-    assert cmd.endswith("--profile myprofile --region us-west-2")
-    assert "artifact-deploy/scripts/install-reaper.sh" in cmd.replace(os.sep, "/")
+    script, *flags = shlex.split(cmd)
+    assert script == (fake_skills / "artifact-deploy" / "scripts" / "install-reaper.sh").as_posix()
+    assert flags == ["--profile", "myprofile", "--region", "us-west-2"]
 
 
 def test_reaper_remediation_survives_an_unresolvable_skills_root(monkeypatch):
@@ -250,9 +250,11 @@ def test_base_remediation_names_the_template_by_absolute_path(monkeypatch, tmp_p
     fake_skills = tmp_path / "skills"
     monkeypatch.setattr(skills_mod, "skills_dir", lambda: fake_skills)
     cmd = handlers._base_remediation("myprofile", "us-west-2")
-    template = str(fake_skills / "artifact-deploy" / "templates" / "base-stack.yaml")
-    assert f"--template-file {template} " in cmd
-    assert cmd.endswith("install-reaper.sh --profile myprofile --region us-west-2")
+    words = shlex.split(cmd)
+    template = (fake_skills / "artifact-deploy" / "templates" / "base-stack.yaml").as_posix()
+    assert words[words.index("--template-file") + 1] == template
+    assert words[-5].endswith("install-reaper.sh")
+    assert words[-4:] == ["--profile", "myprofile", "--region", "us-west-2"]
 
 
 def test_base_remediation_survives_an_unresolvable_skills_root(monkeypatch):

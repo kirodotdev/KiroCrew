@@ -55,24 +55,36 @@ _MAX_ECHO_CHARS = 400
 
 
 async def drop_echo(events: AsyncIterable[Any]) -> AsyncIterator[Any]:
-    """Yield one prompt's *events* without the placeholder its text opens with.
+    """Yield one prompt's *events* without every placeholder its text opens with.
 
     For a turn loop that reads the stream's text itself. The prompt's opening
     text chunks are held while they could still be the placeholder; a tool call,
-    the completion and the stream's end settle them: the whole placeholder is
-    dropped, anything else goes out as it came. Words after the placeholder go
-    out on the chunk that ended it. Every other event passes as it arrives.
+    the completion and the stream's end settle them: every whole placeholder is
+    dropped, anything else goes out as it came. Words after the placeholders go
+    out on the chunk that ends the hold. Every other event passes as it arrives.
     """
     held: list[Any] | None = []  # None once the prompt's text has started
     async for event in events:
         if held is not None and event.kind == CONTEXT_EVENT_TEXT:
             held.append(event)
             text = "".join(e.text for e in held)
+            # Whole placeholders before the last one are done with: the hold stays
+            # at the size of one, however many the text opens with.
+            start, cut = 0, echo_prefix_len(text)
+            while cut and (more := echo_prefix_len(text, start + cut)):
+                start, cut = start + cut, more
+            if start:
+                text = text[start:]
+                held = [replace(event, text=text)]
             if could_be_echo(text):
                 continue
-            cut = echo_prefix_len(text)
+            rest = text[cut:].lstrip() if cut else text
+            if cut and rest and could_be_echo(rest):
+                # The placeholder, then the start of another one: held until it
+                # ends or stops matching.
+                continue
             # The placeholder, then the model's own words after it.
-            out = [replace(event, text=text[cut:].lstrip())] if cut else held
+            out = [replace(event, text=rest)] if cut else held
             held = None
             for chunk in out:
                 yield chunk
@@ -88,14 +100,23 @@ async def drop_echo(events: AsyncIterable[Any]) -> AsyncIterator[Any]:
 
 
 def _unless_echo(chunks: list[Any]) -> list[Any]:
-    """*chunks*, or none when their text is the whole placeholder."""
-    return [] if is_echo("".join(e.text for e in chunks)) else chunks
+    """*chunks*, or none when their text is the whole placeholder. A placeholder and
+    the start of another that never ended go out as that start, on the last chunk."""
+    text = "".join(e.text for e in chunks)
+    if is_echo(text):
+        return []
+    cut = echo_prefix_len(text)
+    return [replace(chunks[-1], text=text[cut:].lstrip())] if cut else chunks
 
 
-def echo_prefix_len(text: str) -> int:
-    """Length of the placeholder that *text* starts with, or 0 when it does not."""
-    m = _ECHO_RE.match(text)
-    return m.end() if m else 0
+def echo_prefix_len(text: str, start: int = 0) -> int:
+    """Length of the placeholder that *text* starts with, or 0 when it does not.
+
+    Read from *start*, so a run of placeholders is walked without copying the text
+    after each one.
+    """
+    m = _ECHO_RE.match(text, start)
+    return m.end() - start if m else 0
 
 
 def is_echo(text: str) -> bool:

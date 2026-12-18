@@ -65,6 +65,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 }
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
 
@@ -117,6 +118,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 self._agents = agents
                 self._queue = queue or []
                 self._undurable_in_dispatch = dispatch or {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
                 self._followup_watcher_infos: dict = {}
@@ -199,6 +201,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 }
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
 
@@ -372,6 +375,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 self._agents = {}
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
 
@@ -507,6 +511,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 self._agents = {}
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
 
@@ -576,6 +581,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 }
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
 
@@ -636,6 +642,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 }
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers: dict = {}
 
@@ -797,6 +804,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 self._agents = {"run-delivered": delivered}
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers = {"run-delivered": watcher}
 
@@ -863,6 +871,7 @@ class TestParentEndCancelsItsChildrenTeardownRules(_TestParentEndCancelsItsChild
                 }
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers = {"run-1": watcher}
 

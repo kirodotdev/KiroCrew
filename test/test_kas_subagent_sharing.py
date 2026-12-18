@@ -12,10 +12,14 @@ Every case that cannot share stays on the dedicated arm; each has a test here.
 from __future__ import annotations
 
 import asyncio
+import time
+from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_subagent_sharing as kss
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -28,7 +32,9 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_CLOSE,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SESSION_SHARING
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.providers.acp import AcpProvider
+from kiro_crew.session import SessionManager, _Session
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager.run_start import KAS_SHARED_CHILDREN_PER_PARENT
 
@@ -119,6 +125,15 @@ class TestRuntimeHostsSubagents:
     def test_a_process_serving_other_chats_keeps_them_dedicated(self, tmp_path, cfg):
         assert kss.runtime_hosts_subagents(_runtime(tmp_path), chat_shared=True) is False
 
+    def test_a_gateway_serving_the_registry_loopback_site_keeps_them_dedicated(self, tmp_path, cfg):
+        """The site tells a session by its engine process, so a sub-agent or a
+        workflow step (both ask this) never joins the chat's process there."""
+        from kiro_crew import kas_registry_loopback
+
+        kas_registry_loopback.set_listening(True)
+        assert kss.runtime_hosts_subagents(_runtime(tmp_path)) is False
+        assert _started_provider(_runtime(tmp_path)).is_session_sharing_eligible is False
+
     def test_another_backend_is_not_this_rule(self, tmp_path, cfg):
         assert kss.runtime_hosts_subagents(_runtime(tmp_path, backend=ACP_BACKEND_KIRO)) is False
         assert kss.runtime_hosts_subagents(None) is False
@@ -160,6 +175,7 @@ class _KasParent:
         sessions.aws_profile_split_possible = MagicMock(return_value=False)
         sessions._subagent_runtimes = {}
         self.sessions = sessions
+        self.cfg = KiroCrewConfig.load()
         self.manager = SubagentManager(
             sessions=sessions, ctx_builder=MagicMock(), is_yolo=lambda: True
         )
@@ -173,7 +189,9 @@ class _KasParent:
         return info
 
     def shared(self, info: SubagentInfo, child_aws_profile=None) -> bool:
-        return self.manager._sharing_plan(info, child_aws_profile=child_aws_profile).shared
+        return self.manager._sharing_plan(
+            info, cfg=self.cfg, child_aws_profile=child_aws_profile
+        ).shared
 
 
 class TestSharingPlanOnKas:
@@ -270,6 +288,116 @@ class TestSharingPlanOnKas:
         assert parent.shared(parent.info()) is False
 
 
+class TestPlacementReason:
+    """A dedicated start's placement reason names the sharing check that said no.
+
+    A real session manager, provider and runtime sit under the plan, so each
+    reason is the one the run's ``session dedicated: <reason>`` log line prints.
+    """
+
+    @pytest.mark.parametrize(
+        "arrange, reason",
+        [
+            pytest.param(lambda p: None, "", id="shares"),
+            pytest.param(
+                lambda p: setattr(p.runtime, "_agent_capabilities", {"sessionCapabilities": {}}),
+                "the parent's KAS engine cannot close a session",
+                id="no-close",
+            ),
+            pytest.param(
+                lambda p: setattr(p.runtime._harness, "relay_engine_version", "0.66.103"),
+                "the parent's KAS engine is below the sharing floor",
+                id="old-engine",
+            ),
+            pytest.param(
+                lambda p: setattr(p.runtime._harness, "relay_engine_version", ""),
+                "the parent's KAS engine version is unknown",
+                id="unknown-engine",
+            ),
+            pytest.param(
+                lambda p: setattr(p.runtime._harness, "spawn_machine_auth", object()),
+                "the parent's KAS process runs in machine mode",
+                id="machine-mode",
+            ),
+            pytest.param(
+                lambda p: setattr(p.cfg.agent, "sandbox", "strict"),
+                "agent.sandbox is tighter than the parent's KAS process",
+                id="sandbox",
+            ),
+            pytest.param(
+                lambda p: setattr(
+                    p.session, "provider", _started_provider(p.runtime, chat_shared=True)
+                ),
+                "the parent's KAS process serves other chats",
+                id="chat-shared",
+            ),
+            pytest.param(
+                lambda p: kas_registry_loopback.set_listening(True),
+                "this gateway serves the MCP registry loopback site",
+                id="registry",
+            ),
+            pytest.param(
+                lambda p: p.stack.enter_context(
+                    patch(
+                        "kiro_crew.session_allocation_parts.companions.sandbox_tier_tightened",
+                        side_effect=RuntimeError("sandbox tier unreadable"),
+                    )
+                ),
+                "the parent's KAS process could not be checked",
+                id="check-raised",
+            ),
+            pytest.param(
+                lambda p: p.sessions._sessions.clear(),
+                "the parent session is not open",
+                id="no-session",
+            ),
+            pytest.param(
+                lambda p: setattr(p.session, "loaded_capabilities", object()),
+                "the parent session loaded member capabilities",
+                id="member-capabilities",
+            ),
+            pytest.param(
+                lambda p: setattr(
+                    p.session, "provider", AcpProvider(acp_backend=ACP_BACKEND_CLAUDE)
+                ),
+                "the parent's claude harness hosts no sub-agent sessions",
+                id="claude",
+            ),
+        ],
+    )
+    def test_it_names_the_failed_check(self, tmp_path, cfg, arrange, reason):
+        plan = self._plan(tmp_path, cfg, arrange)
+
+        assert (plan.shared, plan.reason) == (not reason, reason)
+
+    def test_the_engine_floor_is_logged_once_per_plan(self, tmp_path, cfg, caplog):
+        caplog.set_level("INFO", logger=kss.__name__)
+
+        self._plan(
+            tmp_path, cfg, lambda p: setattr(p.runtime._harness, "relay_engine_version", "0.66.103")
+        )
+
+        said = [r.getMessage() for r in caplog.records if r.name == kss.__name__]
+        assert len(said) == 1 and "below the sharing floor" in said[0]
+
+    @staticmethod
+    def _plan(tmp_path, cfg, arrange):
+        runtime = _runtime(tmp_path)
+        sessions = SessionManager(KiroCrewConfig())
+        session = _Session(provider=_started_provider(runtime))
+        sessions._sessions[_PARENT] = session
+        manager = SubagentManager(sessions=sessions, ctx_builder=MagicMock(), is_yolo=lambda: True)
+        info = SubagentInfo(id="child", task="t", parent_session_key=_PARENT, agent="kirocrew")
+        manager._agents[info.id] = info
+        with ExitStack() as stack:
+            arrange(
+                SimpleNamespace(
+                    runtime=runtime, cfg=cfg, session=session, sessions=sessions, stack=stack
+                )
+            )
+            return manager._sharing_plan(info, cfg=cfg)
+
+
 class TestPerParentCap:
     """A KAS parent's process takes at most ``KAS_SHARED_CHILDREN_PER_PARENT`` children."""
 
@@ -329,7 +457,7 @@ class TestPerParentCap:
         """A claim admitted shared has no row yet; its reservation still counts."""
         parent = self._parent(tmp_path, ACP_BACKEND_KAS, KAS_SHARED_CHILDREN_PER_PARENT - 1)
         parent.manager._shared_claims["claimed"] = _PARENT
-        plan = parent.manager._sharing_plan(parent.info(id="second"))
+        plan = parent.manager._sharing_plan(parent.info(id="second"), cfg=parent.cfg)
         assert (plan.shared, plan.reason) == (False, "the KAS parent's process is full")
         assert parent.shared(parent.info(id="claimed")) is True
 
@@ -338,7 +466,7 @@ class TestPerParentCap:
         parent = self._parent(tmp_path, ACP_BACKEND_KAS, KAS_SHARED_CHILDREN_PER_PARENT - 1)
         assert parent.shared(parent.info(id="first")) is True
         parent.manager._agents["first"]._admitted_shared = True
-        plan = parent.manager._sharing_plan(parent.info(id="second"))
+        plan = parent.manager._sharing_plan(parent.info(id="second"), cfg=parent.cfg)
         assert (plan.shared, plan.reason) == (False, "the KAS parent's process is full")
 
 
@@ -504,23 +632,42 @@ class TestTheRunHonoursTheCap:
 class TestSharedStartsSkipTheStagger:
     """The spawn stagger spaces process launches; a start on the parent's runtime launches none.
 
-    Through ``spawn``, on a KAS parent whose runtime hosts its children, with a 2 s
-    stagger and the memory floor off (``_cfg_patch``): shared starts are admitted
-    back to back and leave the stagger clock alone, dedicated starts are still
-    spaced, and a burst past the per-parent bound is spaced as the dedicated
-    starts it becomes.
+    Through ``spawn``, on a KAS parent whose runtime hosts its children, with a
+    stagger no test here outlives and the memory floor off (``_cfg_patch``): shared
+    starts are admitted back to back and leave the stagger clock alone, dedicated
+    starts are still spaced, and a burst past the per-parent bound is spaced as the
+    dedicated starts it becomes.
+
+    A test that counts launches reads them while its stagger-queued start is still
+    queued. That start's drain timer runs on the loop's real clock, so a stagger of
+    a few seconds lets it fire while the admitted runs are still finishing on a
+    loaded host, and the drained start then adds its own launch to the counts.
+    The stagger clock starts one stagger in the past: it reads ``time.monotonic()``,
+    which counts from boot, so on a host up for less than the stagger a clock at 0
+    would hold the first dedicated start too.
     """
+
+    #: Longer than any run of this class, so a queued start never drains mid-test.
+    _STAGGER_SECS = 3600.0
 
     @staticmethod
     def _manager(live_shared: int = 0):
         manager, sessions, runtime = TestTheRunHonoursTheCap._manager(live_shared)
-        manager._spawn_stagger_secs = 2.0
-        manager._last_spawn_ts = 0.0
+        manager._spawn_stagger_secs = TestSharedStartsSkipTheStagger._STAGGER_SECS
+        manager._last_spawn_ts = time.monotonic() - TestSharedStartsSkipTheStagger._STAGGER_SECS
         return manager, sessions, runtime
 
     @staticmethod
-    async def _spawn_all(manager, specs: list[dict]) -> tuple[list[bool], float]:
-        """Spawn *specs* in one pass; return which were queued and the stagger clock after."""
+    async def _spawn_all(
+        manager, specs: list[dict], *, stagger_held: bool = False
+    ) -> tuple[list[bool], float]:
+        """Spawn *specs* in one pass; return which were queued and how far the pass
+        moved the stagger clock (0.0 when no start stamped it).
+
+        With *stagger_held*, every queued start waits on the stagger alone, so it must
+        still be queued once the admitted runs are done: the counts read after cover
+        the burst's own pass and no drained start.
+        """
         from test_session_sharing import _cfg_patch, _wait_until_done
 
         with (
@@ -529,14 +676,19 @@ class TestSharedStartsSkipTheStagger:
             patch("kiro_crew.subagent.sel"),
         ):
             load.return_value.resolve_session_effort.return_value = ""
+            clock_before = manager._last_spawn_ts
             infos = [
                 manager.spawn("t", parent_session_key="dashboard:slot1", **spec) for spec in specs
             ]
-            stamped = manager._last_spawn_ts
+            stamped = manager._last_spawn_ts - clock_before
             queued = [info.queued for info in infos]
             for info in infos:
                 if not info.queued:
                     await _wait_until_done(info)
+            if stagger_held:
+                still_queued = manager._queued_depth("dashboard:slot1")
+                drained = "a stagger-queued start drained before the counts were read"
+                assert still_queued == sum(queued), drained
             await manager.cancel_all()
         return queued, stamped
 
@@ -555,7 +707,7 @@ class TestSharedStartsSkipTheStagger:
     async def test_dedicated_starts_are_still_spaced(self):
         manager, _sessions, _runtime = self._manager()
         specs = [{"reasoning_effort": "high"}, {"reasoning_effort": "high"}]
-        queued, stamped = await self._spawn_all(manager, specs)
+        queued, stamped = await self._spawn_all(manager, specs, stagger_held=True)
         assert queued == [False, True]
         assert stamped > 0.0
 
@@ -574,7 +726,7 @@ class TestSharedStartsSkipTheStagger:
     async def test_past_the_per_parent_bound_a_burst_is_spaced_as_dedicated(self):
         """Admitted siblings count before any run reserves: the 9th and 10th are dedicated."""
         manager, sessions, runtime = self._manager(KAS_SHARED_CHILDREN_PER_PARENT - 1)
-        queued, _stamped = await self._spawn_all(manager, [{}, {}, {}])
+        queued, _stamped = await self._spawn_all(manager, [{}, {}, {}], stagger_held=True)
         assert queued == [False, False, True]
         assert runtime.create_session.await_count == 1
         sessions.get_or_create.assert_awaited_once()

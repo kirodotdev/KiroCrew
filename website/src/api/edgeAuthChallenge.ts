@@ -20,6 +20,7 @@
  */
 import { i18nT } from '../i18n/t'
 import { isEmbeddedPane } from '../lib/embedded'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Anchored at the start, so a body that merely MENTIONS markup is not a page.
@@ -128,6 +129,7 @@ export function addressNamedByMessage(message: string): string | null {
 export function __resetAddressProvenanceForTests(): void {
   ADDRESS_BY_MESSAGE.clear()
 }
+registerModuleStateReset(__resetAddressProvenanceForTests)
 
 /**
  * The message for an outcome, or null when the response was not a challenge.

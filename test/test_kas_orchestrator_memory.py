@@ -131,16 +131,40 @@ class TestWhoAsksForRecall:
         assert _mode() == kas_memory.MODE_DISABLED
 
     @pytest.mark.parametrize("recorded", ["", "disabled"])
-    def test_the_setting_off_states_no_policy_for_new_or_resumed_sessions(self, recorded):
-        # Given: the setting is off, and the saved session read nothing.
+    def test_the_setting_off_disables_new_and_resumed_sessions(self, recorded):
+        # Given: the setting is off, and the saved session read nothing or was
+        # made before Crew stated a policy.
         plan = _plan(setting_on=False, recorded_mode=recorded)
-        # Then: neither a new nor a resumed session names a policy, so KAS keeps
-        # its own defaults, and nothing rotates.
-        assert (plan.mode, plan.resume_mode, plan.rotate) == ("", "", False)
+        # Then: a new and a resumed session both state disabled, so KAS's own
+        # defaults decide nothing, and nothing rotates.
+        assert (plan.mode, plan.resume_mode, plan.rotate) == ("disabled", "disabled", False)
 
-    @pytest.mark.parametrize("session_key", [OWNER_CHAT, "cron:nightly"])
-    def test_the_setting_off_states_no_policy_for_excluded_sessions_either(self, session_key):
-        assert _plan(setting_on=False, session_key=session_key, personal_session=False).mode == ""
+    @pytest.mark.parametrize(
+        "session_memory_mode,personal_session,session_key",
+        [
+            ("persistent", True, OWNER_CHAT),
+            ("incognito", True, OWNER_CHAT),
+            ("temporary", True, OWNER_CHAT),
+            ("persistent", False, OWNER_CHAT),
+            ("persistent", False, "slack:1712345678.9"),
+            ("persistent", False, "cron:nightly"),
+        ],
+        ids=["own-chat", "incognito", "temporary", "bot-or-member", "channel-thread", "cron"],
+    )
+    def test_the_setting_off_disables_every_kind_of_chat(
+        self, session_memory_mode, personal_session, session_key
+    ):
+        plan = _plan(
+            setting_on=False,
+            session_memory_mode=session_memory_mode,
+            personal_session=personal_session,
+            session_key=session_key,
+        )
+        assert plan.mode == kas_memory.MODE_DISABLED
+
+    def test_the_setting_off_disables_a_shared_crew(self, monkeypatch):
+        monkeypatch.setattr(kas_memory, "crew_reachable_by_others", lambda: True)
+        assert _plan(setting_on=False).mode == kas_memory.MODE_DISABLED
 
     def test_another_harness_states_no_mode_at_all(self):
         # Given: the operator chose a non-KAS harness, which has no such store.
@@ -191,6 +215,116 @@ class TestCrewReachableByOthers:
         # Then: it fails closed.
         assert kas_memory.crew_reachable_by_others() is True
 
+    def test_an_unreadable_tailnet_allowlist_counts_as_shared(self, monkeypatch):
+        # Given: the gateway recorded at start that dashboard.tailscale could not be
+        # read, so the loader admits any tailnet login, and no teammate has been seen.
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.access.tailnet_identity_config_unreadable", lambda: True
+        )
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When: chat recall asks whether anyone else can reach this Crew.
+        # Then: it withholds the memories.
+        assert kas_memory.crew_reachable_by_others() is True
+
+    def test_a_team_relay_binding_counts_before_any_teammate_is_seen(self, monkeypatch):
+        # Given: the relay client holds a host connection as a team Crew, and
+        # nobody but the operator has been seen.
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        ingress = SimpleNamespace(enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.TEAM))
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When: chat recall asks whether anyone else can reach this Crew.
+        # Then: it withholds the memories.
+        assert kas_memory.crew_reachable_by_others() is True
+
+    def test_a_personal_relay_binding_alone_does_not_count(self, monkeypatch):
+        # Given: the relay client holds a personal binding (the owner's own Remote
+        # Control), and nobody but the operator has been seen.
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        ingress = SimpleNamespace(
+            enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.PERSONAL)
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: the Crew still reads as private.
+        assert kas_memory.crew_reachable_by_others() is False
+
+    @pytest.mark.parametrize(
+        "enabled, personal_sign_in, shared",
+        [(True, False, True), (True, True, False), (False, False, False)],
+        ids=["unbound-team-capable-config", "unbound-personal-sign-in", "relay-off"],
+    )
+    def test_an_unbound_relay_counts_only_when_it_could_bind_as_a_team(
+        self, monkeypatch, enabled, personal_sign_in, shared
+    ):
+        # Given: the relay holds no binding (boot before the first lease, or a
+        # dropped connection), and nobody but the operator has been seen.
+        from types import SimpleNamespace
+
+        ingress = SimpleNamespace(enabled=enabled, binding=None, team_capable=not personal_sign_in)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: only a config that could lease as a team reads as shared.
+        assert kas_memory.crew_reachable_by_others() is shared
+
+    @pytest.mark.parametrize(
+        "kwargs, shared",
+        [({}, True), ({"team_capable": True}, True), ({"team_capable": False}, False)],
+        ids=["default-fails-closed", "team-key", "own-sign-in"],
+    )
+    def test_the_real_ingress_answers_from_the_settings_it_started_with(
+        self, monkeypatch, kwargs, shared
+    ):
+        # Given: the real relay ingress, on and not bound yet, built the way the
+        # gateway builds it at start; nobody but the operator has been seen.
+
+        from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
+
+        ingress = RelayIngress(enabled=True, **kwargs)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: only a Crew whose start settings could lease as a team reads shared.
+        assert kas_memory.crew_reachable_by_others() is shared
+
+    @pytest.mark.parametrize(
+        "no_tunnel, shared", [(False, True), (True, False)], ids=["tunnel", "no-tunnel"]
+    )
+    def test_a_gateway_booted_with_no_tunnel_is_not_reachable_by_a_relay_team(
+        self, monkeypatch, no_tunnel, shared
+    ):
+        # Given: a team-capable relay ingress, on and not bound yet; nobody but the
+        # operator seen; the gateway booted with or without --no-tunnel.
+
+        from kiro_crew import tunnel
+        from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
+
+        ingress = RelayIngress(enabled=True, team_capable=True)
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
+        monkeypatch.setattr(tunnel, "_publish_disabled", no_tunnel)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: with --no-tunnel no relay can bind, so the Crew stays private.
+        assert kas_memory.crew_reachable_by_others() is shared
+
+    def test_a_team_binding_answers_shared_even_with_no_tunnel(self, monkeypatch):
+        # Given: a --no-tunnel gateway whose relay ingress somehow holds a team binding.
+        from types import SimpleNamespace
+
+        from kiro_crew import tunnel
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        ingress = SimpleNamespace(enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.TEAM))
+        monkeypatch.setattr("kiro_crew.dashboard.kiro_relay.ingress._published_ingress", ingress)
+        monkeypatch.setattr(tunnel, "_publish_disabled", True)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: the live binding wins over the boot flag.
+        assert kas_memory.crew_reachable_by_others() is True
+
 
 class TestWhatReachesTheWire:
     def test_a_reading_session_states_the_mode_and_mounts_the_memory_tool(self):
@@ -238,7 +372,7 @@ class TestWhatReachesTheWire:
         assert kiro["settings"]["memory"] == {"mode": "disabled", "reflection": False}
         assert kiro["customAgents"][0]["tools"] == ["fs_read"]
 
-    def test_the_setting_off_leaves_the_request_as_it_was(self):
+    def test_a_session_that_states_no_mode_leaves_the_request_as_it_was(self):
         # Given: a session that states no memory mode.
         agents = [{"id": "kirocrew", "prompt": "p", "tools": ["fs_read"]}]
         # When: its session/new params are built.
@@ -420,7 +554,10 @@ class TestTheRealSessionNewRequest:
 
         async def fake_send(method, params, timeout=None):
             self.sent.append((method, params))
-            return _memory_response(kas_memory.sent_memory_mode(params) or "read_write")
+            # An engine whose own default, with Kiro CLI memory on for the
+            # device, reads, writes and reflects; it honours a stated policy.
+            stated = kas_memory.sent_memory_mode(params)
+            return _memory_response(stated or "read_write", reflection=not stated)
 
         async def fake_agents(agent, **_kw):
             return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": ["fs_read"]}])
@@ -450,31 +587,23 @@ class TestTheRealSessionNewRequest:
         assert kiro["customAgents"][0]["tools"] == ["fs_read", "memory"]
 
     @pytest.mark.asyncio
-    async def test_a_worker_without_allocation_explicitly_disables_memory(
-        self, runtime, tmp_path, monkeypatch
-    ):
-        # Given: orchestrator memory is on, and a worker requests no mode of its own.
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
-        await runtime.create_session(cwd=tmp_path, agent="kirocrew", mcp_servers=[])
-        _method, params = self.sent[0]
-        kiro = params["_meta"]["kiro"]
-        # Then: it is excluded from recall by request, not by the engine's default.
-        assert kiro["settings"]["memory"] == {"mode": "disabled", "reflection": False}
-        assert kiro["customAgents"][0]["tools"] == ["fs_read"]
-
-    @pytest.mark.asyncio
-    async def test_with_the_setting_off_a_session_states_no_policy_and_checks_none(
+    async def test_kiro_memory_off_keeps_kiro_cli_memories_out_of_a_crew_chat(
         self, runtime, tmp_path
     ):
-        # Given: orchestrator memory is off, and the engine reports its own
-        # writing, reflecting default (the fake answers read_write).
-        await runtime.create_session(cwd=tmp_path, agent="kirocrew", mcp_servers=[])
+        # Given: Kiro Memory (Preview) is off, the saved default, and Kiro CLI
+        # memory is on for this device, so the engine's own default writes and
+        # reflects.
+        assert KiroCrewConfig.load().agent.orchestrator_memory is False
+        # When: a chat, a pooled session or a worker that requests no mode of its
+        # own starts on the bundled engine.
+        handle = await runtime.create_session(cwd=tmp_path, agent="kirocrew", mcp_servers=[])
         _method, params = self.sent[0]
         kiro = params["_meta"]["kiro"]
-        # Then: no memory setting is sent, and the session starts anyway,
-        # because Crew asked for no policy to confirm.
-        assert "settings" not in kiro
+        # Then: Crew tells the engine to keep its own memory out of the chat, by
+        # request and not by the engine's default, and the chat starts.
+        assert kiro["settings"]["memory"] == {"mode": "disabled", "reflection": False}
         assert kiro["customAgents"][0]["tools"] == ["fs_read"]
+        assert handle == "sid-1"
 
     @pytest.mark.parametrize(
         "response",
@@ -517,7 +646,6 @@ class TestTheRealSessionNewRequest:
     ):
         from kiro_crew.acp.session_handle import AcpRuntimeError
 
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
         teardown = AsyncMock()
         monkeypatch.setattr(
             runtime, "_send_and_await", AsyncMock(return_value=_memory_response("read_write"))
@@ -526,23 +654,6 @@ class TestTheRealSessionNewRequest:
         with pytest.raises(AcpRuntimeError, match="memory policy"):
             await runtime.create_session(cwd=tmp_path, mcp_servers=[], kas_memory_mode=requested)
         teardown.assert_awaited_once_with("sid-1")
-
-    @pytest.mark.parametrize("requested", ["", "disabled", "read_only"])
-    @pytest.mark.asyncio
-    async def test_cloud_requests_never_carry_the_preview_policy(
-        self, runtime, tmp_path, monkeypatch, requested
-    ):
-        from kiro_crew.acp.harness import SessionExtras
-
-        runtime.set_cloud_sandbox()
-        runtime._agent_capabilities = {"_meta": {"kiro": {"executionTargets": ["cloud-sandbox"]}}}
-        monkeypatch.setattr(runtime, "_kas_custom_agents", AsyncMock(return_value=SessionExtras()))
-        send = AsyncMock(return_value={"sessionId": "sid-1"})
-        monkeypatch.setattr(runtime, "_send_and_await", send)
-        await runtime.create_session(cwd=tmp_path, mcp_servers=[], kas_memory_mode=requested)
-        params = send.await_args.args[1]
-        assert "settings" not in params.get("_meta", {}).get("kiro", {})
-        assert "customAgents" not in params.get("_meta", {}).get("kiro", {})
 
     @pytest.mark.asyncio
     async def test_a_late_unconfirmed_recall_is_torn_down_without_adoption(
@@ -591,7 +702,7 @@ class TestTheRealSessionNewRequest:
         monkeypatch.setattr(runtime, "terminate_session", delete)
         monkeypatch.setattr(
             "kiro_crew.acp.runtime._pooled_session_servers_and_ref_spec",
-            lambda *_args: ([], None, ()),
+            lambda *_args: ([], None, (), ()),
         )
         monkeypatch.setattr(runtime, "_unpooled_control_planes", AsyncMock(return_value=[]))
         monkeypatch.setattr(runtime, "_own_stub_session", AsyncMock(return_value=([], "")))
@@ -609,7 +720,7 @@ class TestTheRealSessionNewRequest:
         monkeypatch.setattr(runtime, "evict_session", AsyncMock())
         monkeypatch.setattr(
             "kiro_crew.acp.runtime._pooled_session_servers_and_ref_spec",
-            lambda *_args: ([], None, ()),
+            lambda *_args: ([], None, (), ()),
         )
         monkeypatch.setattr(runtime, "_unpooled_control_planes", AsyncMock(return_value=[]))
         monkeypatch.setattr(runtime, "_own_stub_session", AsyncMock(return_value=([], "")))
@@ -617,14 +728,12 @@ class TestTheRealSessionNewRequest:
         return send
 
     @pytest.mark.asyncio
-    async def test_a_resume_with_an_unknown_mode_on_an_enabled_host_is_checked(
-        self, runtime, tmp_path, monkeypatch
-    ):
+    async def test_a_resume_with_an_unknown_mode_is_checked(self, runtime, tmp_path, monkeypatch):
         from kiro_crew.acp.session_handle import AcpRuntimeError
 
-        # Given: orchestrator memory is on, and a saved SID whose mode was never
-        # recorded comes back from the engine with a writing policy.
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
+        # Given: a saved SID whose mode was never recorded, such as a chat made
+        # while Crew stated no policy, comes back from the engine with a writing
+        # policy.
         send = self._stub_load(runtime, monkeypatch, _memory_response("read_write"))
         # When: it is resumed without a mode of its own.
         with pytest.raises(AcpRuntimeError, match="memory policy"):
@@ -634,46 +743,79 @@ class TestTheRealSessionNewRequest:
         runtime.evict_session.assert_awaited_once_with("saved-sid")
 
     @pytest.mark.asyncio
-    async def test_with_the_setting_off_a_resume_states_no_policy_and_checks_none(
-        self, runtime, tmp_path, monkeypatch
-    ):
-        # Given: orchestrator memory is off, and the engine reports a writing policy.
-        send = self._stub_load(runtime, monkeypatch, _memory_response("read_write"))
-        # When: a saved SID is resumed without a mode of its own.
-        await runtime.load_session("", "saved-sid", cwd=tmp_path)
-        # Then: the load names no memory setting and the resume is kept.
-        kiro = send.await_args.args[1].get("_meta", {}).get("kiro", {})
-        assert "settings" not in kiro
-        runtime.evict_session.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_a_resume_records_the_policy_it_stated_on_its_handle(
         self, runtime, tmp_path, monkeypatch
     ):
-        # Given: orchestrator memory is on, and the engine confirms disabled.
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
+        # Given: the engine confirms disabled.
         self._stub_load(runtime, monkeypatch, _memory_response("disabled"))
         # When: a saved SID is resumed without a mode of its own.
         handle = await runtime.load_session("", "saved-sid", cwd=tmp_path)
         # Then: the handle names the resolved policy, which a live reload re-sends.
         assert handle.kas_memory_mode == "disabled"
 
+    @pytest.mark.asyncio
+    async def test_an_old_chat_the_engine_saved_writing_ends_on_a_fresh_disabled_session(
+        self, runtime, monkeypatch
+    ):
+        # Given: a chat made while Crew stated no policy, so its mapping records
+        # no mode, and the engine saved its own writing, reflecting choice.
+        plan = _plan(setting_on=False, recorded_mode="")
+        self._stub_load(runtime, monkeypatch, {})
+        stated: list[tuple[str, str]] = []
+
+        async def engine(method, params, timeout=None):
+            stated.append((method, kas_memory.sent_memory_mode(params)))
+            if method == "session/load":
+                # The engine replays the saved turns and answers its saved record.
+                runtime._load_replay_frames[params["sessionId"]] = 1
+                return _memory_response("read_write", reflection=True)
+            return _memory_response(kas_memory.sent_memory_mode(params))
+
+        async def finish(session_id, resp, *, kas_memory_mode, **_kw):
+            return _session_handle(session_id, kas_memory_mode)
+
+        monkeypatch.setattr(runtime, "_send_and_await", engine)
+        monkeypatch.setattr(runtime, "_finish_create_session", finish)
+        provider = _provider_resuming("old-sid", mode=plan.resume_mode, new_mode=plan.mode)
+        refusals: list[str] = []
+
+        async def load(*args, **kwargs):
+            try:
+                return await runtime.load_session(*args, **kwargs)
+            except Exception as exc:
+                refusals.append(str(exc))
+                raise
+
+        spawned = _spawned_runtime(monkeypatch)
+        spawned.load_session = load
+        spawned.create_session = runtime.create_session
+
+        # When: the chat is reopened with the setting off.
+        await provider._start_kiro_runtime()
+
+        # Then: the load states disabled, the engine's contradicting answer is
+        # refused with its record kept, and the chat moves to a fresh session
+        # that states disabled, into which Crew replays its own transcript.
+        assert stated == [("session/load", "disabled"), ("session/new", "disabled")]
+        assert len(refusals) == 1 and "native memory policy" in refusals[0]
+        runtime.evict_session.assert_awaited_once_with("old-sid")
+        assert provider.kas_memory_mode == "disabled"
+        assert provider._client._session_id == "sid-1"
+        assert provider._history_replay_needed is True
+
 
 class TestTheSavedSetting:
-    """``agent.orchestrator_memory`` read from a real ``config.json``, unmocked."""
-
-    @pytest.fixture
-    def setting_on(self):
-        cfg = KiroCrewConfig.load()
-        cfg.agent.orchestrator_memory = True
-        cfg.save()
+    """What the runtime states when ``config.json`` cannot be read."""
 
     @pytest.mark.asyncio
-    async def test_a_saved_true_disables_the_process_default_and_unspecified_sessions(
-        self, setting_on, tmp_path, monkeypatch
+    async def test_an_unreadable_config_still_disables_the_process_default_and_unspecified_sessions(
+        self, tmp_path, monkeypatch
     ):
         from kiro_crew.acp.runtime import AcpRuntime
 
+        monkeypatch.setattr(
+            KiroCrewConfig, "load", MagicMock(side_effect=OSError("config unreadable"))
+        )
         runtime = AcpRuntime(work_dir=str(tmp_path), acp_backend=ACP_BACKEND_KAS)
         send = AsyncMock(return_value={})
         monkeypatch.setattr(runtime, "_send_and_await", send)
@@ -683,8 +825,9 @@ class TestTheSavedSetting:
 
         settings = send.await_args.args[1]["clientCapabilities"]["_meta"]["kiro"]["settings"]
         assert settings["memory"] == {"mode": "disabled", "reflection": False}
-        assert await kas_memory.runtime_memory_mode(ACP_BACKEND_KAS, None) == "disabled"
-        assert await kas_memory.runtime_memory_mode(ACP_BACKEND_KAS, "") == ""
+        assert kas_memory.runtime_memory_mode(ACP_BACKEND_KAS, None) == "disabled"
+        assert kas_memory.runtime_memory_mode(ACP_BACKEND_KAS, "") == ""
+        assert kas_memory.runtime_memory_mode(ACP_BACKEND_CODEX, None) == ""
 
 
 def _acp_provider(backend: str) -> MagicMock:
@@ -828,8 +971,8 @@ class TestAllocationRecordsTheActualSessionMode:
         try:
             _, _, resumed = await manager.get_or_create(OWNER_CHAT)
             assert resumed is False
-            assert first_modes == [("", "")]
-            assert manager._session_map.get_kas_memory(OWNER_CHAT) == ""
+            assert first_modes == [("disabled", "disabled")]
+            assert manager._session_map.get_kas_memory(OWNER_CHAT) == "disabled"
             assert manager._sessions[OWNER_CHAT].provider_switch_replay is True
             manager.release(OWNER_CHAT)
         finally:
@@ -843,31 +986,32 @@ class TestAllocationRecordsTheActualSessionMode:
             _, _, resumed = await resumed_manager.get_or_create(OWNER_CHAT)
             assert resumed is True
             assert second.client.set_resume_session_id.call_args.args == ("sid-without-memory",)
-            assert second_modes == [("", "")]
-            assert resumed_manager._session_map.get_kas_memory(OWNER_CHAT) == ""
+            assert second_modes == [("disabled", "disabled")]
+            assert resumed_manager._session_map.get_kas_memory(OWNER_CHAT) == "disabled"
             resumed_manager.release(OWNER_CHAT)
         finally:
             await resumed_manager.close_all()
 
+    @pytest.mark.parametrize("recorded", ["disabled", ""], ids=["disabled", "made-with-no-policy"])
     @pytest.mark.asyncio
-    async def test_turning_recall_off_resumes_a_disabled_session_without_a_policy(self):
-        # Given: a chat whose engine session was created disabled while the setting was on.
+    async def test_the_setting_off_resumes_a_session_that_read_nothing_as_disabled(self, recorded):
+        # Given: a chat whose engine session was created disabled, or was made
+        # while Crew stated no policy.
         provider, started_modes = _resumable_provider("unused")
         manager = SessionManager(
             self._config(enabled=False), provider_factory=MagicMock(return_value=provider)
         )
-        manager._session_map.set(
-            OWNER_CHAT, "sid-disabled-memory", provider="kas", kas_memory=kas_memory.MODE_DISABLED
-        )
+        manager._session_map.set(OWNER_CHAT, "sid-saved", provider="kas", kas_memory=recorded)
         try:
             # When: the setting is off and the chat is reopened.
             _, _, resumed = await manager.get_or_create(OWNER_CHAT)
-            # Then: the same SID resumes, the load states no policy, and the
-            # mapping records none.
+            # Then: the same SID resumes, the load states disabled, a load the
+            # engine refuses falls back to a disabled session, and the mapping
+            # records disabled.
             assert resumed is True
-            assert provider.client.set_resume_session_id.call_args.args == ("sid-disabled-memory",)
-            assert started_modes == [("", "")]
-            assert manager._session_map.get_kas_memory(OWNER_CHAT) == ""
+            assert provider.client.set_resume_session_id.call_args.args == ("sid-saved",)
+            assert started_modes == [("disabled", "disabled")]
+            assert manager._session_map.get_kas_memory(OWNER_CHAT) == "disabled"
             manager.release(OWNER_CHAT)
         finally:
             await manager.close_all()
@@ -968,37 +1112,9 @@ class TestAllocationRecordsTheActualSessionMode:
         try:
             provider, _, resumed = await manager.get_or_create(OWNER_CHAT)
             assert resumed is False
-            assert starts == [(None, "", "")]
+            assert starts == [(None, "disabled", "disabled")]
             provider.client.set_resume_session_id.assert_not_called()
             assert manager._sessions[OWNER_CHAT].provider_switch_replay is True
-            manager.release(OWNER_CHAT)
-        finally:
-            await manager.close_all()
-
-    @pytest.mark.parametrize("enabled", [False, True])
-    @pytest.mark.asyncio
-    async def test_cloud_placement_keeps_the_sid_without_a_memory_grant(self, monkeypatch, enabled):
-        from kiro_crew.coder.session_launch import SessionEnvironmentChoices
-
-        monkeypatch.setattr(
-            "kiro_crew.session_environment.session_environments_enabled", lambda: True
-        )
-        monkeypatch.setattr(
-            SessionEnvironmentChoices,
-            "resolve_choice",
-            lambda _self, _key: ("cloud", OWNER_CHAT, "kiro_cloud"),
-        )
-        provider, started_modes = _resumable_provider("unused")
-        manager = SessionManager(
-            self._config(enabled=enabled), provider_factory=MagicMock(return_value=provider)
-        )
-        manager._session_map.set(OWNER_CHAT, "cloud-sid", provider="kas", kas_memory="read_only")
-        try:
-            _, _, resumed = await manager.get_or_create(OWNER_CHAT)
-            assert resumed is True
-            assert started_modes == [("", "")]
-            assert manager._session_map.mapped_sid(OWNER_CHAT) == "cloud-sid"
-            assert manager._session_map.get_kas_memory(OWNER_CHAT) == ""
             manager.release(OWNER_CHAT)
         finally:
             await manager.close_all()
@@ -1027,41 +1143,60 @@ class TestAllocationRecordsTheActualSessionMode:
             await manager.close_all()
 
 
+def _provider_resuming(sid: str, *, mode: str, new_mode: str) -> AcpProvider:
+    """A cold KAS provider about to load *sid* with *mode*, falling back to *new_mode*."""
+    provider = AcpProvider(acp_backend=ACP_BACKEND_KAS)
+    provider._client._work_dir = "/tmp/ws"
+    provider._client._agent = "kirocrew"
+    provider._client._sandbox_mode = "auto"
+    provider._client._extra_env = {}
+    provider._client._mcp_gateway_overlay = None
+    provider._client._mcp_gateway_socket = None
+    provider._client._resume_session_id = sid
+    provider._client._session_key = OWNER_CHAT
+    provider._client._channel_id = None
+    provider._client._model = "auto"
+    provider.kas_memory_mode = mode
+    provider.kas_memory_new_mode = new_mode
+    return provider
+
+
+def _session_handle(sid: str, kas_memory_mode: str) -> MagicMock:
+    handle = MagicMock()
+    handle.session_id = sid
+    handle.available_models = []
+    handle.memory_mode = "persistent"
+    handle.kas_memory_mode = kas_memory_mode
+    handle.set_model = AsyncMock()
+    return handle
+
+
+def _spawned_runtime(monkeypatch) -> MagicMock:
+    """The process a provider start spawns, with no session verbs of its own yet."""
+    runtime = MagicMock()
+    runtime.pid = UNALLOCATABLE_PID
+    runtime.spawn = AsyncMock()
+    runtime.is_alive.return_value = True
+    runtime.saw_not_logged_in.return_value = False
+    runtime.saw_sandbox_init_failure.return_value = False
+    runtime.saw_delegate_launch_failure.return_value = False
+    runtime.settle_stderr = AsyncMock()
+    runtime.kill = AsyncMock()
+    monkeypatch.setattr("kiro_crew.providers.acp.AcpRuntime", MagicMock(return_value=runtime))
+    return runtime
+
+
 class TestLoadFallbackUsesTheNewSessionMode:
     @pytest.mark.asyncio
     async def test_fallback_changes_from_the_loaded_mode_to_the_requested_mode(self, monkeypatch):
-        provider = AcpProvider(acp_backend=ACP_BACKEND_KAS)
-        provider._client._work_dir = "/tmp/ws"
-        provider._client._agent = "kirocrew"
-        provider._client._sandbox_mode = "auto"
-        provider._client._extra_env = {}
-        provider._client._mcp_gateway_overlay = None
-        provider._client._mcp_gateway_socket = None
-        provider._client._resume_session_id = "old-sid"
-        provider._client._session_key = OWNER_CHAT
-        provider._client._channel_id = None
-        provider._client._model = "auto"
-        provider.kas_memory_mode = kas_memory.MODE_DISABLED
-        provider.kas_memory_new_mode = kas_memory.MODE_READ_ONLY
-
-        handle = MagicMock()
-        handle.session_id = "new-sid"
-        handle.available_models = []
-        handle.memory_mode = "persistent"
-        handle.kas_memory_mode = kas_memory.MODE_READ_ONLY
-        handle.set_model = AsyncMock()
-        runtime = MagicMock()
-        runtime.pid = UNALLOCATABLE_PID
-        runtime.spawn = AsyncMock()
-        runtime.is_alive.return_value = True
-        runtime.saw_not_logged_in.return_value = False
-        runtime.saw_sandbox_init_failure.return_value = False
-        runtime.saw_delegate_launch_failure.return_value = False
-        runtime.settle_stderr = AsyncMock()
-        runtime.kill = AsyncMock()
+        provider = _provider_resuming(
+            "old-sid", mode=kas_memory.MODE_DISABLED, new_mode=kas_memory.MODE_READ_ONLY
+        )
+        runtime = _spawned_runtime(monkeypatch)
         runtime.load_session = AsyncMock(return_value=None)
-        runtime.create_session = AsyncMock(return_value=handle)
-        monkeypatch.setattr("kiro_crew.providers.acp.AcpRuntime", MagicMock(return_value=runtime))
+        runtime.create_session = AsyncMock(
+            return_value=_session_handle("new-sid", kas_memory.MODE_READ_ONLY)
+        )
 
         await provider._start_kiro_runtime()
 
@@ -1073,21 +1208,17 @@ class TestLoadFallbackUsesTheNewSessionMode:
 
 
 class TestNativeMemoryInitialization:
-    @pytest.mark.parametrize("enabled", [True, False], ids=["setting-on", "setting-off"])
     @pytest.mark.parametrize(
-        "backend,cloud",
-        [(ACP_BACKEND_KAS, False), (ACP_BACKEND_KAS, True), (ACP_BACKEND_CODEX, False)],
+        "backend",
+        [ACP_BACKEND_KAS, ACP_BACKEND_CODEX],
     )
     @pytest.mark.asyncio
     async def test_safe_defaults_are_local_kas_only_and_preserve_other_settings(
-        self, monkeypatch, tmp_path, backend, cloud, enabled
+        self, monkeypatch, tmp_path, backend
     ):
         from kiro_crew.acp.runtime import AcpRuntime
 
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: enabled)
         runtime = AcpRuntime(work_dir=str(tmp_path), acp_backend=backend)
-        if cloud:
-            runtime.set_cloud_sandbox()
         capabilities = {"_meta": {"kiro": {"settings": {"toolSearch": {"enabled": False}}}}}
         original = copy.deepcopy(capabilities)
         send = AsyncMock(return_value={})
@@ -1099,7 +1230,7 @@ class TestNativeMemoryInitialization:
         settings = send.await_args.args[1]["clientCapabilities"]["_meta"]["kiro"]["settings"]
         assert settings["toolSearch"] == {"enabled": False}
         assert capabilities == original
-        if enabled and backend == ACP_BACKEND_KAS and not cloud:
+        if backend == ACP_BACKEND_KAS:
             assert settings["memory"] == {"mode": "disabled", "reflection": False}
         else:
             assert "memory" not in settings

@@ -40,6 +40,8 @@ import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from macos_lane_helpers import verdict_script as _verdict_script
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -147,13 +149,13 @@ class TestThePullRequestPathInstantiatesNoMacRunner:
 class TestTheMovedLaneIsTheSameLane:
     """A move that quietly drops shards or canaries is a deletion with a receipt."""
 
-    def test_the_full_suite_still_runs_in_eight_shards(self) -> None:
+    def test_the_full_suite_still_runs_in_sixteen_shards(self) -> None:
         job = _load("platform-tests.yml")["jobs"]["backend-test-macos"]
         assert job["runs-on"] == "macos-15", "macos-latest moves under us; pin the label"
-        assert job["strategy"]["matrix"]["group"] == [1, 2, 3, 4, 5, 6, 7, 8]
-        assert job["env"]["SHARD_COUNT"] == 8
-        # 8 shards on a max-parallel of 4: two waves, 4 then 4, and the cap is
-        # per JOB, so each shard drops to about 21-26 minutes while the lane's wall
+        assert job["strategy"]["matrix"]["group"] == list(range(1, 17))
+        assert job["env"]["SHARD_COUNT"] == 16
+        # 16 shards on a max-parallel of 4: four full waves, and the cap is per
+        # JOB, so each shard sits at about 21-26 minutes while the lane's wall
         # time stays about the same (test_workflow_matrix_max_parallel.py pins
         # the 4).
         assert job["strategy"]["max-parallel"] == 4
@@ -181,6 +183,11 @@ class TestTheMovedLaneIsTheSameLane:
         assert "-n auto" not in shard, "the mac shard is back on the memory budget (1 worker)"
         assert " -n 2 " in shard
         assert "--splits" not in runs, "pytest-split re-imports every shard's discards"
+        # Path-hash alone made shard 2 1.40x the mean shard on every nightly from
+        # 12-03 to 12-09 and one cancelled at the cap. The Linux pin file is
+        # planned for 8 shards, so the lane places its 16 from the Linux weights.
+        assert "--file-shard-weights scripts/ci_file_shard_weights.txt" in shard
+        assert "--file-shard-pins" not in shard
 
     #: The concurrent ``macos-15`` job count this lane's ceiling was calibrated at, from
     #: the day it held 53 of the 56 in-progress macOS jobs and one shard waited 14 hours
@@ -272,6 +279,7 @@ class TestTheMovedLaneIsTheSameLane:
         for node_id in (
             "test/test_socketsec.py::test_macos_check_matches_a_socket_we_connected_to_ourselves",
             "test/test_terminal_handler.py",
+            "test/test_app_backend_sdk_hide_kiro_home.py::test_a_real_child_reads_the_ceilings_and_leaves_the_machine_unchanged",
         ):
             assert node_id in runs, f"{node_id} is no longer executed on real Darwin"
 
@@ -447,6 +455,7 @@ class TestTheOnDemandLaneCannotBecomeAGate:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
 
         git("init", "-q")
@@ -528,6 +537,24 @@ class TestTheOnDemandLaneCannotBecomeAGate:
             "test/test_theme_install.py",
         ):
             assert path in darwin, f"{path} must select the native macOS suite"
+
+    def test_ci_shell_scripts_select_the_lane_and_queue_past_the_ceiling(self) -> None:
+        """Tests run `.github/scripts/*.sh` on the host userland, so BSD tools see them.
+
+        The Dec 7 nightly broke on BSD `tr` in ``added-text-lines.sh``, which was on
+        neither list, and its PR's macOS run was skipped by the pool ceiling. Every
+        ``darwin_uncapped`` entry must also be on ``darwin``: the verdict step lifts
+        the ceiling on an uncapped hit without re-checking that `paths` is the reason.
+        """
+        steps = _load("macos-on-demand.yml")["jobs"]["decide"]["steps"]
+        filters = yaml.safe_load(
+            next(step["with"]["filters"] for step in steps if step.get("id") == "filter")
+        )
+        assert ".github/scripts/*.sh" in filters["darwin"]
+        assert ".github/scripts/*.sh" in filters["darwin_uncapped"]
+        assert set(filters["darwin_uncapped"]) <= set(filters["darwin"])
+        verdict = _verdict_step()
+        assert verdict["env"]["UNCAPPED_HIT"] == "${{ steps.filter.outputs.darwin_uncapped }}"
 
 
 class TestTheDecideJobsReadScope:

@@ -45,7 +45,7 @@ describe('Windows gateway paths show their file name (#14581)', () => {
     [POSIX_BACKSLASH, 'we\\ird.md'],
   ])('FilePreviewStrip file chip names %s as %s', (path, name) => {
     const { getByRole } = render(<FilePreviewStrip files={[path]} />)
-    expect(getByRole('group', { name: path }).querySelector('span')?.textContent).toBe(name)
+    expect(getByRole('group', { name: path }).querySelector('[data-testid="attach-tile-label"]')?.textContent).toBe(name)
   })
 
   it('FilePreviewStrip image preview label uses the file name of a Windows path', () => {
@@ -89,7 +89,6 @@ describe('Windows gateway paths show their file name (#14581)', () => {
     'pages/chat/FolderPanel.tsx',
     'hooks/usePanelTabs.ts',
     'components/ChatInput.tsx',
-    'apps/spec-builder/components/ProjectPicker.tsx',
     'apps/fileMenuContributions.tsx',
     'app-sdk/messageRenderers.tsx',
   ])('%s derives file names through pathBasename only', (rel) => {

@@ -28,6 +28,8 @@ import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -141,6 +143,7 @@ def _git(repo: Path, env: dict[str, str], *args: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -195,6 +198,9 @@ def _run(site: Site, work: Path, env: dict[str, str], base: str):
     step_env = dict(env)
     step_env.update(
         BASE_SHA=base,
+        # No `refs/remotes/origin/main` here, so a step that starts at the head's
+        # fork point on the base branch falls back to BASE_SHA, the read under test.
+        BASE_REF="main",
         HEAD_SHA=head,
         HEAD=head,
         GITHUB_OUTPUT=str(out),

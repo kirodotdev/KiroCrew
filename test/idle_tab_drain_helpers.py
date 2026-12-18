@@ -52,6 +52,11 @@ async def drain_head_as_turn(state: Any, slot: Any, **_kw: Any) -> bool:
     if not slot._queue:
         return False
     head = slot._queue.pop(0)
+    # The drain names the entry it started (``_STARTED_QUEUE_IDS``): the tab route
+    # takes the turn as the completion's only then.
+    started = chat_runner._STARTED_QUEUE_IDS.get()
+    if started is not None:
+        started.append(head["id"])
     content = head["content"]
     consumed: list[bool] = [False]
 
@@ -62,6 +67,10 @@ async def drain_head_as_turn(state: Any, slot: Any, **_kw: Any) -> bool:
     kwargs: dict[str, Any] = {"_directive_user_origin": False, "_turn_actor": "subagent"}
     if owes:
         kwargs["_on_consumed"] = _note_consumed
+        # The drain hands the tab route this turn's cell beside the started id.
+        cells = chat_runner._STARTED_TURN_CONSUMPTION.get()
+        if cells is not None:
+            cells[head["id"]] = consumed
     task = asyncio.ensure_future(chat_runner._run_chat(state, slot, content, **kwargs))
     slot.task = task
 

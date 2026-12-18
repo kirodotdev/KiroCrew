@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import cli_doctor
-from kiro_crew.doctor_checks import render
+from kiro_crew.doctor_checks import confinement, render
 
 if TYPE_CHECKING:
     from kiro_crew.config import KiroCrewConfig
@@ -260,13 +260,13 @@ def _doctor_deprecated_agent_specs(cfg: KiroCrewConfig, issues: list[str]) -> No
     # it shields nothing: a user's cron naming the alias is still flagged.
     crew_names = {n for n, c in cfg.agents.items() if not is_shipped_alias_entry(n, c)}
 
-    def _add(holder: str, name: object) -> None:
+    def _add(holder: str, name: object, *, skip_crews: bool = True) -> None:
         # config.json is hand-editable and agent-writable, and the loader
         # preserves some of these values verbatim (e.g. kiro_agent), so a
         # non-string can arrive here. dict.get on an unhashable value raises
         # TypeError, and doctor must diagnose a malformed config, not crash
         # on it -- a non-string never names a deprecated spec, so skip it.
-        if not isinstance(name, str) or not name or name in crew_names:
+        if not isinstance(name, str) or not name or (skip_crews and name in crew_names):
             return
         replacement = DEPRECATED_AGENT_SPECS.get(name)
         if replacement:
@@ -289,6 +289,11 @@ def _doctor_deprecated_agent_specs(cfg: KiroCrewConfig, issues: list[str]) -> No
 
     # The config's own persisted agent selectors.
     _add("agent.default_agent", cfg.agent.default_agent)
+    # The agent every conductor-mode chat switches to. The deprecated name is a
+    # conductor, so this is the selector most likely to still name it. It is
+    # always a template name (a name that is only a crew's cannot run conductor
+    # mode), so it is not shielded by crew_names.
+    _add("agent.crew_mode_agent", cfg.agent.crew_mode_agent, skip_crews=False)
     _add("session.pool_agent", cfg.session.pool_agent)
     for channel_id, channel in cfg.slack_channels.items():
         _add(f"slack channel {render._safe_display(channel_id)}", channel.agent)
@@ -622,14 +627,12 @@ def _backend_policy_label(backend: str) -> str:
 def _doctor_agent_auth() -> None:
     """One sign-in row per selectable harness, projected from its declaration.
 
-    Replaces four per-provider answers that could disagree: an inline
-    ``kiro-cli whoami`` row, a Claude report with no auth line at all, no codex
-    row whatsoever, and a KAS block asserting in prose whose token it used. Each
-    was a separate edit, so a harness that became selectable without one was
-    simply silent here -- which is how a signed-out harness could read as ready.
-    Now the row comes from ``agent_sdk.host_auth``, the same declaration the
+    Every row comes from ``agent_sdk.host_auth``, the same declaration the
     credential floor and ``GET /api/acp-backends`` read, so doctor cannot say
-    something the panel contradicts.
+    something the panel contradicts. The loop covers every selectable harness and
+    reads each one's remedy, signed-out message and store label from its
+    declaration, so a harness that becomes selectable gets a row with no edit
+    here, and a signed-out one cannot read as ready by being left out.
 
     Iterates ``acp_backends.selectable_backend_values()`` -- the sorted form of
     ``selectable_backends()``, which is already this module's neighbourhood via
@@ -669,6 +672,7 @@ def _doctor_agent_auth() -> None:
         sign_in_remedy,
         signed_out_message,
     )
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation
     from kiro_crew.kiro_cli_bundle import spawn_login_command
 
     # A pod's sign-in command, kept on one line by the wrapping printer below.
@@ -689,6 +693,8 @@ def _doctor_agent_auth() -> None:
     # the kiro-cli store: that fallback is the relay's, and on a host with no
     # kiro-cli it would print "could not check" for a store the route never reads.
     kas_bundle_route = kas_bundle.kas_bundle_route()
+    # Nothing here runs kiro-cli: its sign-in is no row's answer, so it is not asked.
+    kiro_cli_unused = kiro_cli_outside_installation()
 
     # Probed at most once even though two harnesses share the host store: kiro and
     # KAS both resolve tokens from it, and spawning ``whoami`` per row would pay
@@ -699,7 +705,9 @@ def _doctor_agent_auth() -> None:
     # host-auth-callback harness draws on the one vault.
     vault_owns = False
     vault_detail: str | None = None
+    vault_hidden: str | None = None
     vault_probed = False
+    key_signs_in = False
 
     for backend in backends:
         try:
@@ -739,15 +747,25 @@ def _doctor_agent_auth() -> None:
                     # degrades to the kiro-cli branch below rather than losing the
                     # row.
                     from kiro_crew.auth.bridge import (
+                        api_key_sign_in_applies,
                         describe_vault_identity,
                         vault_holds_identity,
                     )
 
                     vault_owns = vault_holds_identity()
                     vault_detail = describe_vault_identity()
+                    key_signs_in = api_key_sign_in_applies(os.environ)
                 except Exception:
                     vault_owns = False
                     vault_detail = None
+                    key_signs_in = False
+                if vault_owns and not (vault_detail or "").endswith("-> usable"):
+                    vault_hidden = confinement._crew_vault_hidden()
+            if vault_owns and vault_hidden:
+                # The sandbox hides the vault from this shell, so its verdict and
+                # remedy would be about the sandbox, not the sign-in.
+                render._print_confined_skip(label.rstrip(":"), vault_hidden)
+                continue
             if vault_owns:
                 # Ownership and health are separate facts: the vault still owns the
                 # next spawn when the issuer has REJECTED its refresh token, because
@@ -766,7 +784,7 @@ def _doctor_agent_auth() -> None:
                 if backend == kas_backend and kas_bundle_route:
                     # No second store to mention: the bundle has no kiro-cli owner.
                     continue
-                if host_probed and host_signed_in is True:
+                if host_signed_in is True:
                     # Both stores hold a sign-in, and they can be DIFFERENT
                     # accounts (the usage reader's identity checks exist for
                     # exactly that). Reported, not adjudicated: the relay uses the
@@ -776,6 +794,10 @@ def _doctor_agent_auth() -> None:
                         f"{source} is also present and may be a different account "
                         "(the kiro-cli row reports it); the relay uses the vault."
                     )
+                continue
+            if backend == kas_backend and kas_bundle_route and key_signs_in:
+                # agent.kas_api_key_sign_in: the engine signs in with the key itself.
+                print(f"  {label.ljust(13)}✅ KIRO_API_KEY (agent.kas_api_key_sign_in)")
                 continue
             if backend == kas_backend and kas_bundle_route:
                 # Nothing usable in the vault and no fallback owner: the engine's
@@ -794,6 +816,14 @@ def _doctor_agent_auth() -> None:
             # that entry is exactly why a spawn is failing when the operator has
             # signed in through Crew and the sign-in has since lapsed.
 
+        if kiro_cli_unused:
+            state = (
+                "not checked (no selected harness runs kiro-cli)"
+                if cli_doctor.kiro_cli_installed()
+                else "kiro-cli not installed"
+            )
+            print(f"  {label.ljust(13)}⏭  {source}; {state}")
+            continue
         if not host_probed:
             host_signed_in = cli_doctor._kiro_cli_signed_in()
             host_probed = True

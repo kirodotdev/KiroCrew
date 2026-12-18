@@ -79,7 +79,7 @@ interface FileMentionActionsOptions {
   currentProjectRef: MutableRefObject<string | undefined>
   /** Live composer caret (ChatInput keeps it current) and the caret to restore after a splice. */
   voiceCaretRef: MutableRefObject<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRefObject<number | null>
+  voicePendingCaretRef: MutableRefObject<number | { start: number; end: number } | null>
   /** Set here to the reconciliation; the draft-commit sink calls it. */
   reconcileFileChipsRef: MutableRefObject<((text: string) => void) | null>
   /**
@@ -1010,5 +1010,13 @@ export function useFileMentionActions({
     if (token) recordSlotToken(canon, token)
     setPendingFiles(prev => addPendingFile(prev, canon))
   }
-  return { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange }
+  /** The prompt stash's replace (`onPendingFilesChange`). Other paths' alias
+   *  records go, as on send, so a restored `@mention` never re-stages a file
+   *  the stash took away; a kept picked file comes back as a plain chip. */
+  const replacePendingFiles = useCallback((files: string[]) => {
+    const slotTokens = currentSlotTokens()
+    for (const p of Object.keys(slotTokens)) if (!files.includes(p)) delete slotTokens[p]
+    setPendingFiles(files)
+  }, [currentSlotTokens, setPendingFiles])
+  return { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, replacePendingFiles, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange }
 }

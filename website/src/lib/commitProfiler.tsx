@@ -15,6 +15,7 @@
 // shipped performance on a user's machine, and the report says so at runtime
 // rather than quietly showing zeros.
 import { Profiler, type ReactNode } from 'react'
+import { registerModuleStateReset } from './moduleStateReset'
 
 const URL_FLAG = 'profile'
 const URL_VALUE = 'commits'
@@ -85,6 +86,7 @@ export function recordCommit(record: CommitRecord): void {
 export function clearCommits(): void {
   records.length = 0
 }
+registerModuleStateReset(clearCommits)
 
 export function getCommits(): readonly CommitRecord[] {
   return records

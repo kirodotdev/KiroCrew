@@ -85,6 +85,19 @@ class TestHandlers:
         assert b["warm_set_cap"] == 5 and len(b["instances"]) == 1
         # no manager on this state => enabled-in-config but not active (needs restart)
         assert b["active"] is False
+        # The pane-relay setting is served so the SPA knows whether a non-loopback
+        # dashboard may open a pane through the relay. Off by default.
+        assert b["pane_relay"] is False
+
+    def test_the_list_reports_pane_relay_when_on(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import handlers_instances as handlers
+
+        _enable(tmp_path, monkeypatch, pane_relay=True)
+        reg = self._reg(tmp_path)
+        state = _State(reg, _ConnectedMgr([]))
+        reg.add(name="crew-0", ssh_host="crew-0")
+        body = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
+        assert body["pane_relay"] is True
 
     def test_automatic_cap_does_not_follow_the_registry(self, tmp_path, monkeypatch):
         """Auto serves 5 for one crew and for eleven alike.
@@ -487,6 +500,9 @@ class TestHandlers:
 
             async def refresh_token(self, iid):
                 return None  # re-mint failed (SSH/link unreachable)
+
+            def last_refresh_error(self, iid):
+                return None  # no reason kept: the route's own wording stands
 
         r = asyncio.run(
             handlers.api_instances_connect(_FakeReq(_State(reg, FakeMgr()), match={"id": "cd-1"}))
@@ -1002,6 +1018,9 @@ class TestHandlers:
 
             def last_error(self, instance_id):
                 return None
+
+            def get_token(self, instance_id):
+                return "TOK"
 
             def token_ttl_remaining(self, instance_id):
                 return None

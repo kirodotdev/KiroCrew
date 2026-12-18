@@ -15,11 +15,13 @@ from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.state import SlotOrigin
+from kiro_crew.execution_context import member_config_for_id
 from kiro_crew.history import transcript_stem
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.execution_context import ExecutionContext
 
 # The module's original logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
@@ -273,6 +275,33 @@ def _store_is_member_owned(store: str) -> bool:
         if getattr(agent, "memory_store", None) == store
     ]
     return owners_bound_here == [owner]
+
+
+def _store_s_crewmate(cfg: KiroCrewConfig, caller_execution: ExecutionContext) -> Any | None:
+    """The crewmate whose own store *caller_execution* runs on, or ``None``.
+
+    A crewmate's worker runs as a template, so :func:`_dispatching_crewmate`
+    does not name it, but its attested record keeps the crewmate's id (or, for
+    an id-less crewmate, its selection) and store. Only the workspace is read
+    from the answer: the child then runs where its worker runs, on the same
+    store. A store that is not that crewmate's own answers ``None``.
+    """
+    from kiro_crew.memory_stores import require_member_memory_store
+
+    try:
+        if caller_execution.member_id is not None:
+            alias, record = member_config_for_id(cfg, caller_execution.member_id)
+        elif caller_execution.selection_kind == "member":
+            alias = caller_execution.selection_name
+            record = cfg.agents.get(alias)
+        else:
+            return None
+        if record is None:
+            return None
+        store = require_member_memory_store(cfg, alias, require_directory=False)
+    except Exception:  # noqa: BLE001 - a missing or ambiguous member is "no crewmate"
+        return None
+    return record if store == caller_execution.store.store_id else None
 
 
 def _cron_caller(caller_key: str) -> bool:
@@ -596,14 +625,16 @@ def _app_owned_cron_refusal(state: "DashboardState", caller_key: str) -> tuple[s
     NOT app-scoped -- precisely the confinement escape the ``_app`` refusal exists
     to prevent, reached through the app's scheduled job instead of its session.
 
-    App ownership therefore has to be read from the JOB, and it has TWO spellings
-    there because two writers record it differently: the app cron SDK tags
-    ``created_by = "app:{app_name}"``, while ``mcp_cron``'s own ``cron_add``
-    records the calling session in ``session_key`` and never writes ``created_by``
-    at all -- so an app-scoped session's job carries its authority only in the
-    second. Both are checked, and the second delegates to ``_app`` on the owning
-    slot rather than re-deriving app-ness, so there is one definition of "is this
-    an app" and not a third. **A new field on the job that can name a principal is
+    App ownership therefore has to be read from the JOB, and it has THREE spellings
+    there because three writers record it differently: the app cron SDK tags
+    ``created_by = "app:{app_name}"``; ``mcp_cron``'s own ``cron_add`` records the
+    calling session in ``session_key`` and never writes ``created_by`` at all, so
+    an app-scoped session's job carries its authority only there; and the release
+    of a job's maker clears ``session_key`` and, when the maker chain was an app's,
+    records that app in ``released_app_origin``. All three are checked, and the
+    second delegates to ``_app`` on the owning slot rather than re-deriving
+    app-ness, so there is one definition of "is this an app" and not another.
+    **A new field on the job that can name a principal is
     a hole here until it is added to this function.**
 
     Fail-CLOSED when ``session_key`` names a closed session: its
@@ -657,6 +688,9 @@ def _app_owned_cron_refusal(state: "DashboardState", caller_key: str) -> tuple[s
     )
     if str(getattr(found, "created_by", "") or "").startswith(APP_CRON_OWNER_PREFIX):
         return refusal
+    released_origin = getattr(found, "released_app_origin", "")
+    if released_origin and isinstance(released_origin, str):
+        return refusal
     owning_key = str(getattr(found, "session_key", "") or "")
     if owning_key:
         # Resolved through this module's own :func:`caller_slot_key` rather than a
@@ -692,6 +726,52 @@ def is_person_tab(state: "DashboardState", session_key: str) -> bool:
         and getattr(slot, "_origin", "") == SlotOrigin.USER
         and not str(getattr(slot, "_app", None) or "")
     )
+
+
+def helper_bot_thread_key(state: "DashboardState", session_key: str) -> str:
+    """The session key of the Bot thread that started *session_key*'s live slot, or ``""``.
+
+    Walks ``_created_by`` (the creation stamp ``session_create`` and ``session_fork``
+    write; no handoff, adoption or release moves it) up the live slots to the first
+    Bot thread. ``""`` for the Bot thread itself, a caller with no live slot, a line
+    that leaves the live slots first, and a restricted caller, whose job keeps its own
+    key so the store still refuses a persistent schedule from it. Whether the caller
+    runs as that Bot is :func:`runs_as_bot_of`'s question.
+    """
+    from kiro_crew.dashboard.slot_ownership import is_member_thread
+
+    slot_key = caller_slot_key(state, session_key)
+    slot = state.get_slot(slot_key) if slot_key else None
+    if slot is None or slot.is_restricted:
+        return ""
+    seen = {slot.key}
+    creator = state.get_slot(slot._created_by) if slot._created_by else None
+    while creator is not None and creator.key not in seen:
+        if is_member_thread(creator):
+            return effective_session_key(creator)
+        seen.add(creator.key)
+        creator = state.get_slot(creator._created_by) if creator._created_by else None
+    return ""
+
+
+def runs_as_bot_of(session_key: str, thread_key: str) -> bool:
+    """Whether *session_key*'s execution record runs as the Bot *thread_key*'s record names.
+
+    The records ``cron_add`` captures a job from, so a job recorded under the Bot's
+    thread runs as the Bot the caller already runs as, never as another crewmate the
+    thread started. A restricted, member-less, missing or unreadable record answers
+    False. Reads both records: call it off the event loop.
+    """
+    from kiro_crew.execution_context import read_session_execution
+
+    try:
+        mine = read_session_execution(session_key)
+        bots = read_session_execution(thread_key)
+    except (OSError, ValueError):
+        return False
+    if mine is None or bots is None or not mine.member_id:
+        return False
+    return mine.member_id == bots.member_id and mine.memory_mode == "persistent"
 
 
 class SessionControlError(Exception):

@@ -41,6 +41,7 @@ export function useSessionPalette() {
   const colorMode = useAppSelector(s => s.dashboard.sessionColorsMode) as SessionColorMode
   const paletteName = useAppSelector(s => s.dashboard.sessionColorsPalette) as PaletteName
   const intensity = useAppSelector(s => s.dashboard.sessionColorsIntensity) as IntensityName
+  const headerBand = useAppSelector(s => s.dashboard.sessionHeaderBand)
 
   const seed = vars.accentSubtle || vars.accent
 
@@ -71,5 +72,5 @@ export function useSessionPalette() {
     }
   }, [vars.bgAccent, vars.muted, vars.text, vars.textStrong, isDark, intensity])
 
-  return { paletteColors, boost, boostFor, isDark, colorMode, paletteName, intensity }
+  return { paletteColors, boost, boostFor, isDark, colorMode, paletteName, intensity, headerBand }
 }

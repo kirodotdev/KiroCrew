@@ -23,7 +23,6 @@ What each group here locks in:
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from contextlib import contextmanager
 
@@ -32,6 +31,7 @@ from opentelemetry.metrics import CallbackOptions
 
 from kiro_crew.metrics import crew_log_health as health
 from kiro_crew.metrics.recorder import MetricsRecorder
+from kiro_crew.testing.module_table import load_private_copy
 
 
 class _Rec:
@@ -90,7 +90,7 @@ class TestLabels:
         assert health._closed("overflowed", health.CAUSES, health.OTHER) == "overflowed"
         assert health._closed("session", health.SCOPES, health.OTHER) == "session"
         assert health._closed("savepoint", health.ORIGINS, health.OTHER) == "savepoint"
-        assert health._closed("radar", health.FOLD_LABELS, health.OTHER) == "radar"
+        assert health._closed("work", health.FOLD_LABELS, health.OTHER) == "work"
 
     def test_unknown_values_collapse_rather_than_pass_through(self):
         """An unbounded value would be a series the instrument cache never evicts."""
@@ -186,10 +186,7 @@ class TestFoldCatalogue:
                 "kiro_crew.crew_log.projection.FOLD_NAMES",
                 ("status", "heartbeat"),
             )
-            spec = importlib.util.spec_from_file_location("_crew_log_health_probe", health.__file__)
-            assert spec is not None and spec.loader is not None
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)  # must not raise
+            module = load_private_copy(health.__name__, "_crew_log_health_probe", monkey)
             assert module.FOLD_LABELS == frozenset({"status", "heartbeat"})
         finally:
             monkey.undo()
@@ -387,11 +384,11 @@ class TestFoldApply:
         ticks = iter([0.0, elapsed_s])
         monkeypatch.setattr(health, "_now", lambda: next(ticks))
         with as_fold_worker():
-            health.note_fold_apply("slot", "radar", health.begin_fold_pass())
+            health.note_fold_apply("slot", "work", health.begin_fold_pass())
         assert rec.attrs_for(health.FOLD_APPLY)[0]["bucket"] == expected
 
     def test_nothing_is_recorded_off_the_fold_worker_thread(self, rec):
-        health.note_fold_apply("slot", "radar", health.begin_fold_pass())
+        health.note_fold_apply("slot", "work", health.begin_fold_pass())
         assert rec.calls == []
 
     def test_an_out_of_enum_value_is_collapsed_at_the_record_site(self, rec, monkeypatch):

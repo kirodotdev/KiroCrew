@@ -13,6 +13,7 @@ vi.mock('../utils/clipboard', () => ({
   nativeImageCopyAvailable: vi.fn().mockReturnValue(false),
 }))
 import { copyImageElementNatively, copyImageFromUrl, copyToClipboard, nativeImageCopyAvailable } from '../utils/clipboard'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const items: MessageMenuItem[] = [
   { id: 'quote', label: 'Quote message', icon: null, onSelect: () => {} },
@@ -45,6 +46,7 @@ describe('MessageContextMenu on a link', () => {
     fireEvent.contextMenu(screen.getByText('42'))
     fireEvent.click(screen.getByTestId('message-context-copy-link-text'))
     expect(copyToClipboard).toHaveBeenLastCalledWith('42')
+    await waitForMenuFocusRestore()
   })
 
   it('omits Copy link text for a link with no text', () => {
@@ -53,7 +55,7 @@ describe('MessageContextMenu on a link', () => {
     expect(labels()).toEqual(['Open link in new tab', 'Copy link address', 'Quote message', 'Copy text'])
   })
 
-  it('opens the resolved href in a new tab with no opener', () => {
+  it('opens the resolved href in a new tab with no opener', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     try {
       render(<MessageContextMenu items={items}>{bubble}</MessageContextMenu>)
@@ -63,6 +65,7 @@ describe('MessageContextMenu on a link', () => {
     } finally {
       open.mockRestore()
     }
+    await waitForMenuFocusRestore()
   })
 
   it('offers no new-tab open for a link that is not a web page', () => {
@@ -85,12 +88,13 @@ describe('MessageContextMenu on a link', () => {
     expect(labels()).toEqual(['Copy link address', 'Copy link text', 'Quote message', 'Copy text'])
   })
 
-  it('shows only the host items off a link', () => {
+  it('shows only the host items off a link', async () => {
     render(<MessageContextMenu items={items}>{bubble}</MessageContextMenu>)
     fireEvent.contextMenu(screen.getByText('42'))
     fireEvent.keyDown(screen.getByTestId('message-context-menu'), { key: 'Escape' })
     fireEvent.contextMenu(screen.getByTestId('prose'))
     expect(labels()).toEqual(['Quote message', 'Copy text'])
+    await waitForMenuFocusRestore()
   })
 
   it('reports a refused clipboard write', async () => {

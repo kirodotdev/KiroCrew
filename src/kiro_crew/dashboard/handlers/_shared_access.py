@@ -302,6 +302,10 @@ async def require_owner_dashboard_request(
     # needed. Guarded because a FAILED warm leaves construction to
     # retry here and possibly raise.
     caller = str(request.get("user") or "unknown")
+    # The app claim token auth published, so an app token's refusal names the app
+    # (``metadata.app``) beside the user it acts for. A dashboard session's ``""``
+    # and an internal caller's absent claim add no key to the row.
+    claim = request.get("app")
     try:
         from kiro_crew.sel import sel as _sel
 
@@ -311,6 +315,7 @@ async def require_owner_dashboard_request(
             outcome="denied",
             source="dashboard",
             resources="non_owner_block",
+            app=claim if isinstance(claim, str) else "",
         )
     except Exception:  # pragma: no cover - audit must never change the outcome
         logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)

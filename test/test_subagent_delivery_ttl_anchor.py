@@ -760,6 +760,11 @@ class TestDrainSettlesDelivery:
             assert await _start_next_queued_turn(state, slot) is True
 
         done.set_exception(RuntimeError("turn blew up"))
+        # The stand-in has no spawn_guarded_turn done callback to consume the
+        # exception, and one never retrieved is logged at ERROR during whichever
+        # later test is running when the collector reclaims the task.
+        with pytest.raises(RuntimeError, match="turn blew up"):
+            await await_until(slot.task)
         await asyncio.sleep(0.05)
 
         assert not (agent_root / "a1" / "tombstone.json").exists()

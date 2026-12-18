@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from kiro_crew.mcp_discovery import (
     discover_servers_to_sync,
     list_servers,
 )
+from kiro_crew.security import paths
 
 
 class TestMcpServerInfo:
@@ -1270,15 +1272,33 @@ class TestListServers:
 
         original = __import__("kiro_crew.hooks", fromlist=["safe_read_file"]).safe_read_file
 
-        def _mock_safe_read(path: str) -> str:
+        def _mock_safe_read(path: str, **kwargs) -> str:
             if "blocked" in path:
                 raise PermissionError("Blocked: sensitive path")
-            return original(path)
+            return original(path, **kwargs)
 
         monkeypatch.setattr("kiro_crew.mcp_discovery.safe_read_file", _mock_safe_read)
 
         servers = list_servers()
         assert any(s.name == "srv" for s in servers)
+
+    def test_a_slow_path_check_keeps_both_files_and_their_mutes(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A stall cooldown over a readable file is not an unreadable file off the loop."""
+        crew = tmp_path / "crew_mcp.json"
+        crew.write_text(json.dumps({"mcpServers": {"s_crew": {"command": "x"}}}))
+        settings = tmp_path / "settings_mcp.json"
+        settings.write_text(
+            json.dumps({"mcpServers": {"s_muted": {"command": "x", "disabled": True}}})
+        )
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (crew, settings))
+        paths._mark_stalled(paths._stall_prefix(os.path.realpath(crew)), 2.0)
+
+        names = {name for scope in _load_mcp_json_by_source().values() for name in scope}
+
+        assert {"s_crew", "s_muted"} <= names
+        assert mcp_cleanup.mcp_scope_muted_aliases() == {"s_muted"}
 
 
 class TestExtraScopeSeam:

@@ -672,7 +672,7 @@ async def test_a_refusal_retires_a_session_registered_under_the_key():
         def has_session(self, key):
             return key == "owned"
 
-        async def remove(self, key):
+        async def remove(self, key, *, forget_unused_start=False):
             removed.append(key)
 
     pending = asyncio.ensure_future(asyncio.sleep(60))

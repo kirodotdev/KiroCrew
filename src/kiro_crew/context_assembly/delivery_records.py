@@ -15,8 +15,14 @@ The sub-agent notices a channel turn's build reads from its conversation's dashb
 tab ride the same per-turn settle, but their settle call goes to the turn that built,
 never into a record here: another turn on the session cannot take it.
 
+The ``[AWS ACCESS]`` note's record (``aws_access``) and the ``[WORKER MCP]`` block's
+record (``worker_mcp``) are settled by the same two calls. So is the record of the
+``[SLACK SENDER]`` block each Slack sender was sent in a session
+(:func:`slack_sender_due`), which only a turn a Slack message opened writes.
+
 Builder state read and written: ``_lessons_shown``, ``_lessons_shadow_shown`` (the
 ``shadow`` mode's own shown-lesson record) and ``_lessons_shown_lock``;
+``_slack_sender_told`` and ``_slack_sender_lock``;
 ``_sent_skill_bodies``, ``_sent_skill_agents``, ``_sent_skill_bodies_undo`` and
 ``_sent_skill_bodies_lock``; ``tab_notices_for_session`` is read; the bounds ``_SENT_SKILL_BODY_SESSIONS`` and ``_SENT_SKILL_BODY_ENTRIES`` are read
 through the builder, so an instance override applies.
@@ -29,7 +35,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import store_admission as _store_admission
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from collections import OrderedDict
@@ -268,9 +276,14 @@ def rollback_skill_bodies(self, session_key: str | None) -> None:
     best-effort: a missing key or record is a no-op, and it never raises so
     the turn's own outcome stands. A caller that skips it keeps the fail-safe
     (the next turn demotes to a pointer, not silence).
+
+    The ``[AWS ACCESS]`` note this turn's build recorded is taken back with it.
     """
     if not session_key:
         return
+    _aws_access.settle(self, session_key, landed=False)
+    _worker_mcp.settle(self, session_key, landed=False)
+    _settle_slack_sender(self, session_key, landed=False)
     key = self._cap_memo_key(session_key)
     with self._sent_skill_bodies_lock:
         undo = self._sent_skill_bodies_undo.pop(key, None)
@@ -299,12 +312,78 @@ def commit_skill_bodies(self, session_key: str | None) -> None:
     non-landing turn's ``finally`` would roll back the earlier LANDED build,
     wrongly re-injecting bodies the window already holds. Idempotent and
     best-effort: a missing key or no armed entry is a no-op; never raises.
+
+    The ``[AWS ACCESS]`` note this turn's build recorded is kept with it.
     """
     if not session_key:
         return
+    _aws_access.settle(self, session_key, landed=True)
+    _worker_mcp.settle(self, session_key, landed=True)
+    _settle_slack_sender(self, session_key, landed=True)
     key = self._cap_memo_key(session_key)
     with self._sent_skill_bodies_lock:
         self._sent_skill_bodies_undo.pop(key, None)
+
+
+#: Sessions, and senders in one session, whose ``[SLACK SENDER]`` record is kept. In
+#: memory, oldest evicted: one past the bound is sent its block once more.
+_SLACK_SENDER_SESSIONS = 512
+_SLACK_SENDER_PER_SESSION = 64
+
+
+def forget_slack_senders(builder: Any, session_key: str | None) -> None:
+    """Drop every sender's ``[SLACK SENDER]`` record of *session_key*: its window is new.
+
+    Called on every build that starts or rebuilds a context window (a new or resumed
+    session, the turn after a compaction), whoever opened the turn: the window flag
+    is spent by the first turn after the cut, which need not be a listed person's.
+    """
+    if session_key:
+        with builder._slack_sender_lock:
+            builder._slack_sender_told.pop(builder._cap_memo_key(session_key), None)
+
+
+def slack_sender_due(builder: Any, session_key: str | None, sender_id: str, block: str) -> bool:
+    """Whether this turn's message carries *block*, the ``[SLACK SENDER]`` block of *sender_id*.
+
+    Due on the sender's first message in *session_key* since its context window
+    began (:func:`forget_slack_senders`), and when *block* differs from the one the
+    session last took for them. The record is a digest per session and sender; it
+    counts only once the turn settles as landed (:func:`_settle_slack_sender`), so a
+    turn that never reached the provider sends the block again. No session key keeps
+    no record: the block is sent every time.
+    """
+    if not session_key:
+        return True
+    sender = builder._cap_memo_key(sender_id)
+    digest = builder._cap_memo_key(block)
+    with builder._slack_sender_lock:
+        records = builder._slack_sender_told
+        told = records.setdefault(builder._cap_memo_key(session_key), {})
+        records.move_to_end(builder._cap_memo_key(session_key))
+        if told.get(sender) == (digest, True):
+            return False
+        # (digest, False) until a settle says the prompt landed.
+        told.pop(sender, None)
+        told[sender] = (digest, False)
+        while len(told) > _SLACK_SENDER_PER_SESSION:
+            del told[next(iter(told))]
+        while len(records) > _SLACK_SENDER_SESSIONS:
+            records.popitem(last=False)
+    return True
+
+
+def _settle_slack_sender(builder: Any, session_key: str, *, landed: bool) -> None:
+    """Keep or take back the ``[SLACK SENDER]`` records this turn's build wrote."""
+    with builder._slack_sender_lock:
+        told = builder._slack_sender_told.get(builder._cap_memo_key(session_key))
+        if not told:
+            return
+        for sender, (digest, settled) in list(told.items()):
+            if not settled and landed:
+                told[sender] = (digest, True)
+            elif not settled:
+                del told[sender]
 
 
 def _read_tab_notices(self, session_key: str | None, settles: list[Callable[[bool], None]]) -> str:

@@ -8,16 +8,16 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_jsonl_pos``, ``_stale_eligible``, ``_tool_call_diff_path``,
-``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``,
+Instance fields written: ``_jsonl_pos``, ``_observed_tool_inputs``, ``_stale_eligible``,
+``_tool_call_diff_path``, ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_params``, ``_tool_call_tool_name``, ``_tool_dispatched``.
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_audit_source``, ``_batch_window``,
-``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``,
-``_observed_tool_calls``, ``_permission_mode``, ``_sel_settled_tool_calls``,
-``_session_id``, ``_session_key``, ``_tool_call_harness_tool_name``,
-``_tool_call_unclassified``, ``last_prompt_stats``.
+``_claude_confirmed_mode``, ``_claude_reported_mode``, ``_copilot_ambiguous_mcp_calls``,
+``_copilot_unmatched_titles``, ``_observed_tool_calls``, ``_permission_mode``,
+``_sel_settled_tool_calls``, ``_session_id``, ``_session_key``,
+``_tool_call_harness_tool_name``, ``_tool_call_unclassified``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp._dispatch import (
@@ -42,6 +42,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp._dispatch import select_tool_title as _select_tool_title
 from kiro_crew.acp._dispatch import (
+    settles_on_arrival,
     stated_harness_tool_name,
     tool_call_content_text,
 )
@@ -65,6 +66,7 @@ from kiro_crew.acp.types import (
     UPDATE_AGENT_MESSAGE_CHUNK,
     UPDATE_AGENT_THOUGHT_CHUNK,
     UPDATE_TOOL_CALL,
+    UPDATE_TOOL_CALL_UPDATE,
     AcpEvent,
     JsonRpcMessage,
 )
@@ -74,7 +76,13 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, fire_tool_hooks, get_global_hook_store
+from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
+from kiro_crew.hooks import (
+    HOOK_EVENT_POST_TOOL_USE,
+    fire_tool_hooks,
+    get_global_hook_store,
+    hook_tool_input,
+)
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
 from kiro_crew.metrics.tool_calls import note_tool_call_started, record_tool_call_finished
@@ -159,7 +167,7 @@ def _extract_text_chunk(self: AcpClient, msg: JsonRpcMessage) -> tuple[str | Non
 async def _maybe_audit_tool_call(self: AcpClient, tool_event: "AcpEvent") -> None:
     """Emit a per-tool-call SEL audit for clients with no external audit loop.
 
-    App/worker-pool clients (code-review-sage, knowledge llm_pool) run tools
+    Worker-pool clients (the knowledge llm_pool) run tools
     through this AcpClient without going through chat_runner or SubagentManager,
     so their tool calls would otherwise never reach the security audit log.
     Gated on ``audit_source`` (None for chat / subagent clients, so they never
@@ -209,26 +217,130 @@ async def _maybe_audit_tool_call(self: AcpClient, tool_event: "AcpEvent") -> Non
         logger.warning("ACP-layer SEL audit failed", exc_info=True)
 
 
+def _unasked_tool_call_row(
+    client: AcpClient,
+    *,
+    call_id: str,
+    title: str,
+    kind: str,
+    outcome: str,
+    tool_status: str,
+) -> dict[str, Any]:
+    """The SEL row for one unasked call, built from the client's state now.
+
+    Built without an await, so a caller that ends the process before writing the row
+    still records the session, agent and attribution the call ran under.
+    """
+    return {
+        "session_key": client._session_key or "",
+        "agent": client._agent,
+        "source": "acp",
+        "tool_name": redact_text(title or "unknown"),
+        "tool_kind": kind or "",
+        "outcome": outcome,
+        "request_id": call_id,
+        "metadata": {**client._unasked_call_attribution(kind), "tool_status": tool_status},
+    }
+
+
+def _log_unasked_tool_call_row(row: dict[str, Any]) -> None:
+    """Send one already-built unasked-call row to SEL."""
+    sel().log_tool_invocation(**row)
+
+
+async def _write_unasked_tool_call_row(row: dict[str, Any]) -> None:
+    """Write one unasked call's row: bounded and best-effort."""
+    try:
+        await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), _log_unasked_tool_call_row, row
+            ),
+            timeout=_SEL_AUDIT_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.warning("ACP-layer SEL audit of an unasked claude call failed", exc_info=True)
+
+
+def _unasked_call_audit_enabled(client: AcpClient) -> bool:
+    """Whether a policy stop of this requested-``auto`` client records its unsettled calls."""
+    return (
+        getattr(client, "_permission_mode", None) == CC_PERMISSION_MODE_AUTO
+        and not client._session_excludes_local_settings()
+        and not getattr(client, "_audit_source", None)
+        and getattr(client, "_sel_settled_tool_calls", None) is not None
+    )
+
+
+def _settle_unsettled_unasked_tool_calls(client: AcpClient) -> list[dict[str, Any]]:
+    """Settle every current unasked call and return its ``interrupted_by_policy`` row.
+
+    Awaits nothing, so a policy stop can end the process before any row is written
+    (:func:`_write_unasked_tool_call_rows`). Once settled, a terminal update that races
+    the stop writes no second row. Calls that asked already sit in the settled set and
+    remain owned by the consumer that answered them. A permission request can still be
+    unread when the stop lands, so every interrupted row is ``claude_unattributed``
+    while retaining the confirmed ``permission_mode``.
+    """
+    if not _unasked_call_audit_enabled(client):
+        return []
+    settled = client._sel_settled_tool_calls
+    rows = [
+        _unasked_tool_call_row(
+            client,
+            call_id=call_id,
+            title=title,
+            kind=kind,
+            outcome="interrupted_by_policy",
+            tool_status="interrupted_by_policy",
+        )
+        for call_id, (title, kind) in client._observed_tool_calls.items()
+        if call_id and call_id not in settled
+    ]
+    for row in rows:
+        # A request_permission frame may still be unread when the stop lands, so an
+        # interrupted call has no observed approver even in a confirmed auto session.
+        row["metadata"].update(reason="claude_unasked_call", decided_by="claude_unattributed")
+    settled.update(row["request_id"] for row in rows)
+    return rows
+
+
+async def _write_unasked_tool_call_rows(rows: list[dict[str, Any]]) -> None:
+    """Write the rows :func:`_settle_unsettled_unasked_tool_calls` built, side by side."""
+    await asyncio.gather(*(_write_unasked_tool_call_row(row) for row in rows))
+
+
 async def _maybe_audit_unasked_tool_call(self: AcpClient, tool_result_event: "AcpEvent") -> None:
-    """Write the SEL record for a claude ``auto`` call that never asked the host.
+    """Write the SEL record for a claude call of an ``auto`` session that never asked.
 
     In ``auto`` mode Claude's own classifier approves a call, so the call sends no
     ``session/request_permission``: no consumer gate runs and no consumer writes a
     decision row for it. This writes that row once the call reaches a terminal
-    status, so every tool call of an ``auto`` session has an SEL record. A call that
-    did ask is skipped, because the consumer that answered it owns its record.
+    status, so every unasked tool call of such a session has an SEL record. A call
+    that did ask is skipped, because the consumer that answered it owns its record.
 
-    Scope: only a session whose seeded mode is ``auto`` and that runs in it (not
-    one pinned to ``default`` on the exclusion path), and never an
-    ``audit_source`` client (``_maybe_audit_tool_call`` already records each of its
-    calls). ``_sel_settled_tool_calls`` holds this turn's asked or recorded ids, so a
-    call gets one row. Best-effort and bounded like ``_maybe_audit_tool_call``: an
-    SEL failure or hang is logged and never breaks dispatch.
+    Scope: a session that requested ``auto`` (seeded, then applied before the first
+    prompt by ``_apply_claude_requested_mode``), or one that requested no mode while
+    both Crew's confirmed mode for it (its start, until the Auto mode switch moves it)
+    and its latest mode report (``_claude_reported_mode``) are ``auto``; never one on
+    the exclusion path (pinned to ``default``), and never an ``audit_source`` client
+    (``_maybe_audit_tool_call`` already records each of its calls). The row names
+    what approved the call (``_unasked_call_attribution``): Claude's classifier on
+    ``AcpClient``, and on a claude session the mode it is
+    confirmed in, which follows the mode reports of a session that requested ``auto``
+    (``ClaudeAcpClient``, ``client_claude_mode``), with ``permission_mode`` naming that
+    mode. A requested-``auto`` session confirmed in a mode that asks still gets a row,
+    with ``decided_by`` ``claude_unattributed``.
+    ``_sel_settled_tool_calls`` holds this turn's asked or recorded ids, so a call
+    gets one row. Best-effort and bounded like ``_maybe_audit_tool_call``: an SEL
+    failure or hang is logged and never breaks dispatch.
     """
-    if getattr(self, "_permission_mode", None) != CC_PERMISSION_MODE_AUTO:
+    requested = getattr(self, "_permission_mode", None)
+    if requested != CC_PERMISSION_MODE_AUTO and not (
+        requested is None
+        and getattr(self, "_claude_confirmed_mode", None) == CC_PERMISSION_MODE_AUTO
+        and getattr(self, "_claude_reported_mode", None) == CC_PERMISSION_MODE_AUTO
+    ):
         return
-    # A session that left a foreign settings file out runs pinned to ``default``
-    # whatever it requested, so no classifier approved its unasked calls.
     if self._session_excludes_local_settings():
         return
     if getattr(self, "_audit_source", None):
@@ -244,32 +356,16 @@ async def _maybe_audit_unasked_tool_call(self: AcpClient, tool_result_event: "Ac
         return
     settled.add(call_id)
     title, kind = self._observed_tool_calls.get(call_id, ("unknown", ""))
-    session_key = self._session_key or ""
-    agent = self._agent
-    tool_name = redact_text(title or "unknown")
-    try:
-        await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(),
-                lambda: sel().log_tool_invocation(
-                    session_key=session_key,
-                    agent=agent,
-                    source="acp",
-                    tool_name=tool_name,
-                    tool_kind=kind or "",
-                    outcome="auto_approved" if status == "completed" else status,
-                    request_id=call_id,
-                    metadata={
-                        "reason": "claude_auto_mode",
-                        "decided_by": "claude_classifier",
-                        "tool_status": status,
-                    },
-                ),
-            ),
-            timeout=_SEL_AUDIT_TIMEOUT_SECONDS,
+    await _write_unasked_tool_call_row(
+        _unasked_tool_call_row(
+            self,
+            call_id=call_id,
+            title=title,
+            kind=kind,
+            outcome="auto_approved" if status == "completed" else status,
+            tool_status=status,
         )
-    except Exception:
-        logger.warning("ACP-layer SEL audit of an unasked claude call failed", exc_info=True)
+    )
 
 
 def _note_asked_tool_call(self: AcpClient, msg: JsonRpcMessage) -> None:
@@ -289,7 +385,7 @@ def _note_asked_tool_call(self: AcpClient, msg: JsonRpcMessage) -> None:
 async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") -> None:
     """Fire the PreToolUse HOOK ENGINE for a tool_call, for audit-source clients.
 
-    App/worker-pool clients (code-review-sage, knowledge llm_pool) run their
+    Worker-pool clients (the knowledge llm_pool) run their
     tools through this AcpClient without going through chat_runner or
     SubagentManager, so — until this method existed — the script-hook engine
     never fired for them. That silently dropped skill-usage telemetry (a
@@ -335,6 +431,11 @@ async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") ->
         # The structured params, when the frame carried them, are what the
         # payload's tool_input is built from (redacted value by value in
         # hooks.hook_tool_input); the redacted string above is the fallback.
+        # The call's PostToolUse gets the same input.
+        if tool_event.tool_call_id:
+            self._observed_tool_inputs[tool_event.tool_call_id] = hook_tool_input(
+                getattr(tool_event, "raw_tool_params", None), _redacted_input
+            )
         await fire_tool_hooks(
             hook_store,
             # Fall back to 'unknown' when the event carries no title, matching
@@ -343,6 +444,8 @@ async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") ->
             tool_event.title or "unknown",
             _redacted_input,
             agent_role=self._agent or None,
+            # A bot- or folder-scoped hook names its caller from this key.
+            session_key=self._session_key or None,
             raw_tool_params=getattr(tool_event, "raw_tool_params", None),
         )
     except Exception:
@@ -394,8 +497,11 @@ async def _maybe_fire_post_tool_hooks(self: AcpClient, tool_result_event: "AcpEv
         await hook_store.fire(
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=tool_name,
+            tool_input=self._observed_tool_inputs.get(tool_result_event.tool_call_id or ""),
             tool_response=bounded_hook_output(_redacted_output),
             agent_role=self._agent or None,
+            # The same key its PreToolUse fire names (scoped hooks).
+            session_key=self._session_key or None,
         )
     except Exception:
         logger.warning("ACP-layer PostToolUse hook failed", exc_info=True)
@@ -713,7 +819,7 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
             mcp_identity_trusted=event_mcp_trusted,
             diff_path=_diff_path,
             harness_tool_id=_event_tool_id,
-            claude_mcp_tool_name=claude_mcp_stamp(update, _stated_tool_name, backend=self.backend),
+            claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),
             # Off the RAW kind: the argument naming the file this call reads, for the
             # row's thumbnail strip (``acp.read_path_arg``).
             read_path_arg=read_path_arg(self.backend, update.get("kind")),
@@ -794,7 +900,7 @@ def _recover_copilot_mcp_identity(self: AcpClient, tool_call_id: str, update: di
 
 
 def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
-    """Extract a real-time tool result from a `tool_call_update` session update.
+    """Extract a real-time tool result from a `tool_call_update` or a settled `tool_call`.
 
     kiro-cli streams tool completion via ACP `session/update` notifications
     (not just the JSONL session file). Two updates fire per tool:
@@ -808,15 +914,23 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     no output. Hooking these gives the inline pill its real output the moment
     the tool finishes, instead of waiting for the kiro-cli JSONL flush at the
     next tool_call boundary or message end.
+
+    A ``tool_call`` that :func:`settles_on_arrival` is the call's result as well
+    as its start, because no update follows it.
     """
     params = msg.params or {}
     update = params.get("update", {})
-    if not isinstance(update, dict) or update.get("sessionUpdate") != "tool_call_update":
+    if not isinstance(update, dict):
+        return None
+    status = update.get("status")
+    tool_status = status if isinstance(status, str) else ""
+    settled_on_arrival = settles_on_arrival(update, self.backend)
+    if update.get("sessionUpdate") != UPDATE_TOOL_CALL_UPDATE and not settled_on_arrival:
         return None
     tool_use_id = update.get("toolCallId", "")
     if not tool_use_id:
         return None
-    if self._is_copilot and update.get("status") in ("completed", "failed"):
+    if self._is_copilot and tool_status in ("completed", "failed"):
         # A finished call asks nothing more, so its identity records are released;
         # this is what keeps them bounded by the calls still in flight.
         getattr(self, "_copilot_unmatched_titles", {}).pop(tool_use_id, None)
@@ -826,12 +940,17 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     # non-terminal status leaves the clock running for the real completion.
     record_tool_call_finished(
         tool_use_id,
-        status=update.get("status"),
+        status=tool_status,
         scope=getattr(self, "_session_id", "") or "",
+        duration_known=not settled_on_arrival,
     )
     # The result may come in an update before an outputless terminal one: it is
     # learned from every update, and only a terminal status ends the call.
-    if update.get("status") in TERMINAL_TOOL_STATUSES:
+    if _is_native_child_frame(self, params, update):
+        # A call the adapter first sent here with no stamp is a native child's from
+        # the frame that names it so (``client_native_children._late_child_mark``).
+        batch_guard.note_child_call(getattr(self, "_batch_window", None), tool_use_id)
+    elif tool_status in TERMINAL_TOOL_STATUSES:
         batch_guard.note_settled(
             getattr(self, "_batch_window", None), tool_use_id, batch_guard.update_text(update)
         )
@@ -888,7 +1007,6 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             if raw_output and "items" not in raw_output:
                 output_parts.append(_dumps_degraded(raw_output, default=str))
 
-    tool_status = str(update.get("status") or "")
     if not output_parts:
         if tool_status not in TERMINAL_TOOL_STATUSES:
             log_unrenderable_content(logger, tool_use_id, content)
@@ -916,13 +1034,17 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
+        hook_tool_output=(
+            _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP] if final_output != _redacted else ""
+        ),
+        hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
         # Same contract as `_dispatch._build_tool_result_event`: only a
         # result the redactor changed can hold a credential to trace.
         tool_output_credentials=(
             tool_output_fingerprints(final_joined) if _redacted != final_joined else ()
         ),
-        tool_final=update.get("status") == "completed",
-        tool_status=str(update.get("status") or ""),
+        tool_final=tool_status == "completed",
+        tool_status=tool_status,
     )
 
 
@@ -1068,6 +1190,7 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
         is_shell=is_shell,
         diff_path=_diff_path,
+        claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),
     )
     # The refined input may be the first to carry the shell command, so the
     # batch window classifies the call again (``acp.batch_guard``).
@@ -1077,7 +1200,11 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
 
 
 async def _read_new_tool_results(self: AcpClient) -> list[AcpEvent]:
-    results = await asyncio.to_thread(self._read_new_tool_results_sync)
+    # The session file is kiro-cli's own: the read offset is seeded for it alone
+    # (``client_start``), so no other harness has a file here to read.
+    results: list[AcpEvent] = []
+    if self._is_kiro:
+        results = await asyncio.to_thread(self._read_new_tool_results_sync)
     if results:
         for event in results:
             batch_guard.note_settled(

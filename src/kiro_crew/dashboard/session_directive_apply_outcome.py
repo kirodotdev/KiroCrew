@@ -68,7 +68,7 @@ class DirectiveOutcome:
 # admitted by the dispatcher's user-surface provenance gate, then separately requires
 # the current turn to own the slot it would mutate. (``ask_question`` is not a
 # directive: it blocks and returns the answers as its own tool result.)
-_DASHBOARD_ONLY_DIRECTIVES = frozenset({"suggest_followup"})
+_DASHBOARD_ONLY_DIRECTIVES = frozenset({"suggest_followup", "section_marker"})
 # ``_USER_SURFACE_DIRECTIVES`` (set_project, reset_conversation, chat_tag,
 # chat_rename) and the provenance set ``_USER_ORIGIN_DIRECTIVES`` live in
 # kiro_crew.directive_origin, so the prompt guidance reads the same gate without
@@ -250,7 +250,7 @@ def _deliver_refusal_to_crewmate(
     a user-message merge (``steer_queue``), so it is never counted as the person
     stepping in.
     """
-    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
+    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND, TEXT_INJECTED_META_KEY
     from kiro_crew.members import is_crewmate_worker_session, is_member_session_key
 
     key = session_key or getattr(slot, "key", "") or ""
@@ -259,13 +259,15 @@ def _deliver_refusal_to_crewmate(
     append = getattr(slot, "queue_append", None)
     if not callable(append):
         return
-    meta: dict[str, Any] | None = None
+    # The runtime's words, so the turn sends them as injected context: a picture
+    # the echoed directive arguments name stays a path.
+    meta: dict[str, Any] = {TEXT_INJECTED_META_KEY: True}
     if producer_is_self_wake:
         # Carry the originating wake's provenance to the successor turn, so a
         # retried stop from it still passes the stale-wake guard. Only when the
         # refused directive was itself a self-wake, so an ordinary refusal does
         # not fabricate wake authority.
-        meta = {REFUSAL_SELF_WAKE_META_KEY: True}
+        meta[REFUSAL_SELF_WAKE_META_KEY] = True
         if producer_wake_loop_id:
             meta[REFUSAL_WAKE_LOOP_ID_META_KEY] = producer_wake_loop_id
     append(f"[Automation notice] {text}", kind=AUTOMATION_NOTICE_KIND, meta=meta)

@@ -167,8 +167,9 @@ own PreToolUse gate before the harness is allowed to run it. See
 | `test/` | pytest suite |
 
 A skill that a shipped feature depends on must live in
-`src/kiro_crew/builtin_skills/`; only `src/` is packaged, so a required skill
-placed in top-level `skills/` never reaches an installed user.
+`src/kiro_crew/builtin_skills/` or `src/kiro_crew/deploy/skills/` (installed by
+`kiro_crew.deploy`); only `src/` is packaged, so a required skill placed in
+top-level `skills/` never reaches an installed user.
 
 ## Backend component map
 
@@ -545,6 +546,8 @@ a surface nobody owns. This is what makes the per-job-family overview tractable:
 a team swaps the whole overview, rather than five apps bidding for space inside
 one. The card-composition shape already exists as edition seam 7,
 `registerOverviewStatCards`, and it has no registrants in the stock build.
+A host region may also accept additive app controls under a host-enforced global cap,
+as session controls and the composer spot do; the host owns the region's layout.
 
 **The shipped set is a starting opinion.** Built-in apps are curated defaults, so
 users and field engineers pick which surfaces are central to their work. Because
@@ -556,7 +559,8 @@ becomes a way to decline a feature while appearing to accept it. Three gaps are
 open against that standard today:
 
 - Apps add, and cannot intervene. `backend.hooks` (`routes`, `on_startup`,
-  `on_shutdown`, and the `on_browser_media_ended` notice) and
+  `on_shutdown`, and the `on_browser_media_ended` and `on_session_title_ready`
+  notices) and
   `setup.onEnable` / `onDisable` are the in-gateway entry points, and none of
   them lets an app take a position in a flow the core owns.
   `HookManager` is built only from `config.json`'s `hooks` section
@@ -681,7 +685,7 @@ entries:
 ├── memory_stores/          # member/named stores (SQLite memory + lessons)
 ├── sessions/               # JSONL conversation logs (+ archive/)
 ├── lessons.jsonl           # Global V1 learned corrections
-├── crons.json              # scheduled jobs
+├── cron-store/             # crons.json: scheduled jobs (read-only in the sandbox)
 ├── crons/                  # cron script bodies
 ├── hooks.json              # webhook workflow context
 ├── instances.json          # remote instance registry
@@ -715,26 +719,21 @@ detail; this table is only an index.
 | Cloud launcher (own EC2 instance) | `src/kiro_crew/cloud/` | [cloud.md](../system-specs/modules/cloud.md) |
 | Computer use (desktop GUI automation) | `src/kiro_crew/computer_use/` | [computer-use.md](../system-specs/modules/computer-use.md) |
 | Configuration (dataclasses, loader, schema) | `src/kiro_crew/config/` | [config.md](../system-specs/modules/config.md) |
-| Dev Fleet app | `src/kiro_crew/apps/builtins/dev_fleet/` | [dev-fleet.md](../system-specs/modules/dev-fleet.md) |
 | Governance model (POLICY ∩ PROFILE) | `src/kiro_crew/platform/governance.py` + `governance_parts/` | [governance.md](../system-specs/modules/governance.md) |
 | Heartbeat (periodic background tasks) | `src/kiro_crew/heartbeat.py` | [heartbeat.md](../system-specs/modules/heartbeat.md) |
 | Conversation history (JSONL + consolidation) | `src/kiro_crew/history.py` | [history.md](../system-specs/modules/history.md) |
 | Instances (multi-instance over SSH) | `src/kiro_crew/instances/` | [instances.md](../system-specs/modules/instances.md) |
-| Issue Radar app | `src/kiro_crew/apps/builtins/issue_radar/` | [issue-radar.md](../system-specs/modules/issue-radar.md) |
 | Knowledge library (ingest + hybrid retrieval) | `src/kiro_crew/knowledge/` | [knowledge.md](../system-specs/modules/knowledge.md) |
 | Self-learning, cron, and dashboard API | `src/kiro_crew/learn.py`, `cron.py`, `cron_service/`, `dashboard/` | [learn-cron-dashboard.md](../system-specs/modules/learn-cron-dashboard.md) |
 | MCP Apps (interactive `ui://` rendering) | `src/kiro_crew/mcp_gateway/` | [mcp-apps.md](../system-specs/modules/mcp-apps.md) |
-| Markdown Notebook app | `src/kiro_crew/apps/builtins/md_notebook/` | [md-notebook.md](../system-specs/modules/md-notebook.md) |
-| Meetings app | `src/kiro_crew/apps/builtins/meetings/` | [meetings.md](../system-specs/modules/meetings.md) |
+| Notes app's legacy state moves and masks (the app ships from its own repository) | `src/kiro_crew/md_notebook_state.py` | [md-notebook.md](../system-specs/modules/md-notebook.md) |
 | Memory, skills, and hooks | `src/kiro_crew/memory.py`, `skills.py`, `hooks.py` | [memory-skills-hooks.md](../system-specs/modules/memory-skills-hooks.md) |
 | Messaging transport abstraction | `src/kiro_crew/messaging/` | [messaging.md](../system-specs/modules/messaging.md) |
 | Metrics telemetry (default off) | `src/kiro_crew/metrics/` | [metrics.md](../system-specs/modules/metrics.md) |
-| Mochi app (desktop pet) | `src/kiro_crew/apps/builtins/mochi/` | [mochi.md](../system-specs/modules/mochi.md) |
+| Mochi desktop windows (the app ships from its own repository) | `website/src/apps/mochi/`, `website/electron/mochi/` | [mochi.md](../system-specs/modules/mochi.md) |
 | Foreign-agent onboarding import | `src/kiro_crew/onboarding_import.py`, `onboarding_scan.py`, `onboarding_plan.py`, `onboarding_apply.py`, `onboarding_sources/` | [onboarding-import.md](../system-specs/modules/onboarding-import.md) |
-| Papyrus app (LaTeX authoring) | `src/kiro_crew/apps/builtins/papyrus/` | [papyrus.md](../system-specs/modules/papyrus.md) |
 | Persistent agent channels | `src/kiro_crew/channel.py` | [persistent-agent-channels.md](../system-specs/modules/persistent-agent-channels.md) |
 | Platform context (CPP seam) | `src/kiro_crew/platform/` | [platform-context.md](../system-specs/modules/platform-context.md) |
-| PPTX Maker app | `src/kiro_crew/apps/builtins/pptx_maker/` | [pptx-maker.md](../system-specs/modules/pptx-maker.md) |
 | Providers (LLMProvider ABC + ACP provider) | `src/kiro_crew/providers/` | [providers.md](../system-specs/modules/providers.md) |
 | Security controls (deny rules, paths, auth) | `src/kiro_crew/security/` | [security.md](../system-specs/modules/security.md) |
 | Security Event Log | `src/kiro_crew/sel.py` | [sel.md](../system-specs/modules/sel.md) |

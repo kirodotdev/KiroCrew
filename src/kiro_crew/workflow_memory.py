@@ -279,8 +279,9 @@ def inherited_step_agent(execution: ExecutionContext | None) -> str:
     spec through a launch copy (``apps.agent_launch``) the step openers do not
     carry either, and its bare name would let a checkout's same-named spec run.
     ``""`` as well for a template with no user-level spec (one only a checkout's
-    ``.kiro/agents`` declares, or one two specs claim with no pin; a spec linked
-    into the agents directory counts, as it does for a session's own spec read):
+    ``.kiro/agents`` declares, or one two differing specs claim with no pin; a
+    spec linked into the agents directory counts, as it does for a session's own
+    spec read):
     a step session opens on the run's own working directory, where that name may
     resolve to nothing, so the run keeps the default agent rather than fail to
     start.
@@ -294,6 +295,7 @@ def inherited_step_agent(execution: ExecutionContext | None) -> str:
     if not template or template == _FLOOR_TEMPLATE:
         return ""
     from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.apps.manager import owning_app_for_agent
 
     if owning_app_for_agent(template) is not None:
@@ -303,8 +305,14 @@ def inherited_step_agent(execution: ExecutionContext | None) -> str:
     from kiro_crew.member_essential_context import linked_global_template_spec
 
     try:
-        if session_agent_spec_path(template) is not None:
-            return template
+        path = session_agent_spec_path(template)
+    except ValueError:
+        if is_mate_service_agent(template):  # not the folder the parse read below reads
+            return ""
+        path = None  # the parse read below takes identical copies as one spec
+    if path is not None:
+        return template
+    try:
         linked = linked_global_template_spec(
             template, operation="inherited_step_agent", source="unknown"
         )
@@ -421,8 +429,18 @@ class WorkflowScope:
         provider,
         resumed=False,
         skill_trigger_text: str | None = None,
+        include_memory: bool = False,
     ):
+        """The turn text for *key*: *text* inside the session context ``build_message`` gives.
+
+        *include_memory* is a call that asked for memory (``ctx.agent(memory=True)``,
+        the author turn): every group. Otherwise ``agent.subagent_memory`` decides
+        whether the memory group (preferences, facts, history, episodes, memory
+        index) is loaded, withheld or loaded and measured; lessons and project are
+        kept either way.
+        """
         await self.prepare(context, key)
+        from kiro_crew.context_assembly import inclusion
         from kiro_crew.context_assembly.budget import window_for_provider_client
         from kiro_crew.executors import run_in_embed_pool
 
@@ -441,6 +459,8 @@ class WorkflowScope:
                 # never substitutes Global memory. V2 preparation only opens
                 # existing SQLite; empty-query lessons perform no embedding.
                 pass
+        groups, shadow = inclusion.child_groups(include_memory)
+        span: list[int] = []
         full, _ = await run_in_embed_pool(
             context.build_message,
             text,
@@ -458,7 +478,11 @@ class WorkflowScope:
             context_provider=provider,
             resumed=resumed,
             skill_trigger_text=skill_trigger_text,
+            context_groups=groups,
+            **inclusion.shadow_span_kwargs(text, span, shadow),
         )
+        if shadow and is_new:
+            inclusion.log_memory_shadow("workflow node", key, full, span)
         return full
 
 

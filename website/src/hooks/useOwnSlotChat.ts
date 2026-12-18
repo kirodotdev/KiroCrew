@@ -5,8 +5,7 @@
  * host that embeds it for one session (the artifact companion, the app SDK's
  * ChatPanel) makes that session active and shows the chat only while it is: a
  * switch that fails leaves the chat that was active before on screen, and
- * whatever the user types goes to that other session. The guard is the one
- * Papyrus's co-author panel carries (#22460).
+ * whatever the user types goes to that other session (#22460).
  */
 import { startTransition, useEffect, useRef, useState } from 'react'
 import { useAppDispatch, useAppSelector } from '../store'

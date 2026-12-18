@@ -16,12 +16,12 @@ rebound onto ``kiro_crew.subagent``'s globals by ``bind_component_globals``, so 
 they read unqualified are that module's, imported here for typing only; the others run on
 this module's own globals.
 
-The manager fields this module uses. Writes: none. Reads: ``_admission``, ``_agents``,
+The manager fields this module uses. Writes: ``_shared_tenants``. Reads: ``_admission``, ``_agents``,
 ``_bind_shared_handle``, ``_claim_prices``, ``_dedicated_topup_lock``, ``_fire_event``,
 ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``, ``_learned_settled_gb``,
 ``_memory_pressure_hold``, ``_note_startup_progress``, ``_provider_label_of``,
-``_running_count``, ``_sessions``, ``_shared_claims``, ``_should_use_session_sharing``,
-``_shutting_down``, ``_write_state_off_loop``.
+``_running_count``, ``_sessions``, ``_shared_claims``, ``_shared_tenants``,
+``_should_use_session_sharing``, ``_shutting_down``, ``_write_state_off_loop``.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ..subagent import (
         _DEDICATED_TOPUP_POLL_SECS,
         _DEDICATED_TOPUP_WAIT_SECS,
+        _EFFORT_PIN_REASON,
         DEFAULT_MODEL,
         MEMORY_CAUSE_READ_UNANSWERED,
         AcpRuntime,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _host_memory_reading_off_loop,
+        _kind_role_pins,
         _pinned_model_shares,
         _selection_kind,
         _SharingPlan,
@@ -83,7 +85,9 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         info._placement_reason = "a member run"
         return False
     try:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
         if not cfg.agent.session_sharing:
             info._placement_reason = "agent.session_sharing is off"
             return False
@@ -103,7 +107,12 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         return False
     eligible = self._manager._sessions.is_session_sharing_eligible(info.parent_session_key)
     if eligible is not True:
-        info._placement_reason = "the parent session cannot share its runtime"
+        # Which check said no, when the session manager can name it.
+        explain = getattr(self._manager._sessions, "session_sharing_refusal", None)
+        said = explain(info.parent_session_key) if explain is not None else ""
+        if not isinstance(said, str) or not said:
+            said = "the parent session cannot share its runtime"
+        info._placement_reason = said
         return eligible
     # Imported here: a rebound ``_impl`` resolves globals in ``kiro_crew.subagent``.
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
@@ -201,8 +210,10 @@ def _sharing_plan_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
     *,
-    cfg: Any = None,
+    cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
+    start_backend: str | None = None,
+    effort_dropped: bool = False,
 ) -> _SharingPlan:
     """Decide how *info* will start: the ONE decision behind both callers.
 
@@ -213,7 +224,10 @@ def _sharing_plan_impl(
     process), :meth:`_should_use_session_sharing_impl`, and no per-spawn or
     per-role reasoning-effort pin: an effort cannot be applied to the
     parent's already-started runtime, so it forces the dedicated process
-    where the override reaches the provider factory. A model (per-spawn,
+    where the override reaches the provider factory. With *effort_dropped*
+    (``_dedicated_start_drops_effort``, which reads files, so the caller
+    resolves it off the loop) that process would drop the level, so the
+    effort pins nothing; ``eff_effort`` stays as requested. A model (per-spawn,
     per-role or routed) shares only where :func:`_pinned_model_shares` says
     the parent's runtime can put one session on it; the shared session is
     then put on it by ``_bind_shared_handle_impl``. An unpinned KAS start
@@ -227,28 +241,39 @@ def _sharing_plan_impl(
     done here: the run resolves it off the event loop and passes it as
     *child_aws_profile*. Without it -- the admission probe -- a split that is
     possible at all (a binding in the map, or one on the parent) is read as
-    dedicated, the price the run may need. Only a real ``True`` from the
-    session manager's answers rules sharing out, so a double that cannot
-    answer them keeps the decision above.
+    dedicated, the price the run may need. The run and receipt resolve
+    *start_backend* from the admitted execution off-loop. The admission probe
+    leaves it ``None``; it then keeps the plain role model rather than judging a
+    kind's model against the gateway default. Only a real ``True`` from the
+    session manager's answers rules sharing out, so a double that cannot answer
+    them keeps the decision above.
     """
     kind = _selection_kind(info)
-    eff_model = info.model or _subagent_default_model(cfg) or info.routed_model
-    eff_effort = info.reasoning_effort or _subagent_default_effort(cfg)
+    # A spawn that names a kind of work takes that kind's role pins
+    # (``subagent_<kind>``) over the plain sub-agent ones, field by field, and
+    # they are pins like any other from here on. A kind's model is judged only
+    # against the admitted run's resolved start backend.
+    kind_model, kind_effort = _kind_role_pins(cfg, info.task_kind, start_backend)
+    if start_backend is None:
+        kind_model = ""
+    eff_model = info.model or kind_model or _subagent_default_model(cfg) or info.routed_model
+    eff_effort = info.reasoning_effort or kind_effort or _subagent_default_effort(cfg)
+    effort_pin = bool(eff_effort) and not effort_dropped
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
     shared = (
         kind == "template"
         and not info.keep
-        and not eff_effort
+        and not effort_pin
         and self._manager._should_use_session_sharing(info)
     )
     if kind != "template":
         reason = f"a {kind} run"
     elif info.keep:
         reason = "a kept or continued run"
-    elif eff_effort:
-        reason = "a reasoning-effort pin"
+    elif effort_pin:
+        reason = _EFFORT_PIN_REASON
     elif not shared:
         reason = getattr(info, "_placement_reason", "") or "not eligible"
     else:
@@ -261,14 +286,12 @@ def _sharing_plan_impl(
         reason = "another AWS profile than the parent's"
     if shared and not eff_model:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.config.loader import KiroCrewConfig
 
         try:
             host = self._manager._get_parent_runtime(info.parent_session_key) or getattr(
                 self._manager._sessions, "_subagent_runtimes", {}
             ).get(info.parent_session_key)
             if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS:
-                cfg = cfg if cfg is not None else KiroCrewConfig.load()
                 template = info.agent or getattr(info.execution_context, "template_id", "")
                 shared = cfg.resolve_session_effort(template or None, "") == ""
                 reason = "" if shared else "a configured session effort on KAS"
@@ -772,9 +795,15 @@ async def _bind_shared_handle_impl(
     provider.child_fidelity_aware = True
     info._session_sharing = True
     info._shared_provider = provider
+    # Published first, so the shutdown that releases this hold always finds it.
+    provider.hold_shared_session()
     # Capture cleanup identity before persistence or later setup can fail,
     # otherwise the live handle becomes an untracked ghost.
     cleanup_session_id = str(handle.session_id or "")
+    # A tenant of the runtime's pid mapping from here, before any cancellable
+    # await: a run cancelled during setup may still leave this session resident.
+    if cleanup_session_id:
+        self._manager._shared_tenants[cleanup_session_id] = (runtime, session_key)
     # The backend that actually served this session (the parent's, whichever it
     # is), never a fixed kiro label. ``_run_inner_impl`` re-captures it right
     # after session acquisition; this write covers a run cancelled before that.
@@ -834,6 +863,24 @@ async def _bind_shared_handle_impl(
                 info.id,
                 exc_info=True,
             )
+    # The parent's pid mapping must name this session as a co-tenant before
+    # its first prompt: its process tree inherits the parent's host pid, so a
+    # caller with no token of its own would otherwise resolve as the parent.
+    from kiro_crew.messaging.identity import publish_pid_tenants
+
+    if not await publish_pid_tenants(self._manager._sessions, info.parent_session_key):
+        # The old mapping still names the parent alone. Running anyway would
+        # let this session's tokenless callers act as the parent. The session is
+        # closed here, because the caller may answer the error by clearing the
+        # run's shared ownership and starting a dedicated process instead.
+        try:
+            await provider.shutdown()
+        except Exception:
+            logger.debug("Shared session close after a failed publish: %s", info.id, exc_info=True)
+        raise RuntimeError(
+            f"shared session for {info.id}: the parent's pid mapping could not be "
+            "updated to name it as a co-tenant"
+        )
     # After ownership is published, so a run cancelled inside the model write
     # is still found and its handle destroyed.
     await _apply_shared_start_model(info, handle, runtime)

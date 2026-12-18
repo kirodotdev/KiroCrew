@@ -96,6 +96,13 @@ def test_the_live_adapter_seals_the_registry_beside_the_agents_tree(
 ) -> None:
     monkeypatch.setattr(sandbox, "_resolved_kiro_agents_targets", lambda: [f"{HOME}/.kiro/agents"])
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [REGISTRY])
+    # Its sibling, the internal-sandbox switch, rides the same field (its own test file).
+    monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
+    monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
+    # So do the run-later folders (their own test file).
+    from kiro_crew import sandbox_run_later
+
+    monkeypatch.setattr(sandbox_run_later, "run_later_targets", lambda *_a, **_k: [])
     host = sandbox._live_plan_host(SandboxRequest(tier="standard"))
     assert host.kiro_agents_targets == (f"{HOME}/.kiro/agents", REGISTRY)
 

@@ -7,6 +7,11 @@ crewmate one worktree per repository, at
 ``<crewmate workspace>/worktrees/<slug>/<repo>-<hash>``, on a branch of its own,
 points its workers' cwd at it, and removes it with the crewmate. The rest of the
 git work is the worker's own.
+
+An edition can instead give each worker its own worktree
+(``AgentRuntime.worker_worktree_subpath``), set up each new one
+(``prepare_worktree``) and tidy up after each one removed
+(``release_worktree``); a worker's own worktrees go when its session is closed.
 """
 
 from __future__ import annotations
@@ -14,95 +19,34 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from config_loader_helpers import _load_from_dict
+from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
+    _commit_in,
+    _git,
+    _init,
+    _not_a_worktree_reason,
+    edition_runtime_fixture,
+    git_here_fixture,
+    repo_fixture,
+    sandboxed_git_fixture,
+)
+from path_identity import lists_worktree
 from test_chat_agent_selection import _finished
 from test_crewmate_worker_approval import home  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
-from test_worktree_create import (
-    _passthrough_spawn,
-    _sandbox_exec_reason,
-)
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.dashboard import chat_runner
-
-
-def _git(cwd, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
-    ).stdout.strip()
-
-
-@pytest.fixture
-def git_here(monkeypatch, request):
-    """Git for these tests: plain, except in a case that asks for ``sandboxed_git``.
-
-    The worktree logic is what these cases test; the sandbox wrapper itself is
-    tested in ``test_worktree_create``. A sandboxed git costs about 0.3 s a spawn
-    on macOS (``sandbox-exec`` compiles the Seatbelt profile on every exec) and each
-    git call here is four spawns with its hook scan, so the sandbox stays off the
-    cases that do not need it. The Linux CI runners have no backend and run every
-    case plain. A case that names ``sandboxed_git`` keeps the host's real sandbox
-    where it has one, so the composition stays covered end to end.
-    Windows is skipped up front, before any probe: the sandbox fails closed there
-    ("not Linux"), and these cases are written for POSIX paths, permissions and links.
-    """
-    if sys.platform == "win32":
-        pytest.skip("sandboxed git does not run on Windows (no backend)")
-    if "sandboxed_git" not in request.fixturenames or _sandbox_exec_reason():
-        from kiro_crew.dashboard.handlers import worktree as wt
-
-        monkeypatch.setattr(wt, "sandboxed_spawn_argv", _passthrough_spawn)
-
-
-@pytest.fixture
-def sandboxed_git():
-    """Named by a case that runs its git under the host's real sandbox (see ``git_here``)."""
-
-
-def _init(root, branch: str = "main") -> str:
-    root.mkdir(parents=True, exist_ok=True)
-    _git(root.parent, "init", "-q", "-b", branch, str(root))
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "t")
-    (root / "README.md").write_text("hi\n", encoding="utf-8")
-    _git(root, "add", ".")
-    _git(root, "commit", "-q", "-m", "init")
-    return str(root)
-
-
-@pytest.fixture
-def repo(tmp_path, git_here):
-    root = tmp_path / "shared" / "tasklog"
-    (root / "docs").mkdir(parents=True)
-    (root / "docs" / "a.md").write_text("a\n", encoding="utf-8")
-    return _init(root)
-
-
-def _not_a_worktree_reason(path: str) -> str:
-    """Git's reason the checkout at *path* cannot find its repository, or ``""``."""
-    proc = subprocess.run(
-        ["git", "-C", path, "rev-parse", "--git-dir"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    return "" if proc.returncode == 0 else proc.stderr.strip()
-
-
-def _commit_in(path: str, name: str, message: str) -> None:
-    with open(os.path.join(path, name), "w", encoding="utf-8") as fh:
-        fh.write(message + "\n")
-    _git(path, "add", name)
-    _git(path, "commit", "-q", "-m", message)
-
 
 # ── job 1: one worktree per crewmate and repository, on its own branch ──
 
@@ -156,31 +100,49 @@ def test_a_path_outside_any_repository_has_no_worktree(tmp_path, git_here):
     assert cw.repo_root("relative/path") is None
 
 
+def test_a_path_with_no_git_entry_above_it_runs_no_git(repo, tmp_path, monkeypatch):
+    """Each sandboxed git call costs several spawns; git cannot find a checkout without ``.git``."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    ran: list[str] = []
+    real_run_git = wt._run_git
+
+    def counting_run_git(args, cwd, **kw):
+        ran.append(cwd)
+        return real_run_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt, "_run_git", counting_run_git)
+    # The host may keep the test's temporary folder inside a checkout of its own.
+    real_lexists = os.path.lexists
+    inside = os.path.realpath(tmp_path)
+
+    def no_checkout_above(path):
+        if os.path.basename(path) == ".git" and not cw._contains(inside, path):
+            return False
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", no_checkout_above)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    plain = tmp_path / "plain" / "notes"
+    plain.mkdir(parents=True)
+    assert cw.repo_root(str(plain / "todo.md")) is None
+    assert cw.ensure("atlas", str(tmp_path / "ws"), str(plain)) is None
+    assert ran == []
+    # A checkout still answers through git, from a subfolder and from a new file alike.
+    assert cw.repo_root(os.path.join(repo, "docs", "new.md")) == os.path.realpath(repo)
+    assert ran == [os.path.realpath(os.path.join(repo, "docs"))]
+    # GIT_DIR names a repository without any ``.git`` entry, so git is asked.
+    monkeypatch.setenv("GIT_DIR", os.path.join(repo, ".git"))
+    ran.clear()
+    cw.repo_root(str(plain))
+    assert ran == [os.path.realpath(plain)]
+
+
 def test_a_repository_holding_the_crewmates_workspace_has_no_worktree(repo, tmp_path):
     """A home folder under git is not a repository the crewmate was handed."""
     ws = os.path.join(repo, "ws-atlas")
     assert cw.ensure("atlas", ws, repo) is None
     assert _git(repo, "branch", "--list", "crew/*") == ""
-
-
-@pytest.fixture
-def edition_runtime():
-    """``install(runtime)`` composes *runtime* as the edition's ``agent_runtime``.
-
-    The active context is reset after the test.
-    """
-    import dataclasses
-
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.platform.bootstrap import build_default_context
-    from kiro_crew.platform.context import reset_context, set_context
-
-    def install(runtime) -> None:
-        base = build_default_context(KiroCrewConfig())
-        set_context(dataclasses.replace(base, agent_runtime=runtime))
-
-    yield install
-    reset_context()
 
 
 def test_a_repository_the_edition_works_in_place_has_no_worktree(
@@ -210,7 +172,9 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
-    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f"build {repo}/docs"))
+    out = asyncio.run(
+        scope.scope_worker_turn(SimpleNamespace(), slot, config, None, f'build "{repo}/docs"')
+    )
     assert out == "" and slot.project == repo and slot._dirty is False
     assert _git(repo, "branch", "--list", "crew/*") == ""
 
@@ -442,7 +406,7 @@ def test_an_unlistable_worktree_table_is_refused(repo, tmp_path, monkeypatch):
 
 def test_a_repository_with_a_checkout_filter_is_refused(repo, tmp_path):
     marker = tmp_path / "filter-ran"
-    _git(repo, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    _git(repo, "config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat")
     with pytest.raises(cw.WorktreeRefused, match="checkout filter"):
         cw.ensure("atlas", str(tmp_path / "ws-atlas"), repo)
     assert not marker.exists()
@@ -476,11 +440,12 @@ def test_a_worktree_add_that_times_out_leaves_no_branch_and_no_folder(repo, tmp_
     dest = cw.path_for(ws, "atlas", repo)
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/atlas/tasklog") == ""
-    assert dest not in _git(repo, "worktree", "list", "--porcelain")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
     # The next turn builds it whole.
     monkeypatch.setattr(wt, "_run_git", real)
     again = cw.ensure("atlas", ws, repo)
     assert again.path == dest and os.path.isfile(os.path.join(dest, ".git"))
+    assert lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
 
 def test_a_failed_add_keeps_a_branch_it_did_not_cut(repo, tmp_path, monkeypatch):
@@ -569,6 +534,205 @@ def test_a_folder_with_content_is_kept_even_where_a_tree_walk_cannot_pin(
     with pytest.raises(cw.WorktreeRefused, match="add failed"):
         cw.ensure("atlas", ws, repo)
     assert os.listdir(dest) == ["stray.txt"]
+
+
+def _killed_add_leaving_files(wt, real, reason: str):
+    """A ``worktree add`` the timeout killed after it wrote files: the lock stays."""
+
+    def killed(args, cwd, **kw):
+        if args[:2] == ["worktree", "add"]:
+            real(args, cwd, **kw)
+            real(["worktree", "lock", "--reason", reason, args[2]], cwd)
+            raise subprocess.TimeoutExpired(args, 120)
+        return real(args, cwd, **kw)
+
+    return killed
+
+
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand"])
+def test_a_killed_add_that_leaves_files_is_not_reused_where_a_tree_walk_cannot_pin(
+    repo, tmp_path, monkeypatch, reason
+):
+    """Windows: a killed add's folder holds files, so the rmdir fallback keeps it.
+
+    Git's own ``initializing`` lock stays on its registration, and the next turn
+    must not hand that partial tree to the worker. A lock with any other reason is
+    someone's own, and the worktree is used as it is.
+    """
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.path_for(ws, "atlas", repo)
+    real = wt._run_git
+    monkeypatch.setattr(wt, "_run_git", _killed_add_leaving_files(wt, real, reason))
+    with pytest.raises(subprocess.TimeoutExpired):
+        cw.ensure("atlas", ws, repo)
+    assert os.path.isfile(os.path.join(dest, ".git"))
+    monkeypatch.setattr(wt, "_run_git", real)
+    if reason == "initializing":
+        with pytest.raises(cw.WorktreeRefused, match="did not finish"):
+            cw.ensure("atlas", ws, repo)
+    else:
+        assert cw.ensure("atlas", ws, repo).path == dest
+
+
+@pytest.mark.parametrize(
+    "lock, refused", [("initializing", True), (None, False), ("kept by hand", False)]
+)
+def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, refused):
+    """The ``ensure`` half alone, with git's answers stubbed, so it runs on Windows too."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    repo = tmp_path / "shared" / "app"
+    repo.mkdir(parents=True)
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.path_for(ws, "atlas", str(repo))
+    os.makedirs(dest)
+    (Path(dest) / "partial.txt").write_text("git got this far\n", encoding="utf-8")
+    monkeypatch.setattr(cw, "repo_root", lambda _p: str(repo))
+    monkeypatch.setattr(cw, "_works_in_place", lambda _r: False)
+    monkeypatch.setattr(wt, "_worktree_branches", lambda _r: {wt._norm_path(dest): "crew/x"})
+    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d: lock if d == dest else None)
+    monkeypatch.setattr(wt, "_git_toplevel", lambda _p: None)
+    if refused:
+        with pytest.raises(cw.WorktreeRefused, match="did not finish"):
+            cw.ensure("atlas", ws, str(repo))
+    else:
+        assert cw.ensure("atlas", ws, str(repo)).path == dest
+    assert os.listdir(dest) == ["partial.txt"]
+
+
+#: Why each kept case's tree is kept, as the refusal names it.
+_DEAD_ADD_KEPT = {
+    "young": "may still be running",
+    "behind a link": "it could not be removed",
+    "no pinned walk": "it could not be removed",
+    "index written, cut short": "docs/a.md, which is not HEAD's",
+    "index written, missing": "it lacks README.md, which HEAD has",
+    "edited": "docs/a.md, which is not HEAD's",
+    "new file": "docs/notes.md, which is not HEAD's",
+    "chmod": "docs/a.md, which is not HEAD's",
+    "staged only": "its index stages changes HEAD does not hold",
+    "staged ignored submodule": "its index stages changes HEAD does not hold",
+    "detached commit": "its HEAD is detached",
+    "index write cut short": "index.lock, an index write git did not finish",
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and no-follow descriptors")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "dead",
+        "dead, prefix changed",
+        "dead, index written",
+        "no executable bit kept",
+        *_DEAD_ADD_KEPT,
+    ],
+)
+def test_a_killed_adds_partial_tree_is_made_again_once_no_add_can_be_running(
+    repo, tmp_path, monkeypatch, case
+):
+    """A SIGKILL mid-checkout leaves git's ``initializing`` lock on a part-written tree.
+
+    A lock older than any add runs was left by an add that died: the next turn gets a
+    whole worktree at the same place, on the branch it had even after the prefix
+    changed, whether or not the index was written, and on a filesystem that keeps no
+    executable bit a mode is not compared. A younger lock may be an add still at
+    work, so the tree is refused. A link on the path removes nothing, nor does a
+    platform that cannot pin the walk, nor a file cut short or missing once git wrote
+    the index (it does so only after its checkout), nor an ``index.lock`` git began
+    writing that index into, and neither does a file that is neither HEAD's nor the
+    start of it, a mode
+    HEAD does not give it, a change only its index holds (a submodule's own ``ignore``
+    setting aside), or a commit only the tree's own git folder reaches (a build that
+    handed such a tree out let a worker work in it).
+    """
+    from kiro_crew import crewmate_worktree_disposable as disposable
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.ensure("atlas", ws, repo).path
+    _git(repo, "worktree", "lock", "--reason", "initializing", dest)
+    # The checkout stopped part-way: one file not yet made, the one being written cut short.
+    os.remove(os.path.join(dest, "README.md"))
+    Path(dest, "docs", "a.md").write_text("a", encoding="utf-8")
+    locked = os.path.join(_git(dest, "rev-parse", "--absolute-git-dir"), "locked")
+    stamp = time.time() - (0 if case == "young" else 3600)
+    os.utime(locked, (stamp, stamp))
+    if case == "behind a link":
+        os.rename(dest, dest + "-real")
+        os.symlink(dest + "-real", dest)
+    if case == "no pinned walk":
+        monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    if case in ("dead, index written", "index written, cut short"):
+        Path(dest, "README.md").write_text("hi\n", encoding="utf-8")
+    if case in ("dead, index written", "index written, missing"):
+        Path(dest, "docs", "a.md").write_text("a\n", encoding="utf-8")
+    if case == "edited":
+        Path(dest, "docs", "a.md").write_text("b", encoding="utf-8")
+    if case == "new file":
+        Path(dest, "docs", "notes.md").write_text("mine\n", encoding="utf-8")
+    if case in ("chmod", "no executable bit kept"):
+        a_md = os.path.join(dest, "docs", "a.md")
+        os.chmod(a_md, os.stat(a_md).st_mode | stat.S_IXUSR)
+    if case == "no executable bit kept":
+        monkeypatch.setattr(disposable, "_exec_bit_kept", lambda _folder: False)
+    if case == "staged only":
+        Path(dest, "docs", "b.md").write_text("mine\n", encoding="utf-8")
+        _git(dest, "add", "docs/b.md")
+        os.remove(os.path.join(dest, "docs", "b.md"))
+    if case == "staged ignored submodule":
+        # The submodule's own setting would hide the staged link from a plain diff.
+        Path(dest, ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n',
+            encoding="utf-8",
+        )
+        gitlink = "160000," + _git(dest, "rev-parse", "HEAD") + ",sub"
+        _git(dest, "update-index", "--add", "--cacheinfo", gitlink)
+    if case == "detached commit":
+        _git(dest, "checkout", "-q", "--detach")
+        _git(dest, "add", "-A")
+        _git(dest, "commit", "-q", "-m", "work")
+    unwritten = ("dead", "dead, prefix changed", "no executable bit kept", "new file", "chmod")
+    if case in unwritten or case == "index write cut short":
+        # As a kill leaves it: the checkout's index never written, its lock left behind.
+        os.remove(os.path.join(os.path.dirname(locked), "index"))
+        Path(os.path.dirname(locked), "index.lock").touch()
+    if case == "index write cut short":
+        Path(os.path.dirname(locked), "index.lock").write_bytes(b"DIRC\x00\x00\x00\x02")
+    if case not in _DEAD_ADD_KEPT:
+        prefix = "other/" if case == "dead, prefix changed" else cw.BRANCH_PREFIX
+        again = cw.ensure("atlas", ws, repo, prefix=prefix)
+        assert (again.path, again.branch) == (dest, "crew/atlas/tasklog")
+        assert _git(dest, "branch", "--show-current") == "crew/atlas/tasklog"
+        assert _git(repo, "branch", "--list", "other/*") == ""
+        assert os.path.isfile(os.path.join(dest, "README.md"))
+        assert Path(dest, "docs", "a.md").read_text(encoding="utf-8") == "a\n"
+        assert wt._lock_reason(repo, dest) is None
+        return
+    with pytest.raises(cw.WorktreeRefused, match="did not finish") as refused:
+        cw.ensure("atlas", ws, repo)
+    assert _DEAD_ADD_KEPT[case] in str(refused.value)
+    kept = dest + "-real" if case == "behind a link" else dest
+    extra = {"staged ignored submodule": ".gitmodules", "index written, cut short": "README.md"}
+    assert sorted(os.listdir(kept)) == sorted(
+        [".git", "docs", *([extra[case]] if case in extra else [])]
+    )
+    assert Path(kept, "docs", "a.md").read_text(encoding="utf-8") == (
+        {"edited": "b", "index written, missing": "a\n"}.get(case, "a")
+    )
+    assert os.path.isfile(os.path.join(kept, "docs", "notes.md")) == (case == "new file")
+
+
+def test_a_finished_worktree_is_still_returned_unchanged(repo, tmp_path):
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    again = cw.ensure("atlas", ws, repo)
+    assert (again.path, again.branch) == (found.path, found.branch)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and no-follow descriptors")
@@ -680,7 +844,16 @@ def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
 # ── job 3: removal with the crewmate ──
 
 
-def test_removal_removes_clean_worktrees_and_keeps_everything_else(sandboxed_git, repo, tmp_path):
+def test_removal_removes_clean_worktrees_and_keeps_everything_else(
+    sandboxed_git, repo, tmp_path, monkeypatch
+):
+    # The removal's git runs under the real sandbox; the hook scan is not this case's
+    # subject (testing-conventions: "Scan only the cases whose subject is the hook
+    # scan"), and its three extra sandboxed gits per call took this case to 177 s on
+    # macOS. The scan under the sandbox stays covered by the two-crewmates case.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     ws = str(tmp_path / "ws-atlas")
     other = _init(tmp_path / "shared" / "other")
     clean = cw.ensure("atlas", ws, repo)
@@ -723,7 +896,12 @@ def test_removal_keeps_a_worktree_whose_repository_names_a_filter(repo, tmp_path
     """``worktree remove`` checks the files for changes, which can run a clean filter."""
     ws = str(tmp_path / "ws-atlas")
     found = cw.ensure("atlas", ws, repo)
-    _git(repo, "config", "filter.evil.clean", f"touch {tmp_path / 'filter-ran'}; cat")
+    _git(
+        repo,
+        "config",
+        "filter.evil.clean",
+        f"touch {shlex.quote(str(tmp_path / 'filter-ran'))}; cat",
+    )
     assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
     assert os.path.isdir(found.path)
     assert not (tmp_path / "filter-ran").exists()
@@ -746,6 +924,212 @@ def test_removal_keeps_a_worktree_git_will_not_remove(repo, tmp_path, monkeypatc
         wt, "_run_git", lambda *_a, **_k: subprocess.CompletedProcess([], 1, "", "")
     )
     assert cw._ignored_files(wt, found.path) == "unknown"
+
+
+def _kept_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == cw.__name__]
+
+
+@pytest.mark.parametrize(
+    ("where", "hide", "name", "why"),
+    [
+        (
+            "repo",
+            ("config", "status.showUntrackedFiles", "no"),
+            "notes.md",
+            "it holds changed, untracked or ignored files (notes.md)",
+        ),
+        (
+            "tree",
+            ("update-index", "--skip-worktree", "README.md"),
+            "README.md",
+            "it holds files flagged assume-unchanged or skip-worktree (README.md)",
+        ),
+        (
+            "tree",
+            ("update-index", "--assume-unchanged", "README.md"),
+            "README.md",
+            "it holds files flagged assume-unchanged or skip-worktree (README.md)",
+        ),
+    ],
+    ids=["new-file-status-hides", "skip-worktree", "assume-unchanged"],
+)
+def test_removal_keeps_a_worktree_whose_edits_status_hides(
+    repo, tmp_path, caplog, where, hide, name, why
+):
+    """``git worktree remove`` misses what ``status`` hides, and deletes it with the folder."""
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    _git(repo if where == "repo" else found.path, *hide)
+    with open(os.path.join(found.path, name), "a", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+    assert _git(found.path, "status", "--porcelain") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    with open(os.path.join(found.path, name), encoding="utf-8") as fh:
+        assert fh.read().endswith("unsaved work\n")
+    assert f"Bot worktree {found.path} kept: {why}" in _kept_lines(caplog)
+
+
+def _a_commit_on_a_detached_head(_repo: str, tree: str) -> str:
+    _git(tree, "checkout", "-q", "--detach")
+    _commit_in(tree, "work.txt", "work on a detached HEAD")
+    return _git(tree, "rev-parse", "HEAD")
+
+
+def _a_rebase_stopped_part_way(repo: str, tree: str) -> str:
+    """The Bot's commit replayed onto a moved ``main``, stopped before the branch moves."""
+    _commit_in(tree, "work.txt", "work")
+    _commit_in(repo, "upstream.txt", "upstream")
+    _git(tree, "-c", "sequence.editor=sh -c 'echo break >> \"$1\"' -", "rebase", "-i", "main")
+    return _git(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("detach", [_a_commit_on_a_detached_head, _a_rebase_stopped_part_way])
+def test_removal_keeps_a_worktree_whose_head_holds_a_commit_no_branch_has(
+    repo, tmp_path, caplog, detach
+):
+    """The removal deletes the HEAD and the reflog that are the commit's only record."""
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    work = detach(repo, found.path)
+    assert _git(repo, "for-each-ref", "--contains", work) == ""
+    assert _git(found.path, "status", "--porcelain", "--untracked-files=all") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    assert _git(found.path, "rev-parse", "HEAD") == work
+    assert f"Bot worktree {found.path} kept: its HEAD is detached" in _kept_lines(caplog)
+
+
+def test_removal_keeps_a_worktree_whose_reflog_alone_holds_a_commit(repo, tmp_path, caplog):
+    """Back on its branch, a commit made while detached is left in its reflog alone."""
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    work = _a_commit_on_a_detached_head(repo, found.path)
+    _git(found.path, "switch", "-q", "-")
+    assert _git(repo, "for-each-ref", "--contains", work) == ""
+    assert _git(found.path, "status", "--porcelain", "--untracked-files=all") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    assert _git(found.path, "rev-parse", "HEAD@{1}") == work
+    why = f"it holds a commit no shared branch, tag or reflog keeps ({work[:12]})"
+    assert f"Bot worktree {found.path} kept: {why}" in _kept_lines(caplog)
+
+
+def _an_untracked_file(_repo: str, tree: str) -> None:
+    with open(os.path.join(tree, "notes.md"), "w", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+
+
+def _a_merge_not_yet_committed(repo: str, tree: str) -> None:
+    """An empty side commit, so the paused merge changes no file ``status`` would list."""
+    tip = _git(repo, "commit-tree", "-m", "side", "-p", "HEAD", "HEAD^{tree}")
+    _git(repo, "branch", "side", tip)
+    _git(tree, "merge", "-q", "--no-commit", "--no-ff", "side")
+
+
+def _a_detached_head_a_branch_has(_repo: str, tree: str) -> None:
+    _git(tree, "checkout", "-q", "--detach")
+
+
+#: A paused merge leaves MERGE_HEAD, MERGE_MODE and MERGE_MSG, and the reason names
+#: the first of them its git folder lists.
+_A_PAUSED_MERGE = tuple(
+    f"its own git folder holds {name}, not known to be safe to remove"
+    for name in ("MERGE_HEAD", "MERGE_MODE", "MERGE_MSG")
+)
+
+
+@pytest.mark.parametrize(
+    ("leave", "whys"),
+    [
+        (_an_untracked_file, ("it holds changed, untracked or ignored files (notes.md)",)),
+        (_a_merge_not_yet_committed, _A_PAUSED_MERGE),
+        (_a_detached_head_a_branch_has, ("its HEAD is detached",)),
+    ],
+)
+def test_removal_keeps_a_worktree_holding_work_and_says_why(repo, tmp_path, caplog, leave, whys):
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    leave(repo, found.path)
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    said = {f"Bot worktree {found.path} kept: {why}" for why in whys}
+    assert said & set(_kept_lines(caplog)), _kept_lines(caplog)
+
+
+def _a_stash(_repo: str, tree: str) -> tuple[str, str]:
+    with open(os.path.join(tree, "README.md"), "a", encoding="utf-8") as fh:
+        fh.write("stashed work\n")
+    _git(tree, "stash", "-q")
+    return "refs/stash", _git(tree, "rev-parse", "refs/stash")
+
+
+def _a_commit_on_another_branch(_repo: str, tree: str) -> tuple[str, str]:
+    _git(tree, "switch", "-q", "-c", "crew/atlas/other")
+    _commit_in(tree, "work.txt", "work on another branch")
+    return "refs/heads/crew/atlas/other", _git(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("leave", [_a_stash, _a_commit_on_another_branch])
+def test_removal_removes_a_worktree_whose_work_a_shared_ref_keeps(repo, tmp_path, leave):
+    """A stash and every branch are the repository's, so they outlive the worktree."""
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    ref, work = leave(repo, found.path)
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([found.path], [])
+    assert not os.path.exists(found.path)
+    assert _git(repo, "rev-parse", ref) == work
+
+
+def _a_rebase_onto_a_moved_main(repo: str, tree: str) -> None:
+    """The Bot's commit replayed onto a moved ``main``, as before a push (git 2.47 leaves
+    ``AUTO_MERGE`` naming ``HEAD``'s tree in the worktree's own git folder; the next
+    commit removes it)."""
+    _commit_in(tree, "work.txt", "work")
+    _commit_in(repo, "upstream.txt", "upstream")
+    _git(tree, "rebase", "-q", "main")
+
+
+def _a_rebase_that_stopped_on_a_conflict_and_went_on(repo: str, tree: str) -> None:
+    """Resolved and continued: the finished rebase leaves ``REBASE_HEAD`` behind."""
+    _commit_in(tree, "README.md", "the Bot's side")
+    _commit_in(repo, "README.md", "main's side")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(tree, "rebase", "main")
+    with open(os.path.join(tree, "README.md"), "w", encoding="utf-8") as fh:
+        fh.write("both sides\n")
+    _git(tree, "add", "README.md")
+    _git(tree, "rebase", "--continue")
+
+
+@pytest.mark.parametrize(
+    ("finish", "left"),
+    [
+        (_a_rebase_onto_a_moved_main, "AUTO_MERGE"),
+        (_a_rebase_that_stopped_on_a_conflict_and_went_on, "REBASE_HEAD"),
+    ],
+)
+def test_removal_removes_a_worktree_a_finished_rebase_left_on_its_branch(
+    repo, tmp_path, monkeypatch, finish, left
+):
+    """What a finished rebase leaves in the worktree's own git folder loses nothing."""
+    monkeypatch.setenv("GIT_EDITOR", "true")  # ``rebase --continue`` edits the message
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    finish(repo, found.path)
+    if not os.path.isfile(os.path.join(_git(found.path, "rev-parse", "--absolute-git-dir"), left)):
+        pytest.skip(f"this git leaves no {left} after the rebase, so there is nothing to show")
+    tip = _git(found.path, "rev-parse", "HEAD")
+    assert _git(found.path, "symbolic-ref", "--short", "HEAD") == found.branch
+    assert _git(found.path, "status", "--porcelain", "--untracked-files=all") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([found.path], [])
+    assert not os.path.exists(found.path)
+    assert _git(repo, "rev-parse", found.branch) == tip
 
 
 def test_the_ignored_list_is_bounded(monkeypatch):
@@ -801,7 +1185,7 @@ def test_only_a_crewmates_worker_is_scoped(monkeypatch):
     monkeypatch.setattr(crewmate_approval, "crewmate_name_for", lambda _c, _e: "Atlas")
     assert scope._worker_crewmate(None, worker) == "Atlas"
     slot = SimpleNamespace(project="/p", key="s")
-    assert asyncio.run(scope.scope_worker_turn(None, slot, None, conductor, "")) == ""
+    assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, conductor, "")) == ""
     assert slot.project == "/p"
 
 
@@ -811,7 +1195,7 @@ def test_each_candidate_is_tried_in_turn(monkeypatch, tmp_path):
     hit = cw.CrewmateWorktree(repo="/r", path="/ws/wt/atlas/r", branch="crew/atlas/r", cwd="/ws/a")
     tried: list[str] = []
 
-    def ensure(_slug, _ws, candidate, _prefix):
+    def ensure(_slug, _ws, candidate, _prefix, _worker=""):
         tried.append(candidate)
         if candidate == "/r/named":
             raise cw.WorktreeRefused("checkout filter")
@@ -846,7 +1230,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
         slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
-        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {named}"))
+        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
 
@@ -858,7 +1242,7 @@ def test_a_brief_naming_another_repository_moves_the_turn_there(tmp_path, git_he
     first = cw.ensure("atlas", ws, alpha)
     scope, config = _scope_env(monkeypatch, ws)
     new_file = os.path.join(beta, "new_package", "module.py")
-    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f"Create {new_file}")
+    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f'Create "{new_file}"')
     assert got is not None and got.repo == os.path.realpath(beta)
     assert got.path == cw.path_for(ws, "atlas", beta) and got.cwd == got.path
 
@@ -893,7 +1277,7 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
     # No running session: the move arms no reset.
     idle = SimpleNamespace(project="", key="w2", _dirty=False)
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
-    assert asyncio.run(scope.scope_worker_turn(None, idle, None, None, "")) == hit.cwd
+    assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), idle, None, None, "")) == hit.cwd
     assert not hasattr(idle, "_pending_reset_history_key")
 
 
@@ -909,11 +1293,13 @@ def test_a_project_a_person_picked_is_kept_on_later_turns(monkeypatch):
     slot.project = "/r"
     slot._project_picked = True
     slot._dirty = False
-    assert asyncio.run(scope.scope_worker_turn(None, slot, None, None, "edit /r/x")) == ""
+    assert (
+        asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, None, "edit /r/x")) == ""
+    )
     assert (slot.project, slot._dirty) == ("/r", False)
     # A cleared pick hands the choice back to the worktree.
     slot._project_picked = False
-    assert asyncio.run(scope.scope_worker_turn(None, slot, None, None, "")) == hit.cwd
+    assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, None, "")) == hit.cwd
 
 
 def test_a_pick_made_during_the_worktree_lookup_stands(monkeypatch):
@@ -930,7 +1316,7 @@ def test_a_pick_made_during_the_worktree_lookup_stands(monkeypatch):
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lookup)
-    assert asyncio.run(scope.scope_worker_turn(None, slot, None, None, "")) == ""
+    assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, None, "")) == ""
     assert slot.project == "/r"
 
 
@@ -946,7 +1332,9 @@ def test_a_drive_path_on_a_posix_gateway_never_reaches_the_gateways_own_checkout
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     slot = SimpleNamespace(project="", key="w1", _dirty=False)
-    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, "fix C:\\tools\\x now"))
+    out = asyncio.run(
+        scope.scope_worker_turn(SimpleNamespace(), slot, config, None, "fix C:\\tools\\x now")
+    )
     assert out == "" and slot.project == ""
     assert _git(own, "branch", "--list", "crew/*") == ""
 
@@ -1086,7 +1474,7 @@ async def test_a_workers_cwd_is_its_crewmates_worktree(home, repo, monkeypatch):
 
     turn_state.sessions.get_or_create = _claim
     await _finished(
-        chat_runner._run_chat(turn_state, worker, f"Fix the failing tests in {repo}."),
+        chat_runner._run_chat(turn_state, worker, f'Fix the failing tests in "{repo}".'),
         "worker turn",
     )
 
@@ -1137,7 +1525,7 @@ async def test_removing_the_crewmate_removes_its_worktrees_and_keeps_dirty_ones(
         assert resp.status == 200
 
     assert not os.path.exists(clean.path)
-    assert clean.path not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), clean.path)
     assert os.path.exists(os.path.join(dirty.path, "README.md")), "uncommitted work was deleted"
     # Branches stay, and the shared checkout keeps the user's uncommitted file.
     assert _git(repo, "branch", "--list", "crew/atlas/tasklog")

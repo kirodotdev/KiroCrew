@@ -8,6 +8,7 @@ import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { pressMouse } from './mousePress'
 
 const rect = (top: number, left: number, width = 80, height = 24): DOMRect => ({
   top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON: () => ({}),
@@ -66,7 +67,7 @@ describe('ProjectPicker: New folder', () => {
     await waitFor(() => expect(screen.queryByTestId('pp-new-folder-name')).toBeNull())
     expect(screen.getByText(i18nT('components.projectPicker.no_subdirectories'))).toBeTruthy()
 
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Select' }))
+    pressMouse(screen.getByRole('button', { name: 'Select' }))
     expect(onSelect).toHaveBeenCalledWith('/home/u/new-app')
   })
 
@@ -135,7 +136,7 @@ describe('ProjectPicker: New folder', () => {
     expect(api.browseDirs).not.toHaveBeenCalledWith('/home/u/app.')
     const path = screen.getByPlaceholderText('/path/to/project') as HTMLInputElement
     await waitFor(() => expect(path.value).toBe('/home/u/app/'))
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Select' }))
+    pressMouse(screen.getByRole('button', { name: 'Select' }))
     expect(onSelect).toHaveBeenCalledWith('/home/u/app')
   })
 

@@ -38,6 +38,7 @@ from typing import Any, Final
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 
 logger = logging.getLogger(__name__)
@@ -78,10 +79,7 @@ MAX_REQUEST_BYTES: Final = 1024 * 1024
 MAX_FILE_BYTES: Final = 32 * 1024 * 1024
 
 #: The fields of a record, and nothing else, reach the file.
-#: ``created_by_grant`` and ``namespace`` have no reader yet. They say whose turn a
-#: record is: the contract lets a grant with only ``responses:write`` read the
-#: responses that grant created, and a record written without them could not be
-#: given an owner afterwards.
+#: ``created_by_grant`` gates caller access; ``namespace`` has no reader yet.
 FIELDS: Final = (
     "id",
     "created_at",
@@ -348,6 +346,16 @@ def request_bytes(texts: list[str], ignored: list[str]) -> int:
     return sum(_size(text) for text in [*texts, *ignored])
 
 
+def belongs_to(turn: dict[str, Any], grant: str | None) -> bool:
+    """Only the turn's caller may read or cancel it, including the machine owner.
+
+    A running turn belongs to its slot's grant; a kept record names its grant
+    (``None``: the owner's).
+    """
+    owner = (grant_of(turn["slot"]) or None) if "slot" in turn else turn["created_by_grant"]
+    return owner == grant
+
+
 @dataclass
 class ResponseStore:
     """One gateway's response records, and the turns it is running now.
@@ -395,7 +403,8 @@ class ResponseStore:
             platform_compat.restrict_dir_to_owner(path.parent)
         except OSError:
             pass
-        atomic_write(path, serialized, fsync=True, restrict_to_owner=True)
+        # No newline translation: the file holds the bytes the size above counted.
+        atomic_write(path, serialized, fsync=True, restrict_to_owner=True, newline="\n")
         # From here the record reads back, so a failure is not "nothing was written".
         try:
             # The sweep reads a record's age from its file, without opening it.

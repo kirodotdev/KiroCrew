@@ -6,6 +6,7 @@
  *  with the same jump the pins and `?msg=` deep links use, and highlights it.
  *  In memory only: a reload drops a jump that was never taken. */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export interface MessageJumpTarget {
   /** The slot key the resume returned, which the chat page compares with its active slot. */
@@ -35,6 +36,7 @@ export function clearMessageJump(target: MessageJumpTarget | null): void {
     emit()
   }
 }
+registerModuleStateReset(() => clearMessageJump(null))
 
 function subscribe(listener: () => void) {
   listeners.add(listener)

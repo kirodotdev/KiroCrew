@@ -88,9 +88,9 @@ function ImagePreview({ file, url }: { file: FileData; url: string }) {
     return (
       <>
         {/* No hand-off: FileCard is store-free and renders in every chat host,
-            ChatEmbed included, whose unsaved composer draft lives only in the
-            view the hand-off would unmount. Save in the header stays the way
-            to the file. */}
+            ChatEmbed included, whose staged files live only in the view the
+            hand-off would unmount. Save in the header stays the way to the
+            file. */}
         <ErrorNotice variant="inline" message={i18nT('components.markdownRenderer.image_failed_to_load')} testId="file-card-image-error" />
       </>
     )

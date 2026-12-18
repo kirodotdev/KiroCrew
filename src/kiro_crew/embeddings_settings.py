@@ -41,6 +41,10 @@ class EmbeddingWork:
     cancelled: threading.Event = field(default_factory=threading.Event)
     priority: int = 2
     phases: list[tuple[str, float]] = field(default_factory=list)
+    #: Whether a row scan under this work stops once it expired (:func:`stop_if_abandoned`).
+    #: Only an owner whose caller discards a late answer sets it: a thread cannot be
+    #: cancelled, so without the stop an abandoned scan keeps its worker to the end.
+    stop_scans: bool = False
 
     def expired(self) -> bool:
         return self.cancelled.is_set() or time.monotonic() >= self.deadline
@@ -61,6 +65,32 @@ def enter_work_phase(phase: str) -> None:
     work = embedding_work.get()
     if work is not None and work.phases:
         work.phases.append((phase, time.monotonic()))
+
+
+class ScanAbandoned(Exception):
+    """A row scan stopped because the work it served expired and nobody waits for it.
+
+    Not a ``TimeoutError``: on 3.11+ that is an ``OSError``, which store-read handlers
+    catch as an unreadable store. ``executors.run_with_recall_deadline``, the one owner
+    that sets ``stop_scans``, turns it into its own timeout.
+    """
+
+
+#: A scan looks at its deadline once per this many rows: often enough to free its worker
+#: within milliseconds of the deadline, rarely enough to cost nothing measurable.
+SCAN_CHECK_ROWS = 256
+
+
+def stop_if_abandoned(scanned: int) -> None:
+    """Raise :class:`ScanAbandoned` when the caller's work stops scans and has expired.
+
+    *scanned* is the row a scan is on; only every :data:`SCAN_CHECK_ROWS`-th row checks.
+    """
+    if scanned % SCAN_CHECK_ROWS:
+        return
+    work = embedding_work.get()
+    if work is not None and work.stop_scans and work.expired():
+        raise ScanAbandoned("the caller's deadline passed during the scan")
 
 
 @contextmanager
@@ -296,6 +326,19 @@ PRIORITY_NORMAL = 1  # bounded explicit write (one lesson, one preference)
 PRIORITY_BULK = 2  # corpus loops: backfill, migration, ingestion, consolidation
 # Shutdown outranks everything so close() is not stuck behind a queued sweep.
 _PRIORITY_SENTINEL = -1
+
+# Embed roles. A document is embedded as given. A query is prefixed with the
+# instruction below, the asymmetric form Qwen3-Embedding was trained with: on the
+# session recall sets it lifts vector R@1 from 0.556 to 0.722. Only session
+# search's meaning leg sends a query; every other caller, memory recall
+# included, embeds bare, because its fixed cosine floors were set on bare
+# vectors and the prefix lowers every query-to-answer cosine.
+EMBED_ROLE_DOCUMENT = "document"
+EMBED_ROLE_QUERY = "query"
+SESSION_QUERY_INSTRUCTION = (
+    "Instruct: Given a search query, retrieve relevant passages from past "
+    "engineering conversations\nQuery: "
+)
 
 
 def _work_for_priority(priority: int) -> EmbeddingWork:

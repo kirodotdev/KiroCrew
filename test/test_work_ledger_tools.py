@@ -270,6 +270,19 @@ async def test_a_brief_shows_one_item_and_never_a_sibling_or_the_goal():
     assert ids["item_b"] not in json.dumps(brief)
 
 
+@pytest.mark.asyncio
+async def test_a_brief_names_the_workers_own_session_key_and_no_other():
+    """A worker reads its own key on its first call, never a sibling's."""
+    await two_by_two()
+    await _dispatch(CONDUCTOR_A, "chat-a-sibling", "item A2", {"kind": "human_approval"})
+    status, body = await _brief(WORKER_A)
+    assert status == 200
+    brief = body["brief"]
+    assert brief["session_key"] == WORKER_A
+    assert "worker_session_key" not in brief
+    assert "chat-a-sibling" not in json.dumps(brief)
+
+
 # ── the dispatch table, cell by cell ──────────────────────────────────────
 
 
@@ -1055,7 +1068,8 @@ def test_the_schema_caps_restate_the_stores_own():
 def test_the_worker_schema_has_no_conductor_field():
     """The absence IS the guarantee — stronger than an allowlist kept correct by hand."""
     names = {f.name for f in validation.WORK_REPORT_SCHEMA.fields}
-    assert names == {"status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion"}
+    worker = {"status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion"}
+    assert names == worker | {"deliverables"}
     for forbidden in (
         "item_id",
         "session",

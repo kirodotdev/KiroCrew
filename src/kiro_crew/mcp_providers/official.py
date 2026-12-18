@@ -81,9 +81,9 @@ async def _fetch_json(url: str) -> Any | None:
     so callers can distinguish "not found" from "registry unreachable".
     """
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
-    # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
-    proxy = resolve_proxy(url)
     try:
+        # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
+        proxy = resolve_proxy(url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers={"User-Agent": _USER_AGENT}, proxy=proxy) as resp:
                 if resp.status == 404:

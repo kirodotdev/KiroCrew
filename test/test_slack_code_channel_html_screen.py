@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from named_cases_helpers import named_cases
 from slack_code_channel_surface_helpers import (  # noqa: F401 - fixtures by name
     _bind,
     _calls,
@@ -38,7 +39,8 @@ def _refused(env: Any, content: str) -> None:
     assert _calls(env, "agents.conversations.setView") == []
 
 
-@pytest.mark.parametrize(
+_NESTED_DOCUMENT_OR_DATA_URL = named_cases(
+    "test_a_nested_document_or_data_url_is_refused",
     "content",
     [
         f'<iframe src="data:text/html,%67hp_{"A" * 36}"></iframe>',
@@ -62,11 +64,10 @@ def _refused(env: Any, content: str) -> None:
         '<noscript><p title="</noscript><style>p{}</style>">x</p></noscript>',
     ],
 )
-def test_a_nested_document_or_data_url_is_refused(env: Any, content: str) -> None:
-    _refused(env, content)
 
 
-@pytest.mark.parametrize(
+_CSS_THAT_CAN_SHOW_TEXT = named_cases(
+    "test_css_that_can_show_text_or_hides_a_credential_is_refused",
     "content",
     [
         f"<style>p::before{{content:attr(data-a) attr(data-b)}}</style>"
@@ -92,11 +93,10 @@ def test_a_nested_document_or_data_url_is_refused(env: Any, content: str) -> Non
         "<!---><style>p::before{content:'\\67" + TOKEN[1:] + "'}</style><p>x</p><!-- -->",
     ],
 )
-def test_css_that_can_show_text_or_hides_a_credential_is_refused(env: Any, content: str) -> None:
-    _refused(env, content)
 
 
-@pytest.mark.parametrize(
+_ATTRIBUTE_TEXT = named_cases(
+    "test_attribute_text_is_screened",
     "content",
     [
         f'<img alt="{HEAD}">{TAIL}',
@@ -105,8 +105,6 @@ def test_css_that_can_show_text_or_hides_a_credential_is_refused(env: Any, conte
         f'<input placeholder="{HEAD}&#{ord(TAIL[0])};{TAIL[1:]}">',
     ],
 )
-def test_attribute_text_is_screened(env: Any, content: str) -> None:
-    _refused(env, content)
 
 
 @pytest.mark.parametrize(
@@ -242,7 +240,8 @@ def test_a_whole_credential_in_an_allowed_css_string_publishes_redacted(env: Any
     assert TOKEN not in _calls(env, "agents.conversations.setView")[0]["content"]
 
 
-@pytest.mark.parametrize(
+_HIDDEN_IN_AN_ALLOWED_CSS_STRING = named_cases(
+    "test_a_credential_hidden_in_an_allowed_css_string_is_refused",
     "content",
     [
         f"<style>p{{font-family:'\\67 {TOKEN[1:]}'}}</style>",
@@ -259,5 +258,16 @@ def test_a_whole_credential_in_an_allowed_css_string_publishes_redacted(env: Any
         f'<img src="https://x.test/{HEAD}&#13;{TAIL}" alt="x">',
     ],
 )
-def test_a_credential_hidden_in_an_allowed_css_string_is_refused(env: Any, content: str) -> None:
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        *_NESTED_DOCUMENT_OR_DATA_URL,
+        *_CSS_THAT_CAN_SHOW_TEXT,
+        *_ATTRIBUTE_TEXT,
+        *_HIDDEN_IN_AN_ALLOWED_CSS_STRING,
+    ],
+)
+def test_a_path_the_text_screen_skips_is_refused(env: Any, content: str) -> None:
     _refused(env, content)

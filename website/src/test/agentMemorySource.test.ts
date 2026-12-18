@@ -91,11 +91,11 @@ describe('withMemorySource', () => {
   })
 
   it('names the memory after the label', () => {
-    expect(withMemorySource('reviewer', 'own')).toBe('reviewer · own memory')
-    expect(withMemorySource('reviewer', 'shared')).toBe('reviewer · shared memory')
+    expect(withMemorySource('reviewer', 'own')).toBe('reviewer')
+    expect(withMemorySource('reviewer', 'shared')).toBe('reviewer · Global memory')
   })
 
   it('keeps the inherited-default marker it is given', () => {
-    expect(withMemorySource('reviewer · default', 'shared')).toBe('reviewer · default · shared memory')
+    expect(withMemorySource('reviewer · default', 'shared')).toBe('reviewer · default · Global memory')
   })
 })

@@ -171,6 +171,69 @@ async def test_fallback_slot_keeps_the_closed_chats_name_folder_and_binding(worl
 
 
 @pytest.mark.asyncio
+async def test_fallback_slot_keeps_the_closed_chats_pin_tags_and_colour(world):
+    # The line holds these as the tab's own: a result tab that did not start
+    # from them would save the chat unpinned, untagged and uncoloured.
+    scope = await WorkflowScope.admit("wf_marks", world.builder, "dashboard:alice")
+    state = State()
+    state._tags = [{"id": "tag00001"}]
+    state.conversation_log = _MetadataLog(
+        _closed_chat_line(
+            pinned=True, tags=["tag00001", "gone0001"], color_index=4, color_hex="#A1B2C3"
+        ),
+        True,
+    )
+    snapshot = {
+        "session_key": scope.origin,
+        "run_id": scope.run_id,
+        "status": "finished",
+        "result": "MARKS_RESULT",
+        "execution_context": scope.execution_context.to_record(),
+    }
+    assert await inject_bound_workflow_result(state, scope.run_id, snapshot)
+    slot = state.get_slot("workflow-wf_marks")
+    assert (slot.pinned, slot.tags) == (True, ["tag00001"])
+    assert (slot.color_index, slot.color_hex) == (4, "#a1b2c3")
+
+
+@pytest.mark.asyncio
+async def test_fallback_slot_keeps_the_closed_chats_mute_and_threshold(world):
+    # The row mute, "mute sessions it opens" and the threshold are the tab's own
+    # too: a result tab that did not start from them would save them off.
+    scope = await WorkflowScope.admit("wf_mute", world.builder, "dashboard:alice")
+    state = State()
+    state.conversation_log = _MetadataLog(
+        _closed_chat_line(muted=True, mutes_opened=True, autocompact_pct=60.0), True
+    )
+    snapshot = {
+        "session_key": scope.origin,
+        "run_id": scope.run_id,
+        "status": "finished",
+        "result": "MUTE_RESULT",
+        "execution_context": scope.execution_context.to_record(),
+    }
+    assert await inject_bound_workflow_result(state, scope.run_id, snapshot)
+    slot = state.get_slot("workflow-wf_mute")
+    assert (slot.muted, slot.mutes_opened, slot.autocompact_pct) == (True, True, 60.0)
+
+
+@pytest.mark.asyncio
+async def test_fallback_slot_takes_no_marks_from_an_unreadable_line(world):
+    scope = await WorkflowScope.admit("wf_nomarks", world.builder, "dashboard:alice")
+    state = State()
+    state.conversation_log = _MetadataLog(_closed_chat_line(pinned=True), False)
+    snapshot = {
+        "session_key": scope.origin,
+        "run_id": scope.run_id,
+        "status": "finished",
+        "result": "NOMARKS_RESULT",
+        "execution_context": scope.execution_context.to_record(),
+    }
+    assert await inject_bound_workflow_result(state, scope.run_id, snapshot)
+    assert getattr(state.get_slot("workflow-wf_nomarks"), "pinned", False) is False
+
+
+@pytest.mark.asyncio
 async def test_fallback_slot_takes_the_runs_own_title_and_folder_over_the_stored_ones(world):
     scope = await WorkflowScope.admit("wf_args", world.builder, "dashboard:alice")
     state = State()

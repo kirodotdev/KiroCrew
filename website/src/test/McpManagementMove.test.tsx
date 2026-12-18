@@ -54,6 +54,7 @@ import McpPage from '../pages/McpPage'
 import DeveloperPage from '../pages/DeveloperPage'
 import { legacyConnectionsTarget } from '../pages/connections/connectionsLinks'
 import { i18nT } from '../i18n/t'
+import { pressMouse } from './mousePress'
 
 // MCP Management sits behind McpPage's React.lazy import, so a wait for it
 // waits on that dynamic import and gets its own deadline.
@@ -118,7 +119,7 @@ describe('MCP Management on the MCP Servers page', () => {
       </MemoryRouter>,
     )
     const sharing = await screen.findByRole('tab', { name: i18nT('pages.mcpPage.view_sharing') }, { timeout: LAZY_PAGE_TIMEOUT_MS })
-    fireEvent.mouseDown(sharing)
+    pressMouse(sharing)
     fireEvent.click(sharing)
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/mcp?view=sharing'))
     fireEvent.click(screen.getByRole('button', { name: 'back' }))
@@ -128,7 +129,7 @@ describe('MCP Management on the MCP Servers page', () => {
   it('keeps the server list mounted on the Sharing view, so staged edits survive', async () => {
     renderWithProviders(<McpPage />, { route: '/mcp' })
     const list = await screen.findByTestId('mcp-tab', undefined, { timeout: LAZY_PAGE_TIMEOUT_MS })
-    fireEvent.mouseDown(screen.getByRole('tab', { name: i18nT('pages.mcpPage.view_sharing') }))
+    pressMouse(screen.getByRole('tab', { name: i18nT('pages.mcpPage.view_sharing') }))
     await waitFor(() => expect(screen.getByRole('tab', { name: i18nT('pages.mcpPage.view_sharing') })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByTestId('mcp-tab')).toBe(list)
     expect(list).not.toBeVisible()

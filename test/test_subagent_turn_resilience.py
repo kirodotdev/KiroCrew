@@ -292,8 +292,13 @@ async def test_cancel_recovery_text_only_respawn_gets_resume_preamble():
         )
 
         # First attempt: bare prompt. Respawn: preamble present.
-        assert not build_msgs[0].startswith(_CANCEL_RESUME_PREFIX)
-        assert build_msgs[1].startswith(_CANCEL_RESUME_PREFIX)
+        # Each attempt is a fresh session, so each opens with its one AWS line.
+        from kiro_crew.context_assembly import aws_access
+
+        aws_line = aws_access.subagent_line()
+        assert build_msgs[0].startswith(aws_line)
+        assert not build_msgs[0].removeprefix(aws_line).startswith(_CANCEL_RESUME_PREFIX)
+        assert build_msgs[1].removeprefix(aws_line).startswith(_CANCEL_RESUME_PREFIX)
 
         task2 = mgr._tasks.get(info.id)
         if task2 is not None:
@@ -968,6 +973,11 @@ def test_no_raw_cancel_outside_chokepoint():
         # Shielded terminal-report tasks drained at shutdown — also not managed
         # runs; cancelling them cannot trigger a respawn.
         "report_task.cancel()",
+        # A session-sharing run's provider shutdown, cancelled by the reaper once its
+        # bounded wait runs out. It is a teardown step, not a managed run: cancelling
+        # it cannot trigger a respawn, and the run task itself is cancelled through
+        # the chokepoint right after.
+        "reap_shutdown.cancel()",
         # follow_up watchers (spawn_steer mode="follow_up") — observers, not
         # managed runs: no terminal marker applies, and cancelling one cannot
         # trigger a respawn (it only ever DISPATCHES via continue_conversation,
@@ -978,6 +988,13 @@ def test_no_raw_cancel_outside_chokepoint():
         # cancelling it cannot trigger a respawn. Left pending it would complete after
         # the close and re-attach the connection this method exists to release.
         "taskq_open_task.cancel()",
+        # A session-sharing run's provider shutdown, cancelled by the run's own
+        # teardown once its bounded wait runs out. It is a teardown step, not a
+        # managed run: cancelling it cannot trigger a respawn. The chokepoint cannot
+        # take it, because a recovering run (``_recovering``) reaches this teardown
+        # with no terminal marker set, and the chokepoint would then log a false
+        # error and spend the recovery budget of the record the respawn reuses.
+        "shared_shutdown.cancel()",
     )
     chokepoint_src = inspect.getsource(subagent_mod.SubagentManager._cancel_task_intentionally)
     assert "task.cancel()" in chokepoint_src

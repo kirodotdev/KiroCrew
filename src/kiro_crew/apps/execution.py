@@ -9,12 +9,14 @@ from drifting to different defaults.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from kiro_crew.sel import sel
 
@@ -100,7 +102,7 @@ def _wheel_copy_released(app_name: str) -> bool:
 
         return builtin_released(app_name)
     except Exception:  # noqa: BLE001 - an unanswerable question keeps today's root
-        logger.debug("builtin release check failed for %s", app_name, exc_info=True)
+        logger.debug("builtin release check failed", exc_info=True)
         return False
     finally:
         _released_guard.active = False
@@ -352,9 +354,10 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
 
     For every first-party manifest (the SAME sources and builtin-owned-install
     narrowing as :func:`builtin_app_names`, plus each app in *adopted*: a former
-    built-in whose adopted record keeps the gate's own-server trust, named by
-    ``builtin_adoption_gate``), read each entry of its ``agents``
-    list and map that agent's declared ``name`` to the app that ships it. Both
+    built-in adopted from its pin whose record keeps the gate's own-server trust or
+    whose wheel copy declares agent tools, named by ``builtin_adoption_gate``), read
+    each entry of its ``agents`` list and map that agent's declared ``name`` to the
+    app that ships it. Both
     the bare name and the ``f"{app}--{agent}"`` link form (the filename
     ``bridges._safe_link_name`` registers it under) are emitted, because a chat
     slot may carry either spelling depending on which surface bound it; both are
@@ -367,7 +370,9 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
     empty ``_app`` and its calls to its OWN MCP server never satisfy the
     app-own-server auto-approve. Deriving the owner from the agent restores that
     intra-app UX without trusting anything the client sent: the mapping comes
-    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`.
+    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`. The
+    gate's ``app-own-tools`` row reads the same map to know an app's own agent
+    (``own_agent_tools.gate_grants``).
 
     An agent name declared by MORE than one app is dropped entirely rather than
     resolved arbitrarily — ambiguous provenance must not grant either app's
@@ -516,6 +521,31 @@ def is_builtin_app(*, app_root: Path | None = None, app_name: str | None = None)
     return shipped_root is not None and resolved.is_relative_to(shipped_root)
 
 
+def _trust_settings() -> dict[str, object]:
+    """The ``agent`` execution-grant fields, as raw config values.
+
+    Every execution decision reads them (boot asks once per enabled app), so the
+    last read is reused while the config files are unchanged (``config.load_memo``);
+    each caller gets its own copies. Raises when the config cannot be loaded.
+    """
+    # Deferred to avoid importing the full config graph while it imports apps.
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    settings = load_memo.memoized("agent.apps_trust", KiroCrewConfig.load, _trust_settings_of)
+    return copy.deepcopy(settings)
+
+
+def _trust_settings_of(config: Any) -> dict[str, object]:
+    agent = config.agent
+    return {
+        "allow_third_party": getattr(agent, "apps_allow_third_party", False),
+        "names": copy.deepcopy(getattr(agent, "apps_trusted", [])),
+        "repositories": copy.deepcopy(getattr(agent, "apps_trusted_repositories", {})),
+        "local": copy.deepcopy(getattr(agent, "apps_trusted_local", [])),
+    }
+
+
 def third_party_execution_allowed() -> bool:
     """Return the operator's explicit third-party execution decision.
 
@@ -526,11 +556,7 @@ def third_party_execution_allowed() -> bool:
     cannot widen this process-level trust boundary.
     """
     try:
-        # Deferred to avoid importing the full config graph while it imports apps.
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        value = getattr(KiroCrewConfig.load().agent, "apps_allow_third_party", False)
-        return value is True
+        return _trust_settings()["allow_third_party"] is True
     except Exception as exc:  # noqa: BLE001 - unreadable policy must fail closed
         logger.error(
             "%s: config load failed (%s); refusing third-party app execution",
@@ -556,10 +582,7 @@ def trusted_app_names() -> frozenset[str]:
     ``agent.apps_allow_third_party`` boolean is for.
     """
     try:
-        # Deferred for the same reason as third_party_execution_allowed().
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        raw = getattr(KiroCrewConfig.load().agent, "apps_trusted", [])
+        raw = _trust_settings()["names"]
     except Exception as exc:  # noqa: BLE001 - unreadable policy must fail closed
         logger.error(
             "%s: config load failed (%s); refusing per-app trust grants",
@@ -599,12 +622,9 @@ def trusted_app_repository(app_name: str) -> str:
     unrelated install after its grant was removed.
     """
     try:
-        # Deferred for the same reason as third_party_execution_allowed().
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        agent = KiroCrewConfig.load().agent
-        raw_names = getattr(agent, "apps_trusted", [])
-        raw_repositories = getattr(agent, "apps_trusted_repositories", {})
+        settings = _trust_settings()
+        raw_names = settings["names"]
+        raw_repositories = settings["repositories"]
     except Exception as exc:  # noqa: BLE001 - unreadable policy has no usable binding
         logger.error(
             "%s: config load failed (%s); ignoring repository bindings",
@@ -623,11 +643,9 @@ def trusted_app_repository(app_name: str) -> str:
 def trusted_local_app_names() -> frozenset[str]:
     """Explicit local-source grant markers that also hold an active name grant."""
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        agent = KiroCrewConfig.load().agent
-        raw_names = getattr(agent, "apps_trusted", [])
-        raw_local = getattr(agent, "apps_trusted_local", [])
+        settings = _trust_settings()
+        raw_names = settings["names"]
+        raw_local = settings["local"]
     except Exception as exc:  # noqa: BLE001 - unreadable policy must fail closed
         logger.error(
             "agent.apps_trusted_local: config load failed (%s); ignoring local grants",
@@ -731,9 +749,19 @@ def _repository_grant_denied_for_binding(
     try:
         # Deferred with the resolver above to avoid execution -> registry import
         # recursion during module initialisation.
-        from kiro_crew.apps.registry import _same_git_target
+        from kiro_crew.apps.registry import _has_git_suffix, _same_git_target
 
         matches = bool(actual) and _same_git_target(binding, actual)
+        if (
+            matches
+            and repository is not None
+            and _has_git_suffix(binding) != _has_git_suffix(actual)
+        ):
+            # A clone target about to be used must carry the spelling the grant
+            # recorded. The one exception is the installed app's own recorded
+            # source: the update pin already holds it to that exact URL, so a
+            # grant stored without the suffix keeps covering its updates.
+            matches = _is_installed_source(app_name, actual)
     except Exception:  # noqa: BLE001 - comparison failure must not widen trust
         logger.warning("app trust repository comparison failed")
         matches = False
@@ -747,6 +775,16 @@ def _repository_grant_denied_for_binding(
         "execution trust does not match the current code source; revoke the grant "
         "and review this source before granting it again"
     )
+
+
+def _is_installed_source(app_name: str, repository: str) -> bool:
+    """Whether *repository* is, as text apart from credentials, *app_name*'s install URL."""
+    from kiro_crew.apps.manager import get_app
+    from kiro_crew.apps.registry import _same_git_url_text
+
+    installed = get_app(app_name)
+    source_url = installed.get("sourceUrl") if installed is not None else None
+    return isinstance(source_url, str) and _same_git_url_text(source_url, repository)
 
 
 def repository_bound_grant_denied(app_name: str, *, repository: str | None = None) -> str | None:

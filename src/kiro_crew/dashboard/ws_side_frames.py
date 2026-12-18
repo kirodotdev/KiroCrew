@@ -66,8 +66,7 @@ def broadcast_side_result(
     The event channel is intentionally separate from ``chat_message`` so
     receivers that don't subscribe to side simply don't see it; this
     keeps side deltas out of the main transcript by construction.
-    Receiver-side run-ID isolation is the frontend's responsibility via
-    ``local_side_run_ids``.
+    Receiver-side run-ID isolation is the frontend's responsibility.
 
     Set final=True on the terminal frame of a side turn so the frontend
     can flip the streaming flag off cleanly. A final assistant frame carries the

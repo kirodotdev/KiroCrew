@@ -41,6 +41,15 @@ from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
 
 logger = logging.getLogger(__name__)
 
+
+def _names_localhost(redirect: str) -> bool:
+    """Does *redirect* name ``localhost``, which a client may reach on ``[::1]``?"""
+    try:
+        return urllib.parse.urlsplit(redirect).hostname == "localhost"
+    except ValueError:
+        return False
+
+
 #: The switch: the feature preview ``dashboard.feature_previews.crew_oauth``
 #: (Settings > Feature previews), the only key read: a hand-edited
 #: ``connections.crew_oauth`` turns nothing on.
@@ -166,11 +175,15 @@ def _group_lock(slug: str) -> asyncio.Lock:
 
 
 class CrewOAuthError(Exception):
-    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…)."""
+    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…).
 
-    def __init__(self, code: str) -> None:
+    *port* is set only on ``callback_port_busy``: the loopback port that would not bind.
+    """
+
+    def __init__(self, code: str, *, port: int | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.port = port
 
 
 _NOT_CODE_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
@@ -474,6 +487,30 @@ def routed_slug(name: str, entry: Any, provider_for_server: Any, backend: str | 
     return slug if _chat_backend_bridged() or holds_grant(slug) is True else ""
 
 
+def bridge_serves_entry(name: str, entry: Any, provider_for_server: Any) -> bool:
+    """Whether Crew's sign-in could serve this entry once it holds the grant. Blocking.
+
+    :func:`routed_slug`'s per-entry checks, without custody, a backend or a held
+    grant, so a dashboard row offers the preview only where the bridge would serve
+    the entry. The owner record is left to the row's own ``ownerSignIn``.
+    """
+    from kiro_crew.connections.owner_servers import is_signable_name, remote_url
+
+    if not isinstance(entry, dict) or has_credential_header(entry.get("headers")):
+        return False
+    if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
+        provider = (
+            _dcr_provider(name, entry) if name in DCR_SLUGS else provider_for_server(name, entry)
+        )
+        return provider is not None
+    return (
+        remote_url(entry) is not None
+        and entry.get("type") != "sse"
+        and is_signable_name(name, entry)
+        and not _card_claims(name, entry)
+    )
+
+
 def bridges_chat_sessions() -> bool:
     """Whether an ordinary chat session may be bridged. Blocking.
 
@@ -504,6 +541,19 @@ def configured_entry_routed(slug: str) -> bool | None:
             entry = {"url": server.url, "headers": headers}
             return bool(routed_slug(slug, entry, provider_for_server))
     return None
+
+
+def routed_custom_key(name: str, url: str, headers: Any, declared_type: str) -> str:
+    """The :func:`custom_key` a chat reaches this owner-added row through, else ``""``. Blocking.
+
+    :func:`routed_slug` for the chat backend over the row's url, headers and
+    type (a legacy SSE server keeps its own path), so the row agrees with the bridge.
+    """
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    entry = {"url": url, "headers": headers, "type": declared_type}
+    key = routed_slug(name, entry, provider_for_server)
+    return key if is_custom_key(key) else ""
 
 
 def owns(slug: str) -> bool:
@@ -631,7 +681,16 @@ class TokenStore:
         self._vault = vault
 
     def read(self, slug: str) -> tuple[Tokens, str] | None:
-        held = self._vault.get_with_revision(token_entry_name(slug))
+        from cryptography.exceptions import InvalidTag
+
+        name = token_entry_name(slug)
+        try:
+            held = self._vault.get_with_revision(name)
+        except InvalidTag:
+            # This one entry does not open: nothing usable, like a pair that does not
+            # parse. A vault key that opens no entry at all raises here instead.
+            self._vault.get_items_readable([name])
+            return None
         if held is None:
             return None
         value, revision = held
@@ -682,14 +741,19 @@ async def _post_token(slug: str, form: dict[str, str]) -> dict[str, Any]:
     """POST the token endpoint; the decoded JSON answer. Never logs a value."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
+    url = _ENDPOINTS[slug]["token"]
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                _ENDPOINTS[slug]["token"],
+                url,
                 data=form,
                 headers={"Accept": "application/json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 if resp.status >= 400:
                     # Google and Asana answer a dead refresh token with a 400 whose
@@ -801,7 +865,7 @@ class SignIn:
             if own is not None:
                 # The owner's app registered its own loopback redirect: bind that
                 # port, for this one consent only.
-                await self._bind(*own)
+                await self._bind(*own, localhost=_names_localhost(self._redirect))
             else:
                 # One port for every DCR sign-in (or the gateway's own public
                 # route); ``state`` routes the callback here.
@@ -820,7 +884,9 @@ class SignIn:
         if not redirect:
             raise CrewOAuthError("client_not_configured")
         auth = provider["auth"]  # type: ignore[index]
-        await self._bind(int(auth["redirect_port"]), CALLBACK_PATH)
+        await self._bind(
+            int(auth["redirect_port"]), CALLBACK_PATH, localhost=_names_localhost(redirect)
+        )
         self._client = client
         self._redirect = redirect
         self.url = authorize_url(
@@ -828,8 +894,12 @@ class SignIn:
         )
         return self.url
 
-    async def _bind(self, port: int, path: str) -> None:
-        """Hold this consent's own callback listener on loopback *port*."""
+    async def _bind(self, port: int, path: str, *, localhost: bool = False) -> None:
+        """Hold this consent's own callback listener on loopback *port*.
+
+        A *localhost* redirect holds ``[::1]:<port>`` as well, since a client may
+        try that address first; with no IPv6 loopback it keeps ``127.0.0.1`` alone.
+        """
         from aiohttp import web
 
         from kiro_crew.connections.crew_oauth_dcr import titled_page
@@ -846,11 +916,56 @@ class SignIn:
         site = web.TCPSite(self._runner, "127.0.0.1", port)
         try:
             await site.start()
-        except OSError:
+        except OSError as exc:
+            # errno 10013 (WSAEACCES) or 13 is a refused bind, as a Windows excluded
+            # port range gives, with no holder; the row reason stays "busy", so the log
+            # is where the two cases differ.
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
             await self._runner.cleanup()
             self._runner = None
-            raise CrewOAuthError("callback_port_busy") from None
+            raise CrewOAuthError("callback_port_busy", port=port) from None
         self.bound_port = int(self._runner.addresses[0][1])
+        if localhost:
+            await self._bind_v6(self.bound_port)
+
+    async def _bind_v6(self, port: int) -> None:
+        """Hold ``[::1]:<port>`` beside the ``127.0.0.1`` listener, or none without IPv6.
+
+        Any other failure, a held port included, stops the sign-in rather than
+        leave ``[::1]:<port>`` to another process.
+        """
+        from aiohttp import web
+
+        from kiro_crew.dashboard import server
+        from kiro_crew.dashboard.entry_gate import _bind_ipv6_loopback
+
+        sock = None
+        try:
+            # The socket is bound here, not by TCPSite: asyncio's create_server
+            # drops EADDRNOTAVAIL and raises an OSError with no errno, which would
+            # read as a held port on a host without IPv6 loopback.
+            sock = await _bind_ipv6_loopback(server._bind_once, port)
+            if sock is None:
+                return
+            await web.SockSite(self._runner, sock).start()
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d on ::1, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
+            await self._runner.cleanup()
+            self._runner = None
+            self.bound_port = 0
+            raise CrewOAuthError("callback_port_busy", port=port) from None
 
     def _iss_trusted(self, iss: str | None) -> bool:
         """RFC 9207: does the callback's ``iss`` fit this sign-in's authorization server?"""
@@ -1132,6 +1247,8 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
     """Upstream revoke of *tokens* in the vendor's shape; best effort, never raises."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     if slug in DCR_SLUGS or is_custom_key(slug):
         from kiro_crew.connections.crew_oauth_dcr import revoke
 
@@ -1152,11 +1269,13 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
             values = {"token": token or tokens.refresh or tokens.access}
             if client is not None:
                 values.update(client_id=client.client_id, client_secret=client.client_secret)
+            proxy = await asyncio.to_thread(resolve_proxy, endpoint["revoke"])
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     endpoint["revoke"],
                     data={k: values[k] for k in form_fields},
                     allow_redirects=False,
+                    proxy=proxy,
                 ) as resp:
                     ok_field = endpoint.get("revoke_ok_field")
                     if resp.status != 200 or not ok_field:
@@ -1168,15 +1287,18 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
                         return False
                     return isinstance(body, dict) and body.get(ok_field) is True
         auth = aiohttp.BasicAuth(client.client_id, client.client_secret)
+        url = _ENDPOINTS[slug]["revoke"].format(
+            client_id=urllib.parse.quote(client.client_id, safe="")
+        )
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.delete(
-                _ENDPOINTS[slug]["revoke"].format(
-                    client_id=urllib.parse.quote(client.client_id, safe="")
-                ),
+                url,
                 json={"access_token": tokens.access},
                 auth=auth,
                 headers={"Accept": "application/vnd.github+json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 return resp.status in (204, 404)
     except (CrewOAuthError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
@@ -1357,7 +1479,10 @@ async def _start_mint_row(
     try:
         url = await sign_in.start()
     except CrewOAuthError as exc:
-        await _set_row(row, token, {"state": "failed", "reason": f"crew_oauth_{exc.code}"})
+        failed: dict[str, Any] = {"state": "failed", "reason": f"crew_oauth_{exc.code}"}
+        if exc.port is not None:
+            failed["port"] = exc.port
+        await _set_row(row, token, failed)
         _audit("connections_crew_oauth_sign_in", "error", slug, exc.code)
         return token
     from kiro_crew.security import oauth_url_contains_credential

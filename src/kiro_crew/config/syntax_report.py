@@ -192,14 +192,17 @@ def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError |
     """The syntax error in the config file at *path*, or None when it parses or is absent.
 
     Read as the person sees it on disk, BOM dropped: the report is about the bytes
-    they edited. Read through :func:`_read_regular_config_bytes`, so a name pointed at
-    a FIFO or a device is refused instead of blocking or never ending. An absent or
-    unreadable file is the loader's warning to give, not a syntax error, so it reads
-    as None here.
+    they edited. Line ends are read as the loader's ``read_config_text`` reads them,
+    with universal newlines, so a lone CR ends a line as it does in an editor and the
+    line and column are the ones the live watcher's note names. The endorsed-copy
+    check gets the bytes as read. Read through :func:`_read_regular_config_bytes`, so
+    a name pointed at a FIFO or a device is refused instead of blocking or never
+    ending. An absent or unreadable file is the loader's warning to give, not a syntax
+    error, so it reads as None here.
     """
     try:
         disk = _read_regular_config_bytes(path)
-        text = strip_utf8_bom(disk.decode("utf-8"))
+        text = strip_utf8_bom(disk.decode("utf-8")).replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError):
         return None
     try:
@@ -226,6 +229,22 @@ def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError |
     except RecursionError:
         return None
     return None
+
+
+def config_unreadable_fields() -> dict[str, str | int]:
+    """Where ``config.json`` stops parsing, for a refused save's answer. BLOCKING: reads it.
+
+    Always the file's path; the line, column and the parser's reason when the file
+    does not parse. A file that parses but still can't be read as settings (not one
+    object, not UTF-8, no read permission) has no position, so only the path. The
+    page that drew a screen before the app builds its sentence from these, since
+    the bell note that names the line can't be opened from there.
+    """
+    path = config_path()
+    found = syntax_error_in(path)
+    if found is None:
+        return {"path": str(path)}
+    return {"path": str(path), "line": found.line, "column": found.column, "reason": found.message}
 
 
 def find_config_syntax_errors() -> list[ConfigSyntaxError]:

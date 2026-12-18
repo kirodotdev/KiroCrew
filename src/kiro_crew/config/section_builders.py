@@ -21,7 +21,6 @@ schema/validation.
 
 from __future__ import annotations
 
-import logging
 import math
 from typing import Any
 
@@ -68,11 +67,13 @@ from kiro_crew.config.memory_sections import (
     STARTUP_RECALL_TIMEOUT_MAX_SECS,
     KnowledgeConfig,
     MemoryConfig,
+    MemoryIndexConfig,
     MemoryProviderConfig,
     SessionSummaryConfig,
     SkillsConfig,
     _coerce_embedding_provider,
     _read_auto_add_documents,
+    consolidation_selection_mode_from,
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
@@ -81,7 +82,11 @@ from kiro_crew.config.memory_sections import (
     lesson_fold_mode_from,
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
+    lesson_topic_index_mode_from,
+    lesson_triggers_mode_from,
     member_lesson_dedup_mode_from,
+    pinned_memory_mode_from,
+    pref_kind_routing_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -95,9 +100,13 @@ from kiro_crew.config.sections import (
     EXTRACTION_POOL_SIZE_MIN,
     FOLDER_INGEST_CHUNK_BUDGET_MAX,
     IMPORT_CHUNK_BUDGET_MAX,
+    SLACK_TRANSPORT_RELAY,
+    SLACK_TRANSPORT_SOCKET,
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
+    ComputerUseDesktopAgentConfig,
+    ComputerUseLiveConfig,
     DiscordConfig,
     FeishuConfig,
     IMessageConfig,
@@ -128,6 +137,7 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
     MessagingConfig,
@@ -159,8 +169,6 @@ from kiro_crew.stt.limits import MIN_PARTIAL_INTERVAL_MS as _STT_MIN_PARTIAL_INT
 from kiro_crew.stt.limits import MIN_SILENCE_MS as _STT_MIN_SILENCE_MS
 from kiro_crew.stt.limits import MIN_TIMEOUT_SECS as _STT_MIN_TIMEOUT_SECS
 from kiro_crew.work_vocab import WORK_MAX_DEPTH_MAX, WORK_MAX_DEPTH_MIN, coerce_dispatch_tags
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 # ---------------------------------------------------------------------------
 # Service sections (DTOs in ``config.service_sections``).
@@ -209,6 +217,11 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
     )
 
 
+def _build_cron_config(cron_data: dict) -> CronConfig:
+    section = SectionReader(CronConfig, cron_data)
+    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+
+
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
     section = SectionReader(CronHistoryConfig, cron_history_data)
     return CronHistoryConfig(
@@ -234,6 +247,8 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
     section = SectionReader(MonitoringConfig, data)
     return MonitoringConfig(
         prefer_structured_arming=prefer_structured_arming,
+        # Only a JSON ``true`` turns it on.
+        require_system_cli=section.get("require_system_cli") is True,
         max_runtime_secs=coerce_runtime_ceiling(section.get("max_runtime_secs")),
         budget_notice_pct=coerce_budget_notice_pct(section.get("budget_notice_pct")),
     )
@@ -293,9 +308,10 @@ def _work_ledger_max_depth(work_ledger_data: dict) -> int:
     raw = work_ledger_data["max_depth"]
     depth = _safe_int(raw, -1)  # -1 is below the floor, so an unreadable value is refused
     # Refused, not clamped: a clamped cap would read as configured while allowing a
-    # different number of levels. The default applies and the log says why.
+    # different number of levels. The default applies and the log says why, once per
+    # disk read of the config files: ``load()`` runs this on every call.
     if isinstance(raw, bool) or not (WORK_MAX_DEPTH_MIN <= depth <= WORK_MAX_DEPTH_MAX):
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: work_ledger.max_depth %r is not an integer from %d to %d; using %d",
             raw,
             WORK_MAX_DEPTH_MIN,
@@ -317,20 +333,21 @@ def _history_idle_hours(section: SectionReader) -> float:
     Consumers multiply it by 3600, so a stored string repeats and ``None`` raises.
     A number read from an older file (``"3"`` included) is kept; one that is not a
     positive finite number takes the default, and a positive one below
-    ``HISTORY_IDLE_HOURS_MIN`` is raised to it. Either change is logged.
+    ``HISTORY_IDLE_HOURS_MIN`` is raised to it. Either change is logged once per disk
+    read of the config files, since ``load()`` runs this on every call.
     """
     raw = section.get("history_idle_hours")
     default = float(section.default("history_idle_hours"))
     hours = _safe_float(raw, -1.0)  # -1 is below zero, so an unreadable value is refused
     if hours <= 0:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: memory.history_idle_hours %r is not a positive number; using %s",
             raw,
             default,
         )
         return default
     if hours < HISTORY_IDLE_HOURS_MIN:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: memory.history_idle_hours %r is below %s; using %s",
             raw,
             HISTORY_IDLE_HOURS_MIN,
@@ -361,6 +378,10 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         ollama_url=section.read("ollama_url", _safe_str),
         ollama_model=section.read("ollama_model", _safe_str),
         ollama_allow_remote=section.read("ollama_allow_remote", _safe_bool),
+        ollama_auth=section.read("ollama_auth", _safe_str),
+        ollama_aws_region=section.read("ollama_aws_region", _safe_str),
+        ollama_aws_service=section.read("ollama_aws_service", _safe_str),
+        ollama_aws_profile=section.read("ollama_aws_profile", _safe_str),
         embedding_threads=section.read("embedding_threads", _safe_int, 1, 256),
         # 0 is the documented "inherit embedding_threads" sentinel, so the
         # floor is 0 rather than 1 — clamping it to 1 would erase a
@@ -413,28 +434,44 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         writes_enabled=section.read("writes_enabled", _safe_bool),
         lesson_extraction_enabled=section.read("lesson_extraction_enabled", _safe_bool),
         kind_routing=kind_routing_mode_from(section.get("kind_routing")),
+        pref_kind_routing=pref_kind_routing_mode_from(section.get("pref_kind_routing")),
         extraction_instructions=extraction_instructions_from(
             section.get("extraction_instructions")
         ),
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
+        pinned_memory=pinned_memory_mode_from(section.get("pinned_memory")),
+        lesson_topic_index=lesson_topic_index_mode_from(section.get("lesson_topic_index")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
         fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
+        defer_unattended_consolidation=section.read("defer_unattended_consolidation", _safe_bool),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
         dream=dream_mode_from(section.get("dream")),
+        consolidation_selection=consolidation_selection_mode_from(
+            section.get("consolidation_selection")
+        ),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
             section.get("inject_lessons_per_turn")
         ),
+        lesson_triggers=lesson_triggers_mode_from(section.get("lesson_triggers")),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
         ),
         migrated=section.get("migrated"),
         provider=MemoryProviderConfig.from_raw(memory_data.get("provider")),
+        index=MemoryIndexConfig.from_raw(memory_data.get("index")),
+    )
+
+
+def coerce_extraction_pool_size(raw: object, default: int) -> int:
+    """``knowledge.extraction_pool_size`` clamped to 1..10; the extraction pool reads it here."""
+    return max(
+        EXTRACTION_POOL_SIZE_MIN, _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX)
     )
 
 
@@ -477,14 +514,10 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         embed_rate_limit=section.read(
             "embed_rate_limit", _safe_nonnegative_int, EMBED_RATE_LIMIT_MAX
         ),
+        extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
-            "extraction_pool_size",
-            lambda raw, default: max(
-                EXTRACTION_POOL_SIZE_MIN,
-                _safe_nonnegative_int(raw, default, EXTRACTION_POOL_SIZE_MAX),
-            ),
-            unclamped=_safe_nonnegative_int,
+            "extraction_pool_size", coerce_extraction_pool_size, unclamped=_safe_nonnegative_int
         ),
         extraction_effort=coerce_effort(section.get("extraction_effort")),
     )
@@ -495,6 +528,8 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
     return SkillsConfig(
         max_triggered=section.read("max_triggered", _safe_int),
         lazy_load=section.read("lazy_load", _safe_bool),
+        index_budget_chars=section.read("index_budget_chars", _safe_int),
+        project_always_budget_chars=section.read("project_always_budget_chars", _safe_int),
         auto_create_from_sessions=section.read("auto_create_from_sessions", _safe_bool),
         auto_refine_on_deviation=section.read("auto_refine_on_deviation", _safe_bool),
         auto_min_tool_calls=section.read("auto_min_tool_calls", _safe_int),
@@ -561,6 +596,14 @@ def _name_list(value: Any) -> list[str]:
     return [s.strip() for s in value if isinstance(s, str) and s.strip()]
 
 
+def _entry_list(value: Any) -> list[str]:
+    """Every entry of *value* when it is a list, stripped, a non-string as ``""``; else
+    ``[]``. Nothing is dropped, so the reader's own check sees a bad entry."""
+    if not isinstance(value, list):
+        return []
+    return [s.strip() if isinstance(s, str) else "" for s in value]
+
+
 def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
     # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
@@ -571,7 +614,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     _spawn_min = section.read("spawn_concurrency_min", _safe_int, 1)
     _spawn_max = section.read("spawn_concurrency_max", _safe_int, _spawn_min)
     return McpGatewayConfig(
-        enabled=bool(section.get("enabled")),
+        enabled=section.read("enabled", _safe_bool),
         # Absent -> True so installs that never configured this keep
         # rendering. A malformed value cannot be distinguished here: the
         # schema validator REMOVES an invalid value before the loader
@@ -657,6 +700,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),
@@ -677,6 +721,7 @@ def _build_instances_config(
         managed_env_endpoint=section.read("managed_env_endpoint", _safe_str),
         managed_env_start_url=section.read("managed_env_start_url", _safe_str),
         managed_env_profile_arn=section.read("managed_env_profile_arn", _safe_str),
+        managed_env_scopes=_entry_list(section.get("managed_env_scopes")),
         managed_env_ssh_region=section.read("managed_env_ssh_region", _safe_str),
         managed_env_kas_endpoint=section.read("managed_env_kas_endpoint", _safe_str),
         managed_env_kas_control_plane_endpoint=section.read(
@@ -753,7 +798,8 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
     names where a credential is and never holds one, so a value that is not
     secret://NAME or an absolute path is dropped, and the warning does not repeat
     it. Imported here, not at module load, so config load pulls in no relay
-    client code while both are empty.
+    client code while both are empty. Each warning is logged once per disk read of the
+    config files, since ``load()`` runs this on every call.
     """
     url = str(section.get("relay_viewer_cps_url") or "").strip()
     ref = str(section.get("relay_viewer_credential") or "").strip()
@@ -762,12 +808,12 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
 
         problem = lease_url_problem(url) if url else None
         if problem is not None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_cps_url ignored: %s",
                 problem.replace("lease service", "control plane"),
             )
         if ref and credential_reference_problem(ref) is not None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_credential ignored: it must be secret://NAME or the "
                 "absolute path of a file holding the credential, never the credential itself"
             )
@@ -783,7 +829,7 @@ def _relay_viewer_targets(section: SectionReader) -> dict[str, str]:
         from kiro_crew.auth.login.endpoints import OIDC_SCOPE_PREFIX_RE
 
         if OIDC_SCOPE_PREFIX_RE.fullmatch(prefix) is None:
-            logger.warning(
+            _sections._warn_agent_field_once(
                 "tunnel.relay_viewer_oidc_scope_prefix ignored: it must be lower-case "
                 "letters and underscores"
             )
@@ -820,6 +866,12 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False: a missing or unparseable value must mean "do not
         # draw on the operator's screen", never the reverse.
         cursor_motion=section.read("cursor_motion", _safe_bool),
+        # Default False for the same reason: an unreadable value sends the whole tree.
+        refresh_diff=section.read("refresh_diff", _safe_bool),
+        live=ComputerUseLiveConfig.from_raw(computer_use_data.get("live")),
+        desktop_agent=ComputerUseDesktopAgentConfig.from_raw(
+            computer_use_data.get("desktop_agent")
+        ),
     )
 
 
@@ -862,6 +914,12 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         use_tunnel_url=bool(section.get("use_tunnel_url")),
         show_thinking=bool(section.get("show_thinking")),
         show_timing_footer=bool(section.get("show_timing_footer")),
+        # Anything but the literal "relay" is the Crew's own socket, as before.
+        transport=(
+            SLACK_TRANSPORT_RELAY
+            if section.get("transport") == SLACK_TRANSPORT_RELAY
+            else SLACK_TRANSPORT_SOCKET
+        ),
         dm_single_session=bool(section.get("dm_single_session")),
         # Default True: a missing or non-boolean value keeps the built-in page.
         home_tab_builtin=section.read("home_tab_builtin", _safe_bool),
@@ -884,6 +942,9 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         thread_conductor_public_channels=section.read(
             "thread_conductor_public_channels", _safe_bool
         ),
+        # Only a real boolean is a choice: anything else reads as unset, which opens
+        # no Conductor thread and leaves new code channels to the earlier key.
+        conductor_mode=mode if isinstance(mode := section.get("conductor_mode"), bool) else None,
         # Default False: an unparseable value must never add user scopes or PKCE.
         slack_mcp=section.read("slack_mcp", _safe_bool),
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),
@@ -931,7 +992,6 @@ def _build_code_channel_defaults(raw: object) -> CodeChannelDefaultsConfig:
         model=_code_channel_default_str(data.get("model")),
         reasoning_effort=effort if is_valid_effort(effort) else None,
         approval_mode=_code_channel_approval_mode(data.get("approval_mode")),
-        # Only a real ``true`` is stored on; anything else reads as off (unset).
         conductor_mode=True if data.get("conductor_mode") is True else None,
     )
 
@@ -1011,6 +1071,7 @@ def _build_weixin_config(weixin_data: dict) -> WeixinConfig:
         base_url=str(section.get("base_url") or section.default("base_url")),
         dm_policy=str(section.get("dm_policy") or section.default("dm_policy")),
         allowed_user_ids=_coerce_opaque_str_ids(section.get("allowed_user_ids")),
+        owner_user_id=_owner_text(section.get("owner_user_id")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
     )
@@ -1043,6 +1104,9 @@ def _build_discord_config(discord_data: dict) -> DiscordConfig:
         # keep them as strings (JSON round-trip safe, matches the
         # transport's string comparison).
         allowed_user_ids=_coerce_str_ids(section.get("allowed_user_ids")),
+        # One snowflake through the list coercer, so a non-digit value is
+        # dropped to "" (no explicit owner) rather than kept.
+        owner_id=(_coerce_str_ids([section.get("owner_id")]) or [""])[0],
         allowed_thread_ids=_coerce_str_ids(section.get("allowed_thread_ids")),
         allowed_channel_ids=_coerce_str_ids(section.get("allowed_channel_ids")),
         auto_thread=bool(section.get("auto_thread")),

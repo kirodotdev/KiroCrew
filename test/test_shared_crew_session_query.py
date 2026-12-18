@@ -139,7 +139,7 @@ def test_the_owner_under_another_local_subject_still_finds_their_sessions(catalo
     mine = SessionQuery.from_query({"creator": "mine", "limit": "50"})
     page = query_sessions(_rows(catalog), mine, startup, exclude=_machine, viewer_ids=ids)
     assert page.total_matching == 2
-    assert viewer_ids(ALICE) == frozenset()
+    assert viewer_ids(ALICE) == frozenset({ALICE.id})
 
 
 def test_paging_walk_returns_every_match_once_newest_first(catalog):

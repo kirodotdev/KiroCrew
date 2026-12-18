@@ -56,7 +56,7 @@ def turns(monkeypatch) -> list[tuple[str, str]]:
     """Every turn a delivery started, as (slot key, prompt)."""
     seen: list[tuple[str, str]] = []
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         seen.append((slot.key, prompt))
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)

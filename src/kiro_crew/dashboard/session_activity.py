@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from kiro_crew import crew_pause
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, session_key_for
 from kiro_crew.dashboard.slot_preparing import is_preparing
 
@@ -83,7 +84,16 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
         _add(activity, "compaction")
     if is_preparing(slot):
         _add(activity, "preparing")
-    if bool(getattr(slot, "_pending_synthesis", False)):
+    # deferred: stop_report_hold loads the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # Armed while a person's Stop holds the tab, it starts nothing until the next turn;
+    # armed while a Pause all holds the session, nothing until Resume all or its Continue.
+    if (
+        bool(getattr(slot, "_pending_synthesis", False))
+        and not stop_report_hold.holds(slot)
+        and not (getattr(slot, "key", "") and crew_pause.holds_slot(slot))
+    ):
         _add(activity, "synthesis")
 
     key = (
@@ -135,6 +145,33 @@ def session_activity_for_key(state: Any, session_key: str) -> tuple[SessionActiv
         if slot is not None:
             return session_activity(state, slot, slot_key=session_key)
     return ()
+
+
+def session_background_launch_secs(state: Any, session_key: str) -> float | None:
+    """Seconds since *session_key*'s harness last launched background work, or None.
+
+    Read through the same slot spellings as :func:`session_activity_for_key`, then
+    the session that slot's turns run on. The harness reports a launch and never
+    its end, so this is the newest launch's age, not proof the work still runs.
+    Anything unreadable answers None.
+    """
+    getter = getattr(state, "get_slot", None)
+    get_provider = getattr(getattr(state, "sessions", None), "get_provider", None)
+    if not callable(getter) or not callable(get_provider) or not session_key:
+        return None
+    # deferred: the session package is not needed by this module's other readers.
+    from kiro_crew.session_parts.provider_probes import _provider_background_launch
+
+    for candidate in (session_key, f"dashboard_{session_key}"):
+        try:
+            slot = getter(candidate)
+            if slot is None:
+                continue
+            launch = _provider_background_launch(get_provider(effective_session_key(slot)))
+        except Exception:
+            return None
+        return launch[0] if launch is not None else None
+    return None
 
 
 def session_known_execution_active(activity: tuple[SessionActivity, ...]) -> bool:

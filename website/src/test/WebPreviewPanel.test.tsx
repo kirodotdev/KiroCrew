@@ -1,8 +1,9 @@
 import type React from 'react'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
+import { ApiError } from '../api/apiError'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import WebPreviewPanel, { normalizeUrl, setSessionPreviewUrl, setSessionPreviewPending, isolatePreviewHost, isDashboardOrigin, withCacheBuster, httpEmbedRefusal, isPotentiallyTrustworthyHost } from '../components/WebPreviewPanel'
@@ -477,6 +478,21 @@ describe('WebPreviewPanel', () => {
     await waitFor(() => expect(screen.getByTitle('Web preview')).toBeInTheDocument())
   })
 
+  it('names an unreadable config.json when the Allow save is refused, and links its note', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173'] } })
+    patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const input = screen.getByLabelText('Preview URL')
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:4200/app' } })
+    fireEvent.submit(input.closest('form') as HTMLFormElement)
+    fireEvent.click(screen.getByTestId('web-preview-allow-origin'))
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+  })
+
   it('frames the exact origin the user listed, through the cookie-isolation host swap', async () => {
     // The dashboard is served from `localhost`; the user lists `localhost:5173`
     // and loads that URL. The frame must load the ISOLATED host (127.0.0.1) so
@@ -502,6 +518,14 @@ describe('WebPreviewPanel', () => {
     await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
     expect(screen.getByTestId('web-preview-no-origins')).toBeInTheDocument()
     expect(screen.queryByTestId('web-preview-origin-picks')).toBeNull()
+  })
+
+  it('offers only the listed loopback origins as picks, never a listed dev name it would refuse', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173', 'myapp.test:80'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const picks = await screen.findByTestId('web-preview-origin-picks')
+    expect(picks.textContent).toContain('localhost:5173')
+    expect(picks.textContent).not.toContain('myapp.test')
   })
 
   it('a failed origins read says it failed, not that none are configured', async () => {
@@ -1416,7 +1440,9 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
       ? { ok: false, code: 'timeout', error: 'annotate stop timed out after 8000ms' }
       : impl(p, op, args))
     const seen: Event[] = []
-    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e))
+    const listening = new AbortController()
+    onTestFinished(() => listening.abort())
+    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e), { signal: listening.signal })
     fireEvent.click(screen.getByTestId('browser-annotations-send'))
     await waitFor(() => expect(seen).toHaveLength(1))
     await waitFor(() => expect(screen.getByText('annotate stop timed out after 8000ms')).toBeInTheDocument())

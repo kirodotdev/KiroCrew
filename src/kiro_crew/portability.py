@@ -66,10 +66,12 @@ from kiro_crew.history import (
     memory_mode_from_header_line,
 )
 from kiro_crew.home_path_rewrite import (
+    _project_paths,
     _read_path_file,
     archive_home,
     rewrite_staged_paths,
     this_home,
+    unmoved_folders,
 )
 from kiro_crew.mcp_cron import _log_cron_denial, _vet_shell_command
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME, is_host_local_store_state
@@ -106,6 +108,15 @@ from kiro_crew.portability_export import (
     recorded_apps,
     unbundled_apps,
 )
+
+# The archive builders live in a sibling and read this module's names when they run;
+# they are re-exported so callers keep importing them from here.
+from kiro_crew.portability_stream import (
+    ExportPlan,
+    create_export_zip,
+    plan_export,
+    stream_export_zip,
+)
 from kiro_crew.portability_templates import (
     AGENT_TEMPLATE_SECRET_PLACEHOLDER,
     AGENT_TEMPLATES_DIR,
@@ -134,6 +145,7 @@ from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.snapshot import (
     _DB_SIDECAR_GLOBS,
     COMPONENTS,
+    CRONS_HOME_FILE,
     EXPORT_MANIFEST_VERSION,
     NotificationCopyUnsupported,
     _copy_notifications,
@@ -149,6 +161,8 @@ from kiro_crew.snapshot import (
     _merge_notifications,
     _refuse_corrupt_source_databases,
     _staging_is_pinned,
+    _windows_cannot_write,
+    adopt_archive_crons_name,
     host_local_installable,
 )
 from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
@@ -161,14 +175,18 @@ class _SettingsRefused(Exception):
 
 
 def _read_archive_text(path: Path) -> str:
-    """The archive's *path* as text, read no further than the settings-document cap."""
+    """The archive's *path* as text, read no further than the settings-document cap.
+
+    One leading UTF-8 byte-order mark is dropped, as the live stores' own readers
+    drop it, so a document saved "UTF-8 with BOM" vets the same as one without.
+    """
     with open(path, "rb") as fh:
         raw = bounded_read(fh, _MAX_SETTINGS_DOCUMENT_BYTES + 1)
     if len(raw) > _MAX_SETTINGS_DOCUMENT_BYTES:
         raise _SettingsRefused(
             f"the archive's {path.name} is larger than {_MAX_SETTINGS_DOCUMENT_BYTES} bytes"
         )
-    return raw.decode("utf-8")
+    return strip_utf8_bom(raw.decode("utf-8"))
 
 
 def _read_archive_object(path: Path) -> dict:
@@ -198,23 +216,29 @@ def _read_archive_object(path: Path) -> dict:
     return doc
 
 
-def _move_home_paths(snap: Path, summary: dict) -> frozenset[str]:
+def _move_home_paths(snap: Path, summary: dict) -> tuple[frozenset[str], dict[str, str]]:
     """Move the staged archive's saved folder paths from its home to this one.
 
     Before either mode copies anything, so both install the moved paths. `project_dir` is
     only read here, to work out the archive's home; a restore never installs it. Returns the
     file names of the staged transcripts whose folder could not be moved: such a chat
     opens in the default workspace, and `_merge_sessions` counts the ones it installs.
+    Beside them, when this home is unknown (Windows) and nothing moves, it returns the
+    saved project folders (`_project_paths`), not yet looked up: once its trees are
+    restored, the import counts the ones it installs that are not on this computer
+    (`unmoved_folders`) as ``home_paths_unmoved``. Else an empty dict.
     """
-    # This home first: when it is unknown (Windows) no path the archive names is looked at.
+    # This home first: when it is unknown, the archive's home is never worked out.
     new_home = this_home()
-    old_home = archive_home(snap) if new_home is not None else None
-    if old_home is None or new_home is None:
-        return frozenset()
+    if new_home is None:
+        return frozenset(), _project_paths(snap)
+    old_home = archive_home(snap)
+    if old_home is None:
+        return frozenset(), {}
     rewrite = rewrite_staged_paths(snap, old_home, new_home)
     if rewrite.moved:
         summary["home_paths_moved"] = rewrite.moved
-    return rewrite.cleared_chats
+    return rewrite.cleared_chats, {}
 
 
 def _workspace_dir_verdict(staged: Path, mc: Path) -> tuple[Path | None, str | None]:
@@ -379,7 +403,7 @@ def _merge_settings(
     vetted: dict[str, object],
     summary: dict,
     channel_settings: ChannelSettings | None,
-) -> None:
+) -> bool:
     """Apply the archive's settings documents the way Merge applies everything: never overwrite.
 
     Per document, not per setting. A document this install LACKS is installed from the
@@ -403,8 +427,10 @@ def _merge_settings(
     Every document the archive carried that this Merge did not apply is named in
     ``summary["settings_kept"]``. The entries are the four file names above, never
     archive-authored text, so the list is bounded by construction (at most four).
+    Returns whether it installed the archive's ``config.json``.
     """
     kept: list[str] = []
+    config_restored = False
 
     def _keep(name: str, label: str, note: str = _KEPT_NOTE) -> None:
         kept.append(name)
@@ -432,6 +458,7 @@ def _merge_settings(
             else:
                 if installed:
                     summary["items"].append("config (restored)")
+                    config_restored = True
                 else:
                     _keep("config.json", "config")
 
@@ -482,6 +509,7 @@ def _merge_settings(
 
     if kept:
         summary["settings_kept"] = kept
+    return config_restored
 
 
 def _listing(directory: Path) -> dict[str, os.DirEntry]:
@@ -599,7 +627,7 @@ def _merge_sessions(
     *,
     allow_unpinned: bool,
     cleared: frozenset[str] = frozenset(),
-) -> None:
+) -> frozenset[str]:
     """Add the archive's dashboard chats this install does not have yet.
 
     Never overwrites: a transcript whose file name already exists here is left as
@@ -621,10 +649,11 @@ def _merge_sessions(
     installed transcripts are in *cleared*, the ones whose folder `_move_home_paths`
     dropped (left out when none). Copy failures roll back only this call's
     files under the stem lock and use the existing items/refused_merges reporting.
-    An archive without a ``sessions/`` tree records nothing.
+    An archive without a ``sessions/`` tree records nothing. Returns the file names
+    of the transcripts it installed.
     """
     if not _real_dir(_listing(snap).get(SESSIONS_DIR_NAME)):
-        return
+        return frozenset()
     src = snap / SESSIONS_DIR_NAME
     entries = _listing(src)
     threads_dir = entries.get(THREADS_DIR_NAME)
@@ -635,6 +664,7 @@ def _merge_sessions(
     dest = mc / SESSIONS_DIR_NAME
     history = ConversationLog(base_dir=dest)
     added = existing = withheld = failed = project_cleared = 0
+    installed: set[str] = set()
     for name in sorted(entries):
         entry = entries[name]
         stem = _chat_stem(name)
@@ -702,6 +732,7 @@ def _merge_sessions(
                             )
                         continue
                 added += 1
+                installed.add(name)
                 if name in cleared:
                     project_cleared += 1
     summary["sessions_added"] = added
@@ -716,6 +747,7 @@ def _merge_sessions(
         f"sessions (merged: {added} added, {existing} already here, {withheld} withheld, "
         f"{failed} failed)"
     )
+    return frozenset(installed)
 
 
 def _read_session_mtimes(zf: zipfile.ZipFile) -> dict[str, float]:
@@ -729,6 +761,7 @@ def _read_session_mtimes(zf: zipfile.ZipFile) -> dict[str, float]:
         for info in zf.infolist()
         if len(PurePosixPath(info.filename).parts) == 2
         and PurePosixPath(info.filename).name == "MANIFEST.json"
+        and not _skipped_on_import(PurePosixPath(info.filename).parts)
     ]
     if len(manifests) != 1 or manifests[0].file_size > _MAX_SETTINGS_DOCUMENT_BYTES:
         return {}
@@ -936,11 +969,24 @@ def apply_import_zip(
         if len(snap_dirs) != 1:
             raise ValueError(f"Expected 1 top-level directory in zip, found {len(snap_dirs)}")
         snap = snap_dirs[0]
+        adopt_archive_crons_name(snap)
+        # Only an import that will install cron state is refused while an old-location
+        # store waits to be moved, and still before anything live changes: a second store
+        # beside the old one would be kept by the move and the original jobs set aside.
+        if not memory_only and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                raise ValueError(f"Import refused: {unmoved}")
         cleared: frozenset[str] = frozenset()
+        unmoved_saved: dict[str, str] = {}
+        # The folders in `unmoved_saved` that a config or chat this import installs names.
+        unmoved_installed: set[str] = set()
         if memory_only:
             summary["components"] = ["memory"]
         else:
-            cleared = _move_home_paths(snap, summary)
+            cleared, unmoved_saved = _move_home_paths(snap, summary)
 
         # Re-vet imported cron commands before ANY path below consumes
         # crons.json (merge, copy, or replace). An import archive is
@@ -954,13 +1000,19 @@ def apply_import_zip(
         # auth bypass required (CWE-502, CWE-862). Apply the identical guard here
         # and drop any job that fails, so a mostly-benign backup still restores
         # its safe jobs instead of the whole import aborting.
-        dropped_crons, paused_crons = _sanitize_imported_crons(snap / "crons.json")
+        dropped_crons, paused_crons, unrunnable_crons = _sanitize_imported_crons(
+            snap / CRONS_HOME_FILE
+        )
         if dropped_crons:
             summary["rejected_crons"] = dropped_crons
         # Reported separately: these are restored in full and only need switching
         # on, so calling them "rejected" would tell the user their jobs are gone.
         if paused_crons:
             summary["paused_crons"] = paused_crons
+        # Restored paused as well, but this platform can never run them, so they
+        # need recreating rather than switching on.
+        if unrunnable_crons:
+            summary["unrunnable_crons"] = unrunnable_crons
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
@@ -1047,10 +1099,18 @@ def apply_import_zip(
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
-                    _do_replace(snap, mc, None, allow_unpinned=not staging_pinned)
+                    # Every component but `dashboard`: this import adds the archive's
+                    # chat folders itself, without overwriting this install's
+                    # (`import_folders` below).
+                    replaced = [c for c in COMPONENTS if c != "dashboard"]
+                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
+            # Replace installs each config document that passed the vetting.
+            unmoved_installed.update(
+                folder for name, folder in unmoved_saved.items() if name in vetted_settings
+            )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
         else:
@@ -1083,16 +1143,17 @@ def apply_import_zip(
                     summary["items"].append("memory (skipped: unreadable or corrupt memory.db)")
                     summary.setdefault("refused_merges", []).append("memory")
 
-            if (snap / "crons.json").is_file():
-                if (mc / "crons.json").is_file():
-                    if _merge_crons(snap / "crons.json", mc / "crons.json"):
+            if (snap / CRONS_HOME_FILE).is_file():
+                (mc / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+                if (mc / CRONS_HOME_FILE).is_file():
+                    if _merge_crons(snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE):
                         summary["items"].append("crons (merged)")
                     else:
                         # A refused merge imported zero jobs: name it and flag it in
                         # refused_merges so the handler logs the import as partial.
                         summary["items"].append("crons (skipped: unreadable or invalid cron store)")
                         summary.setdefault("refused_merges", []).append("crons")
-                elif _install_core_file_if_absent(snap / "crons.json", mc / "crons.json"):
+                elif _install_core_file_if_absent(snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE):
                     summary["items"].append("crons (copied)")
                 else:
                     summary["items"].append("crons (skipped: not a regular file)")
@@ -1118,7 +1179,9 @@ def apply_import_zip(
                 else:
                     summary["items"].append("hooks (skipped, already exists)")
 
-            _merge_settings(mc, vetted_settings, summary, channel_settings)
+            config_installed = _merge_settings(mc, vetted_settings, summary, channel_settings)
+            if config_installed and "config.json" in unmoved_saved:
+                unmoved_installed.add(unmoved_saved["config.json"])
 
             if (snap / "notifications.jsonl").is_file():
                 if (mc / "notifications.jsonl").is_file():
@@ -1193,7 +1256,14 @@ def apply_import_zip(
         # The chat folders follow the same rule (`dashboard.folder_portability`).
         if not memory_only:
             import_folders(snap, summary, folder_merge or merge_folders_on_disk(mc))
-        _merge_sessions(snap, mc, summary, allow_unpinned=not staging_pinned, cleared=cleared)
+        chats = _merge_sessions(
+            snap, mc, summary, allow_unpinned=not staging_pinned, cleared=cleared
+        )
+        unmoved_installed.update(folder for name, folder in unmoved_saved.items() if name in chats)
+        # Looked up only now that every tree this import restores is in place.
+        absent = unmoved_folders(unmoved_installed)
+        if absent:
+            summary["home_paths_unmoved"] = len(absent)
 
     if agent_templates and not memory_only:
         _install_agent_templates(zip_path, sorted(set(agent_templates)), summary)
@@ -1223,19 +1293,6 @@ def apply_import_zip(
         summary["missing_apps_unlisted"] = apps_unlisted
     return summary
 
-
-# The export-archive building API lives in a sibling module so this file stays
-# under the file-line cap; it is re-exported here so the import path callers use
-# (``from kiro_crew.portability import plan_export`` / ``stream_export_zip`` /
-# ``create_export_zip`` / ``ExportPlan``) is unchanged. The import is at the bottom
-# because portability_stream reads this module's helpers at call time, so every
-# name it needs must already be defined when it is imported.
-from kiro_crew.portability_stream import (  # noqa: E402,F401 - deferred re-export; see above
-    ExportPlan,
-    create_export_zip,
-    plan_export,
-    stream_export_zip,
-)
 
 # This module is the facade of the portable export and import. It keeps the import --
 # :func:`apply_import_zip` and the settings and session merges it runs -- and every name
@@ -1313,11 +1370,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.portability_templates import (  # noqa: F401
         _MANAGED_TEMPLATES,
+        _PREVIEW_DECLARED_KEYS,
+        _PREVIEW_DECLARES_MAX_CHARS,
         _SUBAGENT_REF_KEYS,
         _TEMPLATE_STEM_RE,
         _UNREADABLE_MEMBER,
         _archive_agent_templates,
         _clip,
+        _declared,
         _installed_specs,
         _installed_template_names,
         _template_refs_in_spec,
@@ -1326,7 +1386,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.portability_vetting import (  # noqa: F401
         _UNREADABLE_STORE,
         _publish_staged_cron_store,
-        _read_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,
     )

@@ -19,7 +19,25 @@ const seen = vi.hoisted(() => ({
   pinnedPrompt: null as null | { onToggleExpanded: () => void; onJump: () => void },
   toolGroups: [] as Array<{ onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number }>,
   welcome: null as null | { agentWelcome?: string },
+  thinkingTurnId: undefined as string | null | undefined,
+  thinkingOnChange: null as null | ((next: unknown) => void),
+  footerThinkingRow: undefined as undefined | null | ((statusRow: ReactNode) => ReactNode),
 }))
+
+vi.mock('../components/lazyRetry', async importOriginal => {
+  const real = await importOriginal<typeof import('../components/lazyRetry')>()
+  const lazyRetry = ((loader: never, options?: { scope?: string }) => {
+    if (options?.scope === 'thinking-tip-controller') {
+      return (p: { turnId: string | null; onChange: (next: unknown) => void }) => {
+        seen.thinkingTurnId = p.turnId
+        seen.thinkingOnChange = p.onChange
+        return null
+      }
+    }
+    return real.lazyRetry(loader, options)
+  }) as typeof real.lazyRetry
+  return { ...real, lazyRetry }
+})
 
 vi.mock('./chat/crew-window/CrewChatWindow', () => ({
   default: (p: { onClose?: () => void; target: unknown }) => { seen.crewWindow = p; return <div data-testid="crew-window" /> },
@@ -47,7 +65,10 @@ vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb
 vi.mock('./chat', async (orig) => ({
   ...(await orig<typeof import('./chat')>()),
   PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
-  ChatFooter: () => null,
+  ChatFooter: (p: { thinkingTipRow?: null | ((statusRow: ReactNode) => ReactNode) }) => {
+    seen.footerThinkingRow = p.thinkingTipRow
+    return <>{p.thinkingTipRow?.(<span data-testid="mock-thinking-status">Thinking…</span>)}</>
+  },
 }))
 vi.mock('./chat/TranscriptScrollShell', () => ({ default: ({ children, belowRows }: { children: ReactNode; belowRows?: ReactNode }) => <div data-testid="shell">{children}{belowRows}</div> }))
 vi.mock('./chat/CollapsibleToolGroup', () => ({
@@ -60,6 +81,11 @@ vi.mock('./chat/TurnNavigationMinimap', () => ({ default: () => null }))
 vi.mock('./chat/EarlierMessagesBar', () => ({ default: () => null }))
 vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string }) => { seen.welcome = p; return null } }))
 vi.mock('../components/SessionPulseSurveyCard', () => ({ default: () => null }))
+// The row reads the chat's rows from the store, which this file renders no
+// Provider for. The stand-in shows the props the view hands it.
+vi.mock('./chat/WhereYouLeftOffRow', () => ({
+  default: (p: { slot: string; busy: boolean }) => <div data-testid="where-you-left-off-host" data-slot={p.slot} data-busy={String(p.busy)} />,
+}))
 vi.mock('../components/ChatTranscriptSkeleton', () => ({ ChatTranscriptSkeleton: () => null }))
 vi.mock('../hooks/virtualizer/MeasureFarm', () => ({ MeasureFarm: () => null }))
 vi.mock('../api/client', () => ({ api: {} }))
@@ -98,6 +124,9 @@ beforeEach(() => {
   seen.pinnedPrompt = null
   seen.toolGroups = []
   seen.welcome = null
+  seen.thinkingTurnId = undefined
+  seen.thinkingOnChange = null
+  seen.footerThinkingRow = undefined
 })
 
 describe('ChatPaneChrome', () => {
@@ -190,6 +219,20 @@ describe('ChatTitleOverlay', () => {
     expect(phone.setSidebarPinned).not.toHaveBeenCalled()
   })
 
+  it('puts a waiting jump\'s spinner in its own spot after the title, apart from the trailing controls, and nothing when none is handed in', () => {
+    const { unmount } = render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.queryByTestId('header-jump-spinner')).toBeNull()
+    unmount()
+    render(<ChatTitleOverlay {...base({ headerSpinner: <span data-testid="the-spinner" /> })} />)
+    const slot = screen.getByTestId('header-jump-spinner')
+    expect(slot.contains(screen.getByTestId('the-spinner'))).toBe(true)
+    // Set apart from the trailing group by the row's free space (the grow
+    // area pushes it left with mr-auto), so the row's action groups stay two wide.
+    expect(slot.className).toContain('mr-auto')
+    expect(slot.parentElement!.className).toContain('grow')
+    expect(slot.closest('.ml-auto')).toBeNull()
+  })
+
   it('names the split chord the keyboard has in the enter-split hover text', () => {
     render(<ChatTitleOverlay {...base({ splitFeatureEnabled: true, enterSplit: vi.fn() })} />)
     expect(screen.getByRole('button', { name: 'Enter split view' }).getAttribute('title')).toBe('Split view (Ctrl+D)')
@@ -224,6 +267,17 @@ describe('ChatTitleOverlay', () => {
     expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
   })
 
+  it('tints the title row for a coloured session unless the header band is off, and keeps the dot either way', () => {
+    const colored = { '--session-color': '#e11d48' }
+    const { container, unmount } = render(<ChatTitleOverlay {...base({ headerColorStyle: colored })} />)
+    expect(container.querySelector('.chat-header-colored')).not.toBeNull()
+    expect(container.querySelector('.chat-header-dot')).not.toBeNull()
+    unmount()
+    const off = render(<ChatTitleOverlay {...base({ headerColorStyle: colored, headerBand: false })} />)
+    expect(off.container.querySelector('.chat-header-colored')).toBeNull()
+    expect(off.container.querySelector('.chat-header-dot')).not.toBeNull()
+  })
+
   it('links a session mirrored to a Slack thread to that thread in the header', () => {
     const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: { key: 'slot-a', messages: 0, running: false, slack_linked: false } as never })} />)
     expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
@@ -233,6 +287,26 @@ describe('ChatTitleOverlay', () => {
     } as never })} />)
     expect(screen.getByTestId('slack-thread-link-header')).toHaveAttribute('href', threadUrl('C0THREAD1', TS1))
     expect(screen.queryByTestId('code-channel-badge-header')).toBeNull()
+  })
+
+  it('puts the session\'s Slack link at the trailing edge, right before Pop out or, in a pop-out window, Return', () => {
+    // The box that grows into the row's free space holds the link, and the
+    // controls' group follows it directly, led by Pop out / Return.
+    const leadsControls = (chip: HTMLElement, control: HTMLElement) => {
+      expect(chip.parentElement).toHaveClass('grow', 'justify-end')
+      expect(chip.parentElement!.nextElementSibling).toBe(control.parentElement)
+      expect(control.parentElement!.firstElementChild).toBe(control)
+    }
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false, slack_linked: true, slack_channel: 'C0THREAD1', slack_thread_ts: TS1,
+    } as never })} />)
+    leadsControls(screen.getByTestId('slack-thread-link-header'), screen.getByRole('button', { name: /pop out/i }))
+    unmount()
+    render(<ChatTitleOverlay {...base({ popout: true, embedMode: 'chat', currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false,
+      code_channel: { channel_name: 'fix-login', status: 'active', web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' },
+    } as never })} />)
+    leadsControls(screen.getByTestId('code-channel-badge-header'), screen.getByRole('button', { name: 'Return to main window' }))
   })
 
   it('offers no reveal on an embedded chat, and renames the active session', () => {
@@ -338,6 +412,58 @@ describe('ChatTranscriptView', () => {
     expect(seen.toolGroups).toHaveLength(0)
   })
 
+  it('hands the shared raw-turn scope to the thinking placement', async () => {
+    renderView(<ChatTranscriptView {...base([], { tipTurnId: 'generation-a:7' })} />)
+    await waitFor(() => expect(seen.thinkingTurnId).toBe('generation-a:7'))
+  })
+
+  it('rejects the prior scoped row in the same commit when slot or turn identity changes', () => {
+    const rawTurnId = ':1'
+    const { rerender } = renderView(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-a', tipTurnId: rawTurnId, slotRunning: true,
+    })} />)
+    act(() => {
+      seen.thinkingOnChange!({
+        slotKey: 'slot-a',
+        scope: rawTurnId,
+        row: () => <span data-testid="stale-thinking-tip">old A tip</span>,
+      })
+    })
+    expect(screen.getByTestId('stale-thinking-tip')).toBeInTheDocument()
+
+    rerender(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-b', tipTurnId: rawTurnId, slotRunning: true,
+    })} />)
+    expect(screen.queryByTestId('stale-thinking-tip')).toBeNull()
+    expect(seen.footerThinkingRow).toBeNull()
+
+    rerender(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-b', tipTurnId: null, slotRunning: true,
+    })} />)
+    expect(screen.queryByTestId('stale-thinking-tip')).toBeNull()
+    expect(seen.footerThinkingRow).toBeNull()
+  })
+
+  it('rejects a prior load-error row when two slots both lack turn identity', () => {
+    const { rerender } = renderView(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-a', tipTurnId: null, slotRunning: true,
+    })} />)
+    act(() => {
+      seen.thinkingOnChange!({
+        slotKey: 'slot-a',
+        scope: null,
+        row: () => <span data-testid="stale-thinking-error">old A error</span>,
+      })
+    })
+    expect(screen.getByTestId('stale-thinking-error')).toBeInTheDocument()
+
+    rerender(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-b', tipTurnId: null, slotRunning: true,
+    })} />)
+    expect(screen.queryByTestId('stale-thinking-error')).toBeNull()
+    expect(seen.footerThinkingRow).toBeNull()
+  })
+
   it("names what the warm catch-up checks inside a reply bubble while the gateway prepares it, and nothing once it is done", async () => {
     const caption = 'Checking 2 PRs on GitHub for “Ship the fix”.'
     const slot = (preparing: boolean) => ({ key: 'crew-a', messages: 1, running: false, preparing, preparing_text: preparing ? caption : '', preparing_lang: preparing ? 'en' : '' }) as never
@@ -369,6 +495,35 @@ describe('ChatTranscriptView', () => {
     expect(p.decideRow).toHaveBeenCalledWith(pending, 'approve')
     await act(async () => { await noId.onApprove('approve') })
     expect(p.decideRow).toHaveBeenLastCalledWith(undefined, 'approve')
+  })
+
+  describe('the "Where you left off" row', () => {
+    const leftOff = () => screen.queryByTestId('where-you-left-off-host')
+    const opened = (over: Partial<TranscriptProps> = {}) => base([], { activeSlot: 'chat-a', slotLoading: false, slotSwitchTarget: null, ...over })
+
+    it('mounts for the open chat once its history has loaded, not busy while nothing runs', () => {
+      renderView(<ChatTranscriptView {...opened()} />)
+      expect(leftOff()?.dataset).toMatchObject({ slot: 'chat-a', busy: 'false' })
+    })
+
+    it.each([
+      ['embedded', { embedded: true }],
+      ['popped out', { popout: true }],
+      ['still loading its history', { slotLoading: true }],
+      ['reloading in place', { slotSwitchTarget: 'chat-a' }],
+      ['not open', { activeSlot: null }],
+    ])('does not mount while the chat is %s', (_case, over) => {
+      renderView(<ChatTranscriptView {...opened(over as Partial<TranscriptProps>)} />)
+      expect(leftOff()).toBeNull()
+    })
+
+    it.each([
+      ['a turn runs', { slotRunning: true }],
+      ['a catch-up is being prepared', { currentSlot: { key: 'chat-a', messages: 1, running: false, preparing: true } as never }],
+    ])('is busy while %s', (_case, over) => {
+      renderView(<ChatTranscriptView {...opened(over)} />)
+      expect(leftOff()?.dataset.busy).toBe('true')
+    })
   })
 
   // #23564: a cron note is read against a transcript the user can see. While the

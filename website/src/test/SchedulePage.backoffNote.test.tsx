@@ -68,6 +68,9 @@ describe('SchedulePage Next run column — failure backoff note', () => {
 
     const note = screen.getByText(/^Delayed until \S.* · 6 failures in a row$/)
     expect(note).toBeInTheDocument()
+    // 11px text: the raw `--warn` is about 3.4:1 on the table, `--warn-text` clears 4.5:1.
+    expect(note).toHaveClass('text-warn-text')
+    expect(note).not.toHaveClass('text-warn')
     // The cell's tooltip carries the note and what ends the delay, for a reader
     // who hovers the time.
     const title = note.closest('td')?.getAttribute('title') ?? ''

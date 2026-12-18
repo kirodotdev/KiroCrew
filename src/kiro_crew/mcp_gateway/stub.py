@@ -15,9 +15,8 @@ Register fields match :meth:`PoolKey.from_register`; hashes use SHA-256
 (stdlib). Bridge phase is NOT wrapped in a timeout (learned correction
 — a single timeout around a long-lived session silently kills healthy
 streams). Import budget: stdlib, ``transport`` and the stdlib-only leaves it
-needs to connect. The stub runs once per session per MCP server, so anything
-else -- pool, config, metrics, the caller and cleanup helpers -- is imported by
-the function that uses it (see :data:`_DEFERRED`), and
+needs to connect. The stub runs once per session per MCP server, so what it may
+load while bridging is bounded (see the import-budget comment below), and
 ``test_mcp_gateway_stub_import_budget.py`` holds the line.
 """
 
@@ -29,13 +28,15 @@ import contextlib
 import importlib as _importlib
 import logging
 import os
+import re
 import signal
 import sys
 import sys as _sys
-from typing import TYPE_CHECKING, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from kiro_crew import _facade_mirror
 from kiro_crew.executors import configure_default_executor, subprocess_executor
+from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags, format_pool_label
 from kiro_crew.mcp_gateway.stub_bridge import (
     StubSession,
@@ -47,6 +48,7 @@ from kiro_crew.mcp_gateway.stub_bridge import (
 )
 from kiro_crew.mcp_gateway.stub_fallback import (
     _keep_socket_across_exec,
+    _secret_refusal_reason,
     alog_fallback,
     fallback_exec,
 )
@@ -57,6 +59,7 @@ from kiro_crew.mcp_gateway.stub_link import (
     _FALLBACK_CLASSES,
     _HANDSHAKE_TIMEOUT_SECS,
     _REJECT_CLASS_CAPACITY,
+    _REJECT_CLASS_ISOLATION,
     _SPAWN_QUEUE_WAIT_BUDGET_SECS,
     FallbackRequestedError,
     _adopt_read_ceiling,
@@ -65,6 +68,7 @@ from kiro_crew.mcp_gateway.stub_link import (
     _rejection_class,
     _serve_capacity_refusal,
     _serve_refusal,
+    _serve_terminal_error,
     _split_abandoned_ids,
     handshake,
     must_degrade_nonce_blind,
@@ -87,11 +91,12 @@ from kiro_crew.mcp_gateway.stub_register import (
 #   Register payload and connects on every start -- so importing them here
 #   rather than inside a function changes when, not whether, and the eager
 #   spelling is the readable one.
-# * ``mcp_gateway.pool``, ``metrics.events`` and ``jsonl_util`` are NOT on that
-#   path, and ``pool`` in particular costs the whole config package (its body
-#   resolves the read-buffer ceiling, which reads config). They are imported by
-#   the function that needs them: a reconnect counter, a fallback record, a
-#   degrade check. ``test_mcp_gateway_stub_import_budget.py`` holds that line.
+# * ``mcp_gateway.pool`` and ``jsonl_util`` are NOT on that path, and ``pool``
+#   in particular costs the whole config package (its body resolves the
+#   read-buffer ceiling, which reads config). They are imported by the function
+#   that needs them: a fallback record, a degrade check. The stub records no
+#   metric: the daemon counts a reconnect, so the stub never builds a recorder.
+#   ``test_mcp_gateway_stub_import_budget.py`` holds that line.
 #
 # The ceiling the stub DOES need comes from the stdlib-only ``read_limits``
 # leaf, and the pool label it logs comes from ``hashing.format_pool_label``, so neither
@@ -112,7 +117,26 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     overlay that spells the flags out directly parses the same way.
     """
     argv = expand_stub_flags(sys.argv[1:] if argv is None else argv)
-    p = argparse.ArgumentParser(
+    args = _flag_parser().parse_args(argv)
+    if args.socket is None:
+        args.socket = (
+            os.environ.get("KIROCREW_MCP_SOCKET")
+            or os.environ.get("MC_MCP_SOCKET")
+            or _default_socket_path()
+        )
+    return args
+
+
+def _flag_parser(
+    parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
+    """The parser of the stub's own flags: the one statement of what each flag means.
+
+    It reads nothing but the argv it is handed, so :func:`read_stub_flags` can ask
+    it about a launch that is not running. ``--socket`` is left ``None`` when
+    absent; :func:`_parse_args` fills it from this process.
+    """
+    p = parser_class(
         prog="kirocrew-mcp-stub",
         description="KiroCrew MCP shim: proxies kiro-cli stdio to the local gateway",
     )
@@ -145,6 +169,17 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
              "(/proc/<pid>/cmdline).",
     )
     p.add_argument("--auto-approve", default="", dest="auto_approve")
+    p.add_argument(
+        "--granted-tools",
+        default=None,
+        dest="granted_tools",
+        help=(
+            "JSON list of the tools of this server the agent spec's tools "
+            "grants one by one (@server/<tool>). Absent when it grants the "
+            "whole server. The session's tools/list answers are narrowed to "
+            "these names, the list a spec-declared server gives the same spec."
+        ),
+    )
     p.add_argument("--approval-mode", default="interactive", dest="approval_mode")
     p.add_argument("--trust-all", action="store_true", dest="trust_all")
     p.add_argument(
@@ -191,10 +226,7 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
             "gets applied to a shared backend."
         ),
     )
-    p.add_argument(
-        "--socket",
-        default=os.environ.get("KIROCREW_MCP_SOCKET") or os.environ.get("MC_MCP_SOCKET") or _default_socket_path(),
-    )
+    p.add_argument("--socket", default=None)
     p.add_argument("--real-stub", default=None, dest="real_stub")
     # The read ceiling, pre-resolved from config by the rewriter that wrote this
     # overlay. Taking it on argv is what keeps a running stub out of the config
@@ -203,7 +235,49 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     # ``int``: an unparsable value must degrade to the resolver, and argparse's
     # own int conversion would exit the process instead.
     p.add_argument("--read-limit", default=None, dest="read_limit")
-    return p.parse_args(argv)
+    return p
+
+
+#: An interpreter switch that takes no argument: the only kind of token a stub
+#: launch carries ahead of ``-m`` (``platform_compat.isolated_python_argv``).
+_BARE_INTERPRETER_SWITCH = re.compile(r"-[BEIOPRSbdqsuv]+")
+
+
+class _FlagReader(argparse.ArgumentParser):
+    """:func:`_flag_parser` for an argv that is read, not run: a refused argv raises."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        # No ``-h``: the built-in help action prints and exits, and a read does neither.
+        super().__init__(add_help=False, **kwargs)
+
+    def error(self, message: str) -> NoReturn:
+        raise ValueError(message)
+
+
+def read_stub_flags(args: Any) -> Optional[argparse.Namespace]:
+    """The flags the stub launched by an ``mcpServers`` entry's *args* would run with.
+
+    ``None`` when *args* is not a list of strings, does not run this module
+    (``-m`` :data:`~kiro_crew.mcp_gateway.STUB_MODULE`, behind nothing but
+    interpreter switches that take no argument), carries a flag envelope that
+    cannot be read, or holds flags the stub's parser refuses: such a stub exits
+    before it serves. The tokens after the module are read as the launched
+    process reads them, envelope splice then that same parser, so a flag is seen
+    exactly where a started stub sees it and a flag's value is never taken for a
+    flag. ``socket`` is ``None`` unless the argv names one.
+    """
+    if not isinstance(args, list) or not all(isinstance(token, str) for token in args):
+        return None
+    for i, token in enumerate(args[:-1]):
+        if token == "-m" and args[i + 1] == STUB_MODULE:
+            try:
+                return _flag_parser(_FlagReader).parse_args(expand_stub_flags(args[i + 2 :]))
+            except ValueError:
+                return None
+        if not _BARE_INTERPRETER_SWITCH.fullmatch(token):
+            # A script, ``-c`` or a switch with a value: Python runs that, not ``-m``.
+            return None
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -242,9 +316,13 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
-    from kiro_crew import platform_compat  # noqa: F401
+    from kiro_crew import inherited_signal_ignores, platform_compat  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
-    from kiro_crew.kas_env_shim import windows_child_command  # noqa: F401
+    from kiro_crew.kas_env_shim import (  # noqa: F401
+        _child_exit_status,
+        windows_bind_children_to_self,
+        windows_child_resolution,
+    )
     from kiro_crew.mcp_caller import (  # noqa: F401
         CallerContext,
         _parent_pid,
@@ -280,7 +358,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EXIT_UNRESOLVED_SECRET,
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
-        _child_exit_status,
+        _fallback_filtered_child,
         _fallback_log_path,
         _fallback_spawn_child,
         _fallback_target_is_own_control_plane,
@@ -306,7 +384,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _REFUSAL_EMPTY_LISTS,
         _REFUSAL_PROTOCOL_VERSION,
         _REJECT_CLASS_COMPAT,
-        _REJECT_CLASS_ISOLATION,
         _REPLAY_INIT_TIMEOUT_SECS,
         _REPLAY_OK,
         _REPLAY_REFUSE,
@@ -317,6 +394,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUPERVISOR_LIVENESS_PING_INTERVAL_SECS,
         _SUPERVISOR_RESPAWN_BACKOFF_MAX_SECS,
         _SUPERVISOR_RESPAWN_CYCLE_SECS,
+        _UNAVAILABLE_TOOL,
         READ_BUFFER_LIMIT_BYTES,
         TARGET_UNKNOWN_REASON,
         StaleGenerationError,
@@ -336,6 +414,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BINARY_HASH_CAP_BYTES,
         _CONFIG_SNAPSHOT_PLACEHOLDER,
         _KIROCREW_MCP_SUBCOMMANDS,
+        _SCRIPT_SUFFIXES,
         _ancestor_pids,
         _binary_version,
         _crew_home,
@@ -351,6 +430,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         binary_fingerprint,
         pool_binary_version,
     )
+    from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,
         StartPriority,
@@ -456,6 +536,41 @@ async def _recaller_loop(
         return
 
 
+def _attested_control_plane(args: argparse.Namespace) -> bool:
+    """Whether this stub's target is Kiro Crew's own managed control-plane launch.
+
+    The same vetting gatewayd runs before it spawns a backend unwrapped
+    (``stub_fallback._fallback_target_is_own_control_plane``): the name must be
+    reserved AND the binary, args and env must be the managed invocation's. Only
+    then does a confined session keep the broker path, since gatewayd runs that
+    launch by attestation and never in the shared sandbox; run here it would lose
+    the authenticated gateway path. A reserved name with any other launch runs per
+    chat like a third-party server. The env judged is the server's declared env,
+    not this stub's inherited one. Fails closed. Imported only on this branch.
+    """
+    from kiro_crew.mcp_gateway import stub_fallback, stub_register
+
+    try:
+        return stub_fallback._fallback_target_is_own_control_plane(
+            args,
+            stub_register._resolve_target_args(args),
+            # gatewayd's launch drops every inherited LD_*/DYLD_*/PYTHON* key
+            # (daemon/launch.py env_target_resolver), the only keys the verdict
+            # reads, so only the declared env can deny it.
+            stub_register._parse_env_file(getattr(args, "env_file", "") or ""),
+        )
+    except Exception:  # noqa: BLE001 -- not attested: the closed side
+        return False
+
+
+#: What the Kiro CLI harness sets on every kiro-cli it starts, so the stubs that
+#: kiro-cli starts inherit it: ``acp.types.KIRO_CLI_CLIENT_APPLICATION_ENV`` and
+#: its value, spelled out because ``acp.types`` imports the agent SDK, which a
+#: stub must not load (``test_mcp_gateway_stub_import_budget``).
+_KIRO_CLI_CLIENT_APPLICATION_ENV = "KIRO_CLI_CLIENT_APPLICATION"
+_KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
+
+
 async def _amain(argv: Optional[list[str]] = None) -> int:
     # ── Name the default executor ──
     # asyncio.to_thread and run_in_executor(None, ...) route onto the loop's
@@ -482,6 +597,18 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # refusing stub opens no connection and names no target (``--refuse``).
         logger.info("refusing: no tools for server %r agent %r", args.server, args.agent)
         return await _serve_refusal(StubSession(), server=args.server)
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    if os.environ.get(PER_CHAT_ENV) == "1" and not _attested_control_plane(args):
+        # A session fenced tighter than a shared backend: run the server here, per
+        # chat, inside its sandbox (``session_confinement``). A server whose env
+        # holds a ``secret://`` value cannot run here, so it answers with why.
+        reason = _secret_refusal_reason(args)
+        if reason:
+            return await _serve_refusal(StubSession(), server=args.server, reason=reason)
+        logger.info("per-chat session: running %r here, not on the gateway", args.server)
+        fallback_exec(args)
+        return 1  # unreachable
     _adopt_read_ceiling(args)
     # build_register_payload -> _build_caller_block -> CallerContext.from_env
     # does a synchronous /proc ancestry walk + file reads (and _binary_version
@@ -513,6 +640,13 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         return 1  # unreachable
     except FallbackRequestedError as exc:
         await alog_fallback(exc.reason, payload["stub_uuid"], pool_label, args)
+        reason = _secret_refusal_reason(args) if exc.reject_class == _REJECT_CLASS_ISOLATION else ""
+        if reason:
+            # Refused from inside a confined runtime, and the server cannot run
+            # per chat: say so instead of exiting with a crash.
+            return await _serve_refusal(
+                StubSession(), server=args.server, reason=reason, stop_event=stop_event
+            )
         logger.warning("handshake failed (%s); falling back pool=%s", exc.reason, pool_label)
         fallback_exec(args)
         return 1  # unreachable
@@ -685,6 +819,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # captured handshake and the ending reason all live here precisely because a
     # connection dies with the daemon and the stub does not.
     session = StubSession()
+    session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )
@@ -837,8 +972,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             isinstance(capabilities, list) and "bridge_ping" in capabilities
         )
 
-    # Terminal: the bridge ended for a reason no reconnect can address, or the
-    # reconnect budget ran out.
+    # Terminal: the bridge ended for a reason no reconnect can address, the
+    # reconnect was refused, or its budget ran out.
     #
     # Deliberately NOT followed by fallback_exec. The four pre-flight fallback
     # sites work because kiro-cli's ``initialize`` is still unread in fd0, so the
@@ -857,19 +992,31 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     for _held_id in session.take_pending_request_ids():
         if _held_id not in session.outstanding_ids:
             session.outstanding_ids.append(_held_id)
+    if session.server_replaced:
+        message = (
+            "This MCP server was replaced by one that answers differently, so "
+            "this session's tools for it are stale and the call was not sent. "
+            "Start a new session to load its current tools."
+        )
+    elif session.target_withdrawn:
+        message = (
+            "This MCP server stopped being shared while this call ran, so "
+            "the call was stopped. Start a new session to use the server "
+            "again; it then runs in that session."
+        )
+    else:
+        message = (
+            "Gateway stopped responding and could not be reached again; "
+            "this call was failed so it would not hang. Start a new session "
+            "to restore these tools."
+        )
     if session.outstanding_ids:
         _abandoned = session.outstanding_ids
         # Dropped as they are answered: this is the last writer, but leaving them
         # listed would let any future path here emit a second response for an id
         # kiro-cli has already been given one for.
         session.outstanding_ids = []
-        await _emit_error_frames(
-            _abandoned,
-            "Gateway stopped responding and could not be reached again; this "
-            "call was failed so it would not hang. Start a new session to "
-            "restore these tools.",
-            pool_label=pool_label,
-        )
+        await _emit_error_frames(_abandoned, message, pool_label=pool_label)
         await alog_fallback(
             f"bridge_dead_{session.reason}", stub_uuid, pool_label, args
         )
@@ -881,8 +1028,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             session.reconnects,
             pool_label,
         )
-        return 1
-    if session.reason in StubSession.RECONNECTABLE:
+    elif session.reason in StubSession.RECONNECTABLE:
         # The transport was lost with nothing in flight, so no call needs an
         # answer — but the session still loses these servers, and without this
         # record that leaves no trace at all. Record it so a degraded session is
@@ -898,8 +1044,22 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             session.reconnects,
             pool_label,
         )
+    else:
+        return 0
+    if (
+        session.reason not in StubSession.RECONNECTABLE
+        or session.captured_init is None
+        or os.environ.get(_KIRO_CLI_CLIENT_APPLICATION_ENV) != _KIRO_CLI_CLIENT_APPLICATION
+    ):
+        # A KAS session takes the exit: its later calls fail as "Not connected",
+        # which queues the turn-start re-attempt (``acp.mcp_reattempt``).
         return 1
-    return 0
+    # A kiro-cli the Kiro CLI harness started still lists this server and goes on
+    # calling it, but never re-attempts one whose process exited, so after an
+    # exit each later call fails the whole turn as a closed transport. The stub
+    # stays up until kiro-cli closes stdin or the stub is stopped, answering every
+    # one at once with the same error and forwarding nothing.
+    return await _serve_terminal_error(session, stop_event, message=message, pool_label=pool_label)
 
 
 def _hard_exit(code: int) -> NoReturn:
@@ -937,6 +1097,11 @@ def _hard_exit(code: int) -> NoReturn:
 
 def main() -> None:
     """Sync entry point for ``python -m kiro_crew.mcp_gateway.stub``."""
+    from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+
+    # The stub can start its server itself (the fallback): a SIGTERM ignore
+    # it inherited must not reach it.
+    release_inherited_ignores()
     try:
         rc = asyncio.run(_amain())
     except KeyboardInterrupt:

@@ -5,13 +5,14 @@
 import type { MutableRefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
-import { fetchSlots } from '../../store/dashboardSlice'
+import { fetchSlots, triggerCronRefresh, triggerRefresh } from '../../store/dashboardSlice'
 import { markGatewayConnected } from './gatewayConnectivity'
 import { fetchNotifications, markBootNotificationsFetched } from '../../store/notificationsSlice'
 import { refreshSlot, warmSlotCache, clearSubagentsForSnapshot, resyncWaitingSideConversations } from '../../store/chatSlice'
 import { anchorForSlot, loadLayout, sessionSlots } from '../splitLayoutStore'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { consumeUpdateRestartLatch } from './bundleReload'
+import { resendReadsAfterReconnect } from '../../api/readResend'
 import { refreshServerStateAfterReconnect } from './serverState'
 import type { SocketConnection } from './connection'
 import type { StreamBuffers } from './streamBuffers'
@@ -200,10 +201,22 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   // still is, see `createReconnectSnapshotWait`).
   ctx.reconnectSnapshot.arm()
   buffers.dropForReconnect()
+  // A read sent before the drop may hang on a connection that is gone, and holds its
+  // place in the read gate, so the catch-up reads below would wait behind it. Each one
+  // is sent again (an older page keeps the deadline it was asked with).
+  resendReadsAfterReconnect()
   // After a host-silent or Remote Control off close the open alone proves nothing: the first frame
   // marks it connected (`SocketConnection.noteFrame`).
   if (!socket.awaitsFirstFrame()) markGatewayConnected(dispatch)
   refreshServerStateAfterReconnect(queryClient)
+  // A `refresh` frame pushed while the socket was down reached nobody here, and the
+  // end of a turn does not re-read the agent catalog, so every reader that follows
+  // those frames, the catalog's included, reads again now.
+  dispatch(triggerRefresh())
+  // The Schedule page keeps its job list in its own state and reads it again only on
+  // this counter, which a `crons` frame bumps. A run that started or ended, or a job
+  // edited, while the socket was down sent that frame to nobody here.
+  dispatch(triggerCronRefresh())
   ctx.seedAutomations()
   dispatch(fetchNotifications()).then(() => ctx.syncPendingApprovals())
   ctx.syncPendingQuestions()

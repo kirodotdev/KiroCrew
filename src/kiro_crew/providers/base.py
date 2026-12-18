@@ -10,7 +10,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
 from functools import cached_property
-from typing import TYPE_CHECKING, AsyncContextManager, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, AsyncContextManager, Literal, Protocol, runtime_checkable
 
 # Event kinds — re-exported from the single source of truth
 from kiro_crew.acp.types import (  # noqa: F401
@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (  # noqa: F401
     EVENT_TOOL_RESULT,
 )
 from kiro_crew.acp.types import AcpEvent as LLMEvent  # noqa: F401
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.essential_delivery import EssentialDelivery
 
@@ -151,6 +152,9 @@ class LLMProvider(ABC):
     #: task run's own process); its unshared ACP runtime is then built
     #: ``background_qos`` (``kiro_crew.windows_background_qos``).
     background_qos: bool = False
+    #: True when the session layer starts this provider for a process other sessions
+    #: run on (a task run's); its KAS spawn then keeps every MCP tool loaded.
+    hosts_other_sessions: bool = False
 
     #: True only on a provider whose ``supports_effort()`` reports the live
     #: model. The base ``supports_effort()`` returns a placeholder False, so a
@@ -232,6 +236,33 @@ class LLMProvider(ABC):
         """
         return False
 
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether this live session's harness loads the project's own memory files.
+
+        Positive evidence only, read from what the session was started with and
+        never from disk: True only where the harness recorded that its last
+        session envelope left the project tier in (a Claude Code session sent no
+        ``settingSources``). False is "not known", and Crew then keeps its own
+        copy of every steering document.
+        """
+        return False
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether this live session's envelope left the folder's ``local`` settings
+        source out because it is held, so Crew carries ``CLAUDE.local.md``. ``None`` is
+        "not recorded": the steering load then reads the folder. Default: ``None``."""
+        return None
+
+    def project_settings_excluded(self) -> bool:
+        """Whether this session leaves every project settings tier out on its own.
+
+        True where the harness left them out for a settings file Crew does not own,
+        so no owner's yes makes the folder's own settings load. Default: False.
+        """
+        return False
+
     @abstractmethod
     async def start(self) -> None:
         """Initialize the provider (spawn process, create client, etc.)."""
@@ -287,8 +318,12 @@ class LLMProvider(ABC):
         """
 
     @abstractmethod
-    async def reject_tool(self, request_id: str | int) -> None:
-        """Reject a pending tool permission request."""
+    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
+        """Reject a pending tool permission request.
+
+        *reason* reaches the model with the rejection where the request takes one
+        (``AcpEvent.takes_rejection_reason``); a caller passes it only then.
+        """
 
     @abstractmethod
     def context_usage_pct(self) -> float:
@@ -329,7 +364,7 @@ class LLMProvider(ABC):
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the backend last sent anything for this session.
+        """Monotonic time the backend last sent a frame for this session that can mean work.
 
         The session's own clock moves only when a turn is dispatched, but a
         backend and the children it spawned keep working between turns. The
@@ -388,6 +423,18 @@ class LLMProvider(ABC):
         re-issue.
         """
         return None
+
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """This turn's ``(title, reason, cause)`` host refusals that never reached the model.
+
+        The transport refuses some calls itself, before any consumer sees them
+        (``AcpSessionHandle._reject_with_host_notice``). On a backend with no
+        refusal steer the model reads only a user denial, so the consumer that owns
+        the turn reads these at its end and delivers the reasons. Empty by default:
+        a provider that refuses nothing itself has nothing to hand over.
+        """
+        return ()
 
     def context_window_tokens(self) -> int:
         """Return the real served context window in tokens (0 if unknown).
@@ -767,9 +814,10 @@ class LLMProvider(ABC):
         reason. Default: no turn to wait for — return immediately with ``""``."""
         return ""
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Inject a mid-turn steer; return True if accepted. Default False for a
-        provider with no steer extension (granted by opt-in, never inherited)."""
+        provider with no steer extension (granted by opt-in, never inherited).
+        *origin* says who wrote the text (``kiro_crew.agent_sdk.steer_origin``)."""
         return False
 
     async def discard_unanswered_prompt(self) -> bool:
@@ -1161,12 +1209,30 @@ class LLMProvider(ABC):
         """
         return None
 
+    def kas_mcp_app_channel(self) -> Any:
+        """The channel an MCP App view of this session reaches its KAS server through.
+
+        A ``kiro_crew.acp.kas_mcp_apps.AppChannel`` when the session runs on a KAS
+        process whose handshake declared ``mcpApps``; None for any other provider,
+        which renders apps only through the gateway.
+        """
+        return None
+
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         """Whether the MCP sign-in Crew started for *server_name* has already ended.
 
         Read when its link is drawn: an attempt can end before then, while the
         link waits in the session's queue, and the hook above had no row to
         retire. A provider that starts no sign-in answers False.
+        """
+        return False
+
+    def starts_mcp_sign_in_when_named(self) -> bool:
+        """Whether a user message naming a server that waits for a sign-in starts it.
+
+        True on a KAS session, where that message is the one trigger
+        (``AcpSessionHandle.want_mcp_sign_in_named``). A provider with no such
+        trigger answers False.
         """
         return False
 
@@ -1233,9 +1299,29 @@ class LLMProvider(ABC):
         back. Default ``None``: no switch, nothing sent."""
         return None
 
+    def auto_mode_enabled(self) -> bool | None:
+        """``True`` while the session runs in its harness's auto mode, in which the
+        harness approves calls without asking Crew; ``False`` once the user turned it
+        off in this session, until the session starts again; ``None`` (the default)
+        otherwise."""
+        return None
+
+    async def leave_auto_mode(self) -> bool | None:
+        """Move the session out of its harness's auto mode into the mode that asks
+        Crew, and return :meth:`auto_mode_enabled` read back (``False`` once moved,
+        with nothing sent again for a session already turned off). Default ``None``:
+        no such mode, nothing sent."""
+        return None
+
     async def change_effort(self, level: str) -> bool:
         """Change reasoning effort live for the current model. Returns True on success,
         False when effort is unsupported. Default False."""
+        return False
+
+    async def apply_turn_effort(self, level: str) -> bool:
+        """Run the next turn at *level* live and store nothing; ``""`` puts the session's
+        own level back. Returns True when that ran, False when the session cannot take a
+        turn's level. Default False."""
         return False
 
     async def clear_effort(self) -> bool | None:

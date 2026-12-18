@@ -13,6 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.config.loader_credentials import CRED_JIRA_API_TOKEN, CREDENTIAL_KEYS
+from kiro_crew.cron import CronStoreUnreadable
 from kiro_crew.dashboard.handlers import secrets_usage
 from kiro_crew.dashboard.handlers.secrets import setup_secrets_routes
 from kiro_crew.secrets import SecretVault
@@ -22,15 +23,22 @@ _MOD = "kiro_crew.dashboard.handlers.secrets_usage"
 
 
 class _FakeCrons:
-    def __init__(self, jobs: list[SimpleNamespace], *, broken: bool = False) -> None:
+    def __init__(
+        self, jobs: list[SimpleNamespace], *, broken: bool = False, unreadable: bool = False
+    ) -> None:
         self._jobs = jobs
         self._broken = broken
+        self._unreadable = unreadable
 
     async def list_jobs_async(self, include_disabled: bool = False) -> list[SimpleNamespace]:
         assert include_disabled, "a paused job still holds its grant"
         if self._broken:
             raise OSError("store unreadable")
-        return self._jobs
+        return [] if self._unreadable else self._jobs
+
+    def raise_if_store_unreadable(self) -> None:
+        if self._unreadable:
+            raise CronStoreUnreadable("the last load could not read crons.json")
 
 
 def _app(crons: _FakeCrons) -> web.Application:
@@ -48,7 +56,7 @@ def _app(crons: _FakeCrons) -> web.Application:
 
 def _config(deepseek: dict[str, str] | None = None) -> SimpleNamespace:
     return SimpleNamespace(
-        agent=SimpleNamespace(deepseek_env=deepseek or {}, strands_env={}),
+        agent=SimpleNamespace(deepseek_env=deepseek or {}, strands_env={}, strands_providers=[]),
         tunnel=SimpleNamespace(relay_lease_credential=""),
         dashboard=SimpleNamespace(bitbucket_server_hosts=[]),
         decisions=SimpleNamespace(provider=SimpleNamespace(api_key="", endpoint="")),
@@ -137,6 +145,14 @@ async def test_lists_every_resolving_place_and_nothing_else(home: Path) -> None:
     # Remote headers, non-credential .env keys and pending grants resolve nothing.
     assert "UNUSED" not in usage
     assert "value-" not in json.dumps(data)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_cron_store_is_reported_not_scanned(home: Path) -> None:
+    # It loads as an empty list without raising; "used nowhere" is not known.
+    status, data = await _get(_app(_FakeCrons(_JOBS, unreadable=True)), home, _config())
+    assert status == 200
+    assert "cron_job" in data["incomplete"]
 
 
 @pytest.mark.asyncio
@@ -310,3 +326,16 @@ async def test_a_server_in_a_crewmate_file_the_rewriter_takes_is_listed(home: Pa
     ):
         status, data = await _get(_app(_FakeCrons(_JOBS)), home, _config())
     assert "mcp_server" in data["incomplete"]
+
+
+@pytest.mark.asyncio
+async def test_a_strands_entry_header_value_counts_as_a_use(home: Path) -> None:
+    config = _config()
+    config.agent.strands_providers = [
+        {"id": "relay", "key": "secret://GH", "headers": {"X-Tenant": "secret://UNUSED"}}
+    ]
+    status, data = await _get(_app(_FakeCrons([])), home, config)
+    assert status == 200
+    row = {"kind": "setting", "name": "agent.strands_providers", "key": "relay"}
+    assert row in data["usage"]["UNUSED"]
+    assert row in data["usage"]["GH"]

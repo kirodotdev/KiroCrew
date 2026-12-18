@@ -18,7 +18,11 @@ import pytest
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.dashboard import session_directive_apply as sda
 from kiro_crew.dashboard.chat_turn.steer_queue import _QUEUE_KIND_ACTORS
-from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND, is_system_injection_item
+from kiro_crew.dashboard.chat_utils import (
+    AUTOMATION_NOTICE_KIND,
+    TEXT_INJECTED_META_KEY,
+    is_system_injection_item,
+)
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
 from kiro_crew.members import forget_crewmate_worker_session, note_crewmate_worker_session
 
@@ -160,6 +164,7 @@ async def test_a_wake_delivered_stop_outcome_keeps_the_wakes_provenance(tmp_path
     assert len(queued) == 1
     _assert_queued_as_a_turn(queued[0])
     assert queued[0]["meta"] == {
+        TEXT_INJECTED_META_KEY: True,
         sda.REFUSAL_SELF_WAKE_META_KEY: True,
         sda.REFUSAL_WAKE_LOOP_ID_META_KEY: loop.id,
     }

@@ -440,9 +440,7 @@ def _moved() -> list[tuple[str, str, str]]:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # Where each name lives.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(("facade", "owner", "name"), _moved())
@@ -527,9 +525,7 @@ def test_the_transports_share_one_copy_of_each_moved_helper() -> None:
         assert vars(acp_runtime)[name] is vars(transport_errors)[name]
 
 
-# --------------------------------------------------------------------------- #
 # What a moved object still reports about itself.
-# --------------------------------------------------------------------------- #
 
 _RAISED_CLASSES = (
     "AcpError",
@@ -584,9 +580,7 @@ def test_the_owners_log_under_the_names_their_code_logged_under() -> None:
     assert not hasattr(runtime_models, "logger")
 
 
-# --------------------------------------------------------------------------- #
 # A patch through a facade reaches the owner's own reader.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_patched_child_walk_reaches_the_descendant_scan(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -684,9 +678,7 @@ async def test_a_patched_admission_limit_reaches_the_cold_start_registry(
     assert admission.semaphore._value == 5
 
 
-# --------------------------------------------------------------------------- #
 # A module rebound on a facade reaches the moved helper that probes with it.
-# --------------------------------------------------------------------------- #
 
 
 class _ReachedModule:
@@ -973,9 +965,7 @@ async def test_a_weakref_rebound_on_the_runtime_reaches_the_admission_registry(
         acp_runtime._cold_start_admission()
 
 
-# --------------------------------------------------------------------------- #
 # The forwarding round-trips, whichever patching tool is used.
-# --------------------------------------------------------------------------- #
 
 _ROUND_TRIP = [
     (acp_client, runtime_process_tree, "_is_our_child"),
@@ -1051,9 +1041,7 @@ def test_a_write_of_a_facade_name_stays_on_the_facade(monkeypatch: pytest.Monkey
     assert vars(acp_client)["_mise_which"] == "stub"
 
 
-# --------------------------------------------------------------------------- #
 # How a read resolves the owner.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_read_resolves_the_owner_through_the_import_system() -> None:
@@ -1142,9 +1130,7 @@ def test_an_unknown_name_is_an_attribute_error() -> None:
         assert getattr(facade, "no_such_name", None) is None
 
 
-# --------------------------------------------------------------------------- #
 # Star import. ``import *`` consults ``__all__`` and never ``__getattr__``.
-# --------------------------------------------------------------------------- #
 
 
 def _star_import(tmp_path: Path, facade: str) -> dict[str, object]:
@@ -1194,9 +1180,7 @@ def test_the_runtime_star_import_is_the_declared_list(tmp_path: Path) -> None:
     assert bound["StartCollector"] is runtime_start.StartCollector
 
 
-# --------------------------------------------------------------------------- #
 # Static shape of each facade.
-# --------------------------------------------------------------------------- #
 
 
 def _tree(module: ModuleType) -> ast.Module:
@@ -1531,9 +1515,7 @@ def test_the_owners_depend_on_each_other_one_way() -> None:
     assert edges == expected
 
 
-# --------------------------------------------------------------------------- #
 # Every moved name a test patches through a facade is one the facade forwards.
-# --------------------------------------------------------------------------- #
 
 _SETTERS = frozenset({"setattr", "delattr"})
 _DYNAMIC = create_guard._DYNAMIC
@@ -1840,6 +1822,7 @@ _SHARED_BINDINGS_PATCHED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.client", "scrub_agent_subprocess_env"),
         ("kiro_crew.acp.client", "wrap_argv"),
         ("kiro_crew.acp.client", "wrap_argv_async"),
+        ("kiro_crew.acp.runtime", "ACP_BACKEND_KAS"),
         ("kiro_crew.acp.runtime", "_RESPONSE_WRITE_BOUND_SECS"),
         ("kiro_crew.acp.runtime", "_get_child_pids"),
         ("kiro_crew.acp.runtime", "agent_scratch"),

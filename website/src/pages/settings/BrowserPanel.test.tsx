@@ -25,6 +25,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 import { api, type BrowserStatusData } from '../../api/client'
 import { i18next } from '../../i18n/all'
 import { BrowserPanel } from './BrowserPanel'
+import { ApiError } from '../../api/apiError'
 import { ISOLATIONS, choiceFromHeadless, choiceFromPicker, isolationValueOf, pickerValueOf, primaryState } from './browserStatus'
 import { viewOf } from './useBrowserSettings'
 
@@ -276,6 +277,19 @@ describe('BrowserPanel - main card', () => {
     expect(notice.textContent).toContain('config write refused')
   })
 
+  it('a save refused over an unreadable config.json names the file and links its note', async () => {
+    mocked.patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    renderWithProviders(<BrowserPanel />)
+    await screen.findByTestId('browser-status-card')
+    fireEvent.click(screen.getByRole('switch', { name: 'Show the live view in chat' }))
+    const notice = await screen.findByTestId('browser-save-error')
+    expect(notice.textContent).toContain("Failed to save. config.json can't be read.")
+    expect(within(notice).getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(notice.textContent).not.toContain('failed to read config file')
+  })
+
   it('disconnected: Connect attaches, and a 200 ok:false is an ErrorNotice with the gateway detail', async () => {
     mocked.getBrowserStatus.mockResolvedValue(status({ connection: 'disconnected', browser: null }))
     mocked.testBrowser.mockResolvedValue({ ok: false, connection: 'disconnected', detail: 'chrome refused the connection' })
@@ -291,9 +305,9 @@ describe('BrowserPanel - main card', () => {
   it('the explanation is an info tip on the title, not a line on the card', async () => {
     renderWithProviders(<BrowserPanel />)
     const card = await screen.findByTestId('browser-status-card')
-    expect(within(card).queryByText(/Kiro only works in tabs it opened itself/)).toBeNull()
+    expect(within(card).queryByText(/Kiro works only in tabs it opened/)).toBeNull()
     const tip = within(card).getByRole('button', { name: 'More information' })
-    expect(tip.getAttribute('title')).toMatch(/Kiro only works in tabs it opened itself/)
+    expect(tip.getAttribute('title')).toMatch(/Kiro works only in tabs it opened/)
     fireEvent.focus(tip)
     const bubble = await screen.findByRole('tooltip')
     expect(tip.getAttribute('aria-describedby')).toBe(bubble.id)
@@ -389,11 +403,16 @@ describe('BrowserPanel - controls and More', () => {
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', '127.0.0.1:3000']))
     expect(input.value).toBe('')
 
-    fireEvent.change(input, { target: { value: 'example.com:80' } })
+    // A dev name that answers loopback (Valet, lvh.me), typed by the owner.
+    fireEvent.change(input, { target: { value: 'MyApp.Test:80' } })
+    fireEvent.click(screen.getByTestId('browser-origin-add'))
+    await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', 'myapp.test:80']))
+
+    fireEvent.change(input, { target: { value: 'example.com' } })
     fireEvent.click(screen.getByTestId('browser-origin-add'))
     expect(screen.getByTestId('browser-origin-invalid')).toBeTruthy()
     expect(input.getAttribute('aria-invalid')).toBe('true')
-    expect(mocked.patchConfig).toHaveBeenCalledTimes(1)
+    expect(mocked.patchConfig).toHaveBeenCalledTimes(2)
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove localhost:5173' }))
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', []))
@@ -476,6 +495,19 @@ describe('BrowserPanel - sign-in for Kiro’s Chromium', () => {
     mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ state: 'needs_refresh', provider_status: null }) }))
     renderWithProviders(<BrowserPanel />)
     expect(await screen.findByText('The sign-in from Acme SSO has run out. Renew it there.')).toBeTruthy()
+  })
+
+  it('an apply that set no cookie leaves the row with no status line; a count above zero keeps one', async () => {
+    mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 0 }) }))
+    const none = renderWithProviders(<BrowserPanel />)
+    const bare = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
+    expect(bare).toHaveAttribute('aria-checked', 'true')
+    expect(bare).not.toHaveAttribute('aria-describedby')
+    none.unmount()
+    mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 2 }) }))
+    renderWithProviders(<BrowserPanel />)
+    const counted = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
+    expect(counted).toHaveAttribute('aria-describedby')
   })
 
   it('an unset switch reads the edition default the status reports', async () => {

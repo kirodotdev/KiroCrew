@@ -70,8 +70,8 @@ user. On main it has three routes, and none of them is supported:
    (`docs/app-kit/api-reference.md`, Backend Environment Variables). That is
    by design: they run in the agent sandbox.
 3. **List chat tools on `kirocrew-core`.** `src/kiro_crew/apps/app_agent_tools.py`
-   reads `agentTools` for first-party apps only. The third-party path is
-   accepted but not built.
+   reads `agentTools` for first-party apps, and a third-party app's tools
+   only one by one, as the owner approved them (`third_party_tools`).
 
 ### Problems
 

@@ -113,6 +113,11 @@ import { __resetPaneDraftsForTests, readPaneDraft } from '../utils/chatPaneDraft
 import { holdComposerSend, isComposerSendHeld, releaseComposerSend } from '../utils/composerSendHolds'
 import { PASTE_DRAFTS_KEY } from '../utils/chatPasteDrafts'
 
+/** A staged tile's name, matched on the WHOLE label: a long name is drawn in
+ *  two spans (middle ellipsis), so a plain text match would miss it. */
+const tileName = (name: string) => (_: string, el: Element | null) =>
+  el?.getAttribute('data-testid') === 'attach-tile-label' && el.textContent === name
+
 function makeStore(activeSlot: string, platform = 'linux') {
   return configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
@@ -388,12 +393,12 @@ describe('ChatPage composer: which sends an attachment holds', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Enter split view' })) })
     await waitFor(() => expect(screen.getByTestId('session-grid')).toBeInTheDocument())
     await act(async () => { uploads[0]({ paths: ['/up/late.txt'] }) })
-    expect(screen.queryByText('late.txt')).toBeNull()
+    expect(screen.queryByText(tileName('late.txt'))).toBeNull()
     expect(readPaneDraft(slot).files).toEqual([])
     expect(isComposerSendHeld(slot)).toBe(false)
 
     view.rerenderHost(<ChatPage key={`${slot}-return`} />)
-    await waitFor(() => expect(screen.getByText('late.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('late.txt'))).toBeInTheDocument())
     expect(sendButton()).not.toBeDisabled()
   })
 
@@ -438,7 +443,7 @@ describe('ChatPage composer: upload hold survives a remount', () => {
     expect(sendButton()).toBeDisabled()
 
     await act(async () => { uploads[0]({ paths: ['/up/pending.txt'] }) })
-    await waitFor(() => expect(screen.getByText('pending.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('pending.txt'))).toBeInTheDocument())
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
     await act(async () => { fireEvent.click(sendButton()) })
 
@@ -462,7 +467,7 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     expect(isComposerSendHeld(slot)).toBe(false)
 
     renderHost(<ChatPage key={`${slot}-return`} />, slot)
-    await waitFor(() => expect(screen.getByText('arrived-away.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('arrived-away.txt'))).toBeInTheDocument())
     expect(sendButton()).not.toBeDisabled()
   })
 
@@ -474,7 +479,7 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     await act(async () => { pickFile(first.container, 'staged-first.txt') })
     await waitFor(() => expect(uploads).toHaveLength(1))
     await act(async () => { uploads[0]({ paths: ['/up/staged-first.txt'] }) })
-    await waitFor(() => expect(screen.getByText('staged-first.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('staged-first.txt'))).toBeInTheDocument())
     await act(async () => { pickFile(first.container, 'late-second.txt') })
     await waitFor(() => expect(uploads).toHaveLength(2))
     first.unmount()
@@ -482,8 +487,8 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     await act(async () => { uploads[1]({ paths: ['/up/late-second.txt'] }) })
 
     renderHost(<ChatPage key={`${slot}-return`} />, slot)
-    await waitFor(() => expect(screen.getByText('late-second.txt')).toBeInTheDocument())
-    expect(screen.getByText('staged-first.txt')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText(tileName('late-second.txt'))).toBeInTheDocument())
+    expect(screen.getByText(tileName('staged-first.txt'))).toBeInTheDocument()
   })
 
   it('keeps a file for its own session after a switch and leaving the chat page', async () => {
@@ -502,11 +507,11 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     // Back on the other session: the file waits for its own session.
     const other = renderHost(<ChatPage key={`${slot}-other`} />, 'other-session')
     await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
-    expect(screen.queryByText('switched-away.txt')).toBeNull()
+    expect(screen.queryByText(tileName('switched-away.txt'))).toBeNull()
     other.unmount()
 
     renderHost(<ChatPage key={`${slot}-return`} />, slot)
-    await waitFor(() => expect(screen.getByText('switched-away.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('switched-away.txt'))).toBeInTheDocument())
   })
 })
 
@@ -570,19 +575,19 @@ describe('ChatPane composer: upload hold survives a remount', () => {
     await act(async () => { pickFile(view.container, 'landed.txt') })
     await waitFor(() => expect(uploads).toHaveLength(1))
     await act(async () => { uploads[0]({ paths: ['/up/landed.txt'] }) })
-    await waitFor(() => expect(screen.getByText('landed.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('landed.txt'))).toBeInTheDocument())
     expect(isComposerSendHeld('collapse-whole')).toBe(false)
 
     view.rerenderHost(<ChatPage key="collapse-whole" />)
     await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
     await act(async () => { await Promise.resolve() })
-    expect(screen.queryByText('landed.txt')).toBeNull()
+    expect(screen.queryByText(tileName('landed.txt'))).toBeNull()
     expect(readPaneDraft('collapse-whole')).toMatchObject({ text: 'goes with the file', files: ['/up/landed.txt'] })
 
     // The next pane showing the slot gets text and file back together.
     view.rerenderHost(<ChatPane slotKey="collapse-whole" />)
     await waitFor(() => expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe('goes with the file'))
-    expect(screen.getByText('landed.txt')).toBeInTheDocument()
+    expect(screen.getByText(tileName('landed.txt'))).toBeInTheDocument()
   })
 
   it('keeps Send disabled in a fresh pane until the pending upload settles', async () => {
@@ -718,14 +723,14 @@ describe('ChatPage composer: Send waits for a snip in progress', () => {
     await screen.findByTestId('snip-surface')
     expect(isComposerSendHeld(slot)).toBe(true)
 
-    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
     expect(screen.queryByTestId('snip-surface')).toBeNull()
     expect(isComposerSendHeld(slot)).toBe(false)
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
     // A second release for the same snip must not under-count another
     // producer's hold on the slot.
     act(() => { holdComposerSend(slot) })
-    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
     expect(isComposerSendHeld(slot)).toBe(true)
     act(() => { releaseComposerSend(slot) })
   })

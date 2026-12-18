@@ -7,6 +7,7 @@ the spawn environment scrub, and tool-purpose extraction.
 """
 
 import asyncio
+import errno
 import sys
 import time
 from unittest.mock import AsyncMock, MagicMock
@@ -25,10 +26,11 @@ from acp_runtime_helpers import (
     _start_reader,
     _stop_reader,
 )
+from unread_future_helpers import unread_failures
 
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeDead, AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KIRO, JsonRpcMessage
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ── Round-1 follow-up fixes: #5b currentModelId backfill + send_command redaction ──
 
@@ -468,6 +470,85 @@ async def test_stale_turn_probes_then_signals_recovery():
     assert events and events[-1].kind == EVENT_COMPLETE
     assert events[-1].stop_reason == STOP_REASON_STALE_RECOVER
     assert handle._turn_done.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_that_dies_while_a_request_drains_leaves_no_unread_failure():
+    """kiro-cli stopped reading, so a control-plane request's write parks in ``drain()``.
+
+    It then exits: its stdout ends first, and the reader marks the runtime dead,
+    failing every pending request, this one included. The broken pipe reaches the
+    drain next. The request ends with :class:`AcpRuntimeDead`, and the failure the
+    reader set must have been read, or asyncio reports it as never retrieved once
+    the future is collected.
+    """
+    rt, reader, proc = _make_runtime()
+    parked, broken = asyncio.Event(), asyncio.Event()
+
+    async def _drain_until_the_pipe_breaks() -> None:
+        parked.set()
+        await broken.wait()
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    proc.stdin.drain = _drain_until_the_pipe_breaks
+    reading = await _start_reader(rt)
+    try:
+        with unread_failures() as unread:
+            request = asyncio.ensure_future(rt._send_and_await("session/set_mode", {"modeId": "x"}))
+            await await_until(parked, what="the request's write to park in drain")
+            unread.watch(next(iter(rt._pending_requests.values())))
+            proc.returncode = 1
+            reader.feed_eof()
+            await async_wait_until(lambda: rt._dead, describe=lambda: rt._pending_requests)
+            assert not request.done(), "the request left its drain before the pipe broke"
+            broken.set()
+            with pytest.raises(AcpRuntimeDead, match="pipe broken"):
+                await await_until(request, what="the request kiro-cli hung up on")
+            del request
+            assert unread.collect() == []
+    finally:
+        broken.set()
+        await _stop_reader(reading)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send", ["_send_and_await", "send_request_for_answer"])
+async def test_a_request_cancelled_while_it_drains_is_dropped_and_leaves_no_unread_failure(
+    send: str,
+):
+    """The caller cancels a request whose write is parked in ``drain()``.
+
+    The request must drop its registration on that exit too. Left registered, the
+    reader marks the runtime dead when kiro-cli exits and fails it with nobody
+    reading it, and asyncio reports that failure as never retrieved once the future
+    is collected.
+    """
+    rt, reader, proc = _make_runtime()
+    parked, released = asyncio.Event(), asyncio.Event()
+
+    async def _drain_until_released() -> None:
+        parked.set()
+        await released.wait()
+
+    proc.stdin.drain = _drain_until_released
+    reading = await _start_reader(rt)
+    try:
+        with unread_failures() as unread:
+            request = asyncio.ensure_future(getattr(rt, send)("session/set_mode", {"modeId": "x"}))
+            await await_until(parked, what="the request's write to park in drain")
+            unread.watch(next(iter(rt._pending_requests.values())))
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(request, what="the request cancelled in its drain")
+            del request
+            still_registered = list(rt._pending_requests)
+            proc.returncode = 1
+            reader.feed_eof()
+            await async_wait_until(lambda: rt._dead, describe=lambda: rt._pending_requests)
+            assert (still_registered, unread.collect()) == ([], [])
+    finally:
+        released.set()
+        await _stop_reader(reading)
 
 
 @pytest.mark.asyncio
@@ -994,6 +1075,8 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
         "SLACK_BOT_TOKEN",
         "KIROCREW_OWNER_ID",
         "AWS_SECRET_ACCESS_KEY",
+        # The key id goes with its secret: alone it makes every ``aws`` call fail.
+        "AWS_ACCESS_KEY_ID",
         "PYTHONPATH",
         "PYTHONPYCACHEPREFIX",
         "PYTHONDONTWRITEBYTECODE",
@@ -1007,7 +1090,6 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
     else:
         assert env.get("SSH_AUTH_SOCK") == "/tmp/fake-agent.sock"
     assert env.get("KIROCREW_UNRELATED_KEEPME") == "keep-this-value"
-    assert env.get("AWS_ACCESS_KEY_ID") == "FAKE-akid"
     assert env.get("KIROCREW_RUNTIME_PYTHON") == runtime_mod.sys.executable
 
 

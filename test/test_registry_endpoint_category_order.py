@@ -82,6 +82,27 @@ class TestCategoryOrderOnTheRegistryEndpoint:
 
 
 @pytest.mark.asyncio
+class TestUsageScoresOnTheRegistryEndpoint:
+    async def test_the_published_scores_are_included(self, monkeypatch):
+        monkeypatch.setattr(routes, "load_usage_scores", lambda: {"demo": 0.4})
+        status, body = await _call()
+        assert status == 200
+        assert body["usageScores"] == {"demo": 0.4}
+
+    async def test_a_raising_loader_costs_the_scores_not_the_store(self, monkeypatch):
+        def boom():
+            raise RuntimeError("scores exploded")
+
+        monkeypatch.setattr(routes, "load_usage_scores", boom)
+        monkeypatch.setattr(routes, "load_category_order", lambda: ["other"])
+        status, body = await _call()
+        assert status == 200, "presentation must never take down the store"
+        assert body["usageScores"] == {}
+        assert body["categoryOrder"] == ["other"]
+        assert body["apps"], "the apps must still be served"
+
+
+@pytest.mark.asyncio
 class TestEditorialSectionsOnTheRegistryEndpoint:
     async def test_the_published_sections_are_included(self, monkeypatch):
         section = {"type": "spotlight", "appRefs": ["demo"], "title": "Picks"}

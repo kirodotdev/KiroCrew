@@ -19,6 +19,8 @@ test so a future reader can repeat it.
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -29,7 +31,7 @@ from kiro_crew.dashboard.server import (
     _notify_unattended_expiry,
     _unattended_expiry_text,
 )
-from kiro_crew.safety_override import SafetyOverride, reset_singleton
+from kiro_crew.safety_override import POLICY_REVOKED_SOURCE, SafetyOverride, reset_singleton
 
 
 @pytest.fixture(autouse=True)
@@ -315,6 +317,37 @@ class TestPolicyRevocationSuppressesTheUnFollowableRemedy:
             assert "Re-enable auto-approve" in body
             assert "until_shutdown" in body
             assert "organization policy" not in body
+
+
+class TestTheNoticeNamesItsDashboardCopy:
+    """The bell reads the note in the dashboard's language from the copy it names.
+
+    The owner DM and the stored English keep the body as written, so the catalog's
+    English must be that body with the loop count filled in.
+    """
+
+    @pytest.mark.parametrize(
+        ("source", "copy_id"),
+        [
+            ("dashboard", "auto_approve_expired_unattended"),
+            (POLICY_REVOKED_SOURCE, "auto_approve_expired_unattended_policy"),
+        ],
+    )
+    def test_the_copy_is_the_stored_english(self, source: str, copy_id: str) -> None:
+        """Mutation: name one id for both sources -- the policy case fails."""
+        state = _fake_state()
+        with patch(
+            "kiro_crew.dashboard.server._autonudge_get", return_value=_svc_with(_loop(), _loop())
+        ):
+            _notify_unattended_expiry(state, source)
+        note = state.notify.call_args
+        assert note.kwargs["i18n"] == {"id": copy_id, "params": {"loops": 2}}
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        copies = notes["systemNote"]
+        assert copies["auto_approve_expired_unattended_title"] == note.args[1]
+        assert copies[f"{copy_id}_body"].replace("{{loops}}", "2") == note.args[2]
+        assert note.args[2] == _unattended_expiry_text(2, source)
 
 
 class TestTheNoticeHasItsOwnChannel:

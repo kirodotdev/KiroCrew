@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import subagent_persistence as persistence
 from ._component import ManagerComponent
+
+#: How long an async continuation waits for a finished run's shared KAS session
+#: to leave the parent's process before answering ``conversation_busy``: the
+#: run's turn cancel and its ``session/close`` are each bounded at 5 s.
+_SHARED_CLOSE_WAIT_SECS = 15.0
+
+#: Where a pid's start time is read (``_is_orphan_process``); absent, no
+#: recorded pid can be told apart from a later process that reused it.
+_PROC_ROOT = Path("/proc")
 
 
 def _run_silent(original, recorded) -> bool:
@@ -18,6 +28,35 @@ def _run_silent(original, recorded) -> bool:
     if original is not None:
         return bool(getattr(original, "silent", False))
     return isinstance(recorded, dict) and recorded.get("silent") is True
+
+
+def _run_require(original, recorded) -> tuple[str, ...]:
+    """The harness guarantees the run requires, live else recorded; ``()`` for none.
+
+    The live record wins whole, as for ``backend``. A recorded value that is not a
+    list of strings is kept as written, so the cold-start check refuses it
+    (``unknown_requirement``) rather than continuing the run unchecked.
+    """
+    if original is not None:
+        return tuple(getattr(original, "require", ()) or ())
+    raw = recorded.get("require") if isinstance(recorded, dict) else None
+    if raw is None:
+        return ()
+    if isinstance(raw, list):
+        return tuple(r if isinstance(r, str) else repr(r) for r in raw)
+    return (repr(raw),)
+
+
+def _not_running(agent_id: str) -> str:
+    """The refusal of a steer or follow-up on a finished run, naming the call that works.
+
+    The ``not_running:`` prefix is the contract: the steer route answers 409 with
+    ``code: not_running`` when the detail starts with it.
+    """
+    return (
+        f"not_running: run {agent_id} has finished; to give it more work call "
+        f'spawn_continue(conversation="{agent_id}", task=<your message>)'
+    )
 
 
 if TYPE_CHECKING:
@@ -134,9 +173,18 @@ class ContinuationCoordinator(ManagerComponent):
         out of ``_agents`` and an eviction must not release the hold; each
         worker's own done-callback removes that worker, and the id goes with the
         run's LAST live worker, so the hold lasts exactly as long as the danger.
+
+        A FINISHED run whose teardown could not confirm its process stopped
+        (``SubagentInfo.process_stop_unconfirmed``) holds its conversation too: a
+        continuation would start a second process on it. shortcut: the hold ends
+        when the run is evicted from ``_agents``; record it on the manager like
+        ``_abandoned_state_writers`` if evictions are seen releasing a live process.
         """
         for a in self._manager._agents.values():
-            if not a.done and (a.conversation_key or f"subagent:{a.id}") == conv_key:
+            if (
+                (a.conversation_key or f"subagent:{a.id}") == conv_key
+                or (a.done and f"subagent:{a.id}" == conv_key)
+            ) and (not a.done or self._shared_close_pending(a) or a.process_stop_unconfirmed):
                 return a
         for p in self._manager._queue:
             # UNSTARTED entries only, the class every other ``_queue`` scan
@@ -175,6 +223,173 @@ class ContinuationCoordinator(ManagerComponent):
             if held in self._manager._abandoned_state_writers:
                 return SubagentInfo(id=held, task="", _state_writer_abandoned=True)
         return None
+
+    @staticmethod
+    def _shared_kas_runtime(run: SubagentInfo) -> object | None:
+        """The KAS parent process a shared run's session lives on, or None.
+
+        Dedicated and non-KAS runs: None.
+        """
+        if not run._session_sharing:
+            return None
+        runtime = getattr(run._shared_provider, "_runtime", None)
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+        return runtime if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS else None
+
+    def _shared_close_pending(self, run: SubagentInfo) -> bool:
+        """Whether a FINISHED run is still closing its session on its KAS parent's process.
+
+        ``done`` is set before the run's ``finally`` closes its shared session. A
+        continuation runs on a dedicated process (it is ``keep``) and loads the
+        same id, and KAS refuses every turn of a session another live process
+        holds (``SessionHeldElsewhereError``). So the conversation stays held while
+        the run's task or its teardown gate is live: both end on their own. A close
+        that ended unconfirmed is judged only by the async continuation
+        (:meth:`_await_shared_close`), the one caller that sends it again; holding
+        it here would refuse ``release_conversation``, keep the TTL sweep
+        refreshing the conversation and stall ``claim_retry`` for as long as the
+        parent's process lives.
+        """
+        if self._shared_kas_runtime(run) is None:
+            return False
+        gate = self._manager._teardown_gates.get(run.id)
+        return run.id in self._manager._tasks or (gate is not None and not gate.is_set())
+
+    def _shared_close_unconfirmed(self, run: SubagentInfo) -> bool:
+        """Whether a FINISHED shared KAS run's close is listed unconfirmed by its parent's runtime."""
+        runtime = self._shared_kas_runtime(run)
+        sid = getattr(getattr(run._shared_provider, "_handle", None), "session_id", None)
+        return bool(sid) and sid in getattr(runtime, "_unconfirmed_teardowns", ())
+
+    async def _await_late_kill(self, conv_key: str) -> None:
+        """Wait, up to the teardown's kill bound, for a finished run's kill that runs on.
+
+        The bound let the run's report go while its kill kept signalling. A parent
+        continuing right after that completion waits for the kill here rather than
+        meeting ``conversation_busy`` for a process the kill is about to end. Not an
+        ``_impl``, so it keeps this module's globals: imported here.
+        """
+        import asyncio
+
+        from ..subagent import _TEARDOWN_KILL_TIMEOUT
+
+        pending = [
+            a._late_kill
+            for a in self._manager._agents.values()
+            if a.done
+            and (
+                (a.conversation_key or f"subagent:{a.id}") == conv_key
+                or f"subagent:{a.id}" == conv_key
+            )
+            and a._late_kill is not None
+            and not a._late_kill.done()
+        ]
+        if pending:
+            await asyncio.wait(pending, timeout=_TEARDOWN_KILL_TIMEOUT)
+
+    def _leaked_process_holding(self, conv_key: str) -> str | None:
+        """The run on *conv_key* whose tombstone says its process outlived its kill and still runs.
+
+        ``_kill_unconfirmed`` holds the conversation only in the gateway run whose
+        kill failed; after a restart the record of that is the tombstone's
+        ``leaked_process`` mark (:func:`list_leaked_processes`), which this reads.
+        The recorded process holds the conversation while its pid is alive and not
+        shown to be a later process: the start-time check the startup sweep uses
+        (``_is_orphan_process``), so a reused pid frees it. Without ``/proc`` that
+        check cannot tell the two apart, so a live pid holds; the startup sweep
+        drops such a mark. A mark that names no pid holds nothing, and with
+        ``/proc`` neither does one with no usable time the pid was recorded at.
+        Reads the disk: callers run it off the loop.
+        """
+        verifiable = _PROC_ROOT.is_dir()
+        for state in self._persistence.list_leaked_processes():
+            run_id = str(state.get("id") or "")
+            own_key = f"subagent:{run_id}"
+            if not run_id or conv_key not in (
+                str(state.get("conversation_key") or own_key),
+                own_key,
+            ):
+                continue
+            pid = state.get("pid")
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                continue
+            if not self._manager._is_pid_alive(pid):
+                continue
+            recorded_at = state.get("pid_recorded_at", state.get("started", 0))
+            if isinstance(recorded_at, bool) or not isinstance(recorded_at, (int, float)):
+                recorded_at = 0.0
+            if not verifiable or self._manager._is_orphan_process(pid, recorded_at):
+                return run_id
+        return None
+
+    async def _await_shared_close(self, conv_key: str) -> SubagentInfo | None:
+        """Wait, bounded, for a finished run's shared session to leave its parent's process.
+
+        The ordinary case is a parent continuing the moment the completion lands,
+        a few seconds before the close returns: waiting turns that into a normal
+        start instead of a refusal. Past ``_SHARED_CLOSE_WAIT_SECS`` the caller's
+        busy check answers ``conversation_busy`` (retryable).
+
+        A close left unconfirmed is sent once more (``evict_session``), and its
+        answer is the judge: confirmed when the host acknowledged it or said it
+        does not hold the session, or when the process exited and its whole tree
+        is confirmed dead. A dead transport alone confirms nothing (a stdin stall
+        leaves the child running). Returns the run whose close is still
+        unconfirmed, for the caller to refuse, else None. Not an ``_impl``, so it
+        keeps this module's globals: imported here.
+        """
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _SHARED_CLOSE_WAIT_SECS
+        while True:
+            closing = next(
+                (
+                    a
+                    for a in self._manager._agents.values()
+                    if a.done
+                    and (
+                        (a.conversation_key or f"subagent:{a.id}") == conv_key
+                        or f"subagent:{a.id}" == conv_key
+                    )
+                    and (self._shared_close_pending(a) or self._shared_close_unconfirmed(a))
+                ),
+                None,
+            )
+            remaining = deadline - loop.time()
+            if closing is None:
+                return None
+            if self._shared_close_pending(closing):
+                if remaining <= 0:
+                    return None
+                gate = self._manager._teardown_gates.get(closing.id)
+                if gate is not None and not gate.is_set():
+                    try:
+                        await asyncio.wait_for(gate.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        # Judged again: the teardown may have ended unconfirmed
+                        # just as the wait ran out.
+                        pass
+                else:
+                    await asyncio.sleep(min(0.05, remaining))
+                continue
+            if remaining <= 0:
+                return closing
+            # Only the parent's unconfirmed close is left. A close the host
+            # finished after Crew's request timed out is never re-answered on its
+            # own, so ask once more.
+            provider = closing._shared_provider
+            runtime = getattr(provider, "_runtime", None)
+            sid = getattr(getattr(provider, "_handle", None), "session_id", None)
+            try:
+                # ``session/close``: frees the resident copy, keeps the record.
+                confirmed = await asyncio.wait_for(
+                    runtime.evict_session(sid), timeout=remaining  # type: ignore[union-attr]
+                )
+            except Exception:
+                return closing
+            return None if confirmed is True else closing
 
     def _keep_recorded_on_disk_impl(self, key: str) -> bool:
         """Retention guard for subagent conversations without loop-side disk probes.
@@ -456,6 +671,7 @@ class ContinuationCoordinator(ManagerComponent):
         *,
         approval_mode: str | None = None,
         silent: bool = False,
+        _settings_from: str = "",
     ) -> SubagentInfo | None:
         """:meth:`continue_conversation_impl` for event-loop callers: the same
         prelude, then ``spawn_async`` (write-before-ack with the store write on
@@ -463,13 +679,20 @@ class ContinuationCoordinator(ManagerComponent):
 
         ``approval_mode`` and ``silent`` are the follow-up run's own, as on
         ``spawn``: an app continuing its unattended run has no user to approve a
-        tool call, so it passes ``"auto"`` the way its first spawn did."""
+        tool call, so it passes ``"auto"`` the way its first spawn did.
+
+        ``_settings_from`` names the run whose launch record the new run takes
+        its settings from, when that is not *conv_id* itself: a restart resuming
+        a cut continuation starts it again exactly as it was launched, while
+        *conv_id* still names the conversation it loads."""
         # Keep map/busy/promotion mutations on-loop. Only the missing owner's
         # immutable record is read by the worker, then the prelude rechecks busy.
         from kiro_crew.execution_context import stricter_memory_mode
 
         conv_key = f"subagent:{conv_id}"
         busy_key = self._busy_key_for_requested_run(conv_id)
+        unconfirmed = await self._await_shared_close(busy_key)
+        await self._await_late_kill(busy_key)
         if self._manager._conversation_busy(busy_key) is not None:
             busy_result = self._manager._continue_prelude(
                 conv_id,
@@ -484,7 +707,54 @@ class ContinuationCoordinator(ManagerComponent):
             )
             assert not isinstance(busy_result, dict)
             return busy_result
-        original = self._manager._agents.get(conv_id)
+        if unconfirmed is not None:
+            return SubagentInfo(
+                id=self._manager._mint_agent_id(),
+                task=_redact(task),
+                done=True,
+                parent_session_key=parent_session_key,
+                error=(
+                    f"conversation_busy: run {unconfirmed.id} is still closing its session "
+                    "on the parent's process — retry shortly"
+                ),
+            )
+        # A continuation the gate deferred is accepted work held only by the task
+        # store, which ``_conversation_busy`` cannot see; it holds the conversation
+        # the same way, so it is read here, off the loop. The caller's
+        # ``_claim_continuation`` spans this read and the accept below, so no other
+        # continuation of *conv_id* is accepted between them. A store that cannot
+        # be read refuses as the release does.
+        from kiro_crew.subagent_manager.admission import QueuedReadUnavailable
+
+        busy_error = ""
+        try:
+            queued = await self._manager._admission.taskq_conversation_pending_id_async(busy_key)
+        except QueuedReadUnavailable:
+            busy_error = "conversation_busy: the task queue is unreadable; retry shortly"
+        else:
+            if queued:
+                busy_error = (
+                    f"conversation_busy: run {queued} is in flight on this "
+                    "conversation — use spawn_steer to inject into it, or wait "
+                    "for its completion event"
+                )
+        if not busy_error:
+            leaked = await asyncio.to_thread(self._leaked_process_holding, busy_key)
+            if leaked:
+                busy_error = (
+                    f"conversation_busy: run {leaked}'s process was not confirmed "
+                    "stopped and may still hold this conversation — retry shortly"
+                )
+        if busy_error:
+            return SubagentInfo(
+                id=self._manager._mint_agent_id(),
+                task=_redact(task),
+                done=True,
+                parent_session_key=parent_session_key,
+                error=busy_error,
+            )
+        settings_id = _settings_from or conv_id
+        original = self._manager._agents.get(settings_id)
         execution = original.execution_context if original is not None else None
         state = ...
         try:
@@ -496,9 +766,9 @@ class ContinuationCoordinator(ManagerComponent):
             if execution is None or not self._manager._sessions.resumable_sid(conv_key):
 
                 def read_snapshot():
-                    row = self._persistence.read_state(conv_id)
+                    row = self._persistence.read_state(settings_id)
                     captured = (
-                        self._persistence.read_run_execution(conv_id, state=row)
+                        self._persistence.read_run_execution(settings_id, state=row)
                         if row is not None
                         else None
                     )
@@ -534,6 +804,7 @@ class ContinuationCoordinator(ManagerComponent):
             _crew_log_asked,
             _execution_context=execution,
             _captured_state=state,
+            **({"_settings_from": _settings_from} if _settings_from else {}),
         )
         if not isinstance(prelude, dict):
             return prelude
@@ -558,8 +829,15 @@ class ContinuationCoordinator(ManagerComponent):
         *,
         _execution_context=None,
         _captured_state=...,
+        _settings_from: str = "",
     ) -> "SubagentInfo | dict[str, Any] | None":
         """Dispatch a follow-up *task* into conversation *conv_id*.
+
+        With ``_settings_from``, the launch settings (model, effort, task kind,
+        app, delegation, backend, depth, silence, context groups) come from that
+        run's live record; after eviction, the persisted settings come from that
+        run's recorded row instead. The caller passes that row as
+        ``_captured_state``.
 
         ``_preassigned_id`` mirrors ``spawn``: a caller that must persist the
         dispatch identity BEFORE the side effect (so a crash in between is
@@ -583,24 +861,37 @@ class ContinuationCoordinator(ManagerComponent):
         - ``conversation_gone`` — no resumable session files remain.
         """
         conv_key = f"subagent:{conv_id}"
+        settings_id = _settings_from or conv_id
         busy_key = self._busy_key_for_requested_run(conv_id)
         busy = self._manager._conversation_busy(busy_key)
         if busy is not None:
+            if busy._state_writer_abandoned:
+                busy_error = (
+                    f"conversation_busy: run {busy.id} is still settling a state "
+                    "write on this conversation — retry shortly"
+                )
+            elif busy.done and busy.process_stop_unconfirmed:
+                busy_error = (
+                    f"conversation_busy: run {busy.id}'s process was not confirmed "
+                    "stopped and may still hold this conversation — retry shortly"
+                )
+            elif busy.done:
+                busy_error = (
+                    f"conversation_busy: run {busy.id} is still closing its session "
+                    "on the parent's process — retry shortly"
+                )
+            else:
+                busy_error = (
+                    f"conversation_busy: run {busy.id} is in flight on this "
+                    "conversation — use spawn_steer to inject into it, or wait "
+                    "for its completion event"
+                )
             info = SubagentInfo(
                 id=self._manager._mint_agent_id(),
                 task=_redact(task),
                 done=True,
                 parent_session_key=parent_session_key,
-                error=(
-                    f"conversation_busy: run {busy.id} is still settling a state "
-                    "write on this conversation — retry shortly"
-                    if busy._state_writer_abandoned
-                    else (
-                        f"conversation_busy: run {busy.id} is in flight on this "
-                        "conversation — use spawn_steer to inject into it, or wait "
-                        "for its completion event"
-                    )
-                ),
+                error=busy_error,
             )
             return info
         # Seed the session map from the run's state.json when no mapping
@@ -660,7 +951,7 @@ class ContinuationCoordinator(ManagerComponent):
             elif _captured_state is not ...:
                 raise ValueError("run record is unavailable")
             else:
-                memory_store = self._manager._inherited_memory_store(conv_id)
+                memory_store = self._manager._inherited_memory_store(settings_id)
         except (OSError, ValueError) as exc:
             return SubagentInfo(
                 id=_preassigned_id or self._manager._mint_agent_id(),
@@ -674,13 +965,13 @@ class ContinuationCoordinator(ManagerComponent):
         # can establish the canonical HTTP caller. Writable state is not proof
         # that a legacy run belonged to the dashboard user.
         try:
-            original = self._manager._agents.get(conv_id)
+            original = self._manager._agents.get(settings_id)
             if _execution_context is not None:
                 app = _execution_context.app
             elif original is not None:
                 app = original.app
             else:
-                app = self._persistence.read_run_app(conv_id)
+                app = self._persistence.read_run_app(settings_id)
             if not isinstance(app, str):
                 raise ValueError("protected app ownership unavailable; start a new conversation")
         except (OSError, ValueError) as exc:
@@ -724,34 +1015,42 @@ class ContinuationCoordinator(ManagerComponent):
                 ),
             )
         inc_memory, inc_lessons, inc_project = (
-            self._manager._inherited_context_groups(conv_id)
+            self._manager._inherited_context_groups(settings_id)
             if _captured_state is ...
-            else self._inherited_context_groups_impl(conv_id, state=_captured_state)
+            else self._inherited_context_groups_impl(settings_id, state=_captured_state)
         )
         # A continuation is another turn of the SAME run, so it keeps the model
         # the caller pinned at spawn and the effort that went with it, unless the
         # caller names a model. Only the caller's own pin is kept: a model the run
         # took from ``agent.role_models['subagent']`` or from a ``model.route``
-        # tier is not one (``requested_model`` records the effective pin and holds
-        # both), so it resolves again, as it does for a run still in memory. After
+        # tier is not one (``requested_model`` records the effective requested
+        # model and also holds a kind pin, role pin or routed tier), so it
+        # resolves again, as it does for a run still in memory. After
         # a gateway restart the run is gone from memory and state.json holds what
         # the spawn recorded.
         #
-        # The model and effort, delegation, backend, depth and silence below each
-        # take the live record whole when there is one, and the run's recorded
-        # state.json row otherwise. The five share one fetch of that row, made
-        # here (or taken from the caller's off-loop capture when it passed one)
-        # and only when the live record is absent, so none of them costs a sync
-        # state.json read on the loop for a run still in memory.
+        # The model, effort, task kind, delegation, backend, depth and silence
+        # below each take the live record whole when there is one, and the run's
+        # recorded state.json row otherwise where that field is persisted. The
+        # persisted fields share one fetch of that row, made here (or taken from
+        # the caller's off-loop capture when it passed one) and only when the live
+        # record is absent, so none of them costs a sync state.json read on the
+        # loop for a run still in memory.
         recorded_row: dict[str, Any] = {}
         if original is not None:
             run_model, run_effort = original.model or "", original.reasoning_effort
+            run_task_kind = original.task_kind
         else:
             recorded_row = (
-                (read_state(conv_id) or {}) if _captured_state is ... else _captured_state
+                (read_state(settings_id) or {}) if _captured_state is ... else _captured_state
             )
             run_model = str(recorded_row.get("pinned_model") or "")
             run_effort = str(recorded_row.get("reasoning_effort") or "")
+            from kiro_crew.config.sections import TASK_KINDS
+
+            run_task_kind = str(recorded_row.get("task_kind") or "")
+            if run_task_kind not in TASK_KINDS:
+                run_task_kind = ""
         # Effort follows the model (rfc-worker-model-inheritance, rule 4): the
         # run's effort was chosen for the run's model, so a caller who names a
         # model gets that model's own effort resolution instead.
@@ -766,6 +1065,12 @@ class ContinuationCoordinator(ManagerComponent):
         backend = original.backend if original is not None else recorded_row.get("backend")
         if not isinstance(backend, str):
             backend = None
+        # A required run's guarantees go with its conversation: the cold start
+        # re-checks that harness against them (``required_harness``) and never
+        # moves the conversation. A row with no field is not required.
+        run_require = _run_require(original, recorded_row)
+        from kiro_crew.subagent_backend_guards import recorded_consent
+
         # Another turn of the same run sits at the same place in its tree.
         # Admission keeps the deeper of this and what the parent proves now,
         # so a run whose parent's record is gone cannot restart the count.
@@ -799,12 +1104,14 @@ class ContinuationCoordinator(ManagerComponent):
             agent=agent,
             model=model,
             reasoning_effort="" if named_model else run_effort,
+            **({"task_kind": run_task_kind} if run_task_kind else {}),
             max_turns=max_turns,
             keep=True,
             cwd=cwd,
             conversation_key=conv_key,
             delegation=dict(delegation or {}),
             backend=backend,
+            **({"require": run_require} if run_require else {}),
             silent=run_silent,
             include_memory=inc_memory,
             include_lessons=inc_lessons,
@@ -826,6 +1133,13 @@ class ContinuationCoordinator(ManagerComponent):
                 {"_execution_context": _execution_context.to_record()}
                 if _execution_context is not None
                 else {}
+            ),
+            # What a person approved for the run's backend (``subagent_backend_guards``),
+            # from the record the backend came from.
+            _guard_consent=(
+                original.guard_consent
+                if original is not None
+                else recorded_consent(recorded_row.get("guard_consent"))
             ),
         )
 
@@ -931,7 +1245,7 @@ class ContinuationCoordinator(ManagerComponent):
         if info is None:
             return False, "not_found"
         if info.done:
-            return False, "not_running: run finished — use spawn_continue"
+            return False, _not_running(agent_id)
 
         def _resolve_provider() -> Any:
             if info._session_sharing and info._shared_provider is not None:  # type: ignore[union-attr]
@@ -948,7 +1262,7 @@ class ContinuationCoordinator(ManagerComponent):
             while time.monotonic() < deadline:
                 await asyncio.sleep(_STEER_STARTUP_POLL_SECS)
                 if info.done:
-                    return False, "not_running: run finished — use spawn_continue"
+                    return False, _not_running(agent_id)
                 provider = _resolve_provider()
                 if provider is not None and hasattr(provider, "steer"):
                     break
@@ -1009,12 +1323,16 @@ class ContinuationCoordinator(ManagerComponent):
         if info is None:
             return False, "not_found"
         if info.done:
-            return False, "not_running: run finished — use spawn_continue"
+            return False, _not_running(agent_id)
         if self._manager._shutting_down:
             # Refuse rather than accept-and-drop: an accepted follow-up
             # promises a completion event, and a shutting-down gateway can
             # keep neither the watcher nor the continuation alive.
             return False, "shutting_down: the gateway is stopping — re-send after restart"
+        # A restart's admission pause: its last count of the work it may not cut
+        # is taken, so a follow-up accepted now could be lost with the process.
+        if getattr(self._manager._sessions, "admission_closed", False) is True:
+            return False, "shutting_down: the gateway is restarting — re-send after restart"
         info.pending_followups.append(message)
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)
@@ -1112,8 +1430,11 @@ class ContinuationCoordinator(ManagerComponent):
         # needs no capture to dispatch.
         while info.timeout_secs == 0 and not info.done and self._manager._default_timeout > 0:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        deadline = time.monotonic() + (info.timeout_secs or self._manager._default_timeout) + 300
-        while time.monotonic() < deadline:
+        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
+        started = time.monotonic()
+        while (
+            time.monotonic() < started + (info.timeout_secs or self._manager._default_timeout) + 300
+        ):
             if info.done and info.id not in self._manager._tasks:
                 break
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
@@ -1170,6 +1491,13 @@ class ContinuationCoordinator(ManagerComponent):
             # Leave the queue intact: cancel_all()'s shutdown sweep owns the
             # announce-and-drop for pending messages.
             return
+        # Where the run ran, as every other continuation caller passes it: an empty
+        # cwd resolves to the pool project. Read off the loop (state.json, a probe).
+        from asyncio import to_thread
+
+        cwd = await to_thread(self._manager.recorded_cwd, info.id)
+        if self._manager._shutting_down:
+            return
         task = "\n\n---\n\n".join(messages)
         # A continuation run executes on its root conversation, so the follow-up is a
         # continuation of the root: dispatched by the root id, it shares the root's busy
@@ -1208,6 +1536,9 @@ class ContinuationCoordinator(ManagerComponent):
                     task,
                     parent_session_key=info.parent_session_key,
                     agent=info.agent,
+                    cwd=cwd,
+                    # The run's own turn budget, as a restart resume and a retry pass it.
+                    max_turns=info.max_turns,
                     # The turn that asked for this follow-up, pinned when it was
                     # queued. This dispatch runs after the continued run finished, so
                     # the asking ordinal is not readable here. Several queued messages
@@ -1215,6 +1546,9 @@ class ContinuationCoordinator(ManagerComponent):
                     # a merged dispatch this is the turn that asked LAST; each
                     # individual ask is recorded at its own turn as `subagent/steered`.
                     _crew_log_asked=getattr(info, "_crew_log_followup_asked", None),
+                    # Dispatched by the root id, it is still another turn of THIS run:
+                    # its launch settings (model, effort, silence) are this run's, not the root's.
+                    _settings_from=info.id if conversation_id != info.id else "",
                 )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")
@@ -1313,6 +1647,13 @@ class ContinuationCoordinator(ManagerComponent):
                     False,
                     f"conversation_busy: run {busy.id} is still settling a state write",
                 )
+            if busy.done and busy.process_stop_unconfirmed:
+                return (
+                    False,
+                    f"conversation_busy: run {busy.id}'s process was not confirmed stopped",
+                )
+            if busy.done:
+                return False, f"conversation_busy: run {busy.id} is still closing its session"
             return False, f"conversation_busy: run {busy.id} is in flight"
         provider_label = (
             self._manager._sessions.conversation_provider(conv_key) or PROVIDER_LABEL_DEFAULT
@@ -1363,7 +1704,9 @@ class ContinuationCoordinator(ManagerComponent):
         a Claude session with no trusted recorded cwd, or a Codex session with no
         trusted recorded store answers ``False`` and the caller reports
         ``not_disposed`` instead of ``released``. A KAS session answers
-        ``False`` too: its delete is queued by the prune, not here.
+        ``False`` too: its delete is queued by the prune, not here. So does a
+        session another run folder holds, which a continue of that run resumes:
+        the prune of the last folder recording it deletes it.
 
         Demoting the persisted source of truth matters: with the disk fallback in
         place, a stale ``keep=True`` would re-warm the continuable cache after
@@ -1386,24 +1729,35 @@ class ContinuationCoordinator(ManagerComponent):
         if not sid:
             return True
         try:
-            if is_claude_provider_label(provider_label) or is_codex_provider_label(provider_label):
-                # Claude Code files a transcript under its working directory, and
-                # codex under the CODEX_HOME its child ran with, so each delete
-                # needs what the gateway recorded for this session.
-                from ..subagent_persistence import trusted_cleanup_identity_record
-
-                record = trusted_cleanup_identity_record(conv_id, sid, f"subagent:{conv_id}")
-                cwd = str((record or {}).get("cwd") or "")
-                codex_home = str((record or {}).get("codex_home") or "")
-                return bool(
-                    _cleanup_session_files_sync(sid, provider_label, cwd=cwd, codex_home=codex_home)
-                )
             if provider_label == ACP_BACKEND_KAS:
                 # A KAS record is deleted on a later cleanup tick, not here, and a
                 # continue may still resume it until then. The prune queues that
-                # delete once the run is due, in the same pass that removes the
-                # run folder a continue would resume from.
+                # delete once no other run folder holds it back, as any could resume it.
                 return False
+            from ..subagent_persistence import (
+                _CleanupIdentitySweepReader,
+                _held_elsewhere,
+                _subagents_dir,
+                trusted_cleanup_identity_record,
+            )
+
+            # Claude Code files a transcript under its working directory, and
+            # codex under the CODEX_HOME its child ran with, so each delete, and
+            # which store another folder must name to hold it, needs what the
+            # gateway recorded for this session.
+            record = trusted_cleanup_identity_record(conv_id, sid, f"subagent:{conv_id}")
+            cwd = str((record or {}).get("cwd") or "")
+            codex_home = str((record or {}).get("codex_home") or "")
+            root = _subagents_dir()
+            reader = _CleanupIdentitySweepReader(root)
+            identity = (sid, provider_label, cwd, codex_home)
+            # With no run folder at all, none holds it.
+            if root.is_dir() and _held_elsewhere(identity, reader.agent_dir(conv_id), reader):
+                return False
+            if is_claude_provider_label(provider_label) or is_codex_provider_label(provider_label):
+                return bool(
+                    _cleanup_session_files_sync(sid, provider_label, cwd=cwd, codex_home=codex_home)
+                )
             return bool(_cleanup_session_files_sync(sid, provider_label))
         except Exception:
             logger.debug("release_conversation: file cleanup failed", exc_info=True)
@@ -1439,7 +1793,36 @@ class ContinuationCoordinator(ManagerComponent):
         caller (an aiohttp client disconnect, reaper shutdown) neither stops nor
         un-holds it: the release already committed on the loop, it finishes, and
         the worker's own done-callback releases the hold.
+
+        A continuation the gate deferred is accepted work held only by the task
+        store (no ``_agents`` record, no ``_queue`` entry), which
+        ``_conversation_busy`` cannot see; it holds the conversation the same way,
+        so it is read here, off the loop, before the on-loop half commits. A store
+        that cannot be read refuses too: the release cannot be undone. The same
+        hold covers that read, so a continuation arriving while it awaits is told
+        ``conversation_busy`` instead of being promoted and then released; it is
+        dropped right before the on-loop half, which then sees only other holders.
         """
+        from kiro_crew.subagent_manager.admission import QueuedReadUnavailable
+
+        writers = self._manager._abandoned_state_writers
+        probe_hold: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        writers.setdefault(conv_id, set()).add(probe_hold)
+        try:
+            queued = await self._manager._admission.taskq_conversation_pending_id_async(
+                f"subagent:{conv_id}"
+            )
+        except QueuedReadUnavailable:
+            return False, "conversation_busy: the task queue is unreadable; retry shortly"
+        finally:
+            probe_hold.set_result(None)
+            held = writers.get(conv_id)
+            if held is not None:
+                held.discard(probe_hold)
+                if not held:
+                    del writers[conv_id]
+        if queued:
+            return False, f"conversation_busy: run {queued} is in flight"
         prefix = self._release_prefix(conv_id)
         if prefix[0] is False:
             return prefix
@@ -1490,6 +1873,12 @@ class ContinuationCoordinator(ManagerComponent):
                 self._manager._conversations.pop(conv_key, None)
                 continue
             _ok, detail = await self._manager.release_conversation_async(conv_id)
+            if detail.startswith("conversation_busy"):
+                # A concurrent release may have dropped the key while this one
+                # awaited; refresh only a conversation that is still registered.
+                if conv_key in self._manager._conversations:
+                    self._manager._conversations[conv_key] = now
+                continue
             logger.info(
                 "Conversation %s expired after %ds idle: %s",
                 conv_id,

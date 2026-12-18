@@ -24,7 +24,7 @@ So:
 * A fill is ``DOM.focus`` on the bound node, then one call on that node that
   proves it holds focus and inserts the text, in the gateway. Values are never
   logged, published or put in an exception, and are stored only when the person
-  ticked "Save to Secrets store" on the card
+  left "Save to Secrets store" ticked on the card
   (:mod:`kiro_crew.browser_harness.vault_fill`). A login the person picks from the vault
   there takes this same fill.
 
@@ -1473,10 +1473,6 @@ async def takeover_rect_now(probe: PageProbe, ask: QuickAsk) -> tuple[float, flo
     x, y, w, h = (float(v) for v in infos[0]["rect"])
     ox, oy = ask.offset
     return ox + x, oy + y, w, h
-
-
-#: The old name, for the human_check widget.
-widget_rect_now = takeover_rect_now
 
 
 async def page_moved(probe: PageProbe, ask: QuickAsk) -> bool:

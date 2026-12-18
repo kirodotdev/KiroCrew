@@ -13,6 +13,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import _default_home
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
@@ -120,9 +121,9 @@ def _env_int(key: str, default: int, high: int = _MAX_PORT) -> int:
     deriving ports no socket can bind. *high* is 65535 for a port and
     :data:`_MAX_BASE_PORT` for the derivation base. Blank reads as unset.
 
-    ``pod-e2e.sh`` evaluates this same predicate, conversion and range to find
-    the live plane, and ``test_pod_e2e_harness_paths`` pins the shared
-    expressions, so a change here is carried there in the same commit.
+    ``pod-e2e.sh``, which ships in Dev Fleet's own repository, evaluates this
+    same predicate, conversion and range to find the live plane, so a change
+    here is carried there as well.
     """
     val = os.environ.get(key)
     if not val:
@@ -246,18 +247,18 @@ class PodConfig:
     worktrees_root: Path | None
     # Optional: the agent backend a booted pod's gateway spawns, pinned into the
     # service definition as KIROCREW_KIRO_BIN. Unset by default, so an ordinary
-    # pod resolves the host's real kiro-cli exactly as before.
+    # pod resolves the host's real kiro-cli.
     #
-    # Exists because a booted pod starts from the service manager's clean
-    # environment, so nothing a caller exports reaches it: `pod up` could not
-    # hand a pod the packaged fake ACP backend, and an offline CI runner had no
-    # way to drive a real agent turn inside a pod at all. Pinned through
+    # A booted pod starts from the service manager's clean environment, so
+    # nothing a caller exports reaches it: this field is how `pod up` hands a
+    # pod the packaged fake ACP backend, and how an offline CI runner drives a
+    # real agent turn inside a pod. Pinned through
     # `environment_vars` rather than either backend directly, so the systemd unit
     # and the launchd plist cannot drift on it.
     #
-    # Defaulted, unlike its optional siblings above, so an existing
-    # ``PodConfig(...)`` call site keeps compiling: this knob adds a capability
-    # and every plane that does not ask for it must stay byte-identical.
+    # Defaulted, unlike its optional siblings above, so a ``PodConfig(...)``
+    # call that omits it still works: this knob adds a capability and every
+    # plane that does not ask for it must stay byte-identical.
     kiro_bin: Path | None = None
 
     @classmethod
@@ -300,6 +301,20 @@ class PodConfig:
     def env_file(self, name: str) -> Path:
         """Per-pod env file holding pinned ``CHECKOUT=`` / ``PORT=`` / ``SEED=``."""
         return self.pods_dir / f"{name}.env"
+
+    def make_owner_only_pods_dir(self) -> None:
+        """Create :attr:`pods_dir` and lock it to its owner before a pod file lands.
+
+        The env file and the Task Scheduler wrapper and definition in it name what
+        the pod runs and how it approves tools. ``KIROCREW_POD_ENV_DIR`` may point
+        this folder at a volume that grants another account write access; on
+        Windows a new file takes the folder's inherited ACL, so the folder itself is
+        what must carry the owner-only grant (``restrict_dir_to_owner``'s ``(OI)(CI)``
+        entries cover every file created afterwards). Fail-loud: an ``OSError``
+        stops the write rather than publishing a pod file another account can edit.
+        """
+        self.pods_dir.mkdir(parents=True, exist_ok=True)
+        platform_compat.restrict_dir_to_owner(self.pods_dir)
 
     def refusal_file(self, name: str) -> Path:
         """Where a TERMINAL boot refusal is recorded for pod *name*.

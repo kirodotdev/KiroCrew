@@ -25,19 +25,20 @@ import { extractToolFilePath } from '../utils/toolFilePath'
 import { deriveToolCallTitle } from '../utils/toolCallTitle'
 import { isSafePath } from '../utils/safePath'
 import { pathBasename } from '../utils/pathBasename'
-import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
-import AssistantMessage, { type TurnStats } from '../pages/chat/AssistantMessage'
+import { isHiddenInvisibleAssistantRow, showInvisible } from '../utils/invisibleText'
+import AssistantMessage from '../pages/chat/AssistantMessage'
 import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
 import UserMessage from '../pages/chat/UserMessage'
+import ThinkingBlock from '../pages/chat/ThinkingBlock'
 import { continuesAuthorRun } from '../api/sharedCrewUi'
 import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
-import NoticeCard from '../pages/chat/NoticeCard'
-import { isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
+import NoticeCard, { noticeCommands } from '../pages/chat/NoticeCard'
+import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
   isProjectHookFilesNotice,
@@ -47,6 +48,7 @@ import SpecHooksRunNowhereNotice, {
 } from '../pages/chat/SpecHooksNotice'
 import { SystemNoticeRow } from '../pages/chat/CompactionCard'
 import { isSystemNoticeRow } from '../lib/systemNotice'
+import SectionMarkerRow, { SectionMarkerGate } from '../pages/chat/SectionMarkerRow'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
@@ -54,6 +56,8 @@ import { ErrorCard } from '../pages/chat/ErrorCard'
 import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
+import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
+import { backendGuardNoticeCopy } from '../pages/chat/backendGuardNoticeMatch'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -68,7 +72,7 @@ import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
 import ThreadFooter from '../pages/chat/ThreadFooter'
 import type { ThreadSummary } from '../api/threads'
 import type { ChatMessage } from '../types'
-import { fmtMessageTime, fmtMessageTimeFull } from '../pages/chat/messageTime'
+import { fmtMessageTime, fmtMessageTimeFull, formatTsPrecise } from '../pages/chat/messageTime'
 import { turnHadPolicyBlock } from './turnPolicyBlock'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isRejectedDecision } from '../utils/approvalDecision'
@@ -78,6 +82,9 @@ import { isToolCallRow, stripToolCallLead } from '../lib/toolRowContract'
 // Lazy: only a KAS session with a folder agent's hooks ever draws this row, so it
 // stays out of the App chunk (Bundle Size Gate).
 const ProjectHooksNotice = lazy(() => import('../pages/chat/ProjectHooksNotice'))
+// Lazy for the same reason: only a hand-off to an agent whose guards its harness
+// does not run draws this row.
+const BackendGuardNotice = lazy(() => import('../pages/chat/BackendGuardNotice'))
 
 /** Everything a renderer may read. Passed per row so entries stay pure functions. */
 /** What a host that offers reply threads hands the rows: the footer data per
@@ -134,6 +141,10 @@ export interface MessageRenderContext {
    *  transcript. A host capability: absent, a sent quote card is a plain
    *  card, not a control. */
   onJumpToQuote?: (quote: MessageQuote) => void
+  /** The jump from a `>` quote in a sent message back to the reply it was
+   *  selected from (the message sent at `fromTs`), or null when no reply holds
+   *  its words. A host capability: absent, a sent `>` quote draws no jump. */
+  onJumpToQuotedText?: (quoted: string, fromTs: string) => (() => void) | null
   /** Drop mcp_oauth banners a Connections card already owns. */
   hideCardOwnedOAuth: boolean
   /** Whether a row's error notice may offer the "Ask the agent" hand-off.
@@ -396,7 +407,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
   const pillBody = (
     <>
       <Icon size={12} className={iconClass} />
-      <span className="truncate">{label}</span>
+      <span className="truncate">{hasPendingPerm ? showInvisible(label) : label}</span>
     </>
   )
 
@@ -423,11 +434,11 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
       {filePath && onFileOpen && (
         <button
           onClick={() => onFileOpen(filePath)}
-          title={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
+          title={i18nT('appSdk.chatMessageList.open_path', { path: hasPendingPerm ? showInvisible(filePath) : filePath })}
           aria-label={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
           className="inline-flex items-center gap-1 text-[12px] leading-5 font-mono px-1.5 py-0.5 rounded-md border border-border text-muted cursor-pointer hover:text-text hover:border-border-strong transition-all"
         >
-          {pathBasename(filePath)}
+          {hasPendingPerm ? showInvisible(pathBasename(filePath)) : pathBasename(filePath)}
           <PanelRight size={11} />
         </button>
       )}
@@ -457,7 +468,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
             />
           ) : (
             <pre ref={panelRef} className={`w-full text-[11px] leading-4 font-mono text-muted bg-bg-elevated rounded-md p-2 ${showAll ? TOOL_PANEL_EXPANDED_MAX_H : 'max-h-40'} overflow-auto whitespace-pre-wrap break-all border border-border`}>
-              {panelText}
+              {hasPendingPerm ? showInvisible(panelText) : panelText}
             </pre>
           )}
           {/* A row of its OWN, below the panel. `website/AUTOSDE.yaml`'s
@@ -503,7 +514,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
               unsaved input, and the agent has a real recovery to offer (re-emit
               the output the copy failed to take), so it is on by default.
               No hand-off when the host passes `askAgent={false}`: the navigation
-              would drop the host's own unsaved composer draft (ChatEmbed).
+              would drop the host's own staged files (ChatEmbed).
               ErrorNotice is safe in this module: it reaches no store and no
               router, only lucide, `AskAgentButton` and `i18nT`. */}
           {copyOutcome === 'failed' && (
@@ -552,10 +563,13 @@ export interface AssistantBubbleOptions {
    *  crewmate's chat: its notes, scripts and page writes) sets it. Off
    *  (default) the chips draw as on every other surface. */
   hideFileChanges?: boolean
-  /** The stats this surface resolved for the row. Omitted, the renderer reads
-   *  them from `ctx.messages`; a host whose drawn transcript omits hidden rows
-   *  can resolve them against its unfiltered transcript instead. */
-  turnStats?: TurnStats
+  /** Never draw the turn stats line (model, credits, elapsed), whatever the
+   *  turn's `meta.turn_stats` holds. A host whose drawn transcript omits the
+   *  work those figures describe (a crewmate's chat: tool steps, quiet wakes
+   *  and say-nothing replies are filtered out) sets it, since there the
+   *  figures read as wrong next to the short reply the reader sees. Off
+   *  (default) the line draws as on every other surface. */
+  hideTurnStats?: boolean
   /** Session routing for the reply's markdown: open a session chip, plus the
    *  roster and the active key the chip resolver needs. All three or none — the
    *  renderer gates on (`onSessionOpen` AND `sessions`), so a half-wired host
@@ -596,6 +610,16 @@ export interface AssistantBubbleOptions {
   /** Who the reply's offscreen speaker heading names (a crewmate's chat: the
    *  crewmate). Absent: the product name, as on the main chat. */
   speakerName?: string
+  /** Draw no time in the reply's action row: the host shows time elsewhere
+   *  (a Bot's chat draws a time line between messages). Absent: shown. */
+  hideTimestamp?: boolean
+  /** Put the action row to the right of the bubble on a wide screen
+   *  (a Bot's chat). Absent: under the bubble. */
+  actionsBeside?: boolean
+  /** The selection toolbar's Quote hint, for a host whose `ctx.onQuote` fills
+   *  a composer other than the main chat's (the Side Chat). Absent: the
+   *  main-chat hint. */
+  quoteHint?: string
 }
 
 /**
@@ -656,7 +680,7 @@ export function renderAssistantBubble(
     <AssistantMessage
       content={m.content}
       isStreaming={isStreaming}
-      timestamp={formatTs(m.ts)}
+      timestamp={opts.hideTimestamp ? undefined : formatTs(m.ts)}
       timestampTitle={fmtMessageTimeFull(m.ts)}
       showFooter={showFooter}
       slotRunning={ctx.running}
@@ -665,6 +689,7 @@ export function renderAssistantBubble(
       onArtifactOpen={ctx.onArtifactOpen}
       onQuote={ctx.onQuote}
       onAsk={ctx.onAsk}
+      quoteHint={opts.quoteHint}
       // Session routing, from the host or absent. `MarkdownRenderer` gates on
       // (`onSessionOpen` AND `sessions`), so a host that wires neither keeps the
       // plain navigating link it has today.
@@ -674,7 +699,7 @@ export function renderAssistantBubble(
       messageTs={opts.messageTs}
       variants={m.variants}
       variantIdx={m.variant_idx}
-      turnStats={'turnStats' in opts ? opts.turnStats : replyTurnStats(m, ctx.messages, ctx.index)}
+      turnStats={opts.hideTurnStats ? undefined : replyTurnStats(m, ctx.messages, ctx.index)}
       decisionsStrip={decisionStripFieldOf(m)}
       fileChanges={opts.hideFileChanges ? undefined : (m.meta as Record<string, unknown> | undefined)?.file_changes as FileChangeEntry[] | undefined}
       fileChangesOmittedFiles={opts.hideFileChanges ? undefined : (m.meta as Record<string, unknown> | undefined)?.file_changes_omitted_files}
@@ -691,6 +716,7 @@ export function renderAssistantBubble(
       blockedLinks={(m.meta as Record<string, unknown> | undefined)?.link_blocks}
       redactionSlot={opts.redactionSlot}
       speakerName={opts.speakerName}
+      actionsBeside={opts.actionsBeside}
       suppressSteerAck={suppressSteerAck}
       bubbleClassName={bubbleClassName}
       onReplyInThread={isStreaming ? undefined : replyInThreadFor(m, ctx)}
@@ -755,6 +781,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     ),
   },
   {
+    id: 'live_thinking',
+    roles: ['*'],
+    match: m => typeof m.meta?.liveThinking === 'string',
+    render: (m, ctx) => ctx.row(
+      <ThinkingBlock content={m.content} disclosureKey={String(m.meta?.liveThinking)} />,
+    ),
+  },
+  {
     id: 'user',
     roles: ['user'],
     // The user bubble's CONTENT is drawn by the same helper ChatPage uses
@@ -775,9 +809,12 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
           timestampTitle={fmtMessageTimeFull(m.ts)}
           renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, onFileOpen: ctx.onFileOpen, onFolderOpen: ctx.onFolderOpen, onArtifactOpen: ctx.onArtifactOpen })}
           continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
+          messageIndex={ctx.index}
+          messageTs={m.ts}
           onReplyInThread={replyInThreadFor(m, ctx)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
           onJumpToQuote={ctx.onJumpToQuote}
+          onJumpToQuotedText={ctx.onJumpToQuotedText}
         />
       )
       // The bubble alone on every surface without a thread footer to draw, so
@@ -921,7 +958,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     match: isProjectHooksNotice,
     render: (m, ctx) => ctx.row(
       <Suspense fallback={null}>
-        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} />
+        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} live={isNewestProjectHooksRow(m, ctx.messages)} />
       </Suspense>,
     ),
   },
@@ -939,6 +976,31 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     },
   },
   {
+    // MCP servers that wait for a client secret, with a link to the first one's
+    // MCP Servers row, where the secret is entered.
+    id: 'mcp_client_secret_needed',
+    roles: ['notice'],
+    match: m => clientSecretNeededServer(m) !== null,
+    render: (m, ctx) => {
+      const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
+      return ctx.row(
+        <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
+      )
+    },
+  },
+  {
+    // The notice that an agent's own guards do not run on its harness, with a
+    // link to Settings > Agent Harness. Matched on its tags, like the rows above.
+    id: 'backend_guards',
+    roles: ['*'],
+    match: m => backendGuardNoticeCopy(m) !== null,
+    render: (m, ctx) => ctx.row(
+      <Suspense fallback={null}>
+        <BackendGuardNotice message={m} />
+      </Suspense>,
+    ),
+  },
+  {
     id: 'notice',
     roles: ['notice'],
     // A gateway notice row (empty response, model fallback) draws localized
@@ -946,8 +1008,16 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => {
       const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
       if (notice?.card === 'notice') return ctx.row(<NoticeCard content={notice.text} tone={notice.tone} />)
-      return ctx.row(<NoticeCard content={m.content} />)
+      return ctx.row(<NoticeCard content={m.content} commands={noticeCommands(m.meta)} />)
     },
+  },
+  {
+    // A pinned-memory change is a `card` row; a host without the card stores
+    // draws its one-line text the way a notice is drawn.
+    id: 'pinned_memory_card',
+    roles: ['card'],
+    match: m => (m.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' && !!m.content,
+    render: (m, ctx) => ctx.row(<NoticeCard content={m.content} />),
   },
   {
     // Grouped and lifecycle-only roles have no row of their own: a thinking or
@@ -1000,6 +1070,31 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     id: 'nudge',
     roles: ['nudge'],
     render: (m, ctx) => ctx.row(<NudgeCard message={m} disclosureKey={ctx.key} />),
+  },
+  {
+    // In the DEFAULT registry, not a host override: an unclaimed role resolves
+    // to undefined here and draws NOTHING, so a host entry would miss surfaces.
+    id: 'section_marker',
+    roles: ['section_marker'],
+    // The gate wraps the WHOLE row, so with the setting off the surface gets no
+    // element at all: no padded wrapper, and no fall-through to another entry.
+    render: (m, ctx) => {
+      const label = m.meta?.label as string | undefined
+      return (
+        <SectionMarkerGate key={ctx.key}>
+          {ctx.row(
+            <SectionMarkerRow
+              label={label}
+              fallback={m.content}
+              time={formatTsPrecise(m.ts)}
+              timeTitle={fmtMessageTimeFull(m.ts)}
+              at={m.ts}
+            />,
+            true,
+          )}
+        </SectionMarkerGate>
+      )
+    },
   },
 ]
 

@@ -289,6 +289,9 @@ vi.mock('react-router-dom', async (importOriginal) => {
 })
 
 import { api } from '../../api/client'
+import { TEAMS_QUERY_KEY } from '../../api/teamsQuery'
+import type { QueryClient } from '@tanstack/react-query'
+import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
 import { resetDashboardOnLoad } from './dashboardOnLoad'
 import MembersPage from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
@@ -643,6 +646,18 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(within(view).getByTestId('team-edit')).toBeInTheDocument()
   })
 
+  it('a team with no mates, read from a roster that loaded, still says nothing is waiting and no runs this week', async () => {
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Release', members: [] }] })
+    await renderPage([row({ name: 'oncall', slug: 'oncall' })])
+    await rosterRow('oncall')
+    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    const view = await screen.findByTestId('team-view')
+    expect(within(view).getByTestId('team-empty')).toBeInTheDocument()
+    expect(within(view).getByTestId('team-subtitle')).toHaveTextContent('0 bots')
+    expect(await within(view).findByTestId('team-inbox-empty')).toHaveTextContent('Nothing waiting on you.')
+    expect(await within(view).findByTestId('team-week-empty')).toHaveTextContent('No runs this week.')
+  })
+
   it('a mate waiting on the user with no question in its tail gets a plain waiting card', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     vi.mocked(api.chatSlotDetail).mockResolvedValue({
@@ -780,6 +795,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(notice.closest('.md\\:hidden')).not.toBeNull()
     expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex')
     expect(screen.queryByTestId('team-empty')).toBeNull()
+    expect(screen.queryByTestId('team-inbox-empty')).toBeNull()
+    expect(screen.queryByTestId('team-week-empty')).toBeNull()
+    expect(screen.queryByTestId('team-subtitle')).toBeNull()
   })
 
   it('a failed team read is said in the open team pane too, where the roster that carries the notice is hidden below md', async () => {
@@ -1134,5 +1152,48 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(roster().getByText('scribe')).toBeTruthy()
     fireEvent.change(box, { target: { value: '' } })
     expect(roster().getByText('radar')).toBeTruthy()
+  })
+
+  // The notices above an open DM take the floating header's inset from the
+  // chat pane while they show. A notice that unmounted for the length of a
+  // re-read moved that inset into the pane and back, and the transcript under
+  // the reader jumped by the header's height (the failed team read re-reads
+  // every 30s). A re-read of a list that never loaded clears `error` while it
+  // runs, so the notice has to hold through it.
+  describe('a failed read above an open DM', () => {
+    // resetApiMocks in the file's beforeEach resets these too; the reset here
+    // keeps the answers these cases set visibly local to them.
+    afterEach(() => {
+      vi.mocked(api.teams.list).mockReset()
+      vi.mocked(api.autonudgeList).mockReset()
+    })
+
+    const openWithNotice = async (testId: string) => {
+      const { queryClient } = await renderPage([row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' })], 'kirocrew', { route: '/members?member=oncall' })
+      await screen.findByTestId(testId, undefined, PANE_READY)
+      return queryClient
+    }
+    // Starts a re-read that stays in flight, then checks the notice is still up.
+    const rereadKeepsNotice = async (queryClient: QueryClient, read: { mock: { calls: unknown[] } }, testId: string, key: readonly unknown[]) => {
+      const calls = read.mock.calls.length
+      void queryClient.refetchQueries({ queryKey: key })
+      await waitFor(() => expect(read.mock.calls.length).toBe(calls + 1))
+      expect(queryClient.getQueryState(key)?.fetchStatus).toBe('fetching')
+      expect(screen.getByTestId(testId)).toBeTruthy()
+    }
+
+    it('a failed team read keeps its notice while it re-reads', async () => {
+      vi.mocked(api.teams.list).mockRejectedValue(new Error('boom'))
+      const queryClient = await openWithNotice('member-main-teams-error')
+      vi.mocked(api.teams.list).mockImplementation(() => new Promise<never>(() => {}))
+      await rereadKeepsNotice(queryClient, vi.mocked(api.teams.list), 'member-main-teams-error', TEAMS_QUERY_KEY)
+    })
+
+    it('a failed patrol read keeps its notice while it re-reads', async () => {
+      vi.mocked(api.autonudgeList).mockRejectedValue(new Error('boom'))
+      const queryClient = await openWithNotice('member-main-patrol-error')
+      vi.mocked(api.autonudgeList).mockImplementation(() => new Promise<never>(() => {}))
+      await rereadKeepsNotice(queryClient, vi.mocked(api.autonudgeList), 'member-main-patrol-error', AUTONUDGE_LOOPS_QUERY_KEY)
+    })
   })
 })

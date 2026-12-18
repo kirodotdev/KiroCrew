@@ -959,6 +959,43 @@ class TestSecurityCli:
         assert "1 suspicious entries found" in out and "s.jsonl" in out
         assert "1 suspicious memory entries" in out and "[semantic] k" in out
 
+    def test_audit_prints_a_memory_finding_without_its_control_codes(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        memory = [
+            {
+                "type": "semantic",
+                "key": "k\x1b]0;pwned\x07ey",
+                "warning": "odd",
+                "value": "keep\x1b[2J this",
+            }
+        ]
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
+            pytest.raises(SystemExit),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        out = capsys.readouterr().out
+        assert "\x1b" not in out and "\x07" not in out
+        assert "keep" in out and "this" in out
+
+    def test_audit_preview_keeps_a_phrase_after_many_newlines(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The 120-character cut counts the stored text, not its escaped newlines.
+        value = "Step: ok\n" * 11 + "you are now"
+        memory = [{"type": "lesson", "key": "k", "warning": "odd", "value": value}]
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
+            pytest.raises(SystemExit),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        assert "you are now" in capsys.readouterr().out
+
     def test_audit_memory_findings_only_exits_nonzero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1399,13 +1436,17 @@ class TestPolicyCli:
     def test_show_without_policy_includes_denied_command_summary(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """`policy show` lists the built-in denied-command rules on a standalone install.
+        """`policy show` counts the denied-command rules that are on on a standalone install.
 
-        Totals are derived from the catalog; ``test_denied_commands_security.py`` pins
-        the literal count."""
+        Every built-in rule ships off, so the totals come from the Settings snapshot:
+        the rows that are on, out of every row."""
+        from kiro_crew.dashboard.handlers.security import build_denied_commands_snapshot
+
+        rows = build_denied_commands_snapshot()["builtins"]
         by_category: dict[str, int] = {}
-        for rule in BUILTIN_DENIED_RULES:
-            by_category[rule.category] = by_category.get(rule.category, 0) + 1
+        for row in rows:
+            if row["enabled"]:
+                by_category[row["category"]] = by_category.get(row["category"], 0) + 1
         biggest, biggest_n = max(by_category.items(), key=lambda kv: kv[1])
         with patch(
             "kiro_crew.platform.context.current_context",
@@ -1414,7 +1455,7 @@ class TestPolicyCli:
             cc._policy(_ns(policy_action="show"))
         out = capsys.readouterr().out
         assert (
-            f"commands.denied: {len(BUILTIN_DENIED_RULES)} rules "
+            f"commands.denied: {sum(by_category.values())} of {len(rows)} rules on "
             f"in {len(by_category)} categories"
         ) in out
         assert f"{biggest}({biggest_n})" in out
@@ -1431,11 +1472,18 @@ class TestPolicyCli:
             cc._policy(_ns(policy_action="show"))
         assert "commands.denied:" in capsys.readouterr().out
 
-    def test_show_ids_lists_rule_ids_per_category(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_show_ids_lists_rule_ids_per_category(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # Named --ids, not --verbose: the top-level parser already defines
         # --verbose/-v as an int `count` (log level); a same-named store_true
         # on this subparser would collide via argparse's parent/subparser
         # default-override gotcha.
+        from kiro_crew.dashboard.handlers import security as panel
+
+        # Every built-in rule ships off; the owner here turned them all on.
+        all_on = {"enabled_ids": [r.id for r in BUILTIN_DENIED_RULES]}
+        monkeypatch.setattr(panel, "_read_denied_data", lambda: dict(all_on))
         with patch(
             "kiro_crew.platform.context.current_context",
             return_value=SimpleNamespace(governance=None),

@@ -89,9 +89,7 @@ def _read(**fields: Any) -> dict[str, Any]:
     return dashboard_frame.read_payload(fields or {"open_prs": 7}, agentic=[], seq=1)
 
 
-# --------------------------------------------------------------------------- #
 # 1. Where an error lands in the agent's own page
-# --------------------------------------------------------------------------- #
 
 
 def test_a_position_in_the_composed_document_maps_to_the_pages_own_line():
@@ -128,9 +126,7 @@ def test_a_page_whose_text_also_appears_in_the_frame_is_still_found_where_it_sit
     assert doc.html.splitlines()[doc.first_line] == "html"
 
 
-# --------------------------------------------------------------------------- #
 # 2. Which events are errors
-# --------------------------------------------------------------------------- #
 
 
 def _exception(
@@ -434,9 +430,7 @@ def test_only_the_load_of_the_page_document_counts():
     assert c.loaded
 
 
-# --------------------------------------------------------------------------- #
 # 2b. The pipe
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -464,9 +458,7 @@ def test_an_oversize_message_is_dropped_whole_and_the_stream_stays_in_step(monke
             os.close(fd)
 
 
-# --------------------------------------------------------------------------- #
 # 3. The verdict
-# --------------------------------------------------------------------------- #
 
 
 def _verdict(collector: _Collector, page: str = "x") -> dashboard_verify.Verification:
@@ -602,9 +594,7 @@ def test_a_query_after_a_redacted_credential_is_still_cut():
     assert "PAGEDATA" not in _verdict(c).notes[0]
 
 
-# --------------------------------------------------------------------------- #
 # 3b. A library the run could not fetch
-# --------------------------------------------------------------------------- #
 
 
 _CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4"
@@ -819,9 +809,7 @@ def test_the_wire_form_is_plain_json():
     }
 
 
-# --------------------------------------------------------------------------- #
 # 3b. What the dashboard's secret filter did to the page
-# --------------------------------------------------------------------------- #
 
 #: What the filter writes in place of what it takes out.
 MARK = "[REDACTED: credential]"
@@ -912,9 +900,7 @@ def test_the_first_difference_is_where_the_texts_part(before, after, expected):
     assert dashboard_verify._first_difference(before, after) == expected
 
 
-# --------------------------------------------------------------------------- #
 # 4. Which browser
-# --------------------------------------------------------------------------- #
 
 
 def _executable(path: Path) -> Path:
@@ -1062,9 +1048,7 @@ def test_no_browser_is_none(monkeypatch):
     assert dashboard_verify.find_browser() is None
 
 
-# --------------------------------------------------------------------------- #
 # 5. Every way a run is skipped
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -1282,9 +1266,7 @@ def test_an_exit_message_loses_its_paths_and_its_log_prefix():
     )
 
 
-# --------------------------------------------------------------------------- #
 # 6. The whole pipeline, against a fake browser
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -1384,14 +1366,34 @@ def test_the_browser_is_never_handed_a_value_of_the_record(monkeypatch, tmp_path
     fake = FakeBrowser(tmp_path)
     secrets = ["ZXQ-LEDGER-7781", "it_5e1d9c0b", "https://intranet.example.test/secret-path"]
     read = dashboard_frame.read_payload(
-        {"title": secrets[0], "who": secrets[1], "link": secrets[2], "n": 90817}, seq=3
+        {"title": secrets[0], "who": secrets[1], "link": secrets[2], "n": 9081726354}, seq=3
     )
 
     _run(monkeypatch, fake, "<p>x</p>", read)
 
-    everything = (tmp_path / "received.jsonl").read_text()
-    for secret in [*secrets, "90817"]:
-        assert secret not in everything, secret
+    fake.assert_never_received(*secrets, 9081726354)
+
+
+def test_the_received_check_looks_past_the_browsers_own_pid_and_temp_names(tmp_path):
+    """The log holds the browser's pid and temp folders. A value is found inside any key,
+    string or number, decoded, and a value short enough to sit in a pid is refused."""
+    fake = FakeBrowser(tmp_path)
+    run_dir = "/tmp/kc-pytest-u-4048219-a4821bcd/kirocrew-verify-9148273x"
+    rows = [
+        {"kind": "start", "pid": 4048219, "env": {"HOME": run_dir}, "cwd": run_dir},
+        {"kind": "fulfill", "document": '<script>{"n": 9081726354}</script>'},
+        # Written as \u00e9 on disk: only a decoded read finds it.
+        {"kind": "command", "params": {"expression": "caf\u00e9-7781-x"}},
+    ]
+    (tmp_path / "received.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    fake.assert_never_received(4821730965, "ZXQ-LEDGER-7781")
+    with pytest.raises(AssertionError):
+        fake.assert_never_received(9081726354)
+    with pytest.raises(AssertionError):
+        fake.assert_never_received("caf\u00e9-7781-x")
+    with pytest.raises(ValueError, match="pid or a temp folder"):
+        fake.assert_never_received(4821)
 
 
 @LINUX_ONLY
@@ -1796,9 +1798,7 @@ def test_a_browser_that_never_answers_is_killed_and_timed_out(monkeypatch, tmp_p
     assert dashboard_verify._UNUSABLE == {}, "a slow browser was written off for good"
 
 
-# --------------------------------------------------------------------------- #
 # 7. A real browser
-# --------------------------------------------------------------------------- #
 
 _CLEAN = (
     '<div data-dashboard-field="open_prs"></div>\n'
@@ -1843,6 +1843,24 @@ def test_a_real_page_that_throws_on_its_data_is_reported_with_its_line(real_brow
     assert v.status == STATUS_FAILED
     assert [(e.kind, e.line) for e in v.errors] == [("exception", 4)]
     assert "rows.map is not a function" in v.errors[0].message
+
+
+def test_a_real_page_whose_subscriber_throws_on_its_data_is_reported_with_its_line(
+    real_browser,
+):
+    """The frame catches a callback's throw so the others still run; the check's hook
+    reports it, so the page fails on the callback's own line as a top-level throw does."""
+    page = (
+        "<p>data</p>\n<script>\n  window.kirocrew.subscribe('boards', function (b) {\n"
+        "    b.forEach(String);\n  });\n</script>"
+    )
+    read = dashboard_frame.read_payload({"boards": None}, seq=1)
+
+    v = _ran(dashboard_verify.verify_page(page, read))
+
+    assert v.status == STATUS_FAILED
+    assert [(e.kind, e.line) for e in v.errors] == [("exception", 4)]
+    assert "forEach" in v.errors[0].message
 
 
 def test_a_real_page_that_crashes_only_on_a_null_field_crashes_on_the_copy_too(real_browser):

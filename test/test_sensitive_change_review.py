@@ -16,6 +16,8 @@ import pytest
 import yaml
 from skill_script_helpers import load_skill_script
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "sensitive_change_review.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "sensitive-change-review.yml"
@@ -109,7 +111,13 @@ def test_sensitive_globs_match(mod, path):
 def test_sensitive_globs_name_real_files(mod):
     # A glob that matches nothing tracked protects nothing.
     out = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", "ls-files"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     tracked = out.splitlines()
     for glob in mod.SENSITIVE_GLOBS:
@@ -127,7 +135,13 @@ def test_sensitive_globs_cover_denial_differential_paths(mod):
     ]
     assert paths, "no paths parsed from denial-differential.yml"
     out = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", "ls-files"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     tracked = out.splitlines()
     for pattern in paths:
@@ -852,6 +866,32 @@ def test_read_that_keeps_failing_still_fails_closed(mod, gh_calls, monkeypatch, 
         "(CalledProcessError: gh: Bad Gateway (HTTP 502)); re-run this job."
     ) in out
     assert "more detail" not in out
+
+
+def test_a_503_lasting_about_a_minute_is_waited_out(mod, gh_calls):
+    # Five 503s in a row take 67 s of waits; the read then succeeds.
+    gh_calls["answers"] = [_err("gh: No server is currently available (HTTP 503)")] * 5
+    gh_calls["answers"].append('{"ok": 1}')
+    assert mod._gh_json("repos/o/r/issues/1/comments") == {"ok": 1}
+    assert gh_calls["calls"] == 6
+    assert sum(gh_calls["sleeps"]) == 67
+
+
+def test_retry_waits_are_capped_and_bounded(mod):
+    assert max(mod.READ_RETRY_DELAYS) <= 30
+    assert 60 <= sum(mod.READ_RETRY_DELAYS) <= 120
+
+
+def test_a_503_that_never_ends_still_exits_2(mod, gh_calls, monkeypatch, capsys):
+    attempts = len(mod.READ_RETRY_DELAYS) + 1
+    gh_calls["answers"] = [_err("gh: No server is currently available (HTTP 503)")] * attempts
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("PR", "1")
+    monkeypatch.setenv("EVENT_HEAD_SHA", HEAD)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert mod.main() == 2
+    assert gh_calls["calls"] == attempts == 7
+    assert "::error::Could not read the PR from the API" in capsys.readouterr().out
 
 
 def test_one_failed_pr_read_no_longer_fails_the_check(mod, gh_calls, monkeypatch):

@@ -152,6 +152,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     renderSidebar({ onOpenSlotInNewTab: vi.fn() })
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
     fireEvent(row('Session 2'), ev)
+    fireEvent.mouseUp(row('Session 2'), { button: 1 })
     expect(ev.defaultPrevented).toBe(true)
   })
 
@@ -159,6 +160,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     renderSidebar({ onOpenSlotInNewTab: vi.fn() })
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
     fireEvent(row('Session 2'), ev)
+    fireEvent.mouseUp(row('Session 2'), { button: 0 })
     expect(ev.defaultPrevented).toBe(false)
   })
 

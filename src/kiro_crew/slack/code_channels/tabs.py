@@ -2,18 +2,23 @@
 
 Both are published by the channel's own refresh -- the workspace service's, on
 the same snapshot as the board, the context bar and the Code tab -- and recorded
-as ours in :mod:`.views`, whose budget decides who gives way at Slack's five tabs
-(Plan, Code and Workers never; then these PR tabs; the agent's own tabs first).
+as ours in :mod:`.views`, whose budget decides who gives way at Slack's limits
+(the PR tabs are counted on their own; among the other tabs Plan, Code and
+Workers never give way, the agent's own tabs do).
 
 **Pull-request tabs** (:func:`sync_pr_tabs`). ``setView`` ``type=pull_request``
 with the PR's URL, upserted under ``pr-<number>`` and named ``PR #<number>``, for
 the channel's newest open PRs -- its own and its workers', the PRs the board and
 the context bar already show (:func:`wanted_prs`) -- at most
-:data:`~.views.MAX_PR_TABS`. A tab is removed (by the view id recorded when this
-gateway opened it; nothing else is ever removed) only on positive evidence: its
-PR was seen merged or closed, or two newer open PRs were seen. A pass that could
-not read a PR (the board or the forge unavailable) removes nothing for it.
-Nothing is written while the record already holds the wanted set.
+:data:`~.views.MAX_PR_TABS`, Slack's own limit. A tab is removed (by the view id
+recorded when this gateway opened it; nothing else is ever removed) only on
+positive evidence: its PR was seen merged or closed, or as many newer open PRs
+were seen as the channel holds PR tabs. A pass that could not read a PR (the
+board or the forge unavailable) removes nothing for it. When Slack says its PR
+tabs are full all the same (``too_many_pull_request_views``: another app's tabs
+count too), a tab of ours whose PR this pass did not see gives way to a newer
+PR, and the write is sent once more. Nothing is written while the record
+already holds the wanted set.
 
 **The Workers tab** (:func:`publish_workers`). A ``block_kit`` view under
 ``workers``: the board's own rows (:func:`..board.render.workers_view_blocks`),
@@ -29,9 +34,15 @@ board with no rows left leaves one empty-state tab, not stale Stop buttons.
 never breaks the channel: the board message, the context bar and the diff carry
 on without the tab, and the links to it fall back to the forge. A view type
 Slack does not recognise (``invalid_view_type``) is not asked for again in this
-process for that channel, nor a URL it will not take (``invalid_pr_url``) for
-that PR; a full channel (``too_many_views`` with nothing of ours to remove) is
-asked again after :data:`FULL_RETRY_SECS`; anything else backs off.
+process for that channel, nor a URL it will not take (``invalid_pr_url``, or
+``unsupported_pr_host`` for a PR that is not on github.com) for that PR; a full
+channel (``too_many_views`` or ``too_many_pull_request_views`` with nothing of
+ours to remove) is asked again after :data:`FULL_RETRY_SECS`; anything else
+backs off. ``pr_link_failed`` (Slack saved the view and asks for the same call
+again) is repeated on that back-off, and after :data:`_RETRY_MAX_EXPONENT` + 1
+repeats not again in this process. A PR tab Slack saved without being able to
+load it yet (the ``github_not_connected`` warning) is a tab like any other: it
+is recorded and not sent again, and the Code tab's diff stays beside it.
 
 Every write checks the archive, Stop and ``channels`` fences again immediately
 before it is sent (the retry after making room included).
@@ -44,7 +55,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -137,7 +148,8 @@ def _candidates(own: PrRef | None, rows: Any) -> list[PrRef]:
 
 
 def wanted_prs(own: PrRef | None, rows: Any) -> list[PrRef]:
-    """The PRs that get a tab: open (or draft), forge-confirmed, newest first, at most two.
+    """The PRs that get a tab: open (or draft), forge-confirmed, newest first, at
+    most :data:`~.views.MAX_PR_TABS`.
 
     *own* is the channel's own PR (the workspace record's); *rows* the board's
     rows, PR-filled by the workspace refresh. A worker PR the forge did not
@@ -225,10 +237,15 @@ def _refusal(channel: str, key: str, view_type: str, exc: CodeChannelApiError) -
     if exc.code == "invalid_view_type":
         _note(channel, f"type:{view_type}", exc.code, until=_FOREVER)
         return 0.0
-    if exc.code in {"invalid_pr_url", "not_view_owner"}:
+    if exc.code in {"invalid_pr_url", "unsupported_pr_host", "not_view_owner"} or (
+        # Slack saved the view and asks for the same call again: repeated on the
+        # back-off below, and not without end.
+        exc.code == "pr_link_failed"
+        and _failures.get((channel, key), 0) > _RETRY_MAX_EXPONENT
+    ):
         _note(channel, key, exc.code, until=_FOREVER)
         return 0.0
-    if exc.code == views.TOO_MANY_VIEWS:
+    if exc.code in {views.TOO_MANY_VIEWS, views.TOO_MANY_PR_VIEWS}:
         _note(channel, key, exc.code, until=_clock() + FULL_RETRY_SECS)
         return FULL_RETRY_SECS
     # A rate limit's Retry-After holds the tab at least that long.
@@ -359,15 +376,17 @@ async def sync_pr_tabs(
 
     *settled* is the PRs this pass saw merged or closed. A held tab is removed
     only when its PR is settled, or when *wanted* already fills every PR slot
-    with newer PRs; one this pass simply did not see stays. Removes first (it
-    frees room), then opens or re-points the wanted ones. Never raises.
+    with newer PRs; one this pass simply did not see stays, unless Slack says
+    its PR tabs are full when a newer PR's tab is opened (then it gives way).
+    Removes first (it frees room), then opens or re-points the wanted ones.
+    Never raises.
 
     *own* is the channel's own PR number (its workspace record's). Its tab is the
     channel's, not the ledger's: it is kept current outside the board's scope too
     (worker hand-off off, a shared channel). A worker's PR tab is opened or
     re-pointed or removed only while the board's scope admits the channel. Out of
     scope only the own PR is wanted or known settled, the workers' tabs stay as
-    they are, and the own PR waits for a free slot if they fill both.
+    they are, and the own PR waits for a free slot if they fill every one.
     """
     from kiro_crew.slack.code_channels.board import source
 
@@ -476,7 +495,16 @@ async def sync_pr_tabs(
             if current is None and sum(views.is_pr_tab(v) for v in recorded) >= (views.MAX_PR_TABS):
                 # A removal that failed still holds its slot: a new PR waits.
                 continue
-            await _open_pr_tab(client, binding, key, pr, ledger=ledger(key))
+            # What may give way if Slack says its PR tabs are full: a tab of ours
+            # no wanted PR holds, for an older PR, and one this write's own fence
+            # covers (a worker's tab never gives way to the channel's own PR,
+            # whose write does not ask the board's scope).
+            spare = {
+                v["key"]
+                for v in stale
+                if views.pr_number(v) < pr.number and (ledger(key) or not views.from_ledger(v))
+            }
+            await _open_pr_tab(client, binding, key, pr, ledger=ledger(key), spare=spare)
         record = await get_async(channel)
         return {
             views.pr_number(v): str(v["view_id"])
@@ -489,7 +517,13 @@ async def sync_pr_tabs(
 
 
 async def _open_pr_tab(
-    client: Any, binding: Any, key: str, pr: PrRef, *, ledger: bool = True
+    client: Any,
+    binding: Any,
+    key: str,
+    pr: PrRef,
+    *,
+    ledger: bool = True,
+    spare: Collection[str] = (),
 ) -> None:
     channel = binding.channel_id
     if not surface.commit_if_not_stopped(channel):
@@ -515,6 +549,7 @@ async def _open_pr_tab(
             url=pr.url,
             admits=_fence(binding, ledger=ledger),
             origin=views.ORIGIN_WORKER if ledger else views.ORIGIN_OWN,
+            spare=spare,
         )
     except CodeChannelApiError as exc:
         if exc.code not in _FENCED_CODES:
@@ -668,7 +703,7 @@ async def _publish_workers(
         )
 
     try:
-        _view, removed = await views.write_view(
+        await views.write_view(
             client,
             channel,
             key=key,
@@ -699,13 +734,10 @@ async def _publish_workers(
             for stale in [c for c in table if c != channel][: _MAX_TRACKED // 2]:
                 table.pop(stale, None)
     _last_write[channel] = now
-    # A PR tab removed to fit this one is linked from what was just written; or a
-    # stopped worker started its next turn while the write was out, so what went
-    # up still says "Stopped by". Either way the next pass writes it again, armed
-    # for when the edit gap allows it: a finished board gets no other trigger.
-    if views.is_pr_tab({"key": removed, "type": views.PR_VIEW_TYPE}) or (
-        stops.reconcile(snapshot) != snapshot
-    ):
+    # A stopped worker started its next turn while the write was out, so what
+    # went up still says "Stopped by": the next pass writes it again, armed for
+    # when the edit gap allows it (a finished board gets no other trigger).
+    if stops.reconcile(snapshot) != snapshot:
         _sent[channel] = ""
         if surface.commit_if_not_stopped(channel):
             _retry_at[channel] = max(_retry_at.get(channel, 0.0), WORKERS_MIN_GAP_SECS)

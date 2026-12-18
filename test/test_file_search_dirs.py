@@ -230,7 +230,9 @@ class TestApiFileSearchDirs:
     async def test_walk_fallback_returns_dirs(self, tmp_path, mock_sel):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=widgets&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "widgets", "project": str(tmp_path)}
+            )
             assert resp.status == 200
             results = (await resp.json())["results"]
             by_name = {r["name"]: r for r in results}
@@ -239,33 +241,31 @@ class TestApiFileSearchDirs:
             assert by_name["widgets.py"]["kind"] == "file"
 
     @pytest.mark.asyncio
-    async def test_walk_fallback_kinds_dirs_only(self, tmp_path, mock_sel):
+    @pytest.mark.parametrize(
+        "kinds, kind",
+        [
+            pytest.param("dirs", "dir", id="dirs_only"),
+            pytest.param("files", "file", id="files_only"),
+        ],
+    )
+    async def test_walk_fallback_kinds(self, tmp_path, mock_sel, kinds, kind):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
-                f"/api/file-search?q=widgets&kinds=dirs&project={tmp_path}"
+                "/api/file-search",
+                params={"q": "widgets", "kinds": kinds, "project": str(tmp_path)},
             )
             results = (await resp.json())["results"]
             assert results
-            assert all(r["kind"] == "dir" for r in results)
-
-    @pytest.mark.asyncio
-    async def test_walk_fallback_kinds_files_only(self, tmp_path, mock_sel):
-        _populate(tmp_path)
-        async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(
-                f"/api/file-search?q=widgets&kinds=files&project={tmp_path}"
-            )
-            results = (await resp.json())["results"]
-            assert results
-            assert all(r["kind"] == "file" for r in results)
+            assert all(r["kind"] == kind for r in results)
 
     @pytest.mark.asyncio
     async def test_unknown_kinds_value_falls_back_to_all(self, tmp_path, mock_sel):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
-                f"/api/file-search?q=widgets&kinds=bogus&project={tmp_path}"
+                "/api/file-search",
+                params={"q": "widgets", "kinds": "bogus", "project": str(tmp_path)},
             )
             assert resp.status == 200
             kinds = {r["kind"] for r in (await resp.json())["results"]}
@@ -277,7 +277,8 @@ class TestApiFileSearchDirs:
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
-                f"/api/file-search?q=widgets&kinds=dirs&project={tmp_path}"
+                "/api/file-search",
+                params={"q": "widgets", "kinds": "dirs", "project": str(tmp_path)},
             )
             names = {r["name"] for r in (await resp.json())["results"]}
             assert ".widgetshidden" in names, "dot-prefixed dir must be offered as a candidate"
@@ -295,7 +296,7 @@ class TestApiFileSearchDirs:
         async with TestClient(TestServer(_make_app())) as client:
             for q in ("git", "cache"):
                 resp = await client.get(
-                    f"/api/file-search?q={q}&kinds=dirs&project={tmp_path}"
+                    "/api/file-search", params={"q": q, "kinds": "dirs", "project": str(tmp_path)}
                 )
                 names = {r["name"] for r in (await resp.json())["results"]}
                 assert f".{q}" not in names, f".{q} must never be offered by the fallback"
@@ -310,7 +311,8 @@ class TestApiFileSearchDirs:
             app = _make_app(index=idx)
             async with TestClient(TestServer(app)) as client:
                 resp = await client.get(
-                    f"/api/file-search?q=widgets&kinds=dirs&project={tmp_path}"
+                    "/api/file-search",
+                    params={"q": "widgets", "kinds": "dirs", "project": str(tmp_path)},
                 )
                 data = await resp.json()
                 assert data["root"] == os.path.realpath(str(tmp_path))
@@ -344,7 +346,8 @@ class TestApiFileSearchDirs:
         ):
             async with TestClient(TestServer(_make_app())) as client:
                 resp = await client.get(
-                    f"/api/file-search?q=widgets&kinds=files&project={tmp_path}"
+                    "/api/file-search",
+                    params={"q": "widgets", "kinds": "files", "project": str(tmp_path)},
                 )
                 names = {r["name"] for r in (await resp.json())["results"]}
         assert "widgetslink.py" not in names
@@ -367,7 +370,9 @@ class TestApiFileSearchDirs:
         (tmp_path / "widgets.py").write_text("x")
 
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=widgets&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "widgets", "project": str(tmp_path)}
+            )
             results = (await resp.json())["results"]
         names = [r["name"] for r in results]
         assert "widgets.py" in names, "the file was crowded out by directory candidates"
@@ -393,7 +398,9 @@ class TestApiFileSearchDirs:
         (tmp_path / "widgets_dir").mkdir()
 
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=widgets&project={tmp_path}")
+            resp = await client.get(
+                "/api/file-search", params={"q": "widgets", "project": str(tmp_path)}
+            )
             results = (await resp.json())["results"]
         names = [r["name"] for r in results]
         assert "widgets_dir" in names, "directory candidates were starved by the file scan"
@@ -438,7 +445,9 @@ class TestApiFileSearchDirs:
                 patch.object(files_mod.os, "walk", counting_walk):
             async with TestClient(TestServer(_make_app())) as client:
                 # Matches nothing, so no candidate cap can end the walk.
-                resp = await client.get(f"/api/file-search?q=qqqnomatch&project={tmp_path}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "qqqnomatch", "project": str(tmp_path)}
+                )
                 assert resp.status == 200
 
         # The per-kind budget is left out of reach on purpose: a budget below the
@@ -522,7 +531,9 @@ class TestFileSearchWalkDeadline:
                 patch.object(files_mod, "_walk_monotonic", fake_monotonic), \
                 patch.object(files_mod.os, "walk", slow_walk):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-search?q=widget&project={tmp_path}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "widget", "project": str(tmp_path)}
+                )
                 assert resp.status == 200
                 body = await resp.json()
 
@@ -546,7 +557,9 @@ class TestFileSearchWalkDeadline:
 
         with patch.object(files_mod, "_WALK_TIME_BUDGET_SECS", 10.0):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-search?q=widget&project={tmp_path}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "widget", "project": str(tmp_path)}
+                )
                 assert resp.status == 200
                 body = await resp.json()
 
@@ -620,7 +633,10 @@ class TestOpenedDotDirs:
     async def test_walk_fallback_finds_spec_and_steering_files_only(self, tmp_path, mock_sel):
         project = _populate_dot_dirs(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=tasks&kinds=files&limit=50&project={project}")
+            resp = await client.get(
+                "/api/file-search",
+                params={"q": "tasks", "kinds": "files", "limit": "50", "project": str(project)},
+            )
             assert resp.status == 200
             rels = {os.path.relpath(r["path"], project) for r in (await resp.json())["results"]}
         _assert_only_opened_dot_dirs_walked(rels)
@@ -643,7 +659,10 @@ class TestOpenedDotDirs:
     async def test_walk_fallback_offers_no_other_dir_inside_kiro(self, tmp_path, mock_sel):
         project = _populate_dot_dirs(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-search?q=settings&kinds=dirs&project={project}")
+            resp = await client.get(
+                "/api/file-search",
+                params={"q": "settings", "kinds": "dirs", "project": str(project)},
+            )
             rels = {os.path.relpath(r["path"], project) for r in (await resp.json())["results"]}
         assert os.path.join(".kiro", "settings") not in rels
 
@@ -675,7 +694,10 @@ class TestOpenedDotDirs:
             finally:
                 idx.stop()
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-search?q=tasks&kinds=files&project={project}")
+                resp = await client.get(
+                    "/api/file-search",
+                    params={"q": "tasks", "kinds": "files", "project": str(project)},
+                )
                 walked = {r["name"] for r in (await resp.json())["results"]}
             assert "tasks-outside.md" not in indexed, f"the index followed a symlink out of {project}"
             assert "tasks-outside.md" not in walked, f"the walk fallback followed a symlink out of {project}"

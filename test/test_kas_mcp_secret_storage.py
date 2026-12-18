@@ -117,6 +117,94 @@ async def test_every_engine_key_kind_is_served_and_only_the_grants_persist(tmp_p
     assert survivors == {"client", "kiro-path-client", "tokens", "kiro-path-tokens"}
 
 
+_OWNER = f"kiro.mcp.owner.{'ef' * 32}."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key",
+    [
+        _TOKENS_KEY,
+        _PATH_TOKENS_KEY,
+        _CLIENT_KEY,
+        _PATH_CLIENT_KEY,
+        _IDP_SESSION_KEY,
+        _CS_KEY_NAME,
+        _ISSUER_KEY_NAME,
+    ],
+)
+async def test_an_owner_prefixed_key_is_stored_under_the_unprefixed_key(tmp_path, key):
+    owned = _OWNER + key
+    first = _server(tmp_path)
+    assert await first.answer(kss.METHOD_SECRET_GET, {"key": owned}) == {}
+    assert await first.answer(kss.METHOD_SECRET_STORE, {"key": owned, "value": _TOKEN_VALUE}) == {}
+
+    # One grant: an engine without the owner namespace reads the same entry.
+    second = _server(tmp_path)
+    assert await second.answer(kss.METHOD_SECRET_GET, {"key": key}) == {"value": _TOKEN_VALUE}
+    assert await second.answer(kss.METHOD_SECRET_GET, {"key": owned}) == {"value": _TOKEN_VALUE}
+
+    assert await second.answer(kss.METHOD_SECRET_DELETE, {"key": owned}) == {}
+    assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": key}) == {}
+
+
+@pytest.mark.asyncio
+async def test_owner_prefixed_sign_in_kinds_stay_in_memory(tmp_path):
+    server = _server(tmp_path)
+    for kind in ("verifier", "discovery", "first-party-document-refused"):
+        key = f"{_OWNER}kiro.mcp.{_HASH}.{kind}"
+        await server.answer(kss.METHOD_SECRET_STORE, {"key": key, "value": kind})
+        assert await server.answer(kss.METHOD_SECRET_GET, {"key": key}) == {"value": kind}
+        assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": key}) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"{_OWNER}{_OWNER}kiro.mcp.{_HASH}.tokens",
+        f"kiro.mcp.owner.{'EF' * 32}.kiro.mcp.{_HASH}.tokens",
+        f"kiro.mcp.owner.{'ef' * 31}.kiro.mcp.{_HASH}.tokens",
+        f"{_OWNER}kiro.auth.refreshToken",
+        f"{_OWNER}kiro.mcp.{_HASH}.tokens\n",
+        # A foreign or empty namespace in place of the owner one.
+        f"kiro.mcp.other.{'ef' * 32}.kiro.mcp.{_HASH}.tokens",
+        f"kiro.mcp.owner..kiro.mcp.{_HASH}.tokens",
+        _OWNER,
+        # What follows the owner prefix must itself be in the sign-in namespace.
+        f"{_OWNER}kiro.mcp.{_HASH}.kiro.tokens",
+        f"{_OWNER}kiro.mcp.{_HASH}.Tokens",
+        f"{_OWNER}kiro.mcp.idp.{_HASH}.tokens",
+        f"{_OWNER}crew.mcp.client-secret.{_CS_HASH}",
+        f"{_OWNER}crew.mcp.client-secret-removed.{_CS_HASH}.{'ab' * 32}",
+    ],
+)
+async def test_a_malformed_owner_prefix_is_refused(tmp_path, key):
+    with pytest.raises(kss.SecretStorageRefused):
+        await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": key})
+    assert not (tmp_path / "kas").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_kiro_cli_3_12_kiro_path_sign_in_is_served(tmp_path):
+    # Kiro Crew 0.15.0.4 on kiro-cli 3.12.0 refused this key with
+    # "key kind 'kiro-path-tokens' is outside the MCP sign-in namespace", so
+    # the sign-in of a server on the Kiro callback path failed.
+    owned = f"kiro.mcp.owner.{'5e' * 32}.kiro.mcp.{'7c' * 32}.kiro-path-tokens"
+
+    async def answer(server, method, params):
+        try:
+            return await server.answer(method, params)
+        except kss.SecretStorageRefused as exc:
+            return f"refused: {exc}"
+
+    first = _server(tmp_path)
+    assert await answer(first, kss.METHOD_SECRET_GET, {"key": owned}) == {}
+    assert await answer(first, kss.METHOD_SECRET_STORE, {"key": owned, "value": _TOKEN_VALUE}) == {}
+    second = _server(tmp_path)
+    assert await answer(second, kss.METHOD_SECRET_GET, {"key": owned}) == {"value": _TOKEN_VALUE}
+
+
 @pytest.mark.asyncio
 async def test_a_client_registration_moves_to_the_path_client_key(tmp_path):
     first = _server(tmp_path)
@@ -165,7 +253,11 @@ async def test_an_unknown_engine_kind_is_kept_in_memory_and_warned_once(tmp_path
 
     assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": future}) == {}
     assert not (tmp_path / "kas" / "mcp-grants" / ".vault" / "secrets.enc").exists()
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == kss.logger.name and r.levelno == logging.WARNING
+    ]
     assert len(warnings) == 2
     assert "'future-kind'" in warnings[0] and "'another'" in warnings[1]
     assert "SECRET" not in caplog.text and _HASH not in caplog.text
@@ -177,7 +269,7 @@ async def test_known_in_memory_kinds_are_not_warned_about(tmp_path, caplog):
     server = _server(tmp_path)
     for kind in _ENGINE_KINDS:
         await server.answer(kss.METHOD_SECRET_GET, {"key": f"kiro.mcp.{_HASH}.{kind}"})
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == kss.logger.name] == []
 
 
 @pytest.mark.asyncio
@@ -263,7 +355,11 @@ async def test_a_refused_secret_request_is_logged_at_warning(tmp_path, caplog):
     )
     message = "key kind 'client' is outside the MCP sign-in namespace"
     assert runtime.errors == [(5, message)]
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == runtime_host_requests.logger.name and r.levelno == logging.WARNING
+    ]
     assert [r.getMessage() for r in warnings] == [f"MCP grant store request refused: {message}"]
 
 
@@ -299,6 +395,70 @@ async def test_a_stale_process_cannot_delete_a_grant_stored_since(tmp_path):
     # B holds the current revision, so its own clear does remove it.
     await b.answer(kss.METHOD_SECRET_DELETE, {"key": _TOKENS_KEY})
     assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
+
+
+def _sign_in(refresh: str, saved_at: int = 0, access: str = "") -> str:
+    """A ``tokens`` value shaped like the engine's: a re-save changes only the timestamps."""
+    doc = {
+        "access_token": access or f"at-{refresh}",
+        "refresh_token": refresh,
+        "created_at": saved_at,
+    }
+    return json.dumps(doc)
+
+
+async def _store_sign_in(server: kss.SecretStorageServer, value: str) -> dict:
+    return await server.answer(kss.METHOD_SECRET_STORE, {"key": _TOKENS_KEY, "value": value})
+
+
+async def _saved(tmp_path) -> dict:
+    return await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+
+
+@pytest.mark.asyncio
+async def test_a_resave_does_not_put_back_a_refresh_token_replaced_since(tmp_path, caplog):
+    """A and B read R1, A refreshes to R2, then B re-saves R1 before its own refresh."""
+    caplog.set_level(logging.INFO, logger=kss.logger.name)
+    await _store_sign_in(_server(tmp_path), _sign_in("R1"))
+    a, b = _server(tmp_path), _server(tmp_path)
+    for engine in (a, b):
+        await engine.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    await _store_sign_in(a, _sign_in("R2"))
+
+    assert await _store_sign_in(b, _sign_in("R1", saved_at=1)) == {}
+    assert await _saved(tmp_path) == {"value": _sign_in("R2")}
+    skipped = (
+        f"MCP sign-in for server {_SERVER_ID}: sign-in not saved again: same tokens as this"
+        " engine last read or saved"
+    )
+    assert _sign_in_lines(caplog).count(skipped) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_refreshes_from_one_refresh_token_both_land(tmp_path):
+    """Each carries newly issued tokens, so the last one is the saved sign-in."""
+    await _store_sign_in(_server(tmp_path), _sign_in("R1"))
+    a, b = _server(tmp_path), _server(tmp_path)
+    for engine in (a, b):
+        await engine.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    await _store_sign_in(a, _sign_in("R2"))
+    await _store_sign_in(b, _sign_in("R3"))
+    assert await _saved(tmp_path) == {"value": _sign_in("R3")}
+
+
+@pytest.mark.asyncio
+async def test_one_engine_saves_each_refresh_and_not_its_resaves(tmp_path):
+    server = _server(tmp_path)
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
+    await _store_sign_in(server, _sign_in("R1"))
+    await _store_sign_in(server, _sign_in("R1", saved_at=1))
+    assert await _saved(tmp_path) == {"value": _sign_in("R1")}
+    # A refresh that keeps the refresh token still brings a new access token.
+    await _store_sign_in(server, _sign_in("R1", access="at-2"))
+    assert await _saved(tmp_path) == {"value": _sign_in("R1", access="at-2")}
+    # The recorded revision is the last write's, so this engine's clear removes it.
+    await server.answer(kss.METHOD_SECRET_DELETE, {"key": _TOKENS_KEY})
+    assert await _saved(tmp_path) == {}
 
 
 @pytest.mark.asyncio

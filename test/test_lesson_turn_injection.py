@@ -359,8 +359,10 @@ class TestSessionLifecycle:
         first = "zephyr quartz nebula vortex cipher lantern meadow harbor " + "[Skill:x]" * 70
         skipped = "amber cobalt falcon glacier ivory jungle " + "[Skill:x]" * 50
         later_fitting = "kiln monsoon " + "[Skill:x]" * 15
+        # ``first`` is past a new lesson's length cap, so these stand for stored
+        # rows the legacy import wrote.
         for lesson in (first, skipped, later_fitting):
-            store.write_lesson(lesson)
+            assert store.write_lesson(lesson, source="migration")
 
         raw_size = sum(len(lesson) + 3 for lesson in (first, skipped, later_fitting))
         scrubbed_sizes = [
@@ -748,6 +750,9 @@ class TestShadowMode:
 
         assert KiroCrewConfig.load().memory.inject_lessons_per_turn == mode
 
+    # The two modes' builds compare byte for byte, so the [RESOURCES] advisory
+    # must read one host reading for all of them.
+    @pytest.mark.usefixtures("ample_host_resources")
     def test_the_message_is_byte_identical_to_off(self, store, tmp_path, home) -> None:
         messages = (
             "flywheel telemetry canary",

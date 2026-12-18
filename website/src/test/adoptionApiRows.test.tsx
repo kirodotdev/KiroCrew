@@ -103,8 +103,12 @@ function line(key: string, withName = true): string {
   return i18nT(`pages.appDetailPage.adoption.${key}`, withName ? { name: DISPLAY } : undefined)
 }
 
+beforeEach(() => {
+  getApp.mockReset()
+  listApps.mockReset().mockResolvedValue([])
+})
+
 describe('the app detail page renders the adoption row the gateway produced', () => {
-  beforeEach(() => { getApp.mockReset() })
 
   it.each([
     ['blocked_admission', line('policy'), line('keeps_builtin_until', false)],

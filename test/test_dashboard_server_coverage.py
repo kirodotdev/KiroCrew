@@ -24,6 +24,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew.dashboard import server as srv
+from kiro_crew.instances.registry import InstanceDisabledError
 from kiro_crew.platform_compat import unlink_link_or_junction
 from kiro_crew.testing import wait
 from kiro_crew.testing.clock import ManualClock
@@ -67,7 +68,7 @@ def virtual_wait_clock(monkeypatch):
         clock.sleep(seconds)
         await real_asyncio_sleep(0)
 
-    async def run_to_completion(awaitable, bound, predicate=None):
+    async def run_to_completion(awaitable, bound, settle, predicate=None):
         return await awaitable
 
     monkeypatch.setattr(wait, "_monotonic", clock.monotonic)
@@ -555,7 +556,7 @@ class TestReviveIntendedInstances:
             "ok": SimpleNamespace(state=srv.TunnelState.CONNECTED, error=""),
         }
 
-        async def _connect(inst_id: str) -> Any:
+        async def _connect(inst_id: str, **_kwargs: Any) -> Any:
             outcome = results[inst_id]
             if isinstance(outcome, Exception):
                 raise outcome
@@ -579,6 +580,100 @@ class TestReviveIntendedInstances:
             "Startup auto-reconnect of degraded did not connect (error): auth required",
             "Auto-reconnected instance ok",
         ]
+
+    @staticmethod
+    def _intended(*ids: str) -> MagicMock:
+        rows = [
+            SimpleNamespace(id=i, was_connected=True, disabled=False, cloud_stopped=False)
+            for i in ids
+        ]
+        return MagicMock(list=MagicMock(return_value=rows))
+
+    @pytest.mark.asyncio
+    async def test_a_transient_failure_is_retried_after_every_other_host(self, caplog) -> None:
+        manager = MagicMock(
+            connect=AsyncMock(
+                side_effect=[
+                    SimpleNamespace(
+                        state=srv.TunnelState.ERROR, error="Permission denied (publickey)."
+                    ),
+                    SimpleNamespace(state=srv.TunnelState.CONNECTED, error=""),
+                    SimpleNamespace(state=srv.TunnelState.CONNECTED, error=""),
+                ]
+            )
+        )
+
+        with caplog.at_level(logging.INFO, logger=srv.logger.name):
+            await srv._revive_intended_instances(
+                self._intended("flaky", "ok"), manager, max_attempts=3, backoff_max_secs=0.0
+            )
+
+        assert [c.args[0] for c in manager.connect.await_args_list] == ["flaky", "ok", "flaky"]
+        assert all(c.kwargs == {"only_if_intended": True} for c in manager.connect.await_args_list)
+        assert [r.getMessage() for r in caplog.records if r.name == srv.logger.name] == [
+            "Auto-reconnecting 2 instance(s) on startup",
+            "Startup auto-reconnect of flaky did not connect (error): "
+            "Permission denied (publickey).",
+            "Auto-reconnected instance ok",
+            "Retrying startup auto-reconnect of 1 instance(s) in 0s (attempt 2 of 3)",
+            "Auto-reconnected instance flaky",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_failure_that_never_clears_stops_after_the_budget(self, caplog) -> None:
+        manager = MagicMock(
+            connect=AsyncMock(
+                return_value=SimpleNamespace(state=srv.TunnelState.ERROR, error="refused")
+            )
+        )
+
+        with caplog.at_level(logging.INFO, logger=srv.logger.name):
+            await srv._revive_intended_instances(
+                self._intended("down"), manager, max_attempts=3, backoff_max_secs=0.0
+            )
+
+        assert manager.connect.await_count == 3
+        logged = [r.getMessage() for r in caplog.records if r.name == srv.logger.name]
+        assert logged[-1] == "Startup auto-reconnect gave up after 3 attempts on: down"
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            InstanceDisabledError("crew 'parent', which 'child' rides, is disabled"),
+            KeyError("no instance with id 'child'"),
+            SimpleNamespace(state=srv.TunnelState.DISCONNECTED, error=""),
+        ],
+        ids=["disabled", "removed", "disconnected"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_crew_turned_off_since_the_revive_began_is_not_tried_again(
+        self, outcome: object
+    ) -> None:
+        manager = MagicMock(connect=AsyncMock(side_effect=[outcome]))
+
+        await srv._revive_intended_instances(
+            self._intended("child"), manager, max_attempts=8, backoff_max_secs=0.0
+        )
+
+        manager.connect.assert_awaited_once_with("child", only_if_intended=True)
+
+    @pytest.mark.asyncio
+    async def test_a_shutdown_during_the_backoff_stops_the_retries(self) -> None:
+        from kiro_crew import shutdown_event
+
+        async def _fail_then_stop(*_args: Any, **_kwargs: Any) -> Any:
+            shutdown_event.set()
+            return SimpleNamespace(state=srv.TunnelState.ERROR, error="refused")
+
+        manager = MagicMock(connect=AsyncMock(side_effect=_fail_then_stop))
+        try:
+            await srv._revive_intended_instances(
+                self._intended("down"), manager, max_attempts=8, backoff_max_secs=0.0
+            )
+        finally:
+            shutdown_event.clear()
+
+        manager.connect.assert_awaited_once()
 
 
 # ── _register_connections_warm_lifecycle ────────────────────────────────
@@ -889,7 +984,7 @@ class TestStartApiServerResidualPaths:
         # Admit a real captured caller so the identity and privacy gates reach
         # the crashing spawn; the body must claim that same authenticated caller.
         session_key = "dashboard:audit-crash"
-        bind_session_execution(session_key, execution_for_store(""))
+        await asyncio.to_thread(bind_session_execution, session_key, execution_for_store(""))
         # The caller also has to PROVE the key it declares, the way its production
         # counterpart does, or the identity gate answers ahead of the spawn and the
         # crash under test never happens.

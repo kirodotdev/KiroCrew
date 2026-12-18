@@ -97,9 +97,10 @@ def test_a_written_fact_gets_its_vector_at_the_next_visit(env, monkeypatch):
     assert gateway._memory_repair_cursor == "member-alice"
 
 
-def test_fresh_rows_load_a_cold_model_and_the_backlog_alone_does_not(env, monkeypatch):
+def test_fresh_rows_load_a_cold_model_and_a_busy_host_backlog_does_not(env, monkeypatch):
     alice = env.tiers["member-alice"]
     alice.set_semantic_if_absent("project.abacklog", "old", 1.0, "user_explicit")
+    monkeypatch.setattr("kiro_crew.memory_dream.person_turn_running", lambda gateway: True)
     loaded = threading.Event()
     waits = []
 
@@ -124,10 +125,12 @@ def test_fresh_rows_load_a_cold_model_and_the_backlog_alone_does_not(env, monkey
 
 def test_busy_fresh_stores_share_visits_with_the_rotation(monkeypatch):
     stores = {
-        name: SimpleNamespace(_fresh_vectors={"fact": {"k": None}})
+        name: SimpleNamespace(
+            _fresh_vectors={"fact": {"k": None}}, reopen_if_wal_unlinked=lambda: None
+        )
         for name in ("member-a", "member-b")
     }
-    stores["member-c"] = SimpleNamespace()
+    stores["member-c"] = SimpleNamespace(reopen_if_wal_unlinked=lambda: None)
     _patch_visit(monkeypatch, tuple(sorted(stores.items())), lambda: True)
     visits = []
     monkeypatch.setattr(
@@ -147,6 +150,41 @@ def test_busy_fresh_stores_share_visits_with_the_rotation(monkeypatch):
         ("member-a", True),
         ("member-c", False),
     ]
+
+
+def test_a_store_whose_log_check_raises_does_not_stop_the_rotation(monkeypatch):
+    def broken():
+        raise OSError("stale file handle")
+
+    stores = (
+        ("member-a", SimpleNamespace(reopen_if_wal_unlinked=broken)),
+        ("member-b", SimpleNamespace(reopen_if_wal_unlinked=lambda: None)),
+    )
+    _patch_visit(monkeypatch, stores, lambda: True)
+    visits = []
+    monkeypatch.setattr(
+        GatewayOrchestrator,
+        "_repair_store_once",
+        lambda self, name, store, *, fresh: visits.append(name) or True,
+    )
+    gateway = _gateway()
+    for _ in range(2):
+        gateway._repair_member_memory_once()
+    assert visits == ["member-a", "member-b"]
+
+
+def test_global_gets_the_log_check_only_after_its_boot_migration(monkeypatch):
+    checked = []
+    _patch_visit(monkeypatch, (), lambda: True)
+    monkeypatch.setattr(GatewayOrchestrator, "_repair_store_once", lambda *a, **k: True)
+    gateway = _gateway()
+    gateway.vector_memory = SimpleNamespace(reopen_if_wal_unlinked=lambda: checked.append(1))
+    gateway._auto_migrate_task = SimpleNamespace(done=lambda: False)
+    gateway._repair_member_memory_once()
+    assert checked == []
+    gateway._auto_migrate_task = SimpleNamespace(done=lambda: True)
+    gateway._repair_member_memory_once()
+    assert checked == [1]
 
 
 def test_a_turned_away_store_stops_jumping_the_rotation(env, monkeypatch):

@@ -163,7 +163,7 @@ export function SkillsPanel() {
             the round trip, so a slow success cannot land on text it never saw. */}
         <SettingsInput
           label={i18nT('pages.settings.skillsPanel.extra_skill_paths')}
-          description={i18nT('pages.settings.skillsPanel.extra_skill_paths_description_summary')} hint={i18nT('pages.settings.skillsPanel.extra_skill_paths_description')}
+          hint={i18nT('pages.settings.skillsPanel.extra_skill_paths_description')}
           placeholder={i18nT('pages.settings.skillsPanel.extra_skill_paths_placeholder')}
           value={extraPathsDraft ?? storedExtraPaths.join('\n')}
           onChange={setExtraPathsDraft}

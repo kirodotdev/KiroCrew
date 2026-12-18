@@ -1,4 +1,4 @@
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -8,7 +8,7 @@ import { DndContext, DragOverlay, MeasuringStrategy, type DragEndEvent, type Dra
 import SegmentedControl from '../components/SegmentedControl'
 import { api } from '../api/client'
 import { PageHeader, Btn, SearchInput, EmptyState, Input } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import SimpleSelect from '../components/SimpleSelect'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '../components/ui/dropdown-menu'
@@ -139,10 +139,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // Default to "All" artifacts, but remember the last visit's choice: if the
   // user last selected "Starred", start there again.
   const [pinnedOnly, setPinnedOnly] = useState(
-    () => localStorage.getItem('mc-artifacts-pinned-only') === '1',
+    () => safeGetItem('mc-artifacts-pinned-only') === '1',
   )
   const [view, setView] = useState<'grid' | 'table'>(
-    () => (localStorage.getItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
+    () => (safeGetItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
   )
   // Table column sort persists beside the view choice; null renders the
   // server's order, and stale storage safely falls back to that default.
@@ -218,7 +218,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // collapsed by default, expanded ids persisted per browser.
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem('mc-artifact-folders-expanded') || '[]')
+      const raw = JSON.parse(safeGetItem('mc-artifact-folders-expanded') || '[]')
       return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
     } catch { return new Set() }
   })
@@ -282,6 +282,19 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       )
     },
     onSettled: invalidateFolders,
+  })
+  // A mutation like the create and rename above, so a refused delete reaches
+  // the page banner (mutErr).
+  const deleteFolderMut = useMutation({
+    mutationFn: ({ folder, deleteContents }: { folder: ArtifactFolder; deleteContents: boolean }) =>
+      api.deleteArtifactFolder(folder.id, deleteContents),
+    onSettled: (_data, _err, { folder }) => {
+      // If we were inside the deleted subtree, pop back to its parent.
+      if (scopeFolderId && isDescendantFolder(folders, folder.id, scopeFolderId)) {
+        openFolder(folder.parent_id || '')
+      }
+      invalidateFolders()
+    },
   })
   const [deletingFolder, setDeletingFolder] = useState<ArtifactFolder | null>(null)
   const moveArtifact = useMoveArtifactToFolder()
@@ -350,12 +363,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       // has nothing at stake — delete it immediately, no choice dialog.
       const stats = folderSubtreeStats(folders, f.id)
       if (stats.artifactCount === 0 && stats.subfolderCount === 0) {
-        api.deleteArtifactFolder(f.id, false).finally(() => {
-          if (scopeFolderId && isDescendantFolder(folders, f.id, scopeFolderId)) {
-            openFolder(f.parent_id || '')
-          }
-          invalidateFolders()
-        })
+        deleteFolderMut.mutate({ folder: f, deleteContents: false })
         return
       }
       setDeletingFolder(f)
@@ -373,7 +381,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       }
     },
     onRenameCancel: () => setRenamingFolderId(null),
-  }), [openFolder, updateFolderMut, folders, renamingFolderId, scheduleIconRefetch, scopeFolderId, invalidateFolders, setRenamingFolderId])
+  }), [openFolder, updateFolderMut, deleteFolderMut, folders, renamingFolderId, scheduleIconRefetch, setRenamingFolderId])
   // The side list's copy: a rename it opens shows its own editor only, and a
   // rename opened in the main column shows none here.
   const navFolderActions = useMemo<FolderActions>(() => ({
@@ -389,19 +397,22 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   const confirmDeleteFolder = useCallback(async (deleteContents: boolean) => {
     if (!deletingFolder) return
     try {
-      await api.deleteArtifactFolder(deletingFolder.id, deleteContents)
+      await deleteFolderMut.mutateAsync({ folder: deletingFolder, deleteContents })
+    } catch {
+      // The refusal is held in deleteFolderMut.error and shown on the page banner.
     } finally {
       setDeletingFolder(null)
-      // If we were inside the deleted subtree, pop back to its parent.
-      if (scopeFolderId && isDescendantFolder(folders, deletingFolder.id, scopeFolderId)) {
-        openFolder(deletingFolder.parent_id || '')
-      }
-      invalidateFolders()
     }
-  }, [deletingFolder, folders, scopeFolderId, openFolder, invalidateFolders])
+  }, [deletingFolder, deleteFolderMut])
 
+  // With no server-side filter the list is the same unfiltered read the tag
+  // options below make, so it takes their cache entry: one request per open
+  // or refetch answers both.
+  const listFiltered = !!(tagFilter || kindFilter || chatScopeActive)
   const { data, isLoading, error, refetch } = useQuery<{ artifacts: Artifact[]; output_cap?: number }>({
-    queryKey: ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }],
+    queryKey: listFiltered
+      ? ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }]
+      : ['artifacts', 'all-tags'],
     queryFn: () =>
       api.artifacts({
         tag: tagFilter || undefined,
@@ -691,7 +702,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const deleteMut = useMutation({
     mutationFn: (slug: string) => api.deleteArtifact(slug),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['artifacts'] }),
+    // The folder cards' counts come from the folder list, so a removal
+    // re-reads it along with the artifact list.
+    onSuccess: invalidateFolders,
   })
 
   const pinMut = useMutation({
@@ -823,9 +836,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const errMessage = error ? (error instanceof Error ? error.message : String(error)) : null
   const asMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
-  // pinMut, createFolderMut and updateFolderMut report here too: the star and
-  // the folder controls live inside rows the library components own, so the
-  // page banner is the one surface every one of them can reach.
+  // pinMut and the folder mutations report here too: the star and the folder
+  // controls live inside rows the library components own, so the page banner
+  // is the one surface every one of them can reach.
   const mutErr = deleteMut.error
     ? asMessage(deleteMut.error)
     : addArtifactMut.error
@@ -842,10 +855,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               ? asMessage(createFolderMut.error)
               : updateFolderMut.error
                 ? asMessage(updateFolderMut.error)
-                : null
+                : deleteFolderMut.error
+                  ? asMessage(deleteFolderMut.error)
+                  : null
   const resetMutErrors = () => {
     deleteMut.reset(); addArtifactMut.reset(); newArtifactMut.reset(); newCanvasMut.reset(); materializeMut.reset()
-    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset()
+    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset(); deleteFolderMut.reset()
     setAddError(null)
   }
   // The inline folder-name inputs (new folder, rename) are the only unsaved
@@ -894,10 +909,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       value={view}
       onChange={(v) => { setView(v); safeSetItem('mc-artifacts-view', v) }}
       layoutId="artifact-view"
-      // This control sits in a content-hugging group, so its own
-      // measurement always reads "plenty of room". Even on its own line
-      // the two labelled segments do not fit beside the create actions
-      // at 320px, and they are the widest thing in the row.
+      // This control sits in a content-hugging group, so measuring that
+      // group only measures the control itself and the collapse never
+      // settles. Even on its own line the two labelled segments do not fit
+      // beside the create actions at 320px, and they are the widest thing
+      // in the row.
+      collapse={false}
       compact={isMobile}
     />
   )
@@ -1017,7 +1034,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         ] as const).map(([q, id]) => q.isError && !(id === 'all-tags' && errMessage) && (
           <div key={id} className="mb-4 flex items-start gap-2">
             <ErrorNotice message={asMessage(q.error)} askAgent={handoffSafe} className="flex-1" />
-            <Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn>
+            <HiddenWhileWaiting message={asMessage(q.error)}><Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn></HiddenWhileWaiting>
           </div>
         ))}
         {/* The public-web links on the entries come from one site listing. */}
@@ -1029,7 +1046,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
             <div className="flex-1 min-w-0 text-sm text-ok break-words">
               {i18nT('pages.artifactsPage.saved_to_library_notice', { name: savedNotice.name })}
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0"><X className="lucide-inline" /></Btn>
+            {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
         {collisionNotice && (
@@ -1052,7 +1070,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 </Btn>
               </div>
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0"><X className="lucide-inline" /></Btn>
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
 

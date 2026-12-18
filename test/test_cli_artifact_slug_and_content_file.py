@@ -1,16 +1,21 @@
-"""``kirocrew artifact`` keeps the slug in one URL segment and reports a bad --content-file.
+"""``kirocrew artifact`` keeps the slug in one URL segment and reads content as UTF-8.
 
 The slug is spliced into ``/api/artifacts/<slug>``. A slug holding ``/`` would
 reach another route (``artifact delete x/publish`` unpublished ``x`` and printed
 "Deleted"), so it is refused with exit 2 before any request, as are the empty
 slug and the ``.``/``..`` dot segments; every other character is
 percent-encoded. A ``--content-file`` that is
-missing, a folder or not UTF-8 prints one ``Error:`` line and exits 1.
+missing, a folder or not UTF-8 prints one ``Error:`` line and exits 1. Piped
+content is decoded as UTF-8 whatever the console code page, and bytes that are
+not UTF-8 print one ``Error:`` line and exit 1 the same way.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
+import json
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,7 +33,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _run(args: argparse.Namespace, reply: dict | None = None):
+def _run(args: argparse.Namespace, reply: dict | None = None, *, tty: bool = True):
     """Run the command against a fake gateway; return the mocked sender."""
     with (
         patch.object(KiroCrewConfig, "load", return_value=KiroCrewConfig()),
@@ -38,8 +43,8 @@ def _run(args: argparse.Namespace, reply: dict | None = None):
             "kiro_crew.cli_commands._gateway_send",
             side_effect=[_FakeResponse(reply or {"slug": "s1", "version": 2, "content": "c"})],
         ) as send,
-        # A terminal stdin, so a metadata-only update does not read stdin.
-        patch("sys.stdin.isatty", return_value=True),
+        # A terminal stdin by default, so a metadata-only update does not read stdin.
+        patch("sys.stdin.isatty", return_value=tty),
     ):
         cc._artifact(args)
     return send
@@ -129,3 +134,41 @@ def test_a_content_file_name_with_controls_stays_on_one_inert_line(tmp_path, cap
     err = capsys.readouterr().err.strip()
     assert "\n" not in err
     assert "\x1b" not in err
+
+
+_PIPED = "caf\u00e9 \u2014 \u4e2d \U0001f600\r\nline 2\r\n"
+_PIPED_ARGV = [["save", "--name", "n"], ["update", "s1"]]
+# A pipe's text-mode stdin: Windows decodes in the ANSI code page and turns CRLF
+# into LF; POSIX decodes in the locale's codec (Latin-1 here) and keeps CRLF.
+_STDINS = {"windows": ("cp1252", None), "posix": ("iso8859-1", "\n")}
+
+
+def _pipe(monkeypatch: pytest.MonkeyPatch, data: bytes, shape: str = "windows") -> None:
+    encoding, newline = _STDINS[shape]
+    stdin = io.TextIOWrapper(io.BytesIO(data), encoding=encoding, newline=newline)
+    monkeypatch.setattr(sys, "stdin", stdin)
+
+
+@pytest.mark.parametrize("shape", sorted(_STDINS))
+@pytest.mark.parametrize("argv", _PIPED_ARGV, ids=["save", "update"])
+def test_piped_content_is_decoded_as_utf8_not_the_code_page(argv, shape, monkeypatch) -> None:
+    _pipe(monkeypatch, _PIPED.encode("utf-8"), shape)
+    send = _run(_parse(["artifact", *argv]), tty=False)
+    # Only the codec changes: each platform keeps its own line ends.
+    sent = _PIPED.replace("\r\n", "\n") if shape == "windows" else _PIPED
+    assert json.loads(send.call_args[0][0].data)["content"] == sent
+
+
+@pytest.mark.parametrize("argv", _PIPED_ARGV, ids=["save", "update"])
+def test_piped_bytes_that_are_not_utf8_are_one_error_line_and_exit_1(
+    argv, monkeypatch, capsys
+) -> None:
+    _pipe(monkeypatch, b"caf\xe9\n")
+    assert _run_refused(_parse(["artifact", *argv])) == 1
+    assert capsys.readouterr().err == "Error: could not read stdin: not UTF-8 text\n"
+
+
+def test_an_empty_pipe_to_update_leaves_the_content_untouched(monkeypatch) -> None:
+    _pipe(monkeypatch, b"")
+    send = _run(_parse(["artifact", "update", "s1", "--name", "n"]), tty=False)
+    assert json.loads(send.call_args[0][0].data) == {"name": "n"}

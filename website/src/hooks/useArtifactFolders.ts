@@ -24,12 +24,15 @@ export function useArtifactFolders(): { folders: ArtifactFolder[]; isLoading: bo
   return { folders: data?.folders ?? [], isLoading }
 }
 
-/** Invalidate everything folder membership touches (lists + counts). */
-export function useInvalidateArtifactFolders(): () => void {
+/** Invalidate everything folder membership touches (lists + counts). The
+ *  promise settles once both have re-read, so a mutation can stay pending. */
+export function useInvalidateArtifactFolders(): () => Promise<void> {
   const qc = useQueryClient()
-  return useCallback(() => {
-    qc.invalidateQueries({ queryKey: ['artifact-folders'] })
-    qc.invalidateQueries({ queryKey: ['artifacts'] })
+  return useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['artifact-folders'] }),
+      qc.invalidateQueries({ queryKey: ['artifacts'] }),
+    ])
   }, [qc])
 }
 

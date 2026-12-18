@@ -11,6 +11,9 @@
  * missed message just falls back to the normal staleness refetch.
  */
 
+import { openBroadcastChannel } from './safeBroadcastChannel'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 export const ARTIFACT_COMMENTS_SYNC_CHANNEL = 'kirocrew-artifact-comments-sync'
 
 type SyncMsg = { slug: string }
@@ -19,8 +22,9 @@ let channel: BroadcastChannel | null = null
 const listeners = new Map<string, Set<() => void>>()
 
 function ensureChannel(): BroadcastChannel | null {
-  if (channel || typeof BroadcastChannel === 'undefined') return channel
-  channel = new BroadcastChannel(ARTIFACT_COMMENTS_SYNC_CHANNEL)
+  if (channel) return channel
+  channel = openBroadcastChannel(ARTIFACT_COMMENTS_SYNC_CHANNEL)
+  if (!channel) return null
   channel.onmessage = (e: MessageEvent<SyncMsg>) => {
     const slug = e.data?.slug
     if (!slug) return
@@ -45,3 +49,10 @@ export function onCommentsChanged(slug: string, listener: () => void): () => voi
     if (set.size === 0) listeners.delete(slug)
   }
 }
+
+/** Test seam: no channel open, as at load. */
+export function __resetArtifactCommentsSyncForTests(): void {
+  channel?.close()
+  channel = null
+}
+registerModuleStateReset(__resetArtifactCommentsSyncForTests)

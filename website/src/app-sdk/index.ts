@@ -10,11 +10,15 @@
  * and the import map will resolve it to the host's vendored copy.
  */
 import {
+  useContext,
   useEffect,
+  useMemo,
   useRef,
   useCallback,
   type ReactNode,
+  type RefCallback,
 } from 'react'
+import { appTargetRef } from '../guide/appTargets'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 // The identity layer this module composes with its own scoped-API layer. Kept in
 // a separate file so a surface that needs identity WITHOUT a sandbox — every
@@ -28,9 +32,11 @@ import { AppIdentityProvider, useAppIdentity, type AppOrigin } from './identity'
 import { AppQueryClientProvider } from './appQueryClient'
 // The scoped-API layer, kept in its own module so it is NOT published on this
 // barrel -- see the header of ./scopedApi for why.
-import { useCtx, AppScopedApiProvider, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
+import { useCtx, AppScopedApiProvider, refuseSendBesideSend, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
+import { ComposerSpotCallerContext } from './composerSpots'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 // Re-exported as TYPES: the barrel<->vendor-stub parity gate counts value
 // exports, and a type vanishes at runtime, so an app author keeps these names
 // without the stub needing an entry it could not provide.
@@ -83,6 +89,7 @@ const WS_TIER0_EVENTS = new Set(['dashboard', 'refresh', 'update_progress', 'mod
 const WS_SLOT_SCOPED_EVENTS = new Set([
   // Chat content
   'chat_chunk', 'chat_thinking', 'chat_status', 'chat_message', 'chat_done',
+  'chat.turn.completed',
   'chat_segment', 'chat_append', 'chat_message_update', 'chat_variant_switch',
   'chat.side_result', 'chat.thread_reply', 'heartbeat', 'context_usage',
   // Tool / queue
@@ -98,7 +105,7 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'approval', 'approval_resolved', 'question_card', 'elicitation_resolved',
   // Subagent lifecycle
   'subagent_spawn', 'subagent_done', 'subagent_tool', 'subagent_chunk',
-  'subagent_thinking',
+  'subagent_thinking', 'subagent_tool_result',
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
@@ -107,6 +114,9 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'autonudge_state', 'batch_finished', 'spawn_batch_started',
   // Workflows / misc
   'workflow_result_injected', 'refine',
+  // A chat's background tasks
+  'background_task_update', 'background_tasks_reset', 'background_wake_state',
+  'background_wake_turn', 'background_wake_turn_end',
 ])
 
 /**
@@ -115,7 +125,7 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
  */
 const WS_SUBAGENT_EVENTS = new Set([
   'subagent_spawn', 'subagent_done', 'subagent_tool', 'subagent_chunk',
-  'subagent_thinking',
+  'subagent_thinking', 'subagent_tool_result',
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
@@ -130,6 +140,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   notification_dismiss: 'notification',
   notifications_clear: 'notification',
   notification_channel_settings: 'notification',
+  notification_dnd: 'notification',
   sessions_restarting: 'sessions',
   // Bare {ts} refresh signal: the session-health verdict moved. Carries no slot,
   // session key or counts, so it rides the same `sessions` declaration.
@@ -238,6 +249,12 @@ export function checkSubscribeAllowed(event: string, allowed: string[]): Subscri
 /** app+event pairs already reported as own-slot-only, to keep the console useful. */
 const ownOnlyLogged = new Set<string>()
 
+/** Test seam: no own-slot-only notice logged yet, as at load. */
+function __resetOwnOnlyLogForTests(): void {
+  ownOnlyLogged.clear()
+}
+registerModuleStateReset(__resetOwnOnlyLogForTests)
+
 export function useAppEvents(event: string, callback: (data: unknown) => void): void {
   const { subscribe, info } = useCtx()
   const cbRef = useRef(callback)
@@ -310,6 +327,18 @@ export function useTheme(): AppTheme {
 /** App metadata. */
 export function useAppInfo(): AppInfo {
   return useCtx().info
+}
+
+/**
+ * Mark a control on this app's page that a guide may point at: put the ref it
+ * returns on the control. *id* is one your manifest declares in
+ * `contributes.guideTargets`; the app name comes from the host, so a page can
+ * mark only its own app's controls. An id that is not one of the grammar's
+ * returns `undefined` and marks nothing (level 80).
+ */
+export function useGuideTarget(id: string): RefCallback<HTMLElement> | undefined {
+  const name = useCtx().info.name
+  return useMemo(() => appTargetRef(name, id), [name, id])
 }
 
 /** Navigate to a KiroCrew route (host-controlled). */
@@ -461,6 +490,10 @@ export interface ChatCreateOptions {
   folderId?: string
   /** One of `chatLaunch.memoryModes`; `'persistent'` when omitted. */
   memoryMode?: ChatLaunchMemoryMode
+  /** The id `ctx.chat_launch.prepare(key, resume=...)` answered (`PreparedLaunch.resume`,
+   *  App Kit seam level 40): the NEW chat starts from that pooled turn of your app's. A
+   *  key that holds anything is refused, and so is the field on a host before level 40. */
+  resume?: string
 }
 
 /** Launch intent written to a global slot for the routed chat to claim. */
@@ -486,16 +519,22 @@ export function useChatLauncher(): {
    */
   createChat: (opts: ChatCreateOptions) => Promise<string>
 } {
-  const { navigate, launchChat, isActive } = useCtx()
+  const { navigate, launchChat, isActive, info } = useCtx()
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
 
   const openChat = useCallback((opts: ChatLaunchOptions = {}) => {
     // Session-shaping options describe a NEW session, so they are dropped for a
     // targeted launch rather than applied to a session the user already has.
     const memoryMode = opts.slotKey ? undefined : chatLaunchMemoryMode(opts.memoryMode)
     const sessionFolder = !opts.slotKey && opts.sessionFolder === false ? false : undefined
+    const opensDraft = opts.slotKey
+      ? opts.autoSend === false
+      : chatLaunchOpensDraft({ autoSend: opts.autoSend, memoryMode, sessionFolder })
+    // A launch with a message that does not only open a draft sends it for the person.
+    if (opts.message && !opensDraft) refuseSendBesideSend(spotCaller, info.name)
     const target = opts.slotKey
       ? `/chat?sid=${encodeURIComponent(opts.slotKey)}`
-      : chatLaunchOpensDraft({ autoSend: opts.autoSend, memoryMode, sessionFolder }) ? '/chat?new=1' : '/chat'
+      : opensDraft ? '/chat?new=1' : '/chat'
     // A hidden page leaves no launch intent behind, since the next /chat entry would
     // claim it; `navigate` then refuses the move itself.
     if (!isActive || isActive()) {
@@ -510,7 +549,7 @@ export function useChatLauncher(): {
       }
     }
     navigate(target)
-  }, [navigate, isActive])
+  }, [navigate, isActive, spotCaller, info.name])
 
   const createChat = useCallback((opts: ChatCreateOptions) => (
     launchChat
@@ -639,12 +678,18 @@ export function AppApiProvider({
 
 export { useChatSession } from './useChatSession'
 export { default as ChatPanel } from './ChatPanel'
+// What `ChatPanel`'s `onStatus` reports.
+export type { ChatPanelStatus } from './ChatPanel'
 // The marker protocol, so an embedding app can interpret `[OPTIONS:]` /
 // `[STEERING …]` without rendering our transcript components.
 export * from './protocol'
 export { default as ChatEmbed } from './ChatEmbed'
 // The keys `ChatEmbed`'s `hide` prop accepts; any other string is a type error.
 export type { ChatEmbedHideKey } from './chatEmbedHide'
+// The keys `ChatPanel`'s `hide` prop accepts. The list is a runtime value too, so an
+// app reads it to tell a host that honors a key from an older one.
+export type { ChatPanelHideKey } from './chatEmbedHide'
+export type { ChatEmbedRead } from './ChatEmbed'
 export { default as ChatMessageList } from './ChatMessageList'
 // The dashboard's pull-request panel. An external app's panel reaches only the
 // source endpoints its `permissions.api` declares (see ./PullRequestPanel).
@@ -717,4 +762,12 @@ export type { AppWebOriginReason, AppWebOriginStatus } from './webOrigin'
 export { APP_SDK_LEVEL } from './sdkLevel'
 // Keep the routed page running, hidden, while the app is busy (level 16).
 export { useKeepAlive } from './keepAlive'
+export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
+
+export { useClaimChatLinks } from './chatLinkClaims'
+export type { ChatLinkClaim } from './chatLinkClaims'
+
+// A startup app's own box beside the docked composer's send button (level 99).
+export { useComposerSpots } from './composerSpots'
+export type { ComposerSpot } from './composerSpots'

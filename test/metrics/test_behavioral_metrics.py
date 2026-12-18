@@ -28,12 +28,13 @@ from kiro_crew.metrics.recorder import MetricsRecorder
     [
         (
             "kirocrew.tips.feedback",
-            {"action": "helpful", "source": "curated", "feature": "artifacts.md"},
+            {"action": "helpful", "source": "curated", "feature": "artifacts.md", "pick": "other"},
             {
                 "Feature": "tips",
                 "Activity": "helpful",
                 "Entity": "artifacts.md",
                 "source": "curated",
+                "pick": "other",
             },
         ),
         (
@@ -203,6 +204,11 @@ from kiro_crew.metrics.recorder import MetricsRecorder
                 "duration": "le_1m",
             },
         ),
+        (
+            "kirocrew.onboarding.step",
+            {"step": "start", "action": "skip"},
+            {"Feature": "onboarding", "Activity": "skip", "Entity": "start"},
+        ),
     ],
 )
 def test_each_metric_gets_its_shape(name, attrs, expected):
@@ -301,6 +307,7 @@ def test_the_real_export_path_splits_the_scopes(tmp_path, monkeypatch):
                 "Activity": "helpful",
                 "Entity": "artifacts.md",
                 "source": "curated",
+                "pick": "other",
             },
         )
     ]

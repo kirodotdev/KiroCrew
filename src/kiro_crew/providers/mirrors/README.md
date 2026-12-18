@@ -190,7 +190,7 @@ structural reason the same missing-tools defect shipped on four harnesses in a r
    call the gate in its body, and add the adapter's exact version to that manifest
    (then `npm install --package-lock-only` there and commit both files); a
    measurement no lane runs is a measurement that stops being true without telling
-   anyone. Dependabot bumps the manifest weekly, and that bump PR's run of the lane
+   anyone. A bump of the manifest is its own pull request, and that PR's run of the lane
    is where a new release's drift shows up -- re-measure there, never relax.
 8. **Fill the card.** Nothing to write — the section below is what the declaration
    you just wrote already renders. Read it back as the operator will, because that

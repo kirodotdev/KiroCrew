@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_session_update
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE
 from kiro_crew.dashboard.chat_runner import _client_cwd, _snapshot_tool_writes
@@ -22,6 +24,14 @@ _FRAMES = Path(__file__).parent / "fixtures" / "acp_frames"
 
 def _replay(fixture: str, placeholder: str, root: Path, cwd: str) -> list[tuple[str, dict]]:
     """``(toolCallId, snapshot)`` for every snapshot the fixture's tool events yield."""
+    lines = (_FRAMES / fixture).read_text(encoding="utf-8").splitlines()[1:]
+    # JSON-escaped, so a Windows path's backslashes stay valid inside the frame.
+    root_text = json.dumps(str(root))[1:-1]
+    return _snapshots([json.loads(line.replace(placeholder, root_text)) for line in lines], cwd)
+
+
+def _snapshots(frames: list[dict], cwd: str) -> list[tuple[str, dict]]:
+    """``(toolCallId, snapshot)`` for every snapshot the frames' tool events yield."""
     caches: dict = {
         "tool_input_cache": {},
         "shell_cache": {},
@@ -31,11 +41,8 @@ def _replay(fixture: str, placeholder: str, root: Path, cwd: str) -> list[tuple[
         "tool_input_redacted_cache": {},
         "cache_scope": "test",
     }
-    lines = (_FRAMES / fixture).read_text(encoding="utf-8").splitlines()[1:]
     out: list[tuple[str, dict]] = []
-    for line in lines:
-        # JSON-escaped, so a Windows path's backslashes stay valid inside the frame.
-        frame = json.loads(line.replace(placeholder, json.dumps(str(root))[1:-1]))
+    for frame in frames:
         if frame.get("method") != "session/update":
             continue
         for event in parse_session_update(frame["params"]["update"], **caches):
@@ -107,6 +114,47 @@ def test_deepseek_write_snapshots_the_file(tmp_path: Path) -> None:
     ]
 
 
+def test_mimocode_notebook_edit_snapshots_the_notebook(tmp_path: Path) -> None:
+    notebook = tmp_path / "nb.ipynb"
+    notebook.write_text('{"cells": []}\n')
+    snaps = _replay("mimocode/notebook-edit-live.jsonl", "~/mimo-proj", tmp_path, cwd="")
+    # The read before it sends ``{file_path}`` alone, which is not a write.
+    assert {call_id for call_id, _ in snaps} == {"call-2"}
+    assert all(Path(s["path"]) == notebook and s["content"] == '{"cells": []}\n' for _, s in snaps)
+
+
+@pytest.mark.parametrize("key", ["patchText", "patch_text"])
+def test_an_apply_patch_object_snapshots_each_file_it_names(tmp_path: Path, key: str) -> None:
+    # opencode's apply_patch sends its patch as {patchText}, MiMo Code's as {patch_text}.
+    (tmp_path / "kept.txt").write_text("old\n")
+    (tmp_path / "gone.txt").write_text("bye\n")
+    patch = (
+        "*** Begin Patch\n*** Update File: kept.txt\n@@\n-old\n+new\n"
+        "*** Add File: added.txt\n+hi\n*** Delete File: gone.txt\n*** End Patch"
+    )
+    call = {"toolCallId": "call_1", "title": "apply_patch", "kind": "edit"}
+    updates = [
+        {**call, "sessionUpdate": "tool_call", "status": "pending", "rawInput": {}},
+        {
+            **call,
+            "sessionUpdate": "tool_call_update",
+            "status": "in_progress",
+            "rawInput": {key: patch},
+        },
+    ]
+    frames = [{"method": "session/update", "params": {"update": u}} for u in updates]
+    snaps = _snapshots(frames, str(tmp_path))
+    assert [(Path(s["path"]), s["content"]) for _, s in snaps] == [
+        (tmp_path / "kept.txt", "old\n"),
+        (tmp_path / "added.txt", ""),
+        (tmp_path / "gone.txt", "bye\n"),
+    ]
+    # Beside another argument, or not a string, it names no write.
+    other = _event(raw_tool_params={key: patch, "mode": "a"})
+    assert _snapshot_tool_writes(other, str(tmp_path)) == []
+    assert _snapshot_tool_writes(_event(raw_tool_params={key: None}), str(tmp_path)) == []
+
+
 def _event(**fields: object) -> SimpleNamespace:
     base: dict = {
         "raw_tool_params": None,
@@ -142,6 +190,22 @@ def test_shapes_that_are_not_a_builtin_write_record_nothing(tmp_path: Path) -> N
     # A redacted patch may name other files than the ones it writes.
     redacted = _event(tool_kind="edit", tool_input=patch, tool_input_redacted=True)
     assert _snapshot_tool_writes(redacted) == []
+
+
+def test_claude_notebook_edit_snapshots_the_notebook(tmp_path: Path) -> None:
+    notebook = tmp_path / "nb.ipynb"
+    notebook.write_text('{"cells": []}\n')
+    # claude streams the path alone first, as for its Edit: not read as a write.
+    assert _snapshot_tool_writes(_event(raw_tool_params={"notebook_path": str(notebook)})) == []
+    params = {
+        "notebook_path": str(notebook),
+        "cell_id": "c1",
+        "new_source": "x = 1",
+        "cell_type": "code",
+        "edit_mode": "replace",
+    }
+    (snap,) = _snapshot_tool_writes(_event(raw_tool_params=params))
+    assert Path(snap["path"]) == notebook and snap["content"] == '{"cells": []}\n'
 
 
 def test_sensitive_paths_are_refused(tmp_path: Path, monkeypatch) -> None:

@@ -140,20 +140,34 @@ def refusal_for(
     return decision.reason or "Blocked by security policy"
 
 
-def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> None:
-    """Record the refusal where operators read tool decisions. Best-effort."""
+def audit_refusal(
+    event: Any, reason: str, *, request_id: str | int = "", session_key: str = ""
+) -> None:
+    """Record the refusal where operators read tool decisions. Best-effort.
+
+    It names the calling session, so ``debug_refusals`` lists it there.
+
+    A path the gate could not verify in time (``security.paths.UnverifiablePathRefusal``)
+    also records which resolver branch refused (``resolver_branch``) and the prefix the
+    stall names (``stalled_prefix``), which the reason's text omits when none was charged.
+    """
     try:
+        metadata = {
+            "reason": loggable_reason(reason),
+            "mechanism": "always_deny_transport",
+        }
+        resolver_branch = getattr(reason, "resolver_branch", "")
+        if resolver_branch:
+            metadata["resolver_branch"] = _redacted_label(resolver_branch)
+            metadata["stalled_prefix"] = _redacted_label(getattr(reason, "stalled_prefix", ""))
         sel_mod.sel().log_tool_invocation(
-            session_key="",
+            session_key=session_key,
             source="transport_floor",
             tool_name=_redacted_label(getattr(event, "title", "")),
             tool_kind=_redacted_label(getattr(event, "tool_kind", "")),
             outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
             request_id=getattr(event, "request_id", "") or request_id,
-            metadata={
-                "reason": loggable_reason(reason),
-                "mechanism": "always_deny_transport",
-            },
+            metadata=metadata,
         )
     except Exception:
         logger.debug("transport floor SEL audit failed", exc_info=True)

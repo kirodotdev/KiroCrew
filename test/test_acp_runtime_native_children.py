@@ -94,7 +94,11 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
 
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.runtime"):
         rt._snapshot_subagent_sessions({"subagents": roster})
-        truncation = [r for r in caplog.records if "recognition cap" in r.getMessage()]
+        truncation = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and "recognition cap" in r.getMessage()
+        ]
         assert len(truncation) == 1
         assert truncation[0].levelno == logging.WARNING
         assert str(overflow) in truncation[0].getMessage()
@@ -112,7 +116,11 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
                     ]
                 }
             )
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1, [r.getMessage() for r in warnings]
         assert rt._subagent_roster_overflow == overflow
         # Inside the interval the repeats are held, not emitted — this is the
@@ -123,12 +131,21 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.runtime"):
         rt._snapshot_subagent_sessions({"subagents": roster[:8]})
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.runtime"
+        if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+    ] == []
     assert rt._subagent_roster_overflow == 0
     # The episode ended under one interval, so its residual repeat count is
     # flushed rather than dropped: a truncation storm that stops quickly must
     # still report more than its first frame.
-    assert [r.getMessage() for r in caplog.records if "further snapshot(s)" in r.getMessage()] == [
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.runtime" and "further snapshot(s)" in r.getMessage()
+    ] == [
         f"subagent roster truncated on 9 further snapshot(s); largest tail "
         f"{overflow} id(s) past the {NATIVE_CHILD_ROSTER_CAP}-id recognition cap"
     ]
@@ -171,7 +188,16 @@ async def test_repeated_roster_truncation_folds_into_one_throttled_summary(caplo
     assert "truncated on 5 further snapshot(s)" in summaries[0].getMessage()
     assert "largest tail 77 id(s)" in summaries[0].getMessage()
     # Still exactly one loud record for the whole episode.
-    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    assert (
+        len(
+            [
+                r
+                for r in caplog.records
+                if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+            ]
+        )
+        == 1
+    )
     # Flushing reopens the window rather than closing the episode.
     assert rt._roster_overflow_repeats == 0
     assert rt._roster_overflow_peak == 0
@@ -193,7 +219,11 @@ async def test_a_truncation_after_the_roster_recovers_is_loud_again(caplog):
     inside = {"subagents": [{"sessionId": "c-0"}]}
 
     def _loud() -> list[str]:
-        return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+        ]
 
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.runtime"):
         rt._snapshot_subagent_sessions(over)

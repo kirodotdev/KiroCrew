@@ -30,6 +30,13 @@ an MCP client can drop an empty list, an empty object or a top-level null from a
 call's arguments before the server reads them, so `value: []` or `value: {}` arrives
 as no value at all and is refused as missing; a boolean arrives intact.
 
+`dashboard_fields` takes one optional argument, `names` (`DASHBOARD_FIELDS_SCHEMA`).
+With it, the MCP server keeps only those field rows and the mistake-book rows whose
+`field` or `use_instead` is one of them, and adds one line naming each name the page
+does not have, followed by the page's fields. The route still returns the whole page;
+the cut is made in `mcp_panel.py` before the reply is rendered. Without `names` the
+reply lists every field, as before.
+
 The sharing and snapshot modules are designed in the RFC and built behind the surface
 that calls each -- a chooser, an export button -- because a module with no caller is
 one nobody can review against a use. Neither is in the tree yet, so this table names
@@ -191,6 +198,15 @@ a set stops working the first time somebody hand-edits a file, and a directory o
 rather than reported makes a template somebody just got wrong indistinguishable from one
 that was never written.
 
+**The shipped scan is kept while its files are unchanged.** A Bot turn, a Dashboard read
+and each `dashboard_write` consult the registry, so `list_templates` keeps the shipped
+half on a stamp of the directory listing and, per template directory, the mtime, size and
+inode of `manifest.json`, `template.html` and `helpers/` (never ctime, which is creation
+time on Windows), taken before the scan. A moved stamp scans again, and a scan that saw a
+file stamped in the last 2 s is not kept (git's racy-stat rule, with the agents
+directory memo's window).
+The operator folder is scanned on every call.
+
 **One leading byte-order mark is not a break.** Windows editors save UTF-8 "with BOM"
 by default, so `manifest.json` is parsed through `user_json.loads_user_json` both where
 the catalog loads it and where an instance copies it on preview and adopt. Any other
@@ -297,7 +313,11 @@ and every write calls the owner gate.
 
 The page is scrubbed before it is served, in both halves of the body (the raw `html` and the
 composed `rendered_html`), by `_template_text_safe`: `redact_via_context` over the whole page,
-markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The rule
+markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The
+scrub costs about 200 ms of CPU on the shipped 180 KB page, so a read pays it once: when the
+record's copy is the same text as the catalog page, `_render` composes from the raw `html`'s
+scrub (its `scrubbed` argument), and any other copy leaves the catalog page to be scrubbed on
+its own. The rule
 table masks only values that are credentials by themselves, so a page's code arrives as its author
 wrote it (a long alphabet to index into, a base64 data URI) while a PEM block, a signed JWT or a
 vendor token written into that code is masked.
@@ -424,8 +444,12 @@ Bot shell and gets no scripts and no helper path.
 
 The text and the helpers are read from the SHIPPED catalog entry. The Bot's copy
 of the manifest is on the agent-writable side and `edit` may change it, so its `upkeep`
-is never read; only a `builtin` template may name a helper. The profile's Notes tab
-shows the same text (`GET /api/members/{slug}/briefing` `upkeep`). Decision:
+is never read; only a `builtin` template may name a helper. A package page's
+manifest (`source: "package"`, which no template directory can carry) has no catalog
+entry, so its agentic fields get the default text and no helper, without a catalog
+read. The profile's Notes tab
+shows the same text (`GET /api/members/{slug}/briefing` `upkeep`), and its pointer
+line only under the block's own gate, so with `agent.crew_panel` off it shows none. Decision:
 `rfc-crewmate-dashboard-upkeep-skill.md`.
 
 
@@ -469,7 +493,11 @@ fields stale at the same tick share one wake; and no Bot is woken twice within 3
 minutes. A book that is there but cannot be read skips the tick rather than read as
 empty, which would wake Bots inside those 30 minutes again and save over the other rows.
 A Bot mid-turn, with a turn already queued in its thread, held by a crew pause
-or driven by a monitor loop is tried again on the next tick. Each wake is a model turn the person pays for, so it is recorded on the
+or driven by a monitor loop that will fire again (`goal_reminder._monitor_loop_drives`,
+the heartbeat's own check; a work-ledger patrol in its person-wait hold does not count,
+since a held tick fires no turn) is tried again on the next tick. The pause is read
+before the Bot's thread is loaded, as for a goal check-in, so a thread the person
+closed stays closed for the whole pause. Each wake is a model turn the person pays for, so it is recorded on the
 Bot's log as `dashboard/stale_wake` (actor `gateway`, reason `stale_fields`, the field
 names). A tick that wakes no one writes no row in the cron run history, so the
 ten-minute job does not fill the shared history index. A task's own "gone quiet"
@@ -496,7 +524,12 @@ reports its fields unresolved and each reader that reads the tree
 
 The Bot hears about it in its `[DASHBOARD]` turn block. `build_member_section` passes the
 crew name to `turn_block`, which reads the page in force the way the tab does
-(`member_dashboard.read_fields`) and adds one line (`dashboard.unresolved` in
+(`member_dashboard.read_fields`), from the same unit as the tab and `dashboard_fields`:
+the live session's. The dashboard installs its state on the context builder
+(`ContextBuilder.dashboard_state`), and the member section and a V1 Bot's warm-turn
+notice (`unresolved_notice`) hand it to the read. A build with no dashboard state (a
+CLI, a test) reads the slot's newest unit. It adds
+one line (`dashboard.unresolved` in
 `crewmate_prompts.json`) naming up to three fields with their reason and counting the
 rest, then saying what to do: check the folds with `dashboard_types`, then
 `dashboard_save` a page that binds a path that exists or drops the field, and
@@ -504,7 +537,11 @@ rest, then saying what to do: check the folds with `dashboard_types`, then
 left out: a fold with no value yet is not a broken binding, and a fresh Bot on its
 shipped page is in that state; once the fold has a value, a wrong path shows as
 `path_missing`. A `panel` field reads `fold_unseen` until the Bot has published, since
-the empty record has none of a published record's paths. The line is absent when nothing
+the empty record has none of a published record's paths. A package page's `LivePage`
+reads the Bot's own record (`owned_panel_record`, as `read_fields` does) at arm and
+refetch, so the tab shows a published value too, and `dashboard_snapshot` reads it the
+same way; a relay teammate's read and the save check keep the empty record, and a new
+publish reaches an open tab at its next refetch. The line is absent when nothing
 fixable is left, so it leaves on the first turn after the fix. No read is made with
 `agent.crew_panel` off, where the Bot cannot call the tools the line
 names. A V1 Bot (no `member_id`) carries its member section only at session start,

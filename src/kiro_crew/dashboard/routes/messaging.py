@@ -33,6 +33,7 @@ def register(app: web.Application) -> None:
     slack_shared_access.register(app)
     app.router.add_get("/api/discord/config", handlers.api_discord_config_get)
     app.router.add_put("/api/discord/config", handlers.api_discord_config_save)
+    app.router.add_get("/api/discord/intents", handlers.api_discord_intents_get)
     app.router.add_get("/api/telegram/config", handlers.api_telegram_config_get)
     app.router.add_put("/api/telegram/config", handlers.api_telegram_config_save)
     app.router.add_get("/api/webex/config", handlers.api_webex_config_get)

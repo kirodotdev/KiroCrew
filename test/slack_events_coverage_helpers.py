@@ -106,7 +106,8 @@ async def _drain(orch: MagicMock) -> None:
     for _ in range(3):
         # flake-ok: three bounded zero-delay yields let fire-and-forget tasks start before the gather, moved verbatim
         await asyncio.sleep(0)
-    tasks = list(orch._handler_tasks) + list(ev._bg_tasks)
+    # A finished task can belong to an earlier test's closed loop, which gather refuses.
+    tasks = [t for t in (*orch._handler_tasks, *ev._bg_tasks) if not t.done()]
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 

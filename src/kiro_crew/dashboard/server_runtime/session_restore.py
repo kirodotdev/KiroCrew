@@ -87,6 +87,14 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             # the restore builds exist (``shared_crew.host_hooks``).
             mark_sessions_restored(state)
 
+        # An unstarted chat's greeting is not persisted (``agent_welcome``): read it
+        # again in the background: a read stalled on a project's mount must not hold the boot.
+        from kiro_crew.dashboard.agent_welcome import refresh_restored_welcome_previews
+
+        _greet = asyncio.create_task(refresh_restored_welcome_previews(state), name="welcome-reads")
+        state._background_tasks.add(_greet)
+        _greet.add_done_callback(state._background_tasks.discard)
+
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
@@ -101,14 +109,15 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         if state._dynamic_cards is not None:
             state._dynamic_cards.seed_open_sessions()
 
-        # Archive idle tabs on a timer once the live count nears the slot cap, so a
-        # dashboard nobody cleans up never reaches the point where new chats fail.
-        if cfg.dashboard.idle_slot_sweep_days > 0:
-            _sweep = asyncio.create_task(
-                slot_retention.idle_slot_sweep_loop(state, cfg.dashboard.idle_slot_sweep_days)
-            )
-            state._background_tasks.add(_sweep)
-            _sweep.add_done_callback(state._background_tasks.discard)
+        # Archive idle tabs on a timer: past their folder's Chat expiry time, and
+        # the rest once the live count nears the slot cap, so a dashboard nobody
+        # cleans up never reaches the point where new chats fail. Started whatever
+        # ``idle_slot_sweep_days`` says: a folder can set an expiry at any time.
+        _sweep = asyncio.create_task(
+            slot_retention.idle_slot_sweep_loop(state, cfg.dashboard.idle_slot_sweep_days)
+        )
+        state._background_tasks.add(_sweep)
+        _sweep.add_done_callback(state._background_tasks.discard)
 
         # Surface conversations started on Slack/Discord/Teams (etc.) in the chat
         # list. These persist under channel-namespaced keys (``slack:<ts>``), which

@@ -246,7 +246,9 @@ class TestTheDefaultAgentIsNotGrantedTheSet:
             "tools": [PANEL_REF],
         }
         agent._refresh_dynamic_fields(config)
-        assert config["mcpServers"][PANEL_SERVER]["args"] == [PANEL_SUBCOMMAND]
+        # The command is the console script or, for a chat server, ``python -OO ... -m
+        # kiro_crew``; either way the subcommand comes last.
+        assert config["mcpServers"][PANEL_SERVER]["args"][-1] == PANEL_SUBCOMMAND
 
 
 class TestWhatThisSetGrants:

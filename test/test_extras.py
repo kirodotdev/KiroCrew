@@ -1,8 +1,8 @@
-"""The optional-extra install advice must never name an unresolvable project.
+"""The optional-extra install advice must never name this project.
 
-``kirocrew`` is not published on any index, so ``pip install "kirocrew[feishu]"``
-fails with *No matching distribution found* for every user. These tests pin the
-properties that keep the advice runnable: it names the extra's real
+Kiro Crew is not on PyPI, and a different project holds the ``kirocrew`` name
+there, so advice to install ``kirocrew[feishu]`` by name can fetch that project.
+These tests pin the properties that keep the advice runnable: it names the extra's real
 distributions, and every copy of a pin -- the Python map and the specifiers
 embedded in the locale catalogs -- stays equal to what ``setup.cfg`` declares.
 """
@@ -25,7 +25,7 @@ LOCALES = _REPO_ROOT / "website" / "src" / "i18n" / "locales"
 
 #: Extras a running gateway advises installing. ``dev`` is test tooling, which
 #: no user-facing surface ever offers.
-USER_FACING = ("otlp", "perf", "teams", "whatsapp", "feishu", "voice-aws", "voice")
+USER_FACING = ("otlp", "perf", "memory-index", "teams", "whatsapp", "feishu", "voice-aws", "voice")
 
 #: Where a user copies a ``pip install`` line from: the guides and skills the
 #: package ships, and the repository docs.
@@ -72,10 +72,10 @@ def test_no_surface_ever_names_this_project(extra: str) -> None:
 
     Covers both renderings, because each reaches a different surface: the short
     hint used in logs and CLI output, and the copy-to-clipboard command in the
-    dashboard. A regression in either hands the user a command that cannot
-    resolve. The interpreter path itself may legitimately contain "kirocrew" (a
-    venv inside a checkout), so the assertion targets the extras form -- what
-    pip would try, and fail, to resolve.
+    dashboard. A regression in either hands the user a command that can fetch a
+    different project. The interpreter path itself may legitimately contain
+    "kirocrew" (a venv inside a checkout), so the assertion targets the extras
+    form -- what pip can resolve to that other project.
     """
     reqs = extras.requirements_for_extra(extra)
     assert reqs, f"{extra} resolved to nothing"

@@ -24,6 +24,7 @@ from kiro_crew.cron_service.model import (
 from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
+from kiro_crew.validation_parts.input_bounds import MAX_CRON_MESSAGE
 
 # ``auto_pause_after_failures`` description for the ``cron_add`` and ``cron_update``
 # tools. The cap and the default come from the cron model so the copy cannot drift.
@@ -44,6 +45,23 @@ _ALERT_AFTER_DESCRIPTION = (
 
 def _list_tools() -> list[dict[str, Any]]:
     """Return MCP tool definitions."""
+    tools = _tool_catalog()
+    _offer_host_sign_in_wait(tools)
+    return with_titles("kirocrew-cron", tools)
+
+
+def _list_tool_names() -> list[str]:
+    """Tool NAMES only, the ones ``_list_tools`` lists, in the same order.
+
+    For callers on the gateway's event loop (``api_cron_tools`` validating a name,
+    ``mcp_discovery_managed._managed_tools_in_process``): it skips the host sign-in
+    probe ``_offer_host_sign_in_wait`` runs, which only adds a property.
+    """
+    return [tool["name"] for tool in _tool_catalog()]
+
+
+def _tool_catalog() -> list[dict[str, Any]]:
+    """The tool definitions before the host sign-in property and titles are added."""
     tools: list[dict[str, Any]] = [
         {
             "name": "cron_list",
@@ -123,13 +141,19 @@ def _list_tools() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Job name"},
-                    "message": {"type": "string", "description": "Message to send to agent"},
+                    "message": {
+                        "type": "string",
+                        "maxLength": MAX_CRON_MESSAGE,
+                        "description": (
+                            f"Message to send to agent. HARD LIMIT: {MAX_CRON_MESSAGE} characters."
+                        ),
+                    },
                     "notify_only": {
                         "type": "boolean",
                         "description": "A reminder: each run delivers message to the user "
                         "as written (dashboard bell, plus the job's channel) and starts no "
-                        "agent turn, so no tool runs (default false). Not with command or "
-                        "script.",
+                        "agent turn, so no tool runs (default false). Not with "
+                        "command/script/silent.",
                     },
                     "every": {
                         "type": "integer",
@@ -233,8 +257,8 @@ def _list_tools() -> list[dict[str, Any]]:
                     "chat_folder_id": {
                         "type": "string",
                         "description": "Files this job's chat in the sidebar chat folder "
-                        "with this id (from chat_folder_tree). Persistent agent jobs only. "
-                        "Not `folder`, the Schedule-page group. Empty or omitted: not filed.",
+                        "with this id (from chat_folder_tree). Persistent or new_chat_per_run "
+                        "agent jobs only. Not `folder`. Empty or omitted: not filed.",
                     },
                     "persistent_session": {
                         "type": "boolean",
@@ -258,9 +282,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
                         "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty, and messages it hid stay hidden. The "
-                        "agent's memory of earlier runs is unchanged. Applies to the job's own "
-                        "tab (a persistent job).",
+                        "'fresh' reopens the tab empty and lists the messages it hid in History "
+                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
+                        "Applies to the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",
@@ -311,13 +335,13 @@ def _list_tools() -> list[dict[str, Any]]:
                         "description": "Shell command, no LLM; exclusive with 'script'. "
                         "'message' is neither sent to an LLM nor passed to the command. "
                         "Clean stdout: bell + launch channel_type/target_id, not a chat; "
-                        "Slack --channel: bell only; silent: none.",
+                        "else Slack --channel too, if its cron profile allows; silent: none.",
                     },
                     "timeout": {
                         "type": "integer",
                         "description": "Script/command subprocess timeout in "
                         "seconds (0..3600; 0 = defaults: 30s script, 300s "
-                        "command). Set higher for long-running tasks.",
+                        "command). Raise timeout_secs with it.",
                     },
                     "timeout_secs": {
                         "type": "integer",
@@ -347,7 +371,11 @@ def _list_tools() -> list[dict[str, Any]]:
                 "properties": {
                     "job_id": {"type": "string", "description": "Job ID to update"},
                     "name": {"type": "string", "description": "New job name"},
-                    "message": {"type": "string", "description": "New message"},
+                    "message": {
+                        "type": "string",
+                        "maxLength": MAX_CRON_MESSAGE,
+                        "description": f"New message. HARD LIMIT: {MAX_CRON_MESSAGE} characters.",
+                    },
                     "cron_expr": {"type": "string", "description": "New cron expression"},
                     "every": {"type": "integer", "description": "New interval in seconds (min 60)"},
                     "timeout": {
@@ -383,8 +411,8 @@ def _list_tools() -> list[dict[str, Any]]:
                     "chat_folder_id": {
                         "type": "string",
                         "description": "Files this job's chat in the sidebar chat folder "
-                        "with this id (from chat_folder_tree); its existing chat moves too. "
-                        "Persistent agent jobs only. Not `folder`, the Schedule-page group. "
+                        "with this id (from chat_folder_tree); a persistent job's chat moves too. "
+                        "Persistent or new_chat_per_run agent jobs only. Not `folder`. "
                         "Empty string: not filed.",
                     },
                     "thread_ts": {
@@ -438,9 +466,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
                         "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty, and messages it hid stay hidden. The "
-                        "agent's memory of earlier runs is unchanged. Applies to the job's own "
-                        "tab (a persistent job).",
+                        "'fresh' reopens the tab empty and lists the messages it hid in History "
+                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
+                        "Applies to the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",
@@ -549,7 +577,39 @@ def _list_tools() -> list[dict[str, Any]]:
             },
         },
     ]
-    return with_titles("kirocrew-cron", tools)
+    return tools
+
+
+#: The job field an agent sets when a job needs none of the host's own sign-in.
+_HOST_SIGN_IN_WAIT_PROPERTY: dict[str, Any] = {
+    "type": "boolean",
+    "description": (
+        "Agent jobs only. Whether a scheduled run waits while this computer's own "
+        "sign-in (the one its edition's tools use) has expired. Default true: the "
+        "run waits and its owner is told how to sign in again. Set false when the "
+        "job calls no tool that needs that sign-in (it only reads the web, writes "
+        "files, or uses tools that sign in on their own); the run then starts "
+        "whatever the sign-in says, and a tool that needs it fails inside the run. "
+        "A run held for the sign-in names this field in its notice; set it false "
+        "with cron_update when the job does not need the sign-in."
+    ),
+}
+
+
+def _offer_host_sign_in_wait(tools: list[dict[str, Any]]) -> None:
+    """Add ``wait_for_host_sign_in`` to cron_add and cron_update on an edition that has a host sign-in.
+
+    The public edition has none (``preflight.has_host_sign_in``), so its agents never see it.
+    """
+    from kiro_crew.preflight import has_host_sign_in
+
+    if not has_host_sign_in():
+        return
+    for tool in tools:
+        if tool.get("name") in ("cron_add", "cron_update"):
+            tool["inputSchema"]["properties"]["wait_for_host_sign_in"] = dict(
+                _HOST_SIGN_IN_WAIT_PROPERTY
+            )
 
 
 def _redeem_pickup() -> None:

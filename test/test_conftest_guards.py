@@ -68,14 +68,15 @@ def test_each_segment_fixture_sorts_where_its_guards_did():
 
 def test_a_guard_of_each_segment_ran_for_this_test():
     from kiro_crew import env_krb5_keyring, session_start_sizing
+    from kiro_crew.config import loosening_provenance
     from kiro_crew.slack import enterprise
     from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
 
     placed = [
         {guard.__name__ for guard in segment} for segment in conftest_guards.SUITE.sealed_segments()
     ]
-    assert "_disable_dev_fleet_background_tasks" in placed[0]
-    assert os.environ.get("KIROCREW_DEVFLEET_NO_BACKGROUND") == "1"
+    assert "_config_content_check_off_unless_a_test_turns_it_on" in placed[0]
+    assert loosening_provenance._host_verdict is False
     assert "_enterprise_bypass" in placed[1]
     assert enterprise._validated_team_id == "TTEST"
     assert "_inline_taskq_pump" in placed[2]
@@ -136,6 +137,43 @@ def test_memory_price_holders_are_cleared_before_and_after_a_test(monkeypatch):
         holders.add(holder)
     _finish(cycle)
     assert not owner_holders and not facade_holders
+
+
+def test_the_runners_mcp_session_token_is_hidden_from_a_test_and_put_back_after(monkeypatch):
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+    # Set before the guard runs, so it reads as the runner's own: a suite started
+    # under a process Kiro Crew spawned inherits the token, and CI never has one.
+    monkeypatch.setenv(STUB_SESSION_TOKEN_ENV, "the-runners-token")
+    floor = pytest.MonkeyPatch()
+    try:
+        cycle = _drive(
+            [conftest._cloud_guard_ignores_the_runners_agent_markers], floor_monkeypatch=floor
+        )
+        # Read into a name first: an assertion on ``os.environ`` itself prints the
+        # runner's whole environment into the failure report.
+        seen_by_the_test = os.environ.get(STUB_SESSION_TOKEN_ENV)
+        assert seen_by_the_test is None
+        _finish(cycle)
+        floor.undo()
+        put_back = os.environ.get(STUB_SESSION_TOKEN_ENV)
+        assert put_back == "the-runners-token"
+    finally:
+        floor.undo()
+
+
+@pytest.fixture(scope="module")
+def _markers_a_module_fixture_sees() -> list[str]:
+    # Names only: a value would print the runner's token into the failure report.
+    return [name for name in conftest._INHERITED_AGENT_MARKERS if name in os.environ]
+
+
+def test_a_module_scoped_fixture_sees_none_of_the_runners_agent_markers(
+    _markers_a_module_fixture_sees,
+):
+    # A module-scoped fixture is set up before the per-test guard, so only the
+    # conftest's import-time clearing keeps a child it starts from inheriting them.
+    assert _markers_a_module_fixture_sees == []
 
 
 def test_guards_set_up_in_order_and_tear_down_in_reverse(guard):

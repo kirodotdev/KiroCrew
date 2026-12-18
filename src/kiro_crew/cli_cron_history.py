@@ -15,7 +15,7 @@ import time
 from typing import Any, NoReturn
 
 from kiro_crew.cron import CronService
-from kiro_crew.cron_history import _sandbox_confined
+from kiro_crew.cron_history import _sandbox_confined, history_job_name
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.terminal_safe import safe_terminal_line
 
@@ -146,8 +146,7 @@ def cron_history(svc: CronService, args: argparse.Namespace) -> None:
     if args.all:
         names = {j.id: j.name for j in svc.list_jobs(include_disabled=True)}
         for row in runs:
-            jid = row.get("job_id", "")
-            row["job_name"] = names.get(jid) or jid
+            row["job_name"] = history_job_name(row, names)
     for row in runs:
         _redact(row)
     if args.json:

@@ -125,6 +125,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
  */
 export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.artifact-deploy',
+  'developer.give-each-bot-its-own-slack-app-and-full-slack-tools',
   'developer.webhooks',
   'developer.explore',
   'developer.mcp-sign-in-by-kiro-crew',
@@ -135,6 +136,8 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.agent-harness-for-worker-chats',
   'developer.visual-refresh',
   'developer.worker-status-under-the-reply',
+  'developer.artifacts-via-crew-api',
+  'developer.worker-guidance-for-conductor-chats',
   'developer.session-environments',
   'developer.kiro-managed-environments',
 ])
@@ -143,9 +146,8 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
  *  then self-heals to the first group -- so an offered hit would land without its control. */
 export const FEATURE_TIPS_SETTING_ID = 'chat.feature-tips'
 
-/** Registry ids of the two update switches on the About tab (`utils/updateSwitches`). */
-export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-the-gateway-automatically'
-export const APP_AUTO_DOWNLOAD_SETTING_ID = 'about.install-app-updates-automatically'
+/** Registry id of the About tab's one automatic-update switch (`utils/updateSwitches`). */
+export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-overnight'
 
 /** The config key of Channels' switch, which `ChannelsSetting` draws only while it is on. */
 export const CHANNELS_SWITCH_KEY = 'dashboard.channels_enabled'
@@ -164,9 +166,9 @@ const MANAGED_ENV_PREVIEW_SETTING_ID = 'developer.kiro-managed-environments'
 export const AUTO_CONNECT_CREWS_SETTING_ID = 'instances.auto-connect-crews'
 
 /** Registry id of "Reopen where I left off", which DisplayPanel draws only in the installed app. */
-export const REOPEN_LAST_PAGE_SETTING_ID = 'display.reopen-where-i-left-off'
+export const REOPEN_LAST_PAGE_SETTING_ID = 'general.reopen-where-i-left-off'
 /** Registry id of "Touch screen layout", which DisplayPanel draws only on a touch-first device. */
-export const TOUCH_LAYOUT_SETTING_ID = 'display.touch-screen-layout'
+export const TOUCH_LAYOUT_SETTING_ID = 'general.touch-screen-layout'
 /** Registry id of the terminal's Ctrl+C / Ctrl+V switch, which DisplayPanel draws only off macOS. */
 export const TERMINAL_CTRL_COPY_PASTE_SETTING_ID = 'display.ctrl-c-and-ctrl-v-copy-and-paste'
 /** Registry id of "Show cursor motion", which ComputerUsePanel draws only while Computer Use
@@ -235,9 +237,9 @@ export interface SettingsSearchGovernance {
   /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
-   * (`supported`) or no overlay (`cursor_motion_supported`), or, before that read,
-   * once the cached gateway platform is Windows. `undefined` (no answer) keeps the
-   * entry. Whether Computer Use is on does not withhold it, as on main.
+   * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
+   * answer, before that read) keeps the entry. Whether Computer Use is on does not
+   * withhold it, as on main.
    */
   cursorMotionShown?: boolean
 }
@@ -272,8 +274,8 @@ export function settingEntryOffered(
   if (entry.configKey === 'dashboard.new_chat_crew_mode') return crewModeEnabled()
   // Chat > Side panel draws Auto-Open Board in Side Panel in every build that offers conductor mode.
   if (entry.configKey === 'dashboard.auto_open_conductor_board') return crewModeEnabled()
-  // Slack > Code channels draws Always use conductor mode wherever conductor mode is offered.
-  if (entry.configKey === 'slack.code_channel_defaults.conductor_mode') return crewModeEnabled()
+  // Slack > Behavior draws Always use conductor mode wherever conductor mode is offered.
+  if (entry.configKey === 'slack.conductor_mode') return crewModeEnabled()
   // Feature Previews draws the stale-wake switch only while the stale-fields mark is on.
   if (entry.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake') {
     return readPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
@@ -281,8 +283,8 @@ export function settingEntryOffered(
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled
-  if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway
-  if (entry.id === APP_AUTO_DOWNLOAD_SETTING_ID) return governance.updateSwitches.app
+  // About draws it where either updater owns the install.
+  if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway || governance.updateSwitches.app
   if (entry.id === KIRO_SIGN_IN_SETTING_ID) return governance.kiroSignInOffered !== false
   if (entry.id === ENABLE_REMOTE_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== true
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false

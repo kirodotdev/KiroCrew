@@ -17,7 +17,7 @@ Three parts, each in its own module, wired here:
 * :mod:`.actions` -- the context bar's Create PR and Stop buttons
   (``code_channel_action``), each running the path its command or button runs.
 * :mod:`.comments` -- plan-canvas comments read back into the session.
-* :mod:`.views` -- the view tabs at Slack's five-tab cap.
+* :mod:`.views` -- the view tabs at Slack's view limits.
 * :mod:`.tabs` -- the channel's own tabs: native pull-request tabs and the
   interactive Workers tab; :mod:`.worker_stop` answers its Stop button.
 
@@ -342,7 +342,7 @@ def policy_gated_handlers() -> tuple[tuple[Any, int], ...]:
     runs; ``commands.sync_commands`` at entry and again after its lock and read,
     before the ``gh`` probe. Every Slack write after that meets the
     policy again in the clients (``SurfaceClient._call`` for ``agents.*``,
-    ``SlackClient``'s ``require_channel`` for ``chat.*``). A slash command's turn
+    ``RealSlackClient``'s ``require_channel`` for ``chat.*``). A slash command's turn
     runs through ``routing.deliver_directed``, which checks before a session is
     bound and again right before the turn (whose admission prepares the
     worktree). ``_bind_channel`` (also reached by a new channel's creation)

@@ -42,7 +42,7 @@ def test_send_body_cannot_forge_a_second_provenance_envelope(tmp_path, monkeypat
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["prompt"] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -108,7 +108,7 @@ def test_send_to_an_idle_target_starts_a_turn_with_provenance(tmp_path, monkeypa
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["slot"] = slot.key
         ran["prompt"] = prompt
 
@@ -151,7 +151,7 @@ def test_the_sent_body_passes_through_the_outbound_guard(tmp_path, monkeypatch):
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["prompt"] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -838,19 +838,20 @@ async def test_the_reply_leg_consults_the_fence_before_publishing(tmp_path):
     # to retarget between them.
     assert "slot=slot" in deliver_calls[0], deliver_calls[0]
     # EVERY other cross-surface publication asks: Slack is an audience too, and it
-    # resolves its thread owner live. Three sites -- the Slack reply, the mid-turn
-    # tool stream, and the teardown's final task append, which would otherwise
-    # publish a title whose in-progress append was withheld.
+    # resolves its thread owner live. Four sites -- the Slack reply, the mid-turn
+    # tool stream, the rename a refined tool title sends to the open step, and the
+    # teardown's final task append, which would otherwise publish a title whose
+    # in-progress append was withheld.
     asks = src.count("cross_surface_withheld(state, slot)")
-    assert asks == 3, f"expected three fenced Slack publication sites, found {asks}"
+    assert asks == 4, f"expected four fenced Slack publication sites, found {asks}"
     # Each Slack site publishes to the thread it cached at turn start, not to the
     # live binding, so each ALSO judges that destination as the room it is
     # (`slack_publication_withheld`): a thread unlinked mid-turn is in neither side
     # of the live comparison, yet the cached destination still receives the reply.
     destination_asks = src.count("not slack_publication_withheld(")
     assert (
-        destination_asks == 3
-    ), f"expected three destination-judged Slack sites, found {destination_asks}"
+        destination_asks == 4
+    ), f"expected four destination-judged Slack sites, found {destination_asks}"
 
 
 @pytest.mark.asyncio
@@ -924,7 +925,7 @@ def test_send_to_a_remote_bound_target_is_refused_not_run_locally(tmp_path, monk
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["slot"] = slot.key
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -1058,6 +1059,54 @@ def test_idle_delivery_stamps_meta_relay_on_the_user_row(tmp_path, monkeypatch):
     ((start, end),) = relay["envelope"]
     assert start == 0
     assert rows[0]["content"][end:] == "do the thing"
+
+
+@pytest.mark.asyncio
+async def test_idle_and_steered_relays_keep_the_same_request_author(tmp_path, monkeypatch):
+    """A relay names its server-derived author on every delivery path."""
+    from kiro_crew.shared_crew import attribution
+    from kiro_crew.shared_crew.contracts import ActorContext, Principal, Transport
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    idle = _peer_target(state, "chat-2", caller)
+    running = _busy(_peer_target(state, "chat-3", caller))
+    queued = _busy(_peer_target(state, "chat-4", caller))
+    running._acp_client = _steerable(accepted=True)
+
+    async def _fake_run_chat(_state, _slot, _prompt, **_kwargs):
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    actor = ActorContext(
+        principal=Principal.system("internal"), request_id="r", transport=Transport.INTERNAL
+    )
+    attribution.bind_request_author(actor)
+
+    idle_out = await sc.send_to_target(
+        state, caller_session_key=_key(caller), target="chat-2", message="idle relay"
+    )
+    steered_out = await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-3",
+        message="steered relay",
+        steer=True,
+    )
+    queued_out = await sc.send_to_target(
+        state, caller_session_key=_key(caller), target="chat-4", message="queued relay"
+    )
+    await idle.task
+
+    assert idle_out["started"] is True and steered_out["steered"] is True
+    assert queued_out["started"] is False
+    idle_row = next(m for m in idle.messages if "idle relay" in m.get("content", ""))
+    steered_row = next(m for m in running.messages if "steered relay" in m.get("content", ""))
+    queued_entry = next(q for q in queued._queue if "queued relay" in q.get("content", ""))
+    expected = attribution.author_meta(actor)
+    assert idle_row["meta"].get("author") == expected
+    assert steered_row["meta"].get("author") == expected
+    assert queued_entry["meta"].get("author") == expected
 
 
 def test_busy_target_carries_meta_relay_on_the_queue_entry(tmp_path):

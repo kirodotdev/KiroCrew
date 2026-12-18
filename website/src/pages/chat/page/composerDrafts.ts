@@ -3,13 +3,15 @@ import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, t
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import { clearDictated, isDictated, noteComposerEdit } from '../../../chat-core/composer/dictationProvenance'
 import type { RootState } from '../../../store'
-import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, mergeIntoDraft, typedDuringCreate } from '../../../utils/chatDrafts'
-import { registerMainComposer } from '../../../utils/composerRestore'
+import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, typedDuringCreate } from '../../../utils/chatDrafts'
+import { joinDraft, registerMainComposer } from '../../../utils/composerRestore'
+import { noteComposerDraftPresence } from '../../../utils/composerDraftPresence'
 import { loadFileDrafts, saveFileDrafts as persistFileDrafts, setFileDraft } from '../../../utils/chatFileDrafts'
 import { loadFileTokenDrafts, saveFileTokenDrafts as persistFileTokenDrafts } from '../../../utils/chatFileTokenDrafts'
 import { loadPasteDrafts, savePasteDrafts as persistPasteDrafts, setPasteDraft } from '../../../utils/chatPasteDrafts'
 import { loadSessionRefDrafts, saveSessionRefDrafts as persistSessionRefDrafts, setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
+import { markExternalPrefill } from '../../../utils/externalPrefill'
 import { type PasteBlock, carryPastes, pruneBlocks as pruneBlocksUtil } from '../../../utils/pasteTokens'
 import { onSlotUploadFailureHeld, takeSlotUploadFailure } from '../../../utils/slotUploadFailures'
 import type { SessionRef } from '../../../utils/sessionRefs'
@@ -136,7 +138,6 @@ interface ComposerDraftLifecycleOptions {
   raisePrefillHint: () => void
   setPrefillHint: Dispatch<SetStateAction<boolean>>
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean } | null>>
-  updateHistoryQuery: (text: string) => void
 }
 
 /**
@@ -160,7 +161,6 @@ export function useComposerDraftLifecycle({
   raisePrefillHint,
   setPrefillHint,
   setActionError,
-  updateHistoryQuery,
 }: ComposerDraftLifecycleOptions) {
   const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, saveDraftsTimer, saveDraftsDebounced, flushDrafts } = stores
   const {
@@ -181,13 +181,12 @@ export function useComposerDraftLifecycle({
   const onComposerDraftCommit = useCallback((text: string) => {
     inputRef.current = text
     const s = composerSlotRef.current
-    if (s) { setDraft(drafts.current, s, text); saveDraftsDebounced() }
+    if (s) { setDraft(drafts.current, s, text); noteComposerDraftPresence(s, text); saveDraftsDebounced() }
     // Keyed exactly like the draft above: an emptied composer holds no dictated
     // words, so the slot's next message starts unmarked.
     noteComposerEdit(s, text)
-    updateHistoryQuery(text)
     reconcileFileChipsRef.current?.(text)
-  }, [saveDraftsDebounced, updateHistoryQuery, inputRef, composerSlotRef, drafts])
+  }, [saveDraftsDebounced, inputRef, composerSlotRef, drafts])
   // Create-carry. The composer stays bound to the old slot until a create
   // resolves, so anything typed in that window (a fast typist after the new-chat
   // shortcut, or a click into the composer while the POST is slow) lands in the
@@ -302,11 +301,12 @@ export function useComposerDraftLifecycle({
     let seeded = false
     if (raw) {
       try {
-        const { slotKey, prompt, ts } = JSON.parse(raw)
+        const { slotKey, prompt, ts, external } = JSON.parse(raw)
         if (Date.now() - (ts ?? 0) > 30_000) { sessionStorage.removeItem(PREFILL_STORAGE_KEY); restoreInput(draftFallback) }
         else if (slotKey === activeSlot) {
           sessionStorage.removeItem(PREFILL_STORAGE_KEY)
           consumedPrefillRef.current = `${slotKey}:${ts}`
+          if (external === true) markExternalPrefill(slotKey)
           // A launcher seed and text typed during its create are both the user's;
           // neither may overwrite the other.
           restoreInput(carried !== null ? appendTypedText(prompt, carried) : prompt)
@@ -405,17 +405,27 @@ export function useComposerDraftLifecycle({
       if (prevSlot.current) setSessionRefDraft(sessionRefDrafts.current, prevSlot.current, pendingSessionsRef.current)
       flushDrafts()
     }
+    // pagehide too: a frame its host removes (a relayed pane evicted or
+    // reconnected) gets no beforeunload, only pagehide.
     window.addEventListener('beforeunload', h)
-    return () => window.removeEventListener('beforeunload', h)
+    window.addEventListener('pagehide', h)
+    return () => {
+      window.removeEventListener('beforeunload', h)
+      window.removeEventListener('pagehide', h)
+    }
   }, [flushDrafts, prevSlot, drafts, inputRef, fileDrafts, pendingFilesRef, pasteDrafts, pasteBlocksRef, sessionRefDrafts, pendingSessionsRef])
   // Answers a retired question card hands back land in this composer or in that slot's stored draft.
-  useEffect(() => registerMainComposer((slot, text, showingOnly) => {
-    if (slot === composerSlotRef.current) { setInput(prev => mergeIntoDraft(prev, text)); return true }
+  // Off screen it counts only once the text draft is stored: on a failed save the
+  // in-memory draft is put back, so `keepInComposer` holds the text without a copy here.
+  useEffect(() => registerMainComposer((slot, text, showingOnly, place) => {
+    if (slot === composerSlotRef.current) { setInput(prev => joinDraft(place, prev, text)); return true }
     if (showingOnly) return false
-    setDraft(drafts.current, slot, mergeIntoDraft(drafts.current[slot], text))
-    saveDraftsDebounced()
-    return true
-  }), [composerSlotRef, setInput, drafts, saveDraftsDebounced])
+    const before = drafts.current[slot] ?? ''
+    setDraft(drafts.current, slot, joinDraft(place, before, text))
+    if (persistDrafts(drafts.current)) return true
+    setDraft(drafts.current, slot, before)
+    return false
+  }), [composerSlotRef, setInput, drafts])
   return { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef }
 }
 

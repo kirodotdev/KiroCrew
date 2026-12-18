@@ -6,6 +6,7 @@ import { withMarkdownBlocks } from '../lib/markdownAgents'
 import { jsonEqual } from '../utils/structuralEqual'
 import { setCrewModeCatalog, withoutConductors } from '../lib/crewMode'
 import { useCrewMode } from './usePreviewFlag'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Reads the execution-choice catalog (`GET /api/agents/catalog`): configured
@@ -85,6 +86,7 @@ const readsThisTask = new Map<string, ReturnType<typeof api.agentCatalog>>()
 export function __resetCatalogReadsForTests(): void {
   readsThisTask.clear()
 }
+registerModuleStateReset(__resetCatalogReadsForTests)
 
 function readCatalog(sessionKey?: string): ReturnType<typeof api.agentCatalog> {
   const key = sessionKey ?? ''

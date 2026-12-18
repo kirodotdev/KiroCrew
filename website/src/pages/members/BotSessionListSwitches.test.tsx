@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import BotSessionListSwitches from './BotSessionListSwitches'
 import { ShowAllBotsSessionsRow } from '../settings/ShowAllBotsSessionsRow'
 
-/** The two switches that keep Bot sessions in the person's Sessions list: the
- *  global one lists every Bot's and, while on, forces this Bot's on and locks it;
- *  while it is off, this Bot's own switch decides. */
+/** A bot's Sessions tab carries only that bot's own switch; the all-bots switch
+ *  lives in Settings. While the Settings one is on, this bot's reads on, cannot
+ *  be pressed, and its line names Settings; while it is off, this bot's decides. */
 
 const mockApi = vi.hoisted(() => ({
   kirocrewConfig: vi.fn(),
@@ -15,8 +15,8 @@ const mockApi = vi.hoisted(() => ({
 }))
 vi.mock('../../api/client', () => ({ api: mockApi }))
 
-const ALL = "Show all bots in my Sessions"
-const THIS = "Show Ada in my Sessions"
+const ALL = "Show every bot's sessions in Sessions"
+const THIS = "Show Ada's sessions in Sessions"
 
 function setup(everyone: boolean, own: boolean) {
   mockApi.kirocrewConfig.mockResolvedValue({ dashboard: { show_bot_sessions_in_list: everyone } })
@@ -28,9 +28,10 @@ function setup(everyone: boolean, own: boolean) {
   )
 }
 
-/** The global switch once the config read has landed (Toggle marks a switch it ignores with aria-disabled). */
-const loadedAll = async () => {
-  const sw = screen.getByRole('switch', { name: ALL })
+/** This bot's switch once the config read has landed and the global switch is
+ *  off (Toggle marks a switch it ignores with aria-disabled). */
+const loadedOwn = async () => {
+  const sw = screen.getByRole('switch', { name: THIS })
   await waitFor(() => expect(sw).not.toHaveAttribute('aria-disabled'))
   return sw
 }
@@ -42,40 +43,33 @@ beforeEach(() => {
 })
 
 describe('BotSessionListSwitches', () => {
-  it("with the global switch off, this Bot's switch shows its own value and saves on the Bot", async () => {
+  it("shows only this bot's switch, saying where its sessions show", async () => {
     setup(false, false)
-    expect(await loadedAll()).toHaveAttribute('aria-checked', 'false')
-    const own = screen.getByRole('switch', { name: THIS })
-    expect(own).not.toHaveAttribute('aria-disabled')
+    const own = await loadedOwn()
+    expect(screen.queryByRole('switch', { name: ALL })).toBeNull()
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
     expect(own).toHaveAttribute('aria-checked', 'false')
-    fireEvent.click(own)
+    expect(own).toHaveAccessibleDescription('Sessions Ada opens for its work also show on the Sessions page, in the Ada folder.')
+  })
+
+  it("with the global switch off, this bot's switch saves on the bot", async () => {
+    setup(false, false)
+    fireEvent.click(await loadedOwn())
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('ada', { show_sessions_in_list: true }))
     expect(mockApi.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
-  it("marks this bot's switch, not the global one, as the find_ui location", async () => {
+  it("marks this bot's switch as the find_ui location", async () => {
     setup(false, false)
-    await loadedAll()
-    expect(screen.getByRole('switch', { name: THIS })).toHaveAttribute('data-ui-location', 'members.bot-sessions-switch')
-    expect(screen.getByRole('switch', { name: ALL })).not.toHaveAttribute('data-ui-location')
+    expect(await loadedOwn()).toHaveAttribute('data-ui-location', 'members.bot-sessions-switch')
   })
 
-  it("with the global switch on, this Bot's reads on and cannot be pressed, whatever it saved", async () => {
+  it("with the global switch on, this bot's reads on, cannot be pressed, and names Settings", async () => {
     setup(true, false)
-    const all = await loadedAll()
-    await waitFor(() => expect(all).toHaveAttribute('aria-checked', 'true'))
     const own = screen.getByRole('switch', { name: THIS })
-    expect(own).toHaveAttribute('aria-checked', 'true')
+    await waitFor(() => expect(own).toHaveAttribute('aria-checked', 'true'))
     expect(own).toHaveAttribute('aria-disabled', 'true')
-  })
-
-  it("turning the global switch on saves the dashboard setting and locks this Bot's on", async () => {
-    setup(false, false)
-    fireEvent.click(await loadedAll())
-    await waitFor(() => expect(mockApi.updateDashboardConfig).toHaveBeenCalledWith({ show_bot_sessions_in_list: true }))
-    await waitFor(() => expect(screen.getByRole('switch', { name: THIS })).toHaveAttribute('aria-disabled', 'true'))
-    expect(screen.getByRole('switch', { name: THIS })).toHaveAttribute('aria-checked', 'true')
-    expect(mockApi.updateKirocrewAgent).not.toHaveBeenCalled()
+    expect(own).toHaveAccessibleDescription(/^On for all bots in .+ > .+ > .+\.$/)
   })
 
   it('says a failed config read and retries it in place', async () => {
@@ -90,10 +84,10 @@ describe('BotSessionListSwitches', () => {
     mockApi.kirocrewConfig.mockResolvedValue({ dashboard: { show_bot_sessions_in_list: true } })
     fireEvent.click(screen.getByTestId('bot-sessions-in-list-retry'))
     await waitFor(() => expect(screen.queryByTestId('bot-sessions-in-list-load-error')).toBeNull())
-    expect(screen.getByRole('switch', { name: ALL })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: THIS })).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('the Settings row and the list read one value, and follow a refresh from another dashboard', async () => {
+  it("the Settings row turns every bot on: this bot's switch follows it, also after a refresh from another dashboard", async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ dashboard: { show_bot_sessions_in_list: false } })
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -102,20 +96,23 @@ describe('BotSessionListSwitches', () => {
         <BotSessionListSwitches member={{ name: 'ada', show_sessions_in_list: false }} displayName="Ada" />
       </QueryClientProvider>,
     )
-    await waitFor(() => expect(screen.getAllByRole('switch', { name: ALL })[0]).not.toHaveAttribute('aria-disabled'))
-    // Another dashboard turned it on: its refresh frame re-reads the config query.
-    mockApi.kirocrewConfig.mockResolvedValue({ dashboard: { show_bot_sessions_in_list: true } })
+    const all = screen.getByRole('switch', { name: ALL })
+    await waitFor(() => expect(all).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(all)
+    await waitFor(() => expect(mockApi.updateDashboardConfig).toHaveBeenCalledWith({ show_bot_sessions_in_list: true }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: THIS })).toHaveAttribute('aria-disabled', 'true'))
+    expect(mockApi.updateKirocrewAgent).not.toHaveBeenCalled()
+    // Another dashboard turned it off: its refresh frame re-reads the config query.
+    mockApi.kirocrewConfig.mockResolvedValue({ dashboard: { show_bot_sessions_in_list: false } })
     await act(async () => { await qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }) })
-    await waitFor(() => {
-      for (const sw of screen.getAllByRole('switch', { name: ALL })) expect(sw).toHaveAttribute('aria-checked', 'true')
-    })
+    await waitFor(() => expect(screen.getByRole('switch', { name: ALL })).toHaveAttribute('aria-checked', 'false'))
+    expect(screen.getByRole('switch', { name: THIS })).toHaveAttribute('aria-checked', 'false')
   })
 
   it('says a save failed', async () => {
     setup(false, false)
     mockApi.updateKirocrewAgent.mockRejectedValue(new Error('nope'))
-    await loadedAll()
-    fireEvent.click(screen.getByRole('switch', { name: THIS }))
+    fireEvent.click(await loadedOwn())
     expect(await screen.findByTestId('bot-sessions-in-list-error')).toBeInTheDocument()
   })
 })

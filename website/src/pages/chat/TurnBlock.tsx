@@ -29,6 +29,9 @@ import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './Brow
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
+import { isProjectHooksNotice } from './projectHooksNoticeMatch'
+import { useBackgroundTasksPreview } from './backgroundTasks/preview'
+import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
 
 /**
  * Where a turn's live-browser card goes. The card belongs to the turn's FIRST
@@ -118,6 +121,9 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * button exist to make a mid-turn dispatch visible — folding it into the steps
  * pane on the default collapseAll path would hide the one row it adds. The
  * Pause all notice (crew_paused_notice) stays visible for the same reason.
+ * memory_change: the Shared Crew notice naming who replaced a Crew preference
+ * or lesson lands mid-turn, beside the "Lesson saved" card; folded, the chat
+ * keeps the card and loses the only line that says who changed the rule.
  * agent_welcome: the agent's greeting (`welcomeMessage`) lands in the turn that
  * activated the agent, after the prompt, and is written for the user to read,
  * so it never folds with the steps.
@@ -125,13 +131,24 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * after the answer completes, so the user can fix the agent.
  * mcp_sign_in_unsupported: the session-start notice that an MCP server's sign-in
  * cannot work on this harness. It is the only sign that the server never
- * connects, so it is never folded away either.
+ * connects, so it is never folded away either. mcp_client_secret_needed and
+ * mcp_organization_sign_in_needed (`mcp_auth_blocked_notice.py`) say the same of
+ * a server that waits for a client secret or the organization sign-in.
+ * project hooks row (`isProjectHooksNotice`): a folder's hooks row lands in the
+ * turn before its tool rows, and its Turn on / Turn off is the only way to change
+ * whether the folder's hooks run (or, blocked, why every tool call is refused),
+ * so it is never folded with the steps.
+ * section_marker: a boundary between units of work; folded away, it marks nothing.
  */
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
+  it.msg.role === 'section_marker' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
+  it.msg.meta?.kind === 'memory_change' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
+  it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
+  isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')
 )
 
@@ -574,6 +591,9 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
+  // A turn the agent started for a background task: its divider stands where
+  // a prompt would, above every row and outside any fold (preview only).
+  const bgPreview = useBackgroundTasksPreview()
   const browserLive = useMemo(() => (browserLiveSessionKey ? browserLivePlacement(items) : null), [items, browserLiveSessionKey])
   // One React key per row of `items`, by message identity (see the block
   // comment above); `rowKey(i)` indexes THIS list.
@@ -735,6 +755,13 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // a moved one: moving a keyed sibling makes React re-insert the rows it
   // passes, and a re-inserted iframe reloads too.
   const out: ReactNode[] = []
+  if (turn.wake && bgPreview) {
+    out.push(
+      <div key="wake-divider" data-content-column="" className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+        <WakeTurnDivider origin={turn.wake} />
+      </div>,
+    )
+  }
   items.forEach((it, i) => {
     const k = rowKey(i)
     if (i === fold.first) {

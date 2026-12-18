@@ -3,6 +3,7 @@
 // The role/offline badges, reminder and release items were deliberately
 // removed; these tests exercise the current contract only.
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import LinkedSurfacesSection from './LinkedSurfacesSection'
 import { addSlotOptimistic, sseSlots } from '../store/dashboardSlice'
@@ -119,6 +120,11 @@ function mount(
     { store },
   )
   return { store, ...view }
+}
+
+/** Renders the query of the route it is mounted on, so a test can read where a link landed. */
+function SearchProbe() {
+  return <p>{useLocation().search}</p>
 }
 
 const notifications = (store: ReturnType<typeof createTestStore>) =>
@@ -359,6 +365,96 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(channelTargets).toHaveBeenCalled())
       expect(screen.queryByText(L('connect_to', { label: 'zzq-target-label' }))).not.toBeInTheDocument()
       expect(screen.getByText(L('disconnect_from', { label: 'zzq-guild' }))).toBeInTheDocument()
+    })
+
+    it('a Discord with threads and no allowed user ID says to add one and opens its settings', async () => {
+      // Discord ignores every message until it has an allowed user ID; with
+      // thread IDs alone the menu listed threads, no DM, and nothing said why
+      // (#42095). Bound to a Discord thread or not, the row is there, and
+      // another channel's DM target does not hide it.
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'discord', target_id: 'thread:555', label: 'Discord thread · 555' }),
+        target({ channel_type: 'telegram', target_id: 'user:42', label: 'Telegram DM · 42' }),
+      ] as never)
+      const store = createTestStore()
+      store.dispatch(addSlotOptimistic({
+        key: SLOT, messages: 0, running: false, links: [link({ target: 'thread:555' })],
+      } as ChatSlot))
+      renderWithProviders(
+        <Routes>
+          <Route path="/" element={<LinkedSurfacesSection slotKey={SLOT} variant="dropdown" />} />
+          <Route path="/settings/channels/discord" element={<SearchProbe />} />
+        </Routes>,
+        { store },
+      )
+      const row = await screen.findByText(L('discord_add_user_id'))
+      expect(row.closest('button')).toHaveTextContent(L('discord_add_user_id_why'))
+      fireEvent.click(row)
+      expect(await screen.findByText('?highlight=channels.allowed-user-ids-discord')).toBeInTheDocument()
+    })
+
+    it('no add-a-user-ID row once Discord has a DM target', async () => {
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'discord', target_id: 'thread:555', label: 'Discord thread · 555' }),
+        target({ channel_type: 'discord', target_id: 'user:118273645', label: 'Discord DM · 118273645' }),
+      ] as never)
+      mount()
+      expect(await screen.findByText(L('connect_to', { label: 'Discord DM' }))).toBeInTheDocument()
+      expect(screen.queryByText(L('discord_add_user_id'))).not.toBeInTheDocument()
+    })
+
+    it.each([
+      {
+        channel: 'feishu', targetId: 'group:oc_zzq', label: 'Feishu group · oc_zzq',
+        row: 'feishu_add_open_id', why: 'feishu_add_open_id_why',
+        settings: '/settings/channels/feishu', highlight: 'channels.allowed-user-ids-feishu',
+      },
+      {
+        channel: 'webex', targetId: 'room:zzq-room', label: 'Webex space · zzq-room',
+        row: 'webex_add_email', why: 'webex_add_email_why',
+        settings: '/settings/channels/webex', highlight: 'channels.allowed-emails-webex',
+      },
+    ])('a $channel with groups and no allowed user says to add one and opens its settings', async ({
+      channel, targetId, label, row, why, settings, highlight,
+    }) => {
+      // With an empty allow list Feishu and Webex answer nobody, groups and
+      // spaces included, yet still list the allowed groups or spaces (#43876).
+      channelTargets.mockResolvedValue([target({ channel_type: channel, target_id: targetId, label })] as never)
+      const store = createTestStore()
+      store.dispatch(addSlotOptimistic({ key: SLOT, messages: 0, running: false } as ChatSlot))
+      renderWithProviders(
+        <Routes>
+          <Route path="/" element={<LinkedSurfacesSection slotKey={SLOT} variant="dropdown" />} />
+          <Route path={settings} element={<SearchProbe />} />
+        </Routes>,
+        { store },
+      )
+      const add = await screen.findByText(L(row))
+      expect(add.closest('button')).toHaveTextContent(L(why))
+      // The other two channels list no targets here, so they get no row.
+      for (const other of ['discord_add_user_id', 'feishu_add_open_id', 'webex_add_email'].filter(r => r !== row)) {
+        expect(screen.queryByText(L(other))).not.toBeInTheDocument()
+      }
+      fireEvent.click(add)
+      expect(await screen.findByText(`?highlight=${highlight}`)).toBeInTheDocument()
+    })
+
+    it('no add-a-user row for a channel with a DM target or with no targets, nor for Slack or Teams', async () => {
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'feishu', target_id: 'group:oc_zzq', label: 'Feishu group · oc_zzq' }),
+        target({ channel_type: 'feishu', target_id: 'user:ou_zzq', label: 'Feishu DM · ou_zzq' }),
+        target({ channel_type: 'webex', target_id: 'room:zzq-room', label: 'Webex space · zzq-room' }),
+        target({ channel_type: 'webex', target_id: 'user:zzq@example.com', label: 'Webex DM · zzq@example.com' }),
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+        target({ channel_type: 'teams', target_id: 'user:zzq-aad', label: 'Teams DM · zzq-aad' }),
+      ] as never)
+      mount()
+      expect(await screen.findByText(L('connect_to', { label: 'Feishu DM' }))).toBeInTheDocument()
+      expect(screen.getByText(L('connect_to', { label: 'Webex DM' }))).toBeInTheDocument()
+      expect(screen.getByText(L('connect_to', { label: 'zzq-slack-dm' }))).toBeInTheDocument()
+      for (const row of ['discord_add_user_id', 'feishu_add_open_id', 'webex_add_email']) {
+        expect(screen.queryByText(L(row))).not.toBeInTheDocument()
+      }
     })
 
     it('a slack offer routes through the slack-link path and stores the returned thread', async () => {

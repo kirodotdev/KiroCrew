@@ -23,6 +23,7 @@ _CASES = {
     "reset_conversation": {},
     "chat_tag": {"set_state": "review"},
     "chat_rename": {"title": "Release notes"},
+    "section_marker": {"label": "item-42"},
 }
 
 

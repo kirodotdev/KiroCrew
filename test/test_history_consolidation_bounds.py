@@ -429,11 +429,15 @@ class TestPrefsPassesAreBoundedToo:
         log = _log_with(tmp_path, ["m0", "m1", "m2"])
         c = _make_consolidator(log)
         gen = log.rotation_generation(KEY)
-        assert c._count_rows(KEY, 3, gen) == (3, 0)
+        assert c._count_rows(KEY, 3, gen) == (3, 0, gen)
 
         self._rotate(log)
 
-        assert c._count_rows(KEY, 3, gen) == (3, 3), "a stale offset held the new rows back"
+        assert c._count_rows(KEY, 3, gen) == (
+            3,
+            3,
+            gen + 1,
+        ), "a stale offset held the new rows back"
 
 
 class TestSpanIdentityIsUnchangedByTheBound:

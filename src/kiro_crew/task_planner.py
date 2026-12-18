@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
@@ -126,9 +128,12 @@ def group_parallel_tasks(
 
 def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     """Ensure cross-group deps are complete: if a task depends on any task
-    in a prior group, it must depend on ALL tasks in that group.
+    in a prior group, it must depend on ALL tasks in that group that come
+    before it. A member at or after the task's own index is unrelated work the
+    wave only happens to hold (the parser keeps ``0 < d < i``), so it is not
+    added; a declared dependency on a step of the plan is always kept.
 
-    Only used for LLM-generated plans. User edits via update_plan_tasks
+    Used for parsed plans (LLM and YAML). User edits via update_plan_tasks
     bypass this to respect explicit dependency choices."""
     if not tasks:
         return tasks
@@ -163,10 +168,21 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
                 dep_groups.add(idx_to_group[d])
         full_deps: set[int] = set()
         for gi in dep_groups:
-            full_deps.update(groups[gi])
+            full_deps.update(d for d in groups[gi] if d < task.index or d in task.depends_on)
         task.depends_on = sorted(full_deps)
 
     return tasks
+
+
+def dep_indices(deps: list, index: int) -> list[int]:
+    """The entries of *deps* naming an earlier step; NaN and infinity (valid JSON) are dropped."""
+    return [
+        int(d)
+        for d in deps
+        if isinstance(d, (int, float))
+        and (isinstance(d, int) or math.isfinite(d))
+        and 0 < int(d) < index
+    ]
 
 
 # ── Task Parsing ──
@@ -210,7 +226,7 @@ def parse_tasks(text: str) -> list[Task]:
 
     try:
         parsed: Any = json.loads(text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         parsed = _extract_json_of_type(text, (dict, list), prefer=_plan_shaped)
         if parsed is None:
             # Bound the payload: an uncapped ERROR record would evict the
@@ -248,12 +264,23 @@ def parse_tasks(text: str) -> list[Task]:
             deps = item.get("depends_on", [])
             if not isinstance(deps, list):
                 deps = []
-            valid_deps = [int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < i]
+            valid_deps = dep_indices(deps, i)
+            raw_description = item.get("description")
+            if item["title"] is None:
+                # A null title is named from the first line of the description, else by
+                # position, so the step stays in the plan, the steps that depend on it keep
+                # it, and the title stays one line.
+                text = "" if raw_description is None else str(raw_description)
+                first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+                title = first_line or f"Step {i}"
+            else:
+                title = str(item["title"])
+            # A null description reads as the title, as when the key is absent.
             tasks.append(
                 Task(
                     index=i,
-                    title=str(item["title"]),
-                    description=str(item.get("description", item["title"])),
+                    title=title,
+                    description=title if raw_description is None else str(raw_description),
                     requires_approval=bool(item.get("requires_approval")),
                     force_approval=bool(item.get("force_approval")),
                     depends_on=valid_deps,
@@ -273,11 +300,15 @@ async def decompose(
     task_id: str = "",
     agent: str = "",
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Use LLM to break a spec into ordered implementation tasks.
 
     ``start_priority`` orders the decompose session's start: FOREGROUND only when a
     person is waiting on the plan (rule: ``kiro_crew.start_priority``).
+    ``context_groups`` and ``memory_shadow`` carry the run's memory scope
+    (``inclusion.run_scope``), so the planning turn gets what its steps get.
     """
     prompt = (
         "You are a task decomposition agent. Break this specification "
@@ -333,6 +364,9 @@ async def decompose(
             start_priority=start_priority,
         )
         if ctx:
+            from kiro_crew.context_assembly import inclusion
+
+            _span: list[int] = []
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_prompt, _ = await run_in_embed_pool(
                 ctx.build_message,
@@ -349,7 +383,11 @@ async def decompose(
                 resumed=_resumed,
                 # Triggers read the spec, not the decomposition instructions.
                 skill_trigger_text=spec,
+                context_groups=context_groups,
+                **inclusion.shadow_span_kwargs(prompt, _span, memory_shadow),
             )
+            if memory_shadow and is_new:
+                inclusion.log_memory_shadow("task plan", session_key, full_prompt, _span)
         else:
             full_prompt = prompt
 
@@ -358,12 +396,29 @@ async def decompose(
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
         _refuse_person_only = person_only_directive_refuser(session_key, [])
+        _spec_gate = SessionSpecGate(client, session_key)
         text = ""
         async for event in client.stream(full_prompt):
             await _refuse_person_only(event)
             if event.kind == EVENT_TEXT_CHUNK:
                 text += event.text
             elif event.kind == EVENT_PERMISSION_REQUEST:
+                # The agent spec's own PreToolUse hooks first, as on a step's turn.
+                _spec_refusal = await _spec_gate.refusal(event) if _spec_gate.gated else None
+                if _spec_refusal is not None:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        agent=agent or "kirocrew",
+                        source="taskrunner",
+                        tool_name=event.title,
+                        tool_kind=event.tool_kind,
+                        outcome="rejected",
+                        request_id=event.request_id,
+                        metadata={"phase": "decomposition", "reason": "spec_hook_deny"},
+                    )
+                    await _steer_host_deny(client, event, _spec_refusal[0], cause=DENY_CAUSE_POLICY)
+                    await client.reject_tool(event.request_id)
+                    continue
                 # Gate decomposition-phase tool calls through the
                 # same deny-list/hook check used during execution, instead of
                 # unconditionally approving. A prompt-injection embedded in the
@@ -539,7 +594,9 @@ def plan_to_chat_context(run: Project) -> str:
     ]
     parts.append("## Tasks JSON\n")
     parts.append("```json")
-    parts.append(json.dumps(tasks_json, indent=2))
+    # Non-ASCII text stays as written: the person reads this block, and escaped
+    # they would read `\u00e9` for `é` beside the same step written plainly above.
+    parts.append(json.dumps(tasks_json, indent=2, ensure_ascii=False))
     parts.append("```\n")
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "
@@ -559,6 +616,8 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     updatable = {"planned", "cancelled", "failed"}
     if run.status not in updatable:
         raise ValueError(f"Run {run.task_id} is not in an updatable state (status={run.status})")
+    if not isinstance(tasks, list):
+        raise ValueError("steps must be a list")
     new_tasks: list[Task] = []
     existing_map = {t.index: t for t in run.tasks} if run.tasks else {}
     # The plan chat's Tasks JSON carries status_file on every step; the step
@@ -567,10 +626,14 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     for i, item in enumerate(tasks, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
+        # A null description is accepted and stored as the title, as when the key is absent.
+        desc = item.get("description")
+        if not isinstance(item["title"], str) or not (desc is None or isinstance(desc, str)):
+            raise ValueError(f"Step {i}: title and description must be strings")
         deps = item.get("depends_on", [])
         if not isinstance(deps, list):
             deps = []
-        valid_deps = [int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < i]
+        valid_deps = dep_indices(deps, i)
         # force_approval is user-controlled. Preserve existing value when key absent
         # to avoid silent gate removal by callers that don't include the field.
         if "force_approval" in item:
@@ -596,7 +659,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
             Task(
                 index=i,
                 title=item["title"],
-                description=item.get("description", item["title"]),
+                description=item["title"] if desc is None else desc,
                 requires_approval=bool(item.get("requires_approval")),
                 force_approval=new_fa,
                 status_file=status_file,
@@ -656,7 +719,7 @@ def _check_acyclic(tasks: list[Task]) -> None:
                 stack.pop()
 
 
-_MAX_YAML_SIZE = 256 * 1024  # 256 KB
+_MAX_YAML_CHARS = 256 * 1024
 _MAX_AGENTS = 50
 
 
@@ -673,16 +736,27 @@ def decompose_yaml(yaml_content: str) -> list[Task]:
     most ordinary way for a hand-written spec to be wrong — take the runtime
     path instead.
     """
-    if len(yaml_content) > _MAX_YAML_SIZE:
-        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_SIZE})")
+    if len(yaml_content) > _MAX_YAML_CHARS:
+        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_CHARS})")
     try:
         import yaml as _yaml  # type: ignore[import-untyped]
     except ImportError as exc:
         raise ImportError(
             "PyYAML is required for YAML workflow decomposition: pip install PyYAML"
         ) from exc
+    from kiro_crew.yaml_safe import NestingCappedSafeLoader
+
+    # The capped loader refuses a plan nested past the cap as a YAMLError, so
+    # the parse never reaches the recursion limit, where a finalizer the
+    # garbage collector runs fails for lack of stack.
+    # Building the loader runs the reader's printable check, so it sits inside
+    # the handler too.
     try:
-        wf = _yaml.safe_load(yaml_content)
+        loader = NestingCappedSafeLoader(yaml_content)
+        try:
+            wf = loader.get_single_data()
+        finally:
+            loader.dispose()
     except _yaml.YAMLError as exc:
         raise ValueError(f"YAML is not parseable: {exc}") from exc
     if not wf or not isinstance(wf, dict) or "agents" not in wf:

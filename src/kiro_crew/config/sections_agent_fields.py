@@ -17,15 +17,44 @@ from typing import TYPE_CHECKING
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import resolve_selected_backend
 from kiro_crew.appearance_packs import safe_pack_id as _safe_pack_id
-from kiro_crew.config.fields import _safe_color
+from kiro_crew.config.fields import _meta, _safe_color
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.effort import is_valid_effort
 from kiro_crew.terminal_safe import _is_invisible
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.config.sections_session import KiroCrewAgentConfig
 
 logger = logging.getLogger("kiro_crew.config.loader")
+
+#: The load-path warnings logged since the last disk read of the config, keyed on the
+#: logged text: this module's ``agent`` coercers', and those of every other config
+#: reader that logs through :func:`_warn_agent_field_once`. Every
+#: ``KiroCrewConfig.load()`` rebuilds every section, cached document or not, and a
+#: gateway loads config many times a minute, so a cached load does not repeat them. The
+#: loader clears it on each disk read, as it clears ``_REPORTED_CLAMPS``, so a file read
+#: again warns once again.
+_WARNED_AGENT_FIELDS: dict[str, object] = {}
+
+
+def _warn_agent_field_once(
+    msg: str, *args: object, log: Callable[..., object] | None = None
+) -> None:
+    """``log(msg, *args)``, unless that text was logged since the last disk read.
+
+    *log* is ``logger.warning`` unless a caller passes its own logger's method.
+    """
+    try:
+        seen = msg % args if args else msg
+    except (TypeError, ValueError):
+        seen = repr((msg, args))
+    marker = object()
+    # One setdefault is atomic for a str key, so two loads at once log the text once.
+    if _WARNED_AGENT_FIELDS.setdefault(seen, marker) is not marker:
+        return
+    (log or logger.warning)(msg, *args)
 
 
 #: Where ``kirocrew kas install`` looks by default. The bucket the Kiro Crew
@@ -54,6 +83,60 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
     "notice and refuses nothing. Only a JSON true turns it on. Read when a session "
     "starts."
 )
+
+#: ``agent.kas_workflows`` help text, kept here for the same line budget.
+KAS_WORKFLOWS_HELP = (
+    "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
+    "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
+    "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
+    "when it starts. No effect unless the backend is Kiro Agent."
+)
+
+
+#: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
+CODEX_EXTERNAL_SANDBOX_HELP = (
+    "When true, a codex chat whose codex-acp offers the external-sandbox mode "
+    "runs in it: commands run inside Kiro Crew's sandbox under Codex's "
+    "'untrusted' approvals, so a command Codex counts as safe (such as a plain "
+    "file read) runs without asking Kiro Crew. When false (the default), Kiro "
+    "Crew keeps Codex in its read-only mode even when the adapter offers "
+    "external-sandbox, so each command that leaves Codex's own sandbox asks "
+    "Kiro Crew's gate first. Either way, a command that runs can read every "
+    "file Codex reads, including ~/.codex/auth.json. Applies to sessions "
+    "started after the change."
+)
+
+
+#: ``agent.strands_providers``'s field metadata; the list's rules live in
+#: ``config.strands_providers``.
+PROVIDER_LIST_META = _meta(
+    "Strands providers",
+    (
+        "Your own model providers for the Strands harness ('strands' backend), each a "
+        "vendor with its own key, base URL and models, set up under Settings > Agent "
+        "Harness > Strands > Your providers. Each entry has 'id' (a lowercase slug, not a "
+        "built-in provider name), 'preset', 'wire' (openai-responses, openai-chat, "
+        "anthropic, bedrock, bedrock-mantle or google), 'base_url' (https, or http to this "
+        "machine; only for the first three wires), 'key' (a 'secret://<vault name>' "
+        "reference; empty only for a server on this machine), 'models' (model ids), "
+        "'region' (the two Bedrock wires only) and 'headers' (up to 8 extra request "
+        "headers, name to 'secret://<vault name>', for the first three wires). A chat picks '<id>/<model>' in its model "
+        "picker; that launch hands the harness only this entry's settings, never "
+        "agent.strands_env. A chat on a removed entry is refused at its next start. "
+        "Ignored by every other backend."
+    ),
+)
+
+
+def _chat_runtime_sharing_harness_defaults() -> dict:
+    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
+
+    Imported here rather than at module level so this owner binds no new imported
+    name the sections facade would have to bind too.
+    """
+    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
+
+    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
 
 
 #: ``agent.kas_auth``: who gives the bundled engine its credential. ``acp-callback``
@@ -108,7 +191,7 @@ def coerce_kas_bundle_url(value: object) -> str:
         if candidate.lower().startswith("https://") and len(candidate) > len("https://"):
             return candidate
         if candidate:
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.kas_bundle_url %r is not an https:// url; using the default", value
             )
     return KAS_BUNDLE_DEFAULT_URL
@@ -142,7 +225,36 @@ def normalize_agent_model(model: object) -> str:
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
 # ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
 # on; unset, it follows the background role.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
+#
+# The kinds of work a caller may name on a spawn (``spawn_run`` / ``POST /api/spawn``
+# ``task_kind``). Each kind is a sub-agent role of its own, ``subagent_<kind>``, so
+# the owner pins what a kind runs on in the same two maps as every other role, and a
+# spawn that names one takes it the way a ``light`` spawn takes ``subagent_light``.
+# The list is CLOSED for the same reason the roles are: a key no caller can name is a
+# pin that routes nothing while reading as configured. The caller names only a kind;
+# the owner's pin says what that kind runs on, so a spawn cannot reach a model or
+# effort the owner never set.
+TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
+ROLE_MODEL_KEYS: tuple[str, ...] = (
+    "background",
+    "subagent",
+    "subagent_light",
+    *(f"subagent_{_kind}" for _kind in TASK_KINDS),
+    "optimizer",
+)
+
+
+# The effort a turn in a Bot's own chat runs at when no person sent it (a worker
+# report, a work-ledger wake, a heartbeat), as ``agent.role_efforts.bot_background``.
+# Effort-only and its own key, not ``background``: a level set for the background
+# worker agents must not reach a Bot's chat, so unset leaves every Bot as on main.
+BOT_BACKGROUND_ROLE = "bot_background"
+
+
+def task_kind_role(task_kind: object) -> str:
+    """The role a spawn naming *task_kind* takes (``subagent_<kind>``), or ``""``."""
+    return f"subagent_{task_kind}" if task_kind in TASK_KINDS else ""
+
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place
@@ -174,7 +286,9 @@ def coerce_role_models(raw: object) -> dict[str, str]:
 def coerce_role_efforts(raw: object) -> dict[str, str]:
     """Normalize the per-role reasoning-effort map (agent.role_efforts).
 
-    Same role keys as :data:`ROLE_MODEL_KEYS`. Each value must be a concrete,
+    The role keys of :data:`ROLE_MODEL_KEYS`, plus :data:`BOT_BACKGROUND_ROLE`,
+    which has no model row: a Bot's chat runs on the Bot's model, and only its
+    effort changes by turn. Each value must be a concrete,
     valid effort level; ``""`` / an invalid / non-string entry is dropped so the
     stored map carries only real pins — an absent role and an empty one both
     mean "inherit the chat default effort, then the provider/model default".
@@ -182,11 +296,44 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
-    for role in ROLE_MODEL_KEYS:
+    for role in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE):
         val = raw.get(role)
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
             out[role] = val.strip()
     return out
+
+
+# agent.optimizer_instructions: the longest rewrite instructions the optimizer accepts,
+# about twice its built-in text, so a hand-edited file cannot crowd the draft out of the
+# lite model's context.
+OPTIMIZER_INSTRUCTIONS_MAX_CHARS = 4_000
+
+OPTIMIZER_INSTRUCTIONS_HELP = (
+    "The rewrite rules and examples Optimize prompt follows; blank uses the built-in "
+    f"ones. At most {OPTIMIZER_INSTRUCTIONS_MAX_CHARS} characters; a longer one is ignored."
+)
+
+
+def coerce_optimizer_instructions(raw: object) -> str:
+    """Normalize ``agent.optimizer_instructions`` as the config loads it.
+
+    ``""`` means the built-in instructions. Text is kept trimmed, the rule the
+    Settings editor saves by. A non-string or blank value reads as ``""``, and so
+    does a text over :data:`OPTIMIZER_INSTRUCTIONS_MAX_CHARS`, with a
+    warning: half of the user's instructions would rewrite drafts in ways neither
+    version intends.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    if len(raw) > OPTIMIZER_INSTRUCTIONS_MAX_CHARS:
+        _warn_agent_field_once(
+            "agent.optimizer_instructions: ignoring %d characters, the limit is %d; "
+            "Optimize prompt uses its built-in instructions",
+            len(raw),
+            OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
+        )
+        return ""
+    return raw.strip()
 
 
 # agent.model_context_tokens: the context window an operator says an exact model id is
@@ -210,10 +357,10 @@ def coerce_model_context_tokens(raw: object) -> dict[str, int]:
     """
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("agent.model_context_tokens is not a mapping; ignoring it")
+            _warn_agent_field_once("agent.model_context_tokens is not a mapping; ignoring it")
         return {}
     if len(raw) > MODEL_CONTEXT_TOKENS_MAX_ENTRIES:
-        logger.warning(
+        _warn_agent_field_once(
             "agent.model_context_tokens: ignoring %d entries past the first %d",
             len(raw) - MODEL_CONTEXT_TOKENS_MAX_ENTRIES,
             MODEL_CONTEXT_TOKENS_MAX_ENTRIES,
@@ -228,7 +375,7 @@ def coerce_model_context_tokens(raw: object) -> dict[str, int]:
             and key == key.strip()
             and len(key) <= model_registry.ADVERTISED_MODEL_ID_MAX_CHARS
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.model_context_tokens: ignoring %.80r, a key must be a model id of "
                 "1 to %d characters with no surrounding whitespace",
                 key,
@@ -238,7 +385,7 @@ def coerce_model_context_tokens(raw: object) -> dict[str, int]:
             not isinstance(value, int)
             or not MODEL_CONTEXT_TOKENS_MIN <= value <= MODEL_CONTEXT_TOKENS_MAX
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.model_context_tokens: ignoring %.80r, the window must be an "
                 "integer from %d to %d",
                 key,
@@ -319,7 +466,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
     (off), never to a silently-enabled value. ``"auto"`` means "retry on the
     model the provider's refusal envelope recommends, when it names one"; a
     concrete id is normalized through :func:`model_registry.to_provider_id`
-    for the ``acp`` provider.
+    for the ``acp`` provider, except a Claude Code family alias, kept as written
+    and sent as written only where a chat lists it.
     """
     if raw is None or not isinstance(raw, str):
         return ""
@@ -328,6 +476,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or ""
 
 
@@ -861,17 +1011,19 @@ def normalize_acp_failover(value: object) -> dict:
     if value is None:
         return {}
     if not isinstance(value, dict):
-        logger.warning("agent.acp_failover ignored: expected an object")
+        _warn_agent_field_once("agent.acp_failover ignored: expected an object")
         return {}
     try:
         parsed = AcpFailoverConfig.from_raw(value)
     except ValueError as exc:
-        logger.warning("agent.acp_failover ignored: %s", exc)
+        _warn_agent_field_once("agent.acp_failover ignored: %s", exc)
         return {}
     dropped = _unselectable_failover_names(parsed.chain)
     if not dropped:
         return dict(value)
-    logger.warning("agent.acp_failover.chain: ignoring %s, which cannot be selected here", dropped)
+    _warn_agent_field_once(
+        "agent.acp_failover.chain: ignoring %s, which cannot be selected here", dropped
+    )
     return {**value, "chain": [name for name in parsed.chain if name not in dropped]}
 
 
@@ -881,7 +1033,7 @@ def validate_acp_failover(value: object) -> dict:
     The write path's refusal (``kirocrew config set``): stricter than the load
     path, because the write is the last point where the mistake is still
     attributable to the command that made it. Refuses a bad shape, a repeated
-    name, a trigger this phase does not consume, and a chain name that is not
+    name, a trigger no caller consumes, and a chain name that is not
     selectable now.
     """
     from kiro_crew.acp_failover import AcpFailoverConfig

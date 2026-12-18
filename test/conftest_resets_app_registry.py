@@ -1,4 +1,4 @@
-"""Per-test pins of host state the app registry's git steps read.
+"""Per-test isolation for app registry state and git operations.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -7,7 +7,23 @@ never collected.
 
 from __future__ import annotations
 
+import sys
+
 from conftest_guards import per_test_guard
+
+
+@per_test_guard
+def _forget_registry_prewarm_window():
+    """Start each registry at its first row, even if a test first imports store_art."""
+    module = sys.modules.get("kiro_crew.apps.registry_pipeline.store_art")
+    next_row = getattr(module, "_PREWARM_NEXT_ROW", None)
+    if next_row is not None:
+        next_row.clear()
+    yield
+    module = sys.modules.get("kiro_crew.apps.registry_pipeline.store_art")
+    next_row = getattr(module, "_PREWARM_NEXT_ROW", None)
+    if next_row is not None:
+        next_row.clear()
 
 
 @per_test_guard

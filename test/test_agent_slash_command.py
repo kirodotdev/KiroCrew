@@ -431,6 +431,7 @@ def _linked_ds():
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=False)
     slot.key = "slot1"
+    slot.linked_session_key = ""
     slot._queue = []
     ds = MagicMock()
     ds.get_linked_slot = MagicMock(return_value=slot)

@@ -14,6 +14,7 @@ const {
   LINUX_BIN_DIRS,
   TERMINALS,
   resolveTerminal,
+  platformHasTerminals,
   detectTerminals,
   redeemGrant,
   launchDirectory,
@@ -131,6 +132,12 @@ test("an app without an entry for this platform does not resolve", () => {
   for (const t of TERMINALS) {
     assert.equal(t.candidates.win32, undefined, `${t.id} has no Windows entry`);
   }
+});
+
+test("only a platform the allowlist names an app for has terminals", () => {
+  assert.equal(platformHasTerminals({ platform: "darwin" }), true);
+  assert.equal(platformHasTerminals({ platform: "linux" }), true);
+  assert.equal(platformHasTerminals({ platform: "win32" }), false);
 });
 
 test("detection lists only installed, executable apps in allowlist order", () => {

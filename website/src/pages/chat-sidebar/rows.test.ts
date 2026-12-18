@@ -75,10 +75,10 @@ function inputs(rows: Slot[], over: InputOverrides = {}): SidebarRowInputs {
 const NO_BOOST = { idlePct: [], activePct: [], hoverPct: [], mutedColors: [] }
 /** One shell object, as the facade builds one per change of any of its members. */
 const SHELL: RowShell = {
-  connected: true, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
+  connected: true, gatewayConnecting: false, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
   installedAgents: [], memoryRows: [], tagById: {}, paletteColors: [], boost: NO_BOOST, boostFor: () => NO_BOOST, recentTintCount: 3,
   dragInFlight: false, activeDraggedKey: null, activeDraggedPinnedIndex: -1, activeDraggedDrawnIndex: -1, manualSort: false,
-  guideOnRowControl: false,
+  guideOnRowControl: undefined,
 }
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
@@ -98,7 +98,7 @@ function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowSce
   }
 }
 
-const AT: RowPlacement = { scope: 'list', navScope: 'list', holdContainer: 'tree:root', dividerNext: null, orderStamp: 0, rowAnimEnabled: true }
+const AT: RowPlacement = { scope: 'list', navScope: 'list', holdContainer: 'tree:root', dividerNext: null, rowAnimEnabled: true }
 const keys = (rows: Slot[]) => rows.map(s => s.peer_id ? `${s.peer_id}:${s.key}` : s.key)
 
 // ── peer isolation ───────────────────────────────────────────────────────────
@@ -344,12 +344,34 @@ describe('every filter dimension answers the three consumers together', () => {
     expect(keys(buildSidebarRows(inputs([titled, linked], { filters: { search: { text: '#70' } } })).filteredSlots)).toEqual(['l'])
   })
 
+  it('finds a title written in another form of the same characters', () => {
+    const decomposed = local('d', { title: 'Cafe\u0301 notes' })
+    const other = local('o', { title: 'lunch' })
+    const found = buildSidebarRows(inputs([decomposed, other], { filters: { search: { text: 'caf\u00e9' } } }))
+    expect(keys(found.filteredSlots)).toEqual(['d'])
+    const ranked = buildSidebarRows(inputs([decomposed, other], {
+      local: { searchRanks: new Map() }, filters: { search: { text: 'caf\u00e9' } },
+    }))
+    expect(keys(ranked.filteredSlots)).toEqual(['d'])
+  })
+
+  it('treats a search box holding only spaces as not searching', () => {
+    const rows = [local('a', { title: 'deploy plan' }), local('b', { title: 'lunch' })]
+    const built = buildSidebarRows(inputs(rows, { filters: { search: { text: '  ' } } }))
+    expect(keys(built.filteredSlots).sort()).toEqual(['a', 'b'])
+    expect(built.filtersNarrowing).toBe(false)
+  })
+
   it('says whether a filter other than the search box narrows the list', () => {
     const rows = [local('a', { tags: ['t1'] }), local('b')]
     expect(buildSidebarRows(inputs(rows, { filters: { search: { text: 'Title' } } })).filtersNarrowing).toBe(false)
     expect(buildSidebarRows(inputs(rows, {
-      filters: { search: { text: 'Title' }, tags: { resolved: new Set(['t1']), raw: new Set(['t1']) } },
+      filters: { tags: { resolved: new Set(['t1']), raw: new Set(['t1']) } },
     })).filtersNarrowing).toBe(true)
+    // The search pauses the tag filter, so it hides no hit there.
+    expect(buildSidebarRows(inputs(rows, {
+      filters: { search: { text: 'Title' }, tags: { resolved: new Set(['t1']), raw: new Set(['t1']) } },
+    })).filtersNarrowing).toBe(false)
     expect(buildSidebarRows(inputs(rows, { filters: { status: { hidden: new Set(['running']) } } })).filtersNarrowing).toBe(true)
     // A paused chip set narrows nothing, so there is nothing to clear.
     expect(buildSidebarRows(inputs(rows, { filters: { status: { active: new Set(['unread']), paused: new Set<SessionFilterKey>(['unread']) } } })).filtersNarrowing).toBe(false)
@@ -480,6 +502,74 @@ describe('the lane order', () => {
     const after = { ...during, sortKey: 'active-then-date' as const, local: { ...during.local, running: new Set<string>() } }
     expect(keys(buildSidebarRows(after, lifted).filteredSlots)).toEqual(['inst-a:w', 'idle', 'long'])
   })
+
+  it('lifts the unread rows under "Unread, then newest", each part newest first, pins on top', () => {
+    const pin = local('pin', { last_turn_ts: iso(9 * DAY) })
+    const newRead = local('newRead', { last_turn_ts: iso(MINUTE) })
+    const oldUnread = local('oldUnread', { last_turn_ts: iso(3 * DAY) })
+    const newUnread = local('newUnread', { last_turn_ts: iso(10 * MINUTE) })
+    const oldRead = local('oldRead', { last_turn_ts: iso(2 * DAY) })
+    // No activity time at all: last in its part, as under "Newest".
+    const noTs = local('noTs', { last_turn_ts: undefined, last_ts: undefined, created: undefined })
+    const noTsUnread = local('noTsUnread', { last_turn_ts: undefined, last_ts: undefined, created: undefined })
+    // A peer row with a colliding key is never unread here.
+    const peerTwin = peer('oldUnread', { last_turn_ts: iso(5 * MINUTE) })
+    const build = (over: InputOverrides = {}) => buildSidebarRows(inputs([noTs, oldRead, newRead, pin, noTsUnread, oldUnread, peerTwin, newUnread], {
+      sortKey: 'unread-then-date',
+      ...over,
+      local: { pinned: new Set(['pin']), unread: new Set(['oldUnread', 'newUnread', 'noTsUnread', 'pin']), ...over.local },
+    }))
+    expect(keys(build().filteredSlots)).toEqual(['pin', 'newUnread', 'oldUnread', 'noTsUnread', 'newRead', 'inst-a:oldUnread', 'oldRead', 'noTs'])
+    expect(build().isLifted(newUnread)).toBe(true)
+    expect(build().isLifted(peerTwin)).toBe(false)
+    // `unreadFirst` (the held set) is what orders, not `unread`, which the chips read.
+    const held = build({ local: { unreadFirst: new Set(['newRead']) } })
+    expect(keys(held.filteredSlots)).toEqual(['pin', 'newRead', 'inst-a:oldUnread', 'newUnread', 'oldRead', 'oldUnread', 'noTs', 'noTsUnread'])
+    // Every other sort ignores unread.
+    expect(keys(build({ sortKey: 'date-desc' }).filteredSlots)).toEqual(['pin', 'newRead', 'inst-a:oldUnread', 'newUnread', 'oldRead', 'oldUnread', 'noTs', 'noTsUnread'])
+    expect(build({ sortKey: 'date-desc' }).isLifted(newUnread)).toBe(false)
+  })
+
+  it('keeps two unread rows with the same activity time in a stable order', () => {
+    const t = iso(5 * MINUTE)
+    const rows = buildSidebarRows(inputs([local('x', { last_turn_ts: t }), local('y', { last_turn_ts: t }), local('z', { last_turn_ts: iso(MINUTE) })], {
+      sortKey: 'unread-then-date', local: { unread: new Set(['x', 'y']) },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['x', 'y', 'z'])
+  })
+
+  it('re-sorts on a row turning unread only under "Unread, then newest"', () => {
+    const a = local('a', { last_turn_ts: iso(MINUTE) })
+    const b = local('b', { last_turn_ts: iso(DAY) })
+    const before = inputs([a, b], { sortKey: 'unread-then-date' })
+    const first = buildSidebarRows(before)
+    expect(keys(first.filteredSlots)).toEqual(['a', 'b'])
+    const next = buildSidebarRows({ ...before, local: { ...before.local, unread: new Set(['b']) } }, first)
+    expect(keys(next.filteredSlots)).toEqual(['b', 'a'])
+    // Under "Newest" an unread change reuses the lane order.
+    const newest = inputs([a, b])
+    const n1 = buildSidebarRows(newest)
+    const n2 = buildSidebarRows({ ...newest, local: { ...newest.local, unread: new Set(['b']) } }, n1)
+    expect(n2.laneOrder).toBe(n1.laneOrder)
+  })
+
+  it('marks only the read open chat held in the unread part, and only under "Unread, then newest"', () => {
+    const justRead = local('justRead', { last_turn_ts: iso(MINUTE) })
+    const stillUnread = local('stillUnread', { last_turn_ts: iso(DAY) })
+    const read = local('read', { last_turn_ts: iso(2 * DAY) })
+    const twin = peer('justRead', { last_turn_ts: iso(5 * MINUTE) })
+    const at = (over: InputOverrides) => {
+      const views = buildSidebarRows(inputs([justRead, stillUnread, read, twin], over)).views(scene())
+      return [justRead, stillUnread, read, twin].map(s => views.view(s, AT).heldUnread)
+    }
+    const held = { unread: new Set(['stillUnread']), unreadFirst: new Set(['justRead', 'stillUnread']), unreadOpenKey: 'justRead' }
+    expect(at({ sortKey: 'unread-then-date', local: held })).toEqual([true, false, false, false])
+    // Kept only because the list is held still (another chat is open): no mark.
+    expect(at({ sortKey: 'unread-then-date', local: { ...held, unreadOpenKey: 'read' } })).toEqual([false, false, false, false])
+    // Once the hold lets go (unreadFirst is unread again) no row is marked.
+    expect(at({ sortKey: 'unread-then-date', local: { unread: held.unread, unreadOpenKey: 'justRead' } })).toEqual([false, false, false, false])
+    expect(at({ sortKey: 'date-desc', local: held })).toEqual([false, false, false, false])
+  })
 })
 
 // ── lanes and folders ───────────────────────────────────────────────────────
@@ -510,7 +600,9 @@ describe('a pinned session is exempt from the property filters', () => {
 
   it('is dropped by the search, and a reveal then clears only the search', () => {
     const rows = build({ search: { text: 'beta' }, status: { active: new Set<SessionFilterKey>(['running']) } })
-    expect(keys(rows.filteredSlots)).toEqual([])
+    // The search pauses the Running chip, so its match set is the whole result:
+    // `plain` (not running) stays; the pinned row is out for the search alone.
+    expect(keys(rows.filteredSlots)).toEqual(['plain'])
     const [, search, status] = rows.revealBlockingFilters
     expect(search.hides(pin)).toBe(true)
     expect(status.hides(pin)).toBe(false)
@@ -552,8 +644,27 @@ describe('the open chat is exempt from the status chips', () => {
     expect(keys(build(unreadOnly).filteredSlots)).not.toContain('inst-a:open')
   })
 
-  it('gets no pass from a chip that opening a chat does not change', () => {
-    expect(keys(build({ status: { active: new Set<SessionFilterKey>(['running']) } }).filteredSlots)).toEqual([])
+  it('stays listed under In progress after its turn ended, and is not counted on the chip', () => {
+    const rows = build({ status: { active: new Set<SessionFilterKey>(['running']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+    expect(rows.statusCounts.running).toBe(0)
+  })
+
+  it('stays listed under Recent once it is outside the Recent window', () => {
+    const rows = buildSidebarRows(inputs([opened, unreadRow], {
+      local: { openKey: 'open' }, filters: { status: { active: new Set<SessionFilterKey>(['recent']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+  })
+
+  it('gets no pass from Pinned or Conductor mode, which being in a chat does not change', () => {
+    for (const key of ['pinned', 'crew'] as const) {
+      const rows = build({ status: { active: new Set<SessionFilterKey>([key]) } })
+      expect(keys(rows.filteredSlots)).toEqual([])
+      expect(rows.revealBlockingFilters[2].hides(opened)).toBe(true)
+    }
   })
 
   it('is not blamed on the status chips when the search drops it, so a reveal clears only the search', () => {
@@ -570,6 +681,124 @@ describe('the open chat is exempt from the status chips', () => {
       filters: { status: { hidden: new Set<SessionFilterKey>(['running']) } },
     }))
     expect(keys(hidden.filteredSlots)).toEqual(['unread'])
+  })
+})
+
+describe('a paused Pinned chip lets the other status chips narrow pinned rows', () => {
+  const idlePin = local('idlepin', { pinned: true, tags: ['t1'] })
+  const runningPin = local('runpin', { pinned: true })
+  const folderRow = local('filed')
+  const plain = local('plain', { tags: ['t2'] })
+  const pausedPinned = { active: new Set<SessionFilterKey>(['running', 'pinned']), paused: new Set<SessionFilterKey>(['pinned']) }
+  const build = (filters: InputOverrides['filters']) => buildSidebarRows(inputs([idlePin, runningPin, folderRow, plain], {
+    local: { pinned: new Set(['idlepin', 'runpin']), running: new Set(['runpin']), folderOf: { filed: 'F1' } }, filters,
+  }))
+
+  it('drops a pinned row no unpaused chip matches, keeps one that matches, and drops the band caption', () => {
+    const rows = build({ status: pausedPinned })
+    expect(keys(rows.filteredSlots)).toEqual(['runpin'])
+    expect(rows.pinnedExemptNarrowing).toBe(false)
+    expect(rows.revealBlockingFilters[2].hides(idlePin)).toBe(true)
+  })
+
+  it('keeps the exemption while the Pinned chip is active', () => {
+    const rows = build({ status: { active: new Set<SessionFilterKey>(['running', 'pinned']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['idlepin', 'runpin'])
+    expect(rows.pinnedExemptNarrowing).toBe(true)
+  })
+
+  it('leaves the folder-pin exemption in place', () => {
+    const rows = build({ status: pausedPinned, folders: { pinnedSubtree: new Set(['F1']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['runpin', 'filed'])
+  })
+
+  it('leaves the tag filter exemption in place', () => {
+    const rows = build({ tags: { resolved: new Set(['t2']), raw: new Set(['t2']) }, status: { active: new Set<SessionFilterKey>(['pinned']), paused: new Set<SessionFilterKey>(['pinned']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['idlepin', 'runpin', 'plain'])
+  })
+
+  it('drops the band caption when a tag filter narrows beside a paused Pinned chip that hides a pin', () => {
+    const tagged = { tags: { resolved: new Set(['t1']), raw: new Set(['t1']) } }
+    const paused = build({ ...tagged, status: pausedPinned })
+    expect(keys(paused.filteredSlots)).toEqual(['runpin'])
+    expect(paused.pinnedExemptNarrowing).toBe(false)
+    const active = build({ ...tagged, status: { active: new Set<SessionFilterKey>(['running', 'pinned']) } })
+    expect(active.pinnedExemptNarrowing).toBe(true)
+  })
+
+  it('leaves the chips alone when the search drops a pinned row they still match, and keeps hiding one they reject', () => {
+    const c = clears()
+    const keeper = local('keeper')
+    const rows = buildSidebarRows(inputs([idlePin, runningPin, folderRow, plain, keeper], {
+      clears: c,
+      local: { pinned: new Set(['idlepin', 'runpin']), running: new Set(['runpin', 'keeper']) },
+      filters: { status: pausedPinned, search: { text: 'keeper' } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['keeper'])
+    const [, search, status] = rows.revealBlockingFilters
+    expect(status.hides(runningPin)).toBe(false)
+    expect(search.hides(runningPin)).toBe(true)
+    for (const d of rows.revealBlockingFilters) if (d.hides(runningPin)) d.clear(runningPin)
+    expect(c.search).toHaveBeenCalledTimes(1)
+    expect(c.status).not.toHaveBeenCalled()
+    expect(status.hides(idlePin)).toBe(true)
+  })
+
+  it('counts only the pinned rows still listed on the paused Pinned chip, and leaves every other count alone', () => {
+    const counts = (filters: InputOverrides['filters']) => build(filters).statusCounts
+    const active = counts({ status: { active: new Set<SessionFilterKey>(['running', 'pinned']) } })
+    expect(active.pinned).toBe(2)
+    expect(counts({ status: pausedPinned })).toEqual({ ...active, pinned: 1 })
+    expect(buildSidebarRows(inputs([idlePin, runningPin, folderRow, plain], {
+      local: { pinned: new Set(['idlepin', 'runpin']), running: new Set(['runpin']), folderOf: { idlepin: 'F1' } },
+      filters: { status: pausedPinned, folders: { pinnedSubtree: new Set(['F1']) } },
+    })).statusCounts.pinned).toBe(2)
+    expect(counts({ status: { active: new Set<SessionFilterKey>(['pinned']), paused: new Set<SessionFilterKey>(['pinned']) } }).pinned).toBe(2)
+  })
+
+  it('counts the open pinned chat that Unread keeps listed, also when an earlier build is reused', () => {
+    const pinA = local('pina', { pinned: true })
+    const pinB = local('pinb', { pinned: true })
+    const unreadPaused = { active: new Set<SessionFilterKey>(['unread', 'pinned']), paused: new Set<SessionFilterKey>(['pinned']) }
+    const closed = inputs([pinA, pinB], { local: { pinned: new Set(['pina', 'pinb']), unread: new Set(['pinb']) }, filters: { status: unreadPaused } })
+    const open = { ...closed, local: { ...closed.local, openKey: 'pina' } }
+    const before = buildSidebarRows(closed)
+    expect(keys(before.filteredSlots)).toEqual(['pinb'])
+    expect(before.statusCounts.pinned).toBe(1)
+    const opened = buildSidebarRows(open)
+    expect(keys(opened.filteredSlots)).toEqual(['pina', 'pinb'])
+    expect(opened.statusCounts.pinned).toBe(2)
+    expect(buildSidebarRows(open, before).statusCounts.pinned).toBe(2)
+  })
+})
+
+describe('a search pauses the tag and status chips', () => {
+  // `matchOff` matches the search but is dropped by the model filter, which a search
+  // does not pause; `searchOff` is the row the search itself drops. Neither carries
+  // t1 nor runs, so the resumed chips would hide both.
+  const matchOff = local('off', { title: 'alpha x' })
+  const searchOff = local('miss', { title: 'beta' })
+  const rows = buildSidebarRows(inputs([matchOff, searchOff], {
+    filters: {
+      search: { text: 'alpha' },
+      tags: { resolved: new Set(['t1']), raw: new Set(['t1']) },
+      status: { active: new Set<SessionFilterKey>(['running']) },
+      models: { passes: slot => slot.key !== 'off', active: true },
+    },
+  }))
+  const [tag, search, status] = rows.revealBlockingFilters
+
+  it('leaves the chips set when another filter dropped a row the search keeps', () => {
+    expect(rows.filteredSlots).toEqual([])
+    expect(search.hides(matchOff)).toBe(false)
+    expect(tag.hides(matchOff)).toBe(false)
+    expect(status.hides(matchOff)).toBe(false)
+  })
+
+  it('clears the chips with the search when the search dropped the row', () => {
+    expect(search.hides(searchOff)).toBe(true)
+    expect(tag.hides(searchOff)).toBe(true)
+    expect(status.hides(searchOff)).toBe(true)
   })
 })
 
@@ -625,6 +854,52 @@ describe('the status hides', () => {
       local: { unread: new Set(['k']) }, filters: { status: { hidden: new Set<SessionFilterKey>(['unread']) } },
     }))
     expect(keys(rows.filteredSlots)).toEqual(['inst-a:k'])
+  })
+})
+
+describe('the Scheduled jobs chip', () => {
+  const tab = local('cron-30b9206c', { origin: 'cron', title: 'Cron: nightly' })
+  const runTab = local('cron-30b9206c-20261212', { title: 'Cron: nightly run' })
+  const opened = local('chat-9-1797000000', { origin: 'cron', title: 'worker' })
+  const mine = local('chat-1-1797000000', { origin: 'user', title: 'mine' })
+  const lookalike = local('cron-notes', { title: 'my cron notes' })
+  const all = [tab, runTab, opened, mine, lookalike]
+
+  it('matches a job tab by origin or key shape and a chat a job opened, nothing else', () => {
+    const rows = buildSidebarRows(inputs(all, { filters: { status: { active: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-9-1797000000', 'cron-30b9206c', 'cron-30b9206c-20261212'])
+    expect(rows.statusCounts.cron).toBe(3)
+  })
+
+  it('the hide drops every job chat, a pinned one included, and keeps counting them', () => {
+    const pinnedTab = local('cron-1fb8bbfa', { origin: 'cron', pinned: true })
+    const rows = buildSidebarRows(inputs([...all, pinnedTab], {
+      local: { pinned: new Set(['cron-1fb8bbfa']) },
+      filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } },
+    }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-1-1797000000', 'cron-notes'])
+    expect(rows.statusCounts.cron).toBe(4)
+  })
+
+  it('a list of job chats only goes empty under the hide, and says it is narrowed', () => {
+    const rows = buildSidebarRows(inputs([tab, runTab], { filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(rows.filteredSlots).toEqual([])
+    expect(rows.listNarrowed).toBe(true)
+  })
+
+  it('with no job chat listed the hide drops nothing', () => {
+    const rows = buildSidebarRows(inputs([mine, lookalike], { filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-1-1797000000', 'cron-notes'])
+    expect(rows.statusCounts.cron).toBe(0)
+  })
+})
+
+describe('the Conductor mode hide', () => {
+  it('drops the conductor mode chats and keeps the rest', () => {
+    const rows = buildSidebarRows(inputs([local('root', { crew_mode_root: true }), local('plain')], {
+      filters: { status: { hidden: new Set<SessionFilterKey>(['crew']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['plain'])
   })
 })
 
@@ -727,7 +1002,7 @@ describe('the lanes and the folder tree', () => {
     const rows = buildSidebarRows(inputs([
       local('u', { pinned: true }), local('r'), peer('u', { running: true, pinned: true }), peer('old', { last_turn_ts: iso(2 * DAY) }),
     ], { local: { unread: new Set(['u']), running: new Set(['r']), recent: new Set(['u', 'r']) } }))
-    expect(rows.statusCounts).toEqual({ unread: 1, running: 2, pinned: 1, recent: 3, crew: 0 })
+    expect(rows.statusCounts).toEqual({ unread: 1, running: 2, pinned: 1, recent: 3, cron: 0, crew: 0 })
   })
 
   it('narrows to Crew Mode roots alone when the Crew Mode chip is on', () => {
@@ -849,16 +1124,19 @@ describe('each output keeps its identity while its own inputs hold still', () =>
       folders: { hiddenSubtree: new Set(['F2']), active: true },
     },
   })
+  /** `ACTIVE` with the search box empty: the search pauses the tag filter and the
+   *  status chips, so a change only they read is observable only here. */
+  const UNSEARCHED: SidebarRowInputs = { ...ACTIVE, filters: { ...ACTIVE.filters, search: { text: '', folderMatches: null } } }
   /** The same leaf values in fresh outer objects, the way the facade builds them per render. */
-  const rebuilt = (): SidebarRowInputs => ({
-    ...ACTIVE,
-    local: { ...ACTIVE.local },
+  const rebuilt = (from: SidebarRowInputs = ACTIVE): SidebarRowInputs => ({
+    ...from,
+    local: { ...from.local },
     filters: {
-      tags: { ...ACTIVE.filters.tags }, search: { ...ACTIVE.filters.search },
-      status: { ...ACTIVE.filters.status }, folders: { ...ACTIVE.filters.folders },
-      models: { ...ACTIVE.filters.models }, creators: { ...ACTIVE.filters.creators },
+      tags: { ...from.filters.tags }, search: { ...from.filters.search },
+      status: { ...from.filters.status }, folders: { ...from.filters.folders },
+      models: { ...from.filters.models }, creators: { ...from.filters.creators },
     },
-    clears: { ...ACTIVE.clears },
+    clears: { ...from.clears },
   })
   type Filters = SidebarRowInputs['filters']
   const withLocal = <K extends keyof SidebarRowInputs['local']>(key: K, value: SidebarRowInputs['local'][K]) =>
@@ -908,8 +1186,9 @@ describe('each output keeps its identity while its own inputs hold still', () =>
   // result, it must observe exactly what a build from scratch observes: a dependency an
   // output forgot would leave it stale here. Each row first proves its change is
   // visible, so no row passes by changing nothing. (`frozen` is the one input whose
-  // incremental answer differs on purpose: see the drag-freeze cases.)
-  const leaves: Array<[string, (i: SidebarRowInputs) => SidebarRowInputs]> = [
+  // incremental answer differs on purpose: see the drag-freeze cases.) A row names
+  // its own base when `ACTIVE` would mask its leaf.
+  const leaves: Array<[string, (i: SidebarRowInputs) => SidebarRowInputs, SidebarRowInputs?]> = [
     ['rows', i => ({ ...i, rows: [...i.rows, peer('z', { tags: ['t1'], title: 'zeta alpha', running: true })] })],
     ['local.folderOf', withLocal('folderOf', { a: 'F2', b: 'F2', d: 'F1', f: 'F1' })],
     ['local.pinned', withLocal('pinned', new Set(['a', 'b']))],
@@ -919,12 +1198,14 @@ describe('each output keeps its identity while its own inputs hold still', () =>
     ['local.recent', withLocal('recent', new Set(['a']))],
     ['local.searchRanks', withLocal('searchRanks', new Map([['b', 0], ['d', 1]]))],
     ['local.openKey', withLocal('openKey', 'c')],
-    ['filters.tags.resolved', withFilter('tags', 'resolved', new Set(['t2']))],
+    // Read only while no search is typed: the search pauses the tag filter.
+    ['filters.tags.resolved', withFilter('tags', 'resolved', new Set(['t2'])), UNSEARCHED],
     ['filters.tags.raw', withFilter('tags', 'raw', new Set(['t2']))],
     ['filters.search.text', withFilter('search', 'text', 'beta')],
     ['filters.search.folderMatches', withFilter('search', 'folderMatches', new Set(['F1']))],
     ['filters.status.active', withFilter('status', 'active', new Set<SessionFilterKey>(['running']))],
-    ['filters.status.paused', withFilter('status', 'paused', new Set<SessionFilterKey>(['running']))],
+    // Read only while no search is typed: the search pauses the status chips.
+    ['filters.status.paused', withFilter('status', 'paused', new Set<SessionFilterKey>(['running'])), UNSEARCHED],
     ['filters.status.hidden', withFilter('status', 'hidden', new Set<SessionFilterKey>(['unread']))],
     ['filters.status.recentWindowMs', withFilter('status', 'recentWindowMs', 10 * DAY)],
     ['filters.folders.hiddenSubtree', withFilter('folders', 'hiddenSubtree', new Set(['F1']))],
@@ -933,11 +1214,11 @@ describe('each output keeps its identity while its own inputs hold still', () =>
     ['clock', i => ({ ...i, clock: () => NOW + 10 * DAY })],
     ['crewGroups', i => ({ ...i, crewGroups: [] })],
   ]
-  it.each(leaves)('a change of %s alone is never served stale', (_name, change) => {
-    const next = change(rebuilt())
+  it.each(leaves)('a change of %s alone is never served stale', (_name, change, base = ACTIVE) => {
+    const next = change(rebuilt(base))
     const population = next.rows
-    expect(observe(buildSidebarRows(next), population)).not.toEqual(observe(buildSidebarRows(ACTIVE), population))
-    const incremental = buildSidebarRows(next, buildSidebarRows(ACTIVE))
+    expect(observe(buildSidebarRows(next), population)).not.toEqual(observe(buildSidebarRows(base), population))
+    const incremental = buildSidebarRows(next, buildSidebarRows(base))
     expect(observe(incremental, population)).toEqual(observe(buildSidebarRows(next), population))
   })
 
@@ -996,8 +1277,12 @@ describe('row views compare by value', () => {
     expect(sameRowView(before, after)).toBe(true)
   })
 
-  it('a moved paint position is a different row, so the layout spring re-renders it', () => {
-    expect(sameRowView(rows.views(scene()).view(a, AT), rows.views(scene()).view(a, { ...AT, orderStamp: 1 }))).toBe(false)
+  it('a moved paint position alone leaves the view equal (RowOrderPulse measures it)', () => {
+    expect(sameRowView(rows.views(scene()).view(a, AT), rows.views(scene()).view(a, { ...AT }))).toBe(true)
+  })
+
+  it('leaving the projection window is a different row', () => {
+    expect(sameRowView(rows.views(scene()).view(a, AT), rows.views(scene()).view(a, { ...AT, rowAnimEnabled: false }))).toBe(false)
   })
 
   it('shares the one shell object, and a new shell is a different row for every row', () => {
@@ -1089,31 +1374,40 @@ describe('the window a row stubs into', () => {
 describe('guideStepOnRowControl', () => {
   const step = (target: GuideStepPlan['target']): GuideStepPlan => ({ target, complete: { kind: 'ack' }, textKey: 'k' })
 
-  it('is false with no guide step, so the open row hides its actions at rest', () => {
-    expect(guideStepOnRowControl(null)).toBe(false)
-    expect(guideStepOnRowControl(undefined)).toBe(false)
+  it('is undefined with no guide step, so the open row hides its actions at rest', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(null, compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(undefined, compact)).toBeUndefined()
   })
 
-  it('is true for a step on the row menu', () => {
-    expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.row-menu' }))).toBe(true)
+  it('names the row menu for a step on it', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.row-menu' }), compact)).toBe('sessions.row-menu')
   })
 
-  it('is true for a ui.find step whose opener is the row menu', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k', opener: 'sessions.row-menu' }))).toBe(true)
+  it('names the row menu for a ui.find step whose opener it is', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k', opener: 'sessions.row-menu' }), compact)).toBe('sessions.row-menu')
   })
 
-  it('is true for a ui.find step located on a row control', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }))).toBe(true)
+  it('names the row control a ui.find step is located on', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }), compact)).toBe('sessions.row-close')
   })
 
-  it('is false for a ui.find step located elsewhere or with no location', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close' } }))).toBe(false)
+  it('names that row control at the find\'s open step only on a title-only card', () => {
+    const open = (target: GuideStepPlan['target']): GuideStepPlan => ({ target: { kind: 'find-container', key: 'k' }, complete: { kind: 'reach', targets: [target] }, textKey: 'k' })
+    const show: GuideStepPlan['target'] = { kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }
+    expect(guideStepOnRowControl(open(show), false)).toBeUndefined()
+    expect(guideStepOnRowControl(open(show), true)).toBe('sessions.row-close')
+    const elsewhere: GuideStepPlan['target'] = { kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }
+    expect(guideStepOnRowControl(open(elsewhere), true)).toBeUndefined()
   })
 
-  it('is false for a step on some other control', () => {
-    expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.list-menu' }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k' }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'none' }))).toBe(false)
+  it('is undefined for a ui.find step located elsewhere or with no location', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close' } }), compact)).toBeUndefined()
+  })
+
+  it('is undefined for a step on some other control', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.list-menu' }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k' }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'none' }), compact)).toBeUndefined()
   })
 })

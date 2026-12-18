@@ -382,9 +382,10 @@ def test_overflow_retains_navigation_and_latest_user(rig, tmp_path):
     memory.write_projects("# Paymentquartz\nTask detail")
     from kiro_crew.learn import Lesson
 
-    lessons.save(
-        Lesson(ts="2026-09-19", rule="Always retain safe behavior. " * 1500, category="knowledge")
-    )
+    # Many rules, each under the lesson length cap, together past the rule budget.
+    for i in range(100):
+        rule = f"Always retain safe behavior {i}. " * 14
+        lessons.save(Lesson(ts="2026-09-19", rule=rule, category="knowledge"))
     log = ConversationLog(base_dir=tmp_path / "log")
     log.append("dashboard:synthetic", "user", "PREVIOUS_USER_REQUEST")
     log.append("dashboard:synthetic", "assistant", "long answer " * 3000)
@@ -603,6 +604,7 @@ def test_a_conversation_reset_keeps_its_own_turns_out_of_the_fresh_context(rig):
     builder.conversation_log = SimpleNamespace(
         recent=lambda *args, **kwargs: [],
         read_messages=lambda *args, **kwargs: [],
+        read_newest_first=lambda _key, consume, **_kw: consume(iter([])),
         recent_with_provenance=lambda *args, **kwargs: [
             {
                 "source_thread": "this-thread",

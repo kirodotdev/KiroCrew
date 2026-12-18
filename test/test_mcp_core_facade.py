@@ -18,6 +18,7 @@ facade imported before its owners moved out stays bound on it, so a handler that
 from __future__ import annotations
 
 import ast
+import importlib
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -104,7 +105,7 @@ def _test_tree_files() -> list[Path]:
         rel = path.relative_to(root).as_posix()
         if rel == "conftest.py" or rel.startswith("test/"):
             found.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
         ):
             found.append(path)
@@ -233,15 +234,22 @@ def _home(value: object) -> str:
 
 def test_every_project_name_the_facade_imported_stays_bound_on_it() -> None:
     """A name the facade imported from the rest of ``kiro_crew`` is bound on it still,
-    statically, so a handler reading ``mcp_core.<name>`` type-checks; the one exception,
-    ``_SERVED_ONLY``, is served from the identity owner's binding. No other name the
-    mirror serves comes from a project module outside the family."""
+    statically, so a handler reading ``mcp_core.<name>`` type-checks. Two exceptions:
+    ``_SERVED_ONLY`` is served from the identity owner's binding, and a name of
+    ``_ON_FIRST_USE`` is imported on its first read (the facade's ``__getattr__``) and
+    named for type checkers in its ``TYPE_CHECKING`` block. No other name the mirror
+    serves comes from a project module outside the family."""
     bound = _static_bindings(Path(mcp_core.__file__))
     assert "loopback_urlopen" in bound, "the static reader went blind"
     assert len(_BASE_PROJECT_IMPORTS) == 60
+    on_first_use = set(mcp_core._ON_FIRST_USE)
+    assert on_first_use <= _BASE_PROJECT_IMPORTS
     assert sorted(name for name in _BASE_PROJECT_IMPORTS if name not in bound) == sorted(
-        _SERVED_ONLY
+        _SERVED_ONLY | on_first_use
     )
+    for name in on_first_use:
+        home = importlib.import_module(mcp_core._ON_FIRST_USE[name])
+        assert getattr(mcp_core, name) is getattr(home, name), name
     for name in _SERVED_ONLY:
         identity = sys.modules["kiro_crew.mcp_core_parts.identity"]
         assert getattr(mcp_core, name) is vars(identity)[name], name

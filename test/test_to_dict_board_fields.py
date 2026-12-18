@@ -5,10 +5,12 @@ import json
 from types import SimpleNamespace
 
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.messaging.alternation_echo import OPENER
+from kiro_crew.tool_row_prefix import tool_row
 
 
-def _slot(*messages: dict) -> _ChatSlot:
-    s = _ChatSlot("test-slot")
+def _slot(*messages: dict, key: str = "test-slot", mode: str = "") -> _ChatSlot:
+    s = _ChatSlot(key, mode=mode)
     for m in messages:
         s.messages.append(m)
     return s
@@ -314,7 +316,7 @@ def test_last_activity_ts_counts_a_send_queued_behind_a_running_turn():
     # or the next slots frame drops the session back down the grid.
     s = _slot(
         {"role": "user", "content": "do it", "ts": "2026-08-17T01:00:00+00:00"},
-        {"role": "tool_call", "content": "grep ...", "ts": "2026-08-17T01:00:05+00:00"},
+        {"role": "tool", "content": "grep ...", "ts": "2026-08-17T01:00:05+00:00"},
     )
     s.task = SimpleNamespace(done=lambda: False)
     s.queue_append("and also this")
@@ -322,6 +324,77 @@ def test_last_activity_ts_counts_a_send_queued_behind_a_running_turn():
     assert d["last_activity_ts"] == s._last_enqueue_ts
     assert d["last_activity_ts"] != d["last_ts"]
     assert d["last_agent_ts"] == "2026-08-17T01:00:05+00:00"
+
+
+def test_last_agent_ts_counts_the_tool_row_the_dashboard_writes():
+    s = _slot({"role": "user", "content": "do it", "ts": "2026-11-28T10:00:00+00:00"})
+    row = s.append(
+        "tool", tool_row("call", "grep foo"), "msg msg-tool", meta={"tool_call_id": "c1"}
+    )
+    assert row["role"] == "tool"
+    assert s.to_dict()["last_agent_ts"] == row["ts"]
+
+
+def test_a_bot_thread_waiting_on_an_approval_badges_from_its_tool_row():
+    # While a member slot waits on the person, its unread time is the agent's
+    # last act, here the tool call the approval holds, not the reply already read.
+    s = _slot(
+        {"role": "assistant", "content": "hi", "ts": "2026-11-28T10:00:00+00:00"},
+        {"role": "user", "content": "next task", "ts": "2026-11-28T10:00:01+00:00"},
+        {
+            "role": "tool",
+            "content": tool_row("call", "grep foo"),
+            "ts": "2026-11-28T10:00:05+00:00",
+        },
+        key="member-approval",
+        mode="member",
+    )
+    meta = json.dumps({"tool_input": "grep foo", "tool_kind": "bash", "request_id": "r1"})
+    permission = s.append("permission", "shell", meta)
+    loop = asyncio.new_event_loop()
+    try:
+        s.register_approval("r1", loop.create_future(), permission)
+        d = s.to_dict()
+    finally:
+        loop.close()
+    assert d["pending_approval"] is True
+    assert d["unread_ts"] == d["last_agent_ts"] == "2026-11-28T10:00:05+00:00"
+
+
+def _quiet_patrol_rows() -> list[dict]:
+    # A reply already read, then a patrol cycle that ran a tool, ended with
+    # nothing_to_do and stored the say-nothing reply.
+    return [
+        {"role": "assistant", "content": "all clear", "ts": "2026-11-28T10:00:00+00:00"},
+        {"role": "nudge", "content": "patrol", "ts": "2026-11-28T10:05:00+00:00"},
+        {
+            "role": "tool",
+            "content": tool_row("call", "gh pr view"),
+            "ts": "2026-11-28T10:05:02+00:00",
+        },
+        {
+            "role": "tool",
+            "content": tool_row("call", "@kirocrew-core/nothing_to_do"),
+            "ts": "2026-11-28T10:05:04+00:00",
+            "meta": {"tool_call_id": "b", "tool_name": "nothing_to_do", "ends_turn": True},
+        },
+        {
+            "role": "assistant",
+            "content": f"{OPENER} for the preceding turn.)",
+            "ts": "2026-11-28T10:05:05+00:00",
+        },
+    ]
+
+
+def test_a_quiet_patrol_is_the_agents_last_act_but_badges_no_bot_thread():
+    bot = _slot(*_quiet_patrol_rows(), key="member-patrol", mode="member").to_dict()
+    chat = _slot(*_quiet_patrol_rows()).to_dict()
+    # A Bot thread badges on a reply only, so the quiet cycle does not move its unread time.
+    assert bot["unread_ts"] == "2026-11-28T10:00:00+00:00"
+    # Any other chat badges on the cycle's last tool row: `unread_ts`, and under
+    # unread-on-attention `last_agent_ts`.
+    assert chat["unread_ts"] == "2026-11-28T10:05:04+00:00"
+    assert bot["last_agent_ts"] == chat["last_agent_ts"] == "2026-11-28T10:05:04+00:00"
 
 
 # ── last_turn_ts ──
@@ -504,6 +577,96 @@ def test_the_dashboard_unsaved_role_list_matches_the_save_path():
     match = re.search(r"UNSAVED_ROLES[^=]*= new Set\(\[([^\]]*)\]\)", source)
     assert match, "UNSAVED_ROLES not found in unreadOnAttention.ts"
     assert set(re.findall(r"'([a-z_]+)'", match.group(1))) == set(_TRANSIENT_ROLES)
+
+
+def test_the_dashboard_restart_notice_kinds_match_the_row_summary():
+    # A boot's Trust row badges nothing live (the dashboard) and moves neither
+    # `unread_ts` nor `last_activity_ts` (the slot row); both read one kind set.
+    import re
+    from pathlib import Path
+
+    from kiro_crew.dashboard.system_notices import RESTART_NOTICE_KINDS
+
+    source = (
+        Path(__file__).resolve().parents[1] / "website/src/hooks/unreadOnAttention.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"const RESTART_NOTICE_KINDS\b[^=]*= new Set\(\[([^\]]*)\]\)", source)
+    assert match, "RESTART_NOTICE_KINDS not found in unreadOnAttention.ts"
+    assert set(re.findall(r"'([a-z_]+)'", match.group(1))) == set(RESTART_NOTICE_KINDS)
+
+
+def test_the_restart_notice_rows_move_neither_unread_nor_activity():
+    s = _slot(
+        {"role": "user", "content": "Check the job.", "ts": "2026-12-02T05:00:00+00:00"},
+        {"role": "assistant", "content": "On it.", "ts": "2026-12-02T05:00:01+00:00"},
+        {
+            "role": "system",
+            "content": "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            "ts": "2026-12-02T06:00:00+00:00",
+            "meta": {"kind": "trust_kept_notice", "approval_mode": "trust"},
+        },
+        {
+            "role": "system",
+            "content": "Read mode was turned off because Kiro Crew restarted.",
+            "ts": "2026-12-02T06:00:01+00:00",
+            "meta": {"kind": "trust_reset_notice", "approval_mode": "trust_reads"},
+        },
+    )
+    d = s.to_dict()
+    assert d["last_turn_ts"] == d["last_activity_ts"] == "2026-12-02T05:00:01+00:00"
+    assert d["unread_ts"] == "2026-12-02T05:00:01+00:00"
+    # The read watermark covers the rows, so a read clears them.
+    assert d["last_ts"] == "2026-12-02T06:00:01+00:00"
+
+
+def test_a_chat_with_only_restart_rows_is_ordered_by_its_creation():
+    # Trust picked before the first message, then a restart: the rows are all the
+    # boot's, so the list orders the chat by when it was made, never by the restart.
+    s = _slot(
+        {
+            "role": "system",
+            "content": "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            "ts": "2026-12-02T06:00:00+00:00",
+            "meta": {"kind": "trust_kept_notice", "approval_mode": "trust"},
+        },
+    )
+    s.created_at = "2026-12-02T05:00:00+00:00"
+    d = s.to_dict()
+    assert d["last_turn_ts"] == d["created"] == "2026-12-02T05:00:00+00:00"
+    assert d["last_activity_ts"] == d["unread_ts"] == ""
+    assert d["last_ts"] == "2026-12-02T06:00:00+00:00"
+
+
+def test_the_legacy_kept_row_match_names_the_modes_a_chat_holds():
+    from kiro_crew.dashboard import chat_trust_restart, system_notices
+
+    assert system_notices._RESTART_NOTICE_MODES == set(chat_trust_restart._MODE_LABELS)
+    # Any other system row carrying `approval_mode` is not a boot's row, and saved
+    # meta of any JSON shape answers False rather than raising.
+    for meta in (
+        {"approval_mode": "normal"},
+        {"kind": []},
+        {"kind": {}, "approval_mode": ["trust"]},
+    ):
+        assert not system_notices.is_restart_notice("system", meta)
+
+
+def test_a_kept_row_an_earlier_release_wrote_moves_neither_unread_nor_activity():
+    # Written with `approval_mode` and no `kind`: the transcripts of the chats this
+    # is for hold such rows from every restart before the kind existed.
+    s = _slot(
+        {"role": "assistant", "content": "On it.", "ts": "2026-12-02T05:00:01+00:00"},
+        {
+            "role": "system",
+            "content": "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            "ts": "2026-12-02T06:00:00+00:00",
+            "meta": {"approval_mode": "trust"},
+        },
+    )
+    d = s.to_dict()
+    assert d["last_turn_ts"] == d["last_activity_ts"] == "2026-12-02T05:00:01+00:00"
+    assert d["unread_ts"] == "2026-12-02T05:00:01+00:00"
+    assert d["last_ts"] == "2026-12-02T06:00:00+00:00"
 
 
 def test_prompt_preview_truncation():

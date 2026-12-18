@@ -624,6 +624,12 @@ def _self_test() -> int:
         )
         return "other.md#here-discord"
 
+    def plant_dead_entry_point_anchor(root: Path) -> str:
+        (root / "AGENTS.md").write_text(
+            "# Rules\n\n## Read first\n\nSee [ok](docs/ok.md#gone-heading).\n", encoding="utf-8"
+        )
+        return "docs/ok.md#gone-heading"
+
     def allow_live_anchors(root: Path) -> None:
         # The slug rule's three easy misses: a code span and a slash keep both
         # spaces (`--`), a repeated heading takes `-1`, and an explicit id anchors
@@ -794,6 +800,7 @@ def _self_test() -> int:
     )
     fact_probe("dead in-page anchor", CHECK_ANCHOR_EXISTS, plant_dead_self_anchor)
     fact_probe("dead cross-file anchor", CHECK_ANCHOR_EXISTS, plant_dead_cross_file_anchor)
+    fact_probe("dead anchor in an entry point", CHECK_ANCHOR_EXISTS, plant_dead_entry_point_anchor)
     fact_immunity_probe(
         "live heading slugs and explicit ids", CHECK_ANCHOR_EXISTS, allow_live_anchors
     )

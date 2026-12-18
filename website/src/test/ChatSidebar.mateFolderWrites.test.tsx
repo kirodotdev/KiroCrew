@@ -301,7 +301,7 @@ describe('a Bot whose sessions the list leaves out draws no row', () => {
     await screen.findByTestId(`folder-menu-${PLAIN}`)
     fireEvent.keyDown(screen.getByLabelText('More options'), { key: 'Enter' })
     fireEvent.click(await screen.findByTestId('clean-up-empty-folders'))
-    expect(await screen.findByTitle('Radar / Radar inbox')).toBeTruthy()
+    expect(await screen.findByText('Radar / Radar inbox')).toBeTruthy()
   })
 
   it('a folder reveal of the hidden home keeps the search text', async () => {

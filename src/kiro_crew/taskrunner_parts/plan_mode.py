@@ -4,7 +4,8 @@ Decomposing a spec, YAML or free text into steps, starting a saved workflow defi
 editing a planned project's steps, and the plan views the dashboard and chat read. A new
 way to build or edit a plan goes here.
 
-Instance fields written: ``_run_session_keys``, ``_runs``, ``_start_ids_in_flight``.
+Instance fields written: ``_planning_runs``, ``_run_session_keys``, ``_runs``,
+``_start_ids_in_flight``.
 
 Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, ``_tasks``,
 ``_work_dir``, ``_workspace_dir``.
@@ -13,7 +14,6 @@ Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, 
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,6 +26,7 @@ from kiro_crew.task_planner import (
     PlanSandboxRefused,
     auto_name,
     decompose,
+    dep_indices,
     group_parallel_tasks,
     normalize_cross_group_deps,
     parse_tasks,
@@ -35,12 +36,14 @@ from kiro_crew.task_planner import (
     plan_to_yaml,
     update_plan_tasks,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _decompose_yaml_with_audit,
     _read_spec_text,
     _resolve_workspace_dir,
+    start_folder,
 )
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, release_unexecuted_run_runtime
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.workflow_memory import capture_admission_execution, inherited_step_agent
 
@@ -49,10 +52,6 @@ if TYPE_CHECKING:
 
 #: What a plan the spec could not be decomposed into fails with.
 _NO_PLAN = "Could not generate a plan. Try rephrasing."
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 def _auto_name(spec_content: str, spec_path: str = "") -> str:
@@ -124,8 +123,11 @@ async def plan(
         decompose_input = original_input = input_text
         spec_content = ""
 
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
+    origin_project = await start_folder(session_key, _override)
     async with self._start_lock:
         self._require_workflow_ready()
         if self._admission_closed():
@@ -168,7 +170,12 @@ async def plan(
             workflow_revision=workflow_revision,
             agent=agent,
             execution_context=execution,
+            origin_project=origin_project,
         )
+        # Planning fires hooks before the plan is in the run table: the hook scope
+        # finds this run here until it is committed or dropped.
+        self._planning_runs[task_id] = run
+        self._register_run_origin(task_id, session_key)
         await self._bind_run_execution(run, f"{_SESSION_PREFIX}:{task_id}:runtime")
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(
@@ -209,9 +216,13 @@ async def plan(
             except OSError:
                 logger.warning("Failed to remove rejected plan directory %s", task_dir)
         self._start_ids_in_flight.discard(task_id)
+        self._planning_runs.pop(task_id, None)
+        if session_key:
+            # Only the origin this call registered: a background start's placeholder
+            # keeps the one its own start recorded.
+            self._run_session_keys.pop(task_id, None)
+        await release_unexecuted_run_runtime(self._sessions, task_id)
         raise
-    if session_key:
-        self._run_session_keys[task_id] = session_key
     committed = False
     try:
         await self._workflow_begin(run, source=workflow_source)
@@ -234,29 +245,34 @@ async def plan(
         return run
     except BaseException:
         if not committed:
-            if self._runs.get(task_id) is run:
-                self._runs.pop(task_id, None)
-            self._run_session_keys.pop(task_id, None)
-            cleanup_persist = asyncio.create_task(self._apersist_runs())
             try:
-                await asyncio.shield(cleanup_persist)
-            except asyncio.CancelledError:
-                await asyncio.shield(cleanup_persist)
-            except Exception:
-                logger.warning(
-                    "Failed to persist cancelled plan removal for %s",
-                    task_id,
-                    exc_info=True,
-                )
-            await asyncio.shield(self._workflow_delete_link(run))
-            if created_task_dir:
+                if self._runs.get(task_id) is run:
+                    self._runs.pop(task_id, None)
+                self._run_session_keys.pop(task_id, None)
+                cleanup_persist = asyncio.create_task(self._apersist_runs())
                 try:
-                    task_dir.rmdir()
-                except OSError:
-                    logger.warning("Failed to remove cancelled plan directory %s", task_dir)
+                    await asyncio.shield(cleanup_persist)
+                except asyncio.CancelledError:
+                    await asyncio.shield(cleanup_persist)
+                except Exception:
+                    logger.warning(
+                        "Failed to persist cancelled plan removal for %s",
+                        task_id,
+                        exc_info=True,
+                    )
+                await asyncio.shield(self._workflow_delete_link(run))
+                if created_task_dir:
+                    try:
+                        task_dir.rmdir()
+                    except OSError:
+                        logger.warning("Failed to remove cancelled plan directory %s", task_dir)
+            finally:
+                # Also when a second cancel cut the steps above short.
+                await release_unexecuted_run_runtime(self._sessions, task_id)
         raise
     finally:
         self._start_ids_in_flight.discard(task_id)
+        self._planning_runs.pop(task_id, None)
 
 
 async def start_workflow_definition(
@@ -267,7 +283,7 @@ async def start_workflow_definition(
     author: str = "",
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
-) -> dict[str, str]:
+) -> dict[str, str | bool]:
     """Execute one saved task-plan revision through the existing TaskRunner."""
     del author  # reserved for a future TaskRunner attribution surface
     run = await self.plan(
@@ -291,6 +307,8 @@ async def start_workflow_definition(
         # must relinquish both identities so its chat caller can report the
         # rejection without leaving an inert run behind.
         await self.delete_run(run.task_id)
+        if self._admission_closed():
+            return {"error": str(exc), "admission_closed": True}
         return {"error": str(exc)}
     return {"task_id": run.task_id, "run_id": run.workflow_run_id}
 
@@ -335,9 +353,10 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         t = updates["title"]
         if not isinstance(t, str) or not t.strip():
             raise ValueError("title must be a non-empty string")
+        t = t.strip()
         if len(t) > 500:
             raise ValueError("title too long")
-        changes["title"] = t.strip()
+        changes["title"] = t
     if "description" in updates:
         d = updates["description"]
         if not isinstance(d, str):
@@ -349,9 +368,7 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         deps = updates["depends_on"]
         if not isinstance(deps, list):
             raise ValueError("depends_on must be a list")
-        changes["depends_on"] = [
-            int(d) for d in deps if isinstance(d, (int, float)) and 0 < int(d) < index
-        ]
+        changes["depends_on"] = dep_indices(deps, index)
     if "requires_approval" in updates:
         changes["requires_approval"] = bool(updates["requires_approval"])
     if "force_approval" in updates:
@@ -395,11 +412,14 @@ async def _decompose(
     *,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     agent: str = "",
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Decompose *spec* on a session of *agent*, the run's own (``""`` = the default).
 
     A run with no agent of its own decomposes as the agent its caller's carrier
-    names (``inherited_step_agent``), like its steps and reviews.
+    names (``inherited_step_agent``), like its steps and reviews. *context_groups*
+    and *memory_shadow* are the run's memory scope (``inclusion.run_scope``).
     """
     if not agent and task_id:
         # The decompose session opens on the run's runtime key, and every caller
@@ -417,4 +437,6 @@ async def _decompose(
         task_id=task_id,
         agent=agent,
         start_priority=start_priority,
+        context_groups=context_groups,
+        memory_shadow=memory_shadow,
     )

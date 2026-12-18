@@ -29,9 +29,10 @@ class InterceptDecision(enum.Enum):
     """Verdict an edition returns for an inbound Slack message at the route gate.
 
     Returned by ``SlackEnterpriseGate.intercept_message`` (called at the top of
-    ``slack/events.py::_route_message``). The public default is always
-    ``PROCESS`` — the OSS build processes every allowed message inline, so this
-    seam changes nothing until a companion overrides the gate.
+    ``slack/events.py::_route_message``, and by ``slack/message_gate.py::turn_admitted``
+    for the entry points listed on ``SlackEnterpriseGate.intercept_message``). The
+    public default is always ``PROCESS`` — the OSS build processes every allowed
+    message inline, so this seam changes nothing until a companion overrides the gate.
 
     - ``PROCESS`` — handle the message inline as usual (the OSS behavior).
     - ``REDIRECTED`` — the gate has handled the message out-of-band (e.g. posted a
@@ -41,7 +42,7 @@ class InterceptDecision(enum.Enum):
       fail-closed outcome: a companion whose challenge mint/post fails returns
       ``DROPPED`` rather than falling through to inline processing.
 
-    ``REDIRECTED`` and ``DROPPED`` both short-circuit ``_route_message``; they
+    ``REDIRECTED`` and ``DROPPED`` both short-circuit the caller; they
     differ only in intent (redirected = a challenge was issued; dropped = denied),
     which the gate records in its own audit trail.
     """
@@ -157,6 +158,34 @@ class GatewayLifecycleProvider(Protocol):
         """
         ...
 
+    def overnight_target(self) -> str:
+        """The version a restart now would bring in through this edition's launcher, or "".
+
+        Read by the overnight update (``kiro_crew.update_overnight``) off the event
+        loop. Answer a version only when ``restart_launcher()`` really starts it;
+        never install anything here. "" leaves the decision to the core (a staged
+        managed venv build). An error reads as "".
+        """
+        ...
+
+    def overnight_supported(self) -> bool:
+        """True when this edition's own restart path can bring an update in overnight here.
+
+        Read off the event loop for the Update overnight switch: where it is
+        True the switch stays usable even when the core's own effect is only to
+        notify (a policy provider). Cheap; installs nothing. An error reads as False.
+        """
+        ...
+
+    def overnight_busy(self) -> str:
+        """A reason the gateway is not idle that its own census cannot see, or "".
+
+        For work outside the gateway (a terminal chat, say); while it is non-empty
+        the overnight update keeps its short grace going, then restarts anyway.
+        An error reads as "". It is called on the event loop, so it must not block.
+        """
+        ...
+
 
 class AgentRuntime(Protocol):
     """The agent runtime: managed MCP servers, first-run setup, repositories worked in place."""
@@ -207,6 +236,48 @@ class AgentRuntime(Protocol):
         """
         ...
 
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        """Where each worker's OWN worktree of *repo* goes, or ``None`` for the Bot's shared one.
+
+        WIRED: ``crewmate_worktree.ensure`` asks this with the real path of the
+        repository's checkout root, for a worker turn, before it makes a worktree.
+        ``None`` (the Default): the Bot's one worktree of *repo*, shared by its
+        workers. A tuple of one to three plain folder names: each worker gets its
+        own worktree at ``<Bot worktrees>/workers/<worker>/<names...>``, on the
+        branch ``<prefix><slug>/<worker>/<repo>``, removed when that worker's
+        session is closed. The folders above the last name are made for it and
+        belong to the edition's layout (a build workspace root, for example). Any
+        other answer is ``None`` with a warning. ``make_run_worktree``
+        (``spawn_run`` ``isolate: "worktree"``) asks it too and refuses a
+        repository it lays out, since the run's folder beside the checkout has no
+        such layout. Asked off the event loop. Read
+        through ``safe_context_call``: a runtime without it, or one that raises,
+        answers ``None``. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        """Set up the worktree the gateway just added at *path*, before a worker runs there.
+
+        WIRED: ``crewmate_worktree.ensure``, once, right after ``git worktree add``
+        of *repo* succeeds, for the shared and the per-worker layout alike. A raise
+        undoes the add (folder, registration, and a branch the add cut) and the
+        worker gets no worktree of *repo*. Called off the event loop. A runtime
+        without the method skips it. Default: nothing. v1 addition.
+        """
+        ...
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        """Tidy up after the gateway removed the worktree of *repo* at *path*.
+
+        WIRED: every ``git worktree remove`` the gateway itself runs on a Bot's
+        worktree (a worker's session closed, the Bot removed), after it succeeds.
+        A worktree kept because it is dirty is not released. A raise is logged and
+        changes nothing else. Called off the event loop. A runtime without the
+        method skips it. Default: nothing. v1 addition.
+        """
+        ...
+
 
 class AgentExecutableResolver(Protocol):
     """Resolve an edition-provided agent launcher to its direct executable.
@@ -222,6 +293,38 @@ class AgentExecutableResolver(Protocol):
     def resolve_executable(self, executable: str) -> str: ...
 
 
+@dataclass(frozen=True)
+class SpawnIdentity:
+    """Who one agent process is spawned for, as :meth:`SandboxPolicy.session_masks` sees it.
+
+    ``session_key`` is the session the process was started for, or ``""`` for a process
+    that serves no one session yet (a pooled or background runtime). A process serves one
+    session tree: the sessions that join it later (its subagents, and a chat in the same
+    tree under runtime sharing) run under the masks resolved for this identity.
+    """
+
+    session_key: str = ""
+
+
+@dataclass(frozen=True)
+class SessionMasks:
+    """What an edition hides from one agent process, on top of every other mask.
+
+    ``hidden_dirs`` are absolute directories denied to the process. The edition must
+    create them before spawning: an absent name or symlink target refuses the spawn,
+    because a Linux bind mask cannot cover a directory the host creates later. Paths
+    are canonicalized before applying masks or checking containment. ``readonly_dirs``
+    are existing absolute directories strictly inside one of ``hidden_dirs``, outside
+    every harness mask, handed back READ-ONLY and LIVE: the process reads what is there
+    now, including files written after the spawn (a credential refreshed later), and
+    cannot write, rename or hard-link anything in them. Directories, not files: a live
+    view of one file would have to follow an atomic replace, and a directory view does.
+    """
+
+    hidden_dirs: Tuple[str, ...] = ()
+    readonly_dirs: Tuple[str, ...] = ()
+
+
 class SandboxPolicy(Protocol):
     """The sandbox *data*: which dirs/files to hide/expose.
 
@@ -233,6 +336,21 @@ class SandboxPolicy(Protocol):
     def strict_dirs(self) -> List[str]: ...
 
     def cc_dirs(self) -> List[str]: ...
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        """The masks for the one agent process spawned for *identity*.
+
+        Asked by the agent launch tail (``acp/launch.py``) off the event loop, once per
+        spawn, so it may read the filesystem. ADD-only: the result joins the harness's
+        own mask and can never lift one. Hidden paths must be absolute and exist before
+        spawning, including their symlink targets, or the spawn is refused. Canonical
+        paths decide containment: a ``readonly_dirs`` entry that is absent, is not
+        strictly inside its own ``hidden_dirs``, or sits in a harness mask is dropped.
+        A spawn whose tier or actual wrap cannot apply a non-empty result is refused,
+        and so is a spawn this call raised for. Default ``SessionMasks()``; a companion
+        without the method gets the default. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
 
 
 class CredentialPolicy(Protocol):
@@ -360,9 +478,23 @@ class SlackEnterpriseGate(Protocol):
         """Decide the fate of an inbound Slack message before inline processing.
 
         WIRED: called at the TOP of ``slack/events.py::_route_message`` (after the
-        user-allowlist check, before the busy/queue path). The public default
-        returns ``InterceptDecision.PROCESS`` for every message, so the OSS build
-        is byte-identical — every allowed message is handled inline as today.
+        user-allowlist check, before the busy/queue path), and through
+        ``slack/message_gate.py::turn_admitted`` by five other entry points that
+        hand new text to an agent turn: ``/kirocrew conductor <goal>``, an
+        ``action::`` button (on a card or the Home tab), an OPTIONS answer, a
+        review-mode revision and the Forward to Agent shortcut; and, in a code
+        channel, by its ``/summarize``, ``/wrap-up`` and ``/create-pr`` commands
+        (the context bar's Create PR button runs ``/create-pr``) and by each
+        commenter's new plan-canvas comments. Those ask after their own sender
+        and channel checks and before their first side effect, with
+        ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt) and
+        the thread the turn runs in (``None`` for a new one), so a refused action
+        leaves nothing behind and can be repeated; a refused canvas comment is
+        marked read, so a poll does not ask again. Control actions (Stop, a tool
+        approval, resume, the other slash subcommands) never ask. The
+        public default returns ``InterceptDecision.PROCESS`` for every call, so
+        the OSS build is byte-identical — every allowed message is handled inline
+        as today.
 
         A companion may return ``REDIRECTED`` (it handled the message out-of-band,
         e.g. minted + posted a presigned dashboard-session challenge link) or
@@ -378,7 +510,7 @@ class SlackEnterpriseGate(Protocol):
         **Fail-closed contract.** A gate that cannot complete its decision (e.g.
         the challenge mint/post raised) MUST return ``DROPPED``, never ``PROCESS``
         — a mis-composed or erroring gate must never silently degrade to inline
-        processing. ``_route_message`` enforces this at the call site too: the seam
+        processing. Every call site enforces this too: the seam
         is invoked through ``safe_context_call(..., fallback=DROPPED)``, so a raised
         adapter error (any non-``PlatformCompositionError``) degrades to ``DROPPED``,
         not ``PROCESS`` — deny-by-default. A ``PlatformCompositionError`` is re-raised
@@ -627,6 +759,8 @@ class McpToolingProvider(Protocol):
         like a configured ``skills.extra_paths`` entry, so an edition's SKILL.md
         catalog (e.g. a PromptFarm-synced tree, an internal recommendation-engine
         skill) is discoverable by trigger matching and the ``$skill`` picker. The
+        loader asks again before each catalog walk, so the answer may change while
+        it runs (a new version folder): a changed answer replaces the old roots. The
         public Default returns ``[]`` (no extra paths — discovery is unchanged).
         """
         ...
@@ -698,6 +832,33 @@ class McpToolingProvider(Protocol):
         keeping it in each chat until the person turns its Share switch on. List
         only servers that take full paths or call a service and never read the
         folder they start in. The public Default returns an empty set.
+        """
+        ...
+
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        """``(server, tool, field)`` message-body rows for MCP servers the edition ships.
+
+        WIRED: ``security.mcp_body_fields.reviewed_rows`` adds each row that
+        passes ``is_valid_row`` to the reviewed defaults, so the tool_input gate
+        reads that field as a document, not a command line, and the dashboard's
+        Message body fields section lists it with the defaults. Name only a field
+        that is the body of a message or document the server sends or stores.
+        The public Default returns ``()``.
+        """
+        ...
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        """MCP server names the edition keeps in each chat, never shared.
+
+        WIRED: ``mcp_gateway.folder_use.edition_per_chat`` reads it, so the
+        gateway start never shares a listed server and keeps it per chat even
+        where ``stub_overrides`` already says ``true``, and MCP Management
+        reports it as not shareable. List servers that sign in with something
+        only a chat's own copy can reach, such as the chat's ssh-agent. A name
+        in ``ssh_auth_sock_consent.json``'s ``mcp_gateway_backends`` is shared
+        as before, since its shared backend gets the gateway's socket, and so
+        is one declared with a ``secret://`` reference, which only the gateway
+        resolves. The public Default returns an empty set.
         """
         ...
 
@@ -866,12 +1027,13 @@ class DeniedRuleProvider(Protocol):
     """
 
     def denied_rules(self) -> List["DeniedCommandRule"]:
-        """Extra denied-command rules the edition contributes, DISABLEABLE.
+        """Extra denied-command rules the edition contributes, TOGGLEABLE.
 
         WIRED: ``hooks.resolve_effective_denied_regexes`` unions these into the
         rule list it hands ``security.compute_effective_denied``, so each rule is
-        subject to the SAME opt-out resolution as a built-in — an operator can
-        disable one by id, or clear the lot with ``disable_all``, through the
+        subject to the SAME resolution as a built-in — it ships off, an operator
+        turns one on by id (``enabled_ids``), and ``disabled_ids`` / ``disable_all``
+        still turn it off, through the
         existing ``denied_commands.json`` keystone and the existing
         ``/api/security/denied-commands`` endpoints. ``handlers/security`` lists
         them in the Settings panel (tagged ``source="edition"``) and accepts a
@@ -886,22 +1048,19 @@ class DeniedRuleProvider(Protocol):
 
         SCOPE — the surfaces these rules reach, and the one they do not.  They
         are enforced wherever the *effective* denied set is resolved from the
-        keystone opt-out state: the agent tool gate (``hooks.on_tool_call``) and
+        keystone state: the agent tool gate (``hooks.on_tool_call``) and
         the cron/MCP gate (``mcp_cron`` via
         ``effective_denied_regexes_from_config``).  They deliberately do NOT
-        reach ``computer_use.policy.check_text_input``, which calls
-        ``is_denied`` with ``denied_regexes=None`` to fail closed to the BUILT-IN
-        catalogue alone — that surface ignores opt-out state on purpose (typing
-        into somebody else's window is not the same decision as running a command
-        under the tool gate), and honouring an edition contribution there without
-        its opt-out would make the seam mean two different things on two
-        surfaces.  An edition needing a rule enforced on the computer-use
+        reach ``computer_use.policy.check_input_target``, which judges typed text
+        against the BUILT-IN catalogue rows the owner turned on and the pins in
+        force, and none of the owner's own patterns, so an edition contribution
+        there would make the seam mean two different things on two surfaces.  An edition needing a rule enforced on the computer-use
         surface must express it as an un-weakenable
         ``SecurityOverlay.extra_deny_patterns`` glob instead.
 
         IDENTITY: ``id`` is the opt-out key and the SEL ``rule_id``, so it MUST be
-        namespaced by the edition (``<edition>-<slug>``). ``disabled_ids`` is one
-        flat set: a rule whose id collides with a built-in id is SKIPPED with a
+        namespaced by the edition (``<edition>-<slug>``). ``enabled_ids`` and
+        ``disabled_ids`` are flat sets: a rule whose id collides with a built-in id is SKIPPED with a
         warning (the built-in wins), because a collision would make one rule's
         toggle silently move the other.
 
@@ -1191,6 +1350,11 @@ BUILTIN_PROVISIONER_ID = "aws_ec2"
 # one import path: ``interfaces_runtime`` (runtime-service / frontend) and
 # ``interfaces_structural`` (install / structural, and the feature apps).
 from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-exported
+    DECISION_MODEL_FIRST,
+    DECISION_MODEL_HIDDEN,
+    DECISION_MODEL_LAST,
+    DECISION_MODEL_OFFERED,
+    DECISION_MODEL_UNAVAILABLE,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1199,6 +1363,11 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     CloudInstancePolicy,
     CloudInstancePolicyProvider,
     DashboardContributor,
+    DecisionCall,
+    DecisionModelEntry,
+    DecisionModelOffer,
+    DecisionModelRegistry,
+    DecisionRefused,
     FeedbackTrackerProvider,
     JailProvider,
     MobileConnectMethod,

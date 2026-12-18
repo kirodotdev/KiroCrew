@@ -84,10 +84,10 @@ def test_a_relative_path_entry_is_left_to_the_launch(tmp_path, entry) -> None:
     assert shebang_node_missing(script, search_path) is False
 
 
-def test_an_absolute_node_shebang_is_checked_by_its_own_path(tmp_path) -> None:
-    node = _fake_node(tmp_path / "node-bin")
+def test_an_absolute_node_shebang_is_checked_by_its_own_path(tmp_path, interpreter_root) -> None:
+    node = _fake_node(interpreter_root / "node-bin")
     assert shebang_node_missing(_script(tmp_path / "a", f"#!{node}"), "") is False
-    gone = tmp_path / "gone" / "node"
+    gone = interpreter_root / "gone" / "node"
     assert shebang_node_missing(_script(tmp_path / "b", f"#!{gone}"), "") is True
 
 

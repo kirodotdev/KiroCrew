@@ -8,7 +8,8 @@ registration, app MCP policy, or the App Store listing:
 * the stale-resource prune keeps the app's agent configs (it cannot tell the
   agent was removed);
 * agent registration skips the agent;
-* an app's MCP policy reads as none;
+* an app's MCP policy reads as unreadable, which grants nothing and neutralizes
+  every ambient server;
 * the manifest cache, the external registry cache and the bundled registry
   read as absent;
 * an app agent config on disk reads as absent, and Kiro Crew's own agent
@@ -28,6 +29,7 @@ from typing import TypeVar
 
 import pytest
 
+from kiro_crew.apps import agent_mcp_policy_entry
 from kiro_crew.apps import bridges as bridges_mod
 from kiro_crew.apps import bridges_agents
 from kiro_crew.apps import execution as execution_mod
@@ -118,13 +120,17 @@ def test_registration_skips_an_agent_file_that_is_not_utf8(installed, app_env):
     assert not (app_env["kiro_agents"] / "test-app--my-agent.json").exists()
 
 
-def test_an_mcp_policy_that_is_not_utf8_reads_as_none(installed):
+def test_an_mcp_policy_that_is_not_utf8_reads_as_unreadable(installed):
     app_root, _manifest = installed
     policy = app_root / "data" / bridges_agents.AGENT_MCP_POLICY_FILE
     policy.parent.mkdir(parents=True, exist_ok=True)
     policy.write_bytes(_UNDECODABLE)
 
-    assert _call(lambda: bridges_agents._agent_mcp_policy("test-app")) == {}
+    read = _call(lambda: bridges_agents._agent_mcp_policy("test-app"))
+    assert read == agent_mcp_policy_entry.unreadable_policy()
+    entry = agent_mcp_policy_entry.agent_entry(read, "my-agent")
+    assert entry is agent_mcp_policy_entry.FAIL_CLOSED_ENTRY
+    assert agent_mcp_policy_entry.neutralizes_ambient(entry) is True
 
 
 def test_a_manifest_cache_that_is_not_utf8_reads_as_absent(tmp_path, monkeypatch):

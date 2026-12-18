@@ -242,6 +242,7 @@ def _bare_turn() -> SimpleNamespace:
         _crew_log_actor="user",
         _recovery_echo_owed=False,
         _turn_provenance_restored=False,
+        _text_injected=False,
         _prompt_depth=0,
         _incoming_message="x",
         _attachments=(),

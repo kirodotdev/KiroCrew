@@ -34,10 +34,15 @@ export function stripPickedToken(text: string, token: string, retained: readonly
   return out + text.slice(last)
 }
 
-/** The pick and chip-remove `ChatInput` uses when its host passed neither. */
+/** The pick, chip-remove and staged-file replace `ChatInput` uses when its
+ *  host passed neither pick nor remove. */
 export interface ComposerMentionSlice {
   onFileSelect: ComposerFileSelect
   onRemoveFile: (path: string) => void
+  /** Replace the staged files (the prompt stash's clear and restore). A path
+   *  left out keeps its recorded `@token`, so its chip's remove after a
+   *  restore still strips the mention. */
+  onPendingFilesChange: (files: string[]) => void
 }
 
 /** The atom's slice for the root, or null when the host passed no file list. */
@@ -76,6 +81,7 @@ export function useMentionSlice(
         const next = stripPickedToken(text, token, [...picked.values()])
         if (next !== text) live.current.onChange(next)
       },
+      onPendingFilesChange: (files) => setPendingFiles(files),
     }
   }, [setPendingFiles, tokens, inputRef])
 }

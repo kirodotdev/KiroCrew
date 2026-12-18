@@ -8,6 +8,7 @@ Shared links, slots and request builders live in
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -235,7 +236,7 @@ class TestEveryHydrationPathRestoresOrDefers:
         state = _make_state(tmp_path)
         key = _identity_key(PR_A)
         hkey = "dashboard:resume1"
-        self._seed(state, hkey, key, PR_A, PR_B)
+        await asyncio.to_thread(self._seed, state, hkey, key, PR_A, PR_B)
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post("/api/chat/slots/resume1/resume", json={"key": hkey})
@@ -351,7 +352,9 @@ class TestEveryHydrationPathRestoresOrDefers:
         state = _make_state(tmp_path)
         key = _identity_key(PR_A)
         for hkey, with_rows in (("cron:forgot-rows", True), ("cron:forgot-empty", False)):
-            state.conversation_log.update_metadata(hkey, {"dismissed_source_links": [key]})
+            await asyncio.to_thread(
+                state.conversation_log.update_metadata, hkey, {"dismissed_source_links": [key]}
+            )
             slot = _ChatSlot(hkey.replace(":", "-"))
             slot.linked_session_key = hkey  # bound, nothing else touched
             if with_rows:

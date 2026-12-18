@@ -32,11 +32,13 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
     _clone_origin_matches,
-    _communicate_with_timeout,
     _git_fetch_branch,
     _git_fetch_commit,
+    _local_checkout,
     _mkdtemp_settled,
     _rmtree_force_settled,
+    _transfer_env,
+    _trusted_git,
 )
 from kiro_crew.apps.registry_pipeline.clone_metadata import _clone_branch_matches
 from kiro_crew.apps.registry_pipeline.gh_credential import (
@@ -48,14 +50,16 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _SSH_REFUSAL_PREFIX,
     _entry_git_url,
     _git_target_is_unsupported,
-    _git_transport_env,
     _git_url_host,
     _is_ssh_git_url,
-    _lfs_endpoint_pin_argv,
     _loggable_git_transport_output,
     _looks_like_git_url,
     _ssh_method_list_closes,
     _strip_git_target_userinfo,
+)
+from kiro_crew.apps.registry_pipeline.process_wait import (
+    _communicate_while_progressing,
+    _communicate_with_timeout,
 )
 from kiro_crew.apps.registry_pipeline.recovery import app_source_dir
 from kiro_crew.apps.registry_pipeline.sources import (
@@ -66,11 +70,10 @@ from kiro_crew.apps.registry_pipeline.sources import (
 )
 from kiro_crew.apps.registry_pipeline.store_art import _contained_join, _store_asset_path
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _GIT_CLONE_LOCALE,
-    _git_network_step_env,
     _proxy_env_has_credentials,
     anonymous_git_env,
     minimal_env,
+    transfer_home,
 )
 from kiro_crew.apps.store_links import sanitize_links
 from kiro_crew.sandbox import (
@@ -96,6 +99,7 @@ async def _fetch_app_manifest(
     allow_remote: bool = True,
     provenance: dict[str, str] | None = None,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch app.json for an app from its source repo (lightweight).
 
@@ -144,6 +148,11 @@ async def _fetch_app_manifest(
     is set to ``"refused"`` when the clone failed on ssh's own sign-in refusal
     (``_is_ssh_sign_in_refusal``), which holds for every repository at that ssh
     destination (``_resolve_manifest``).
+
+    *wait_on_progress*: the clone or fetch keeps going while git reports progress,
+    as the checkout an install or update downloads does (``_git_clone_or_pull``),
+    instead of stopping ``_CLONE_TIMEOUT`` after it started. The install path sets
+    it; the listing keeps the fixed wait.
     """
 
     def _read_manifest_text(path: Path) -> str | None:
@@ -195,6 +204,7 @@ async def _fetch_app_manifest(
             allow_remote=allow_remote,
             provenance=provenance,
             gh_path=found,
+            wait_on_progress=wait_on_progress,
         )
 
     # Try persistent clone first (already installed).
@@ -278,9 +288,10 @@ async def _fetch_app_manifest(
         # The owner's ssh agent is one of those credentials: the pinned fetch and
         # the plain clone below pass owner_designated as the socket request, and
         # wrap_argv re-judges it against the tier. The credentialed branch is an
-        # HTTP fetch and needs no agent.
+        # HTTP fetch and needs no agent. Git LFS downloads nothing before an
+        # install: only app.json is read.
         if owner_designated:
-            clone_env = minimal_env()
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             sandbox_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
             _sel_credential_grant("fetch_app_manifest", git_url)
         else:
@@ -311,6 +322,8 @@ async def _fetch_app_manifest(
                 sandbox_mode=sandbox_mode,
                 forward_ssh_auth_sock=owner_designated,
                 gh_path=gh_path,
+                index_originated=not owner_designated,
+                wait_on_progress=wait_on_progress,
             )
             if err is not None:
                 logger.debug(
@@ -337,6 +350,8 @@ async def _fetch_app_manifest(
                 clone_env=clone_env,
                 sandbox_mode=sandbox_mode,
                 gh_path=gh_path,
+                index_originated=not owner_designated,
+                wait_on_progress=wait_on_progress,
             )
             if err is not None:
                 logger.debug(
@@ -346,11 +361,19 @@ async def _fetch_app_manifest(
                 )
                 return await _retry_with_gh("\n".join(fetch_log))
         else:
+            git_bin = await asyncio.to_thread(_trusted_git)
+            if not git_bin:
+                return None
+            # TRANSFER only (``--no-checkout``): fetch the objects under the
+            # isolated transfer env (plus the owner subset when owner-designated);
+            # the working tree is populated by a LOCAL checkout under the normal env
+            # so filter drivers resolve. No LFS pin on the transfer.
             clone_cmd = [
-                "git",
+                git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
-                *_lfs_endpoint_pin_argv(git_url),
                 "clone",
+                "--no-checkout",
+                *(["--progress"] if wait_on_progress else []),
                 "--depth",
                 "1",
                 "--branch",
@@ -368,23 +391,40 @@ async def _fetch_app_manifest(
                 _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-            transport_env = await _git_network_step_env(
-                _git_transport_env(credential_target, git_url, clone_env),
+            # The ssh agent socket is kept and repaired only when the wrap applied
+            # the forward (``forward_applied``); an owner-designated fetch also gets
+            # the vetted owner-config subset.
+            transport_env = await _transfer_env(
+                clone_env,
                 git_url,
+                credential_target,
+                owner_designated=owner_designated,
                 forward_applied=forward_applied,
             )
-            transport_env["LC_ALL"] = _GIT_CLONE_LOCALE
-            proc = await create_subprocess_limited(
-                *sandboxed_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=transport_env,
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            )
-            _, stderr = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
+            # Owner-designated keeps the real HOME (credential store / .netrc);
+            # an index-chosen sibling gets the empty HOME. Config is off either way.
+            with transfer_home(owner_designated) as _home_env:
+                transport_env = {**transport_env, **_home_env}
+                proc = await create_subprocess_limited(
+                    *sandboxed_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=(
+                        asyncio.subprocess.STDOUT if wait_on_progress else asyncio.subprocess.PIPE
+                    ),
+                    env=transport_env,
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                )
+                if wait_on_progress:
+                    try:
+                        output = await _communicate_while_progressing(proc, _CLONE_TIMEOUT)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        await platform_compat.kill_and_reap(proc)
+                        raise
+                else:
+                    _, output = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
             if proc.returncode != 0:
-                clone_output = stderr.decode(errors="replace").strip()
+                clone_output = output.decode(errors="replace").strip()
                 if provenance is not None and _is_ssh_sign_in_refusal(clone_output):
                     provenance["ssh_sign_in"] = "refused"
                 logger.debug(
@@ -396,6 +436,14 @@ async def _fetch_app_manifest(
                     ),
                 )
                 return await _retry_with_gh(clone_output)
+            # LOCAL checkout under the normal env so the manifest (and any
+            # filter-driven content) materialises.
+            co_code, _co_out = await _local_checkout(
+                git_bin, git_url, branch, Path(tmp_root), sandbox_mode, clone_env, owner_designated
+            )
+            if co_code != 0:
+                logger.debug("manifest checkout failed for %s", _strip_git_target_userinfo(git_url))
+                return None
             checkout_root = Path(tmp_root)
         # Containment is measured from the root the tree actually landed in, which
         # differs by branch: the pinned fetch uses a child of `tmp_root` so it gets a
@@ -409,7 +457,6 @@ async def _fetch_app_manifest(
         if content is None:
             return None
         data = loads_user_json(content)
-        # A manifest that is not a JSON object (``["x"]``, ``"str"``) is no manifest.
         return data if isinstance(data, dict) else None
     except (asyncio.TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         logger.debug(
@@ -640,6 +687,9 @@ _REGISTRY_ROW_KEYS: frozenset[str] = frozenset(
         # non-negative int on EVERY row (the allowlist is not the only exit:
         # a failed manifest fetch passes the row through unchanged).
         "stargazersCount",
+        # Publisher-baked last-update time (git-type catalog rows), display
+        # ordering only. ``_apply_trust_fields`` shape-checks it on every row.
+        "updatedAt",
         "_registry",
         "_index_author",
     }
@@ -660,9 +710,16 @@ def _merge_manifest(entry: dict[str, Any], manifest: dict[str, Any]) -> dict[str
     if isinstance(result.get("repo"), str):
         result["repo"] = _strip_git_target_userinfo(result["repo"])
     subdirectory = entry.get("subdirectory", "")
+    # Imported here so the registry facade's star import gains no name.
+    from urllib.parse import urlencode
 
     def _blob_url(asset_path: str) -> str:
-        return f"/api/apps/blob?repo={repo}&path={_store_asset_path(subdirectory, asset_path)}"
+        # Encoded, so an art name holding `&`, `#`, `+` or `%` reaches the route as
+        # written. `/` and `:` stay bare: both are legal in a query and keep a path
+        # or a repository URL readable. A name that is not valid text (a lone
+        # surrogate) is replaced rather than raised, so the rest of the row lists.
+        query = {"repo": repo, "path": _store_asset_path(subdirectory, asset_path)}
+        return "/api/apps/blob?" + urlencode(query, safe="/:", errors="replace")
 
     # Top-level display fields from app.json
     for key in (

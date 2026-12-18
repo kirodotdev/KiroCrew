@@ -32,6 +32,7 @@ import { appPopoutRouteOf } from './appPopoutRoute'
 import { safeSetSessionItem } from './safeStorage'
 import { errMessage } from './thunkError'
 import { appPathname, withBase } from '@/lib/basePath'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Where the error was observed. */
 export type ErrorSource =
@@ -118,6 +119,11 @@ const TRUNCATION_SUFFIX = '\n[truncated]'
 export function redactSecrets(text: string): string {
   return text
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REDACTED_ACCESS_KEY)
+    // A relayed pane's capability is the first path segment under its prefix
+    // (`/instance-pane/<cap>/`, a document's `/instance-doc/<cap>/`), and it is
+    // a live bearer credential: every request URL, route and stack in a
+    // relayed pane carries it.
+    .replace(/(\/instance-(?:pane|doc)\/)[^/\s?#'"`]+/g, (_m, prefix: string) => `${prefix}${REDACTED}`)
     // The scheme word goes with the credential: less echoed, nothing lost.
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi, REDACTED)
     // URL userinfo — `https://x-access-token:<PAT>@github.com/org/repo.git` is
@@ -236,6 +242,12 @@ let _seq = 0
  * `recordError` does not pass through `redactSecrets`, so it has to be safe by
  * construction rather than by scrubbing.
  */
+/** Scrub a journaled field that may be absent (a host without a pathname,
+ *  a report with no endpoint): only a string is scrubbed, anything else kept. */
+function scrubOptional<T>(value: T): T {
+  return (typeof value === 'string' ? redactSecrets(value) : value) as T
+}
+
 function currentRoute(): string {
   try {
     return window.location.pathname
@@ -244,8 +256,7 @@ function currentRoute(): string {
   }
 }
 
-/** Record an observed error. Returns the stored report (with redaction applied). */
-export function recordError(input: {
+type ErrorInput = {
   source: ErrorSource
   message: string
   status?: number
@@ -254,24 +265,34 @@ export function recordError(input: {
   method?: string
   detail?: string
   route?: string
-}): ErrorReport {
-  const report: ErrorReport = {
+}
+
+/** Record an observed error. Returns the stored report (with redaction applied). */
+export function recordError(input: ErrorInput): ErrorReport {
+  const report = buildErrorReport(input)
+  _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
+  for (const fn of _listeners) {
+    try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
+  }
+  return report
+}
+
+/** The report {@link recordError} journals, redacted the same way, built WITHOUT journaling it:
+ *  for a failure kept out of the journal whose notice still hands it to the agent. */
+export function buildErrorReport(input: ErrorInput): ErrorReport {
+  return {
     id: `err-${Date.now().toString(36)}-${(_seq += 1).toString(36)}`,
     at: Date.now(),
     source: input.source,
     message: redactThenCap(input.message, MAX_MESSAGE),
     status: input.status,
     code: input.code,
-    endpoint: input.endpoint,
+    // Scrubbed here too, not only in the prompt: the journal itself holds them.
+    endpoint: scrubOptional(input.endpoint),
     method: input.method,
-    route: input.route ?? currentRoute(),
+    route: scrubOptional(input.route ?? currentRoute()),
     detail: normalizeDetail(input.detail),
   }
-  _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
-  for (const fn of _listeners) {
-    try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
-  }
-  return report
 }
 
 /**
@@ -484,6 +505,7 @@ export function __resetErrorJournalForTests(): void {
   _rejectionSeenAt.clear()
   _rejectionReportByKey.clear()
 }
+registerModuleStateReset(__resetErrorJournalForTests)
 
 // `buildErrorPrompt` deliberately lives in `errorReport.prompt.ts` (the
 // `*.prompt.ts` i18n boundary for model-facing text) and is NOT re-exported
@@ -708,8 +730,10 @@ export function installSoftNavigate(
  * installs the frame's own exit hand-off (`AppPopoutFrame`), which drains the
  * prompt staged in this window's sessionStorage and forwards it to the main
  * window over the pop-out channel, so {@link sendErrorToChat} performs no page
- * load here. Both sides are plain JS, so a crashed React tree cannot take the
- * sink down with it, which is the whole point of `hard`.
+ * load here. The permission guide installs `PermissionGuideHardExit`, which
+ * hands those prompts to the main window through the desktop app. Both sides
+ * are plain JS, so a crashed React tree cannot take the sink down with it,
+ * which is the whole point of `hard`.
  */
 export function installHardExit(fn: ((to: string) => void) | null): void {
   _hardExit = fn
@@ -718,7 +742,8 @@ export function installHardExit(fn: ((to: string) => void) | null): void {
 /**
  * Leave this window for `to` (an app-space path with any query) by a full page
  * load, or through the sink {@link installHardExit} installed when there is one.
- * In an app pop-out that sink sends every `to` to the main window.
+ * In an app pop-out that sink sends every `to` to the main window; in the
+ * permission guide it sends the staged prompts there.
  */
 export function hardNavigate(to: string): void {
   if (_hardExit) {
@@ -797,6 +822,7 @@ export function __resetNavSeamForTests(): void {
   _hardExit = null
   _handoffListeners.clear()
 }
+registerModuleStateReset(__resetNavSeamForTests)
 
 // ── Gateway-connectivity seam ────────────────────────────────────────────────
 //
@@ -850,3 +876,4 @@ export function __resetGatewayConnectedForTests(): void {
   _gatewayConnected = true
   _gatewayListeners.clear()
 }
+registerModuleStateReset(__resetGatewayConnectedForTests)

@@ -1,0 +1,1322 @@
+/**
+ * The desktop agent panel (`/desktop-agent`): its three faces (the input pill,
+ * the run's mark at the top center, the island the mark opens) and how it
+ * moves between them, Stop (one stop request per press, and none for a stop
+ * the shell sent), Escape and Command+D, what the app's shortcut means in each
+ * state, and that the shortcut never asks macOS for the microphone. Also what each step's glyph
+ * says, that the feed keeps the newest step in view, the approval and question
+ * cards the run waits on (they open the island by themselves), the marks that
+ * tell the gateway an input was the panel's own, and the size the page reports
+ * to the shell. The caption's timers are `useIslandView.test.ts`'s, the send
+ * order and every send receipt's ruling `DesktopAgentPage.sending.test.tsx`'s,
+ * and the fakes and helpers both files share `src/test/desktopAgentPageSetup.tsx`'s.
+ */
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { bridge, calls, commandD, endDesktopAgentPageCase, enter, escape, field, fx, installBridge, mount, openIsland, panel, press, pressOn, ready, reply, resetDesktopAgentPageCase, runningStore, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
+import { api, ApiError } from '../../api/client'
+import { createTestStore, renderHookWithProviders } from '../../test/helpers'
+import { appendSlotMessage, resolveNativeApprovalRows, selectSlotMessages, setQuestionCard, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
+import { answerRestoredNotice } from '../../utils/questionAnswers'
+import { i18nT } from '../../i18n/t'
+import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { INPUT_MODE_STORAGE_KEY, panelStatusKey, useDesktopAgentPanel } from './useDesktopAgentPanel'
+import { WINDOW_GROW_WAIT_MS } from './useIslandWindow'
+
+/** Whether a browser would hand *el* a press. jsdom dispatches to any element, so this
+ *  reads what decides it there: the nearest `pointer-events`, on *el* or an ancestor. */
+function takesPress(el: Element): boolean {
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    const declared = node instanceof HTMLElement ? node.style.pointerEvents : ''
+    if (declared) return declared !== 'none'
+    if (node.classList.contains('pointer-events-none')) return false
+    if (node.classList.contains('pointer-events-auto')) return true
+  }
+  return true
+}
+
+beforeEach(() => {
+  resetDesktopAgentPageCase()
+})
+
+afterEach(() => {
+  endDesktopAgentPageCase()
+})
+
+describe('desktop agent panel: its faces', () => {
+  it('idle, it is the input pill: the ghost, the field and the input switch, on a clear document', async () => {
+    mount(state('idle'))
+    await ready()
+    expect(panel()).toHaveAttribute('data-view', 'pill')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'idle')
+    expect(field()).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-mode')).toBeInTheDocument()
+    // No last chat to leave, nothing to stop.
+    expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
+    expect(document.documentElement.hasAttribute('data-desktop-agent-island')).toBe(true)
+  })
+
+  it('listening, the pill\'s ghost listens and the field says so', async () => {
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
+    expect(panel()).toHaveAttribute('data-view', 'pill')
+    expect(field()).toHaveAttribute('placeholder', 'Listening')
+  })
+
+  it('a send collapses the pill to the mark: the ghost at work, a chip with the word and Stop', async () => {
+    mount(state('idle'))
+    await ready()
+    type('press 3 in Calculator')
+    enter()
+    await viewIs('mark')
+    expect(screen.queryByTestId('desktop-agent-field')).toBeNull()
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'working')
+    expect(screen.getByTestId('desktop-agent-ghost-float')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Working')
+    expect(within(screen.getByTestId('desktop-agent-chip')).getByTestId('desktop-agent-stop')).toBeInTheDocument()
+  })
+
+  it('the mark opens the island, and its ghost and Escape close it again; Escape never stops the run', async () => {
+    mount(state('running'))
+    await viewIs('mark')
+    await openIsland()
+    expect(screen.getByTestId('desktop-agent-pause')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(field()).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('desktop-agent-collapse'))
+    await viewIs('mark')
+    // A press on the chip's word opens it too, with no click to go on, and Escape closes it.
+    pressOn(screen.getByTestId('desktop-agent-chip-word'))
+    await viewIs('island')
+    escape()
+    await viewIs('mark')
+    escape()
+    expect(panel()).toHaveAttribute('data-view', 'mark')
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+  })
+
+  it('the chip\'s Stop stops the run without opening the island', async () => {
+    mount(state('running'))
+    await viewIs('mark')
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    expect(panel()).not.toHaveAttribute('data-view', 'island')
+  })
+
+  it('paused, the chip reads Paused and offers Resume beside Stop', async () => {
+    mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
+    await viewIs('mark')
+    const chip = screen.getByTestId('desktop-agent-chip')
+    expect(chip).toHaveTextContent('Paused')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'paused')
+    fireEvent.click(within(chip).getByTestId('desktop-agent-resume'))
+    await waitFor(() => expect(api.resumeDesktopAgent).toHaveBeenCalledTimes(1))
+    expect(panel()).toHaveAttribute('data-view', 'mark')
+    expect(within(screen.getByTestId('desktop-agent-chip')).queryByTestId('desktop-agent-resume')).toBeNull()
+  })
+
+  it('a new step shows its words in the caption under the mark', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
+    expect(await screen.findByTestId('desktop-agent-caption')).toHaveTextContent('Click in Notes')
+    // A press on the caption opens the island.
+    pressOn(screen.getByTestId('desktop-agent-caption'))
+    await viewIs('island')
+    expect(screen.queryByTestId('desktop-agent-caption')).toBeNull()
+  })
+
+  it('a press on the capsule\'s copy, while the capsule waits for room to grow, opens the island', async () => {
+    // Each face measures its own size, the mark taller once its caption shows;
+    // the surface draws its own style's size.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const face = this.dataset.desktopAgentFace
+      const caption = face === 'mark' && this.querySelector('[data-testid="desktop-agent-caption"]') !== null
+      const size = this.hasAttribute('data-desktop-agent-surface')
+        ? { width: Number.parseFloat(this.style.width) || 0, height: Number.parseFloat(this.style.height) || 0 }
+        : face === 'mark' ? (caption ? { width: 320, height: 98 } : { width: 146, height: 54 })
+          : face === 'pill' ? { width: 480, height: 56 } : face ? { width: 480, height: 300 } : { width: 0, height: 0 }
+      return { ...size, x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height, toJSON: () => ({}) } as DOMRect
+    })
+    // The shell takes the first size, and has not answered the larger one yet. The fake is
+    // this test's own, so its answers cannot reach the next test.
+    bridge.setPanelSize = vi.fn().mockImplementationOnce(async () => true).mockImplementation(() => new Promise(() => {}))
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
+    const layer = screen.getByTestId('desktop-agent-leaving')
+    await waitFor(() => expect(layer.style.pointerEvents).toBe('auto'))
+    expect(layer.childElementCount).toBe(1)
+    pressOn(layer)
+    await viewIs('island')
+  })
+
+  it('done: the ghost\'s done pose with the reply as the caption', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'done')
+    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Done')
+    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
+    expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
+  })
+
+  it('done: the mark fades after the reply\'s time, and the panel hides', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      act(() => {
+        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
+      })
+      expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
+      act(() => { vi.advanceTimersByTime(8_000) })
+      expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-fading', 'true')
+      expect(bridge.hidePanel).not.toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(300) })
+      expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+      expect(panel()).toHaveAttribute('data-view', 'pill')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a refused step: the stopped pose, Not done, and the step stays under the mark', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
+      // The turn ended, so the State calls the run done; its last step was not.
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'not-done'))
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'stopped')
+    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Not done')
+    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('Click in Notes')
+    // The status line says it too, and so does the opened island's row.
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Not done')
+    // Opened, the step carries its cross.
+    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
+    await viewIs('island')
+    expect(screen.getByTestId('desktop-agent-step')).toHaveAttribute('data-mark', 'failed')
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Not done')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'stopped')
+  })
+
+  it('a Stop while a step\'s card waits ends Stopped, though the Stop refused that step', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } }))
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'stopped'))
+    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Stopped')
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/)
+  })
+
+  it('a summons shows the pill again, with New to leave the last chat', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle'))
+    })
+    await viewIs('mark')
+    act(() => shortcut())
+    await viewIs('pill')
+    // New shows its word, not the icon alone.
+    expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
+    fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
+    type('open Notes')
+    enter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledWith(true))
+  })
+
+  it('reports its size to the shell', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const face = this.dataset.desktopAgentFace !== undefined
+      return { width: face ? 479.5 : 0, height: face ? 55.2 : 0, x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect
+    })
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 480, height: 56 }))
+  })
+
+  it('shows nothing, and takes no press, until the shell took a size for this document', async () => {
+    // The pill measures 480 by 56; the surface draws its own style's size.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const size = this.hasAttribute('data-desktop-agent-surface')
+        ? { width: Number.parseFloat(this.style.width) || 0, height: Number.parseFloat(this.style.height) || 0 }
+        : this.dataset.desktopAgentFace !== undefined ? { width: 480, height: 56 } : { width: 0, height: 0 }
+      return { ...size, x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height, toJSON: () => ({}) } as DOMRect
+    })
+    // This test's own fake: every size the page tells waits on one answer the test holds.
+    let take: (taken: boolean) => void = () => {}
+    const answer = new Promise<boolean>(resolve => { take = resolve })
+    bridge.setPanelSize = vi.fn(() => answer)
+    // Only setTimeout is fake: the test holds the page short of WINDOW_GROW_WAIT_MS, the
+    // wait that shows an unanswered page anyway, while promises and effects still run.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    mount(state('idle'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 480, height: 56 })
+    const frame = screen.getByTestId('desktop-agent-frame')
+    const face = frame.querySelector('[data-desktop-agent-face]')
+    const controls = () => [...frame.querySelectorAll('button, input, textarea, [role="button"], [data-desktop-agent-surface]')]
+    expect(face).not.toBeNull()
+    expect(controls().length).toBeGreaterThan(0)
+    const unplaced = () => {
+      expect(frame).toHaveAttribute('data-placed', 'false')
+      expect(face).not.toBeVisible()
+      expect(controls().filter(takesPress)).toEqual([])
+    }
+    unplaced()
+    await act(async () => { await vi.advanceTimersByTimeAsync(WINDOW_GROW_WAIT_MS - 1) })
+    unplaced()
+
+    await act(async () => { take(true); await vi.advanceTimersByTimeAsync(0) })
+    expect(frame).toHaveAttribute('data-placed', 'true')
+    expect(face).toBeVisible()
+    expect(takesPress(field())).toBe(true)
+  })
+
+  it('pill, mark, island and back are one surface: the same element, the ghost on it the whole way', async () => {
+    mount(state('idle'))
+    await ready()
+    const surface = document.querySelector('[data-desktop-agent-surface]')
+    const ghost = screen.getByTestId('desktop-agent-ghost-spot')
+    expect(surface).not.toBeNull()
+    const same = () => {
+      expect(document.querySelector('[data-desktop-agent-surface]')).toBe(surface)
+      expect(screen.getByTestId('desktop-agent-ghost-spot')).toBe(ghost)
+      expect(surface!.contains(screen.getByTestId('desktop-agent-ghost'))).toBe(true)
+    }
+    type('press 3 in Calculator')
+    enter()
+    await viewIs('mark')
+    same()
+    await openIsland()
+    same()
+    fireEvent.click(screen.getByTestId('desktop-agent-collapse'))
+    await viewIs('mark')
+    same()
+  })
+})
+
+describe('desktop agent panel: live run', () => {
+  it('the island shows Pause and Stop while running, and Stop calls the route', async () => {
+    mount(state('running'))
+    await viewIs('mark')
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working in Calculator')
+    await openIsland()
+    expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-send')).toBeNull()
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
+    await waitFor(() => expect(api.pauseDesktopAgent).toHaveBeenCalledTimes(1))
+    await screen.findByTestId('desktop-agent-resume')
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
+  })
+
+  it('a takeover pause reads Paused, with Resume and Stop', async () => {
+    mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
+    await viewIs('mark')
+    await openIsland()
+    expect(screen.getByTestId('desktop-agent-resume')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/)
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
+  })
+
+  it('marks the last step current while running, and no step while paused', async () => {
+    const view = mount(state('running'))
+    await openIsland()
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { status: 'completed' }) })) })
+    expect((await screen.findByTestId('desktop-agent-step')).dataset.current).toBe('true')
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
+    await screen.findByTestId('desktop-agent-resume')
+    expect(screen.getByTestId('desktop-agent-step').dataset.current).toBe('false')
+  })
+
+  const marks = () => screen.getAllByTestId('desktop-agent-step').map(el => el.dataset.mark)
+
+  it('checks a step only once its call returned', async () => {
+    const view = mount(state('running'))
+    await openIsland()
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-3') }))
+    })
+    await waitFor(() => expect(marks()).toEqual(['open', 'done', 'current']))
+    const [open, done] = screen.getAllByTestId('desktop-agent-step')
+    expect(done).toHaveTextContent('Done')
+    expect(open).not.toHaveTextContent('Done')
+  })
+
+  it('the last step of a paused run reads Paused, of a stopped run Stopped', async () => {
+    const view = mount(state('running'))
+    await openIsland()
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2') }))
+    })
+    await waitFor(() => expect(marks()).toEqual(['done', 'current']))
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
+    await waitFor(() => expect(marks()).toEqual(['done', 'paused']))
+    expect(screen.getAllByTestId('desktop-agent-step')[1]).toHaveTextContent('Paused')
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(marks()).toEqual(['done', 'stopped']))
+    expect(screen.getAllByTestId('desktop-agent-step')[1]).toHaveTextContent('Stopped')
+  })
+
+  it('every mark sits in one box of the same size, so the steps\' words line up', async () => {
+    const view = mount(state('running'))
+    await openIsland()
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-2') }))
+    })
+    const boxes = () => screen.getAllByTestId('desktop-agent-step').map(row => row.firstElementChild)
+    const sameBox = () => {
+      const all = boxes()
+      for (const box of all) {
+        expect(box).toHaveAttribute('data-testid', 'desktop-agent-step-glyph')
+        expect(box?.className).toBe(all[0]?.className)
+      }
+    }
+    await waitFor(() => expect(marks()).toEqual(['done', 'current']))
+    sameBox()
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
+    await waitFor(() => expect(marks()).toEqual(['done', 'paused']))
+    sameBox()
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(marks()).toEqual(['done', 'stopped']))
+    sameBox()
+  })
+
+  it('the Stop button sends one stop request and the status reads Stopping until the run ends', async () => {
+    let answerStop: (value: DesktopAgentState) => void = () => {}
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise(resolve => { calls.push('stop'); answerStop = resolve }))
+    mount(state('running'))
+    const button = await screen.findByTestId('desktop-agent-stop')
+    // The danger button, not the primary one: Stop ends work.
+    expect(button.className).toContain('busy-cue-danger')
+    expect(button.className).not.toContain('busy-cue-primary')
+    expect(button).toHaveAccessibleName('Stop')
+    fireEvent.click(button)
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopping$/)
+    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Stopping')
+    // The status says Stopping; the button still names what a press does.
+    expect(screen.getByTestId('desktop-agent-stop')).toHaveAccessibleName('Stop')
+    expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
+    await act(async () => { answerStop(state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
+  })
+
+  it('a run stopped while its chat still winds down reads Stopping, not Working, and keeps its Stop', async () => {
+    // A panel document that never pressed Stop: the shell sent it, or a document before this one.
+    mount(state('stopped', { run: { state: 'stopped', reason: 'person', target_app: 'Calculator' } }), runningStore())
+    await ready()
+    await viewIs('mark')
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopping$/)
+    expect(screen.getByTestId('desktop-agent-chip')).toHaveTextContent('Stopping')
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+  })
+
+  it('only a live run the State says was stopped by a stop reads Stopping', () => {
+    const stopped = (reason: string) => state('stopped', { run: { state: 'stopped', reason, target_app: '' } })
+    expect(panelStatusKey(stopped('person'), true, false, false)).toBe('desktopAgent.panel.status_stopping')
+    expect(panelStatusKey(stopped('person'), false, false, false)).toBe('desktopAgent.panel.status_stopped')
+    // Computer Use turned off leaves the turn waiting on its card: not a stop on its way.
+    expect(panelStatusKey(stopped('computer_use_off'), true, false, false)).not.toBe('desktopAgent.panel.status_stopping')
+  })
+
+  it('reports live to the app; a stop the shell sent sends nothing more from here', async () => {
+    const view = mount(state('running'))
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: true, listening: false }))
+    await act(async () => { shellStop() })
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopping$/)
+    // The gateway's own state frame ends the run.
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: false }))
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/)
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  it('a stop the shell sent ends the panel\'s listening, and sends no stop', async () => {
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: true }))
+    await act(async () => { shellStop() })
+    expect(fx.stopVoice).toHaveBeenCalledTimes(1)
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+  })
+})
+
+describe('desktop agent panel: the step feed follows', () => {
+  /** Gives the feed a scroll box jsdom does not lay out: *height* is the
+   *  content's, and 100 px of it shows. */
+  function scrollBox() {
+    const box = screen.getByTestId('desktop-agent-feed')
+    const metrics = { height: 0, top: 0 }
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => metrics.height })
+    Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 100 })
+    Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => metrics.top, set: (v: number) => { metrics.top = v } })
+    const scrollTo = (top: number) => { metrics.top = top; fireEvent.scroll(box) }
+    return { metrics, scrollTo }
+  }
+
+  it('keeps the newest step in view, stays put once scrolled up, and follows again at the bottom', async () => {
+    const view = mount(state('running'))
+    await openIsland()
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-0', { done: true }) })) })
+    await screen.findByTestId('desktop-agent-feed')
+    const { metrics, scrollTo } = scrollBox()
+    const add = (id: string, height: number) => {
+      metrics.height = height
+      act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool(id, { done: true }) })) })
+    }
+    add('call-1', 500)
+    expect(metrics.top).toBe(500)
+    add('call-2', 800)
+    expect(metrics.top).toBe(800)
+
+    // The person scrolls up to read: a new step leaves them there.
+    scrollTo(100)
+    add('call-3', 1000)
+    expect(metrics.top).toBe(100)
+
+    // Back at the bottom (within the slack), the feed follows again, and the
+    // run's end is shown too.
+    scrollTo(1000 - 100 - 10)
+    metrics.height = 1200
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
+    expect(await screen.findByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
+    expect(metrics.top).toBe(1200)
+  })
+})
+
+describe('desktop agent panel: a step that was not done', () => {
+  const marks = () => screen.getAllByTestId('desktop-agent-step').map(el => el.dataset.mark)
+  const firstStep = () => screen.getAllByTestId('desktop-agent-step')[0]
+
+  async function feedOf(rows: Record<string, unknown>[], live?: (store: ReturnType<typeof createTestStore>) => void) {
+    const view = mount(state('running'))
+    await openIsland()
+    act(() => {
+      for (const message of rows) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: message as never }))
+      live?.(view.store)
+    })
+    return view
+  }
+  const expectNotDone = async () => {
+    await waitFor(() => expect(marks()).toEqual(['failed', 'current']))
+    expect(within(firstStep()).getByText('Not done')).toBeInTheDocument()
+    expect(within(firstStep()).queryByText('Done')).toBeNull()
+  }
+
+  it('a denied approval', async () => {
+    await feedOf([
+      { role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: 'ap-1', tool_call_id: 'call-1', resolved: 'rejected' } },
+      tool('call-1', { done: true }),
+      tool('call-2'),
+    ])
+    await expectNotDone()
+  })
+
+  it('an approval that timed out', async () => {
+    await feedOf([
+      { role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: 'ap-1', tool_call_id: 'call-1', resolved: 'expired' } },
+      tool('call-1', { done: true }),
+      tool('call-2'),
+    ])
+    await expectNotDone()
+  })
+
+  it('a call the gateway refused before it ran', async () => {
+    await feedOf([
+      tool('call-1', { done: true }),
+      { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } },
+      tool('call-2'),
+    ])
+    await expectNotDone()
+  })
+
+  it('a hold refusal, read from the live tool log', async () => {
+    await feedOf([tool('call-1', { done: true }), tool('call-2')], store => {
+      store.dispatch(sseToolActivity({ slot: SLOT, tool: 'computer_click', kind: 'other', purpose: '', input_preview: '', tool_call_id: 'call-1', tool_name: 'computer_click' }))
+      store.dispatch(sseToolResult({ slot: SLOT, tool_call_id: 'call-1', output: 'Error: Paused by the person.' }))
+    })
+    await expectNotDone()
+  })
+
+  it('a tool error, read from the row a reload brings back', async () => {
+    await feedOf([tool('call-1', { done: true, output: 'Error: Calculator is not running.' }), tool('call-2')])
+    await expectNotDone()
+  })
+
+  it('a call that did what it asked keeps its check', async () => {
+    await feedOf([tool('call-1', { done: true, output: 'Clicked.' }), tool('call-2')])
+    await waitFor(() => expect(marks()).toEqual(['done', 'current']))
+    expect(within(firstStep()).getByText('Done')).toBeInTheDocument()
+  })
+})
+
+describe('desktop agent panel: steps that read the same', () => {
+  const rows = () => screen.getAllByTestId('desktop-agent-step')
+
+  it('are one row with a count, and a different step starts a new row', async () => {
+    const view = mount(state('running'), runningStore())
+    await viewIs('mark')
+    await openIsland()
+    act(() => {
+      for (let i = 1; i <= 6; i += 1) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool(`call-${i}`, { done: true }) }))
+    })
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(rows()[0]).toHaveTextContent('Click in Notes')
+    expect(within(rows()[0]).getByTestId('desktop-agent-step-count')).toHaveTextContent(/^×6$/)
+    expect(rows()[0]).toHaveAttribute('data-mark', 'done')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-7', { input: { app: 'Safari' } }) })) })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[1]).toHaveTextContent('Click in Safari')
+    expect(rows()[1]).toHaveAttribute('data-mark', 'current')
+    expect(within(rows()[1]).queryByTestId('desktop-agent-step-count')).toBeNull()
+  })
+})
+
+describe('desktop agent panel: a turn that ended with its reply', () => {
+  const head = () => screen.getByTestId('desktop-agent-run-row')
+
+  it('stops reading Working, with no Pause or Stop, though the State still says running', async () => {
+    const view = mount(state('running'), runningStore())
+    await viewIs('mark')
+    await openIsland()
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+    })
+    // The turn still runs: the model may call another tool, so Stop stays.
+    await screen.findByText('It is 4.')
+    expect(within(head()).getByTestId('desktop-agent-pause')).toBeInTheDocument()
+    expect(within(head()).getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working in Calculator')
+    // The chat's turn ends before the State frame that says the run is done.
+    act(() => { view.store.dispatch(syncSlotRunningFromServer({ slot: SLOT, running: false, stopping: false })) })
+    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
+    expect(view.queryClient.getQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY)?.run.state).toBe('running')
+    expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Done$/)
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'done')
+  })
+
+  it('a paused run keeps Resume and Stop, as the gateway keeps it paused', async () => {
+    const view = mount(state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Notes' } }))
+    await viewIs('mark')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Paused here.') })) })
+    await openIsland()
+    expect(within(head()).getByTestId('desktop-agent-resume')).toBeInTheDocument()
+    expect(within(head()).getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/)
+  })
+
+  it('a reply still streaming keeps Working and Stop', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'streaming', content: 'It is', cls: 'msg msg-a' } })) })
+    await openIsland()
+    expect(within(head()).getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Working in Calculator')
+  })
+})
+
+describe('desktop agent panel: Escape and Command+D', () => {
+  it('Escape hides the panel when nothing runs', async () => {
+    mount(state('idle'))
+    await ready()
+    escape()
+    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+  })
+
+  it('an Escape a surface opened over the panel takes leaves the panel open', async () => {
+    mount(state('idle'))
+    await ready()
+    const menu = renderHook(() => useEscapeLayer(true, () => 'take', ESCAPE_PRIORITY.menu))
+    escape()
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    menu.unmount()
+    escape()
+    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+  })
+
+  it('under a card the chat waits on, Escape is the panel\'s own: it hides an idle panel', async () => {
+    const view = mount(state('idle'))
+    await ready()
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: [{ question: 'Which note?', options: [{ label: 'Groceries' }] }] })) })
+    await viewIs('island')
+    escape()
+    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+  })
+
+  it('an Escape that ends an IME composition does not hide the panel', async () => {
+    mount(state('idle'))
+    await ready()
+    press({ key: 'Escape', code: 'Escape', isComposing: true })
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+  })
+
+  it('a bare Escape neither hides nor stops a live run', async () => {
+    mount(state('running'))
+    await screen.findByTestId('desktop-agent-stop')
+    escape()
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  it('Command+D switches between voice and typing and keeps the choice', async () => {
+    mount(state('idle'))
+    const mode = await screen.findByTestId('desktop-agent-mode')
+    expect(mode).toHaveAttribute('data-mode', 'voice')
+    commandD()
+    expect(screen.getByTestId('desktop-agent-mode')).toHaveAttribute('data-mode', 'typing')
+    expect(localStorage.getItem(INPUT_MODE_STORAGE_KEY)).toBe('typing')
+    expect(document.activeElement).toBe(field())
+    commandD()
+    expect(screen.getByTestId('desktop-agent-mode')).toHaveAttribute('data-mode', 'voice')
+    await waitFor(() => expect(fx.startVoice).toHaveBeenCalledTimes(1))
+  })
+
+  it('the input switch shows and names what a press does: the other input', async () => {
+    mount(state('idle'))
+    const mode = await screen.findByTestId('desktop-agent-mode')
+    // Voice now: the switch offers typing.
+    expect(mode).toHaveAttribute('data-mode', 'voice')
+    expect(mode).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
+    // Its tooltip is its name, the native one the window's edge does not cut.
+    expect(mode).toHaveAttribute('title', i18nT('components.chatInput.type_label'))
+    expect(mode.querySelector('.lucide-keyboard')).not.toBeNull()
+    expect(mode.querySelector('.lucide-mic')).toBeNull()
+    expect(mode).not.toHaveAttribute('aria-pressed')
+    fireEvent.click(mode)
+    // Typing now: the switch offers voice.
+    const typing = screen.getByTestId('desktop-agent-mode')
+    expect(typing).toHaveAttribute('data-mode', 'typing')
+    expect(typing).toHaveAccessibleName(i18nT('components.chatInput.switch_to_voice'))
+    expect(typing).toHaveAttribute('title', i18nT('components.chatInput.switch_to_voice'))
+    expect(typing.querySelector('.lucide-mic')).not.toBeNull()
+    expect(typing.querySelector('.lucide-keyboard')).toBeNull()
+    expect(typing).not.toHaveAttribute('aria-pressed')
+  })
+
+  it('while listening the switch still offers typing, unpressed', async () => {
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
+    const mode = screen.getByTestId('desktop-agent-mode')
+    expect(mode).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
+    expect(mode).not.toHaveAttribute('aria-pressed')
+  })
+
+  it('Command+Shift+D does not switch', async () => {
+    mount(state('idle'))
+    await screen.findByTestId('desktop-agent-mode')
+    press({ key: 'D', code: 'KeyD', metaKey: true, shiftKey: true })
+    expect(screen.getByTestId('desktop-agent-mode')).toHaveAttribute('data-mode', 'voice')
+  })
+})
+
+describe('desktop agent panel: the shortcut', () => {
+  it('idle in voice mode: listens, and claims the microphone once the capture runs', async () => {
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(bridge.claimMic).toHaveBeenCalledTimes(1))
+    expect(calls).toEqual(['summon', 'startVoice', 'claimMic'])
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: true }))
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Listening')
+  })
+
+  it('voice off: points at its setup, focuses the field and leaves the microphone to the dashboard', async () => {
+    fx.sttReady = false
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    expect(await screen.findByTestId('desktop-agent-voice-off')).toHaveTextContent('Set up voice input in Settings')
+    expect(document.activeElement).toBe(field())
+    expect(bridge.claimMic).not.toHaveBeenCalled()
+    expect(bridge.reportState).not.toHaveBeenCalledWith({ live: false, listening: true })
+  })
+
+  it('voice unable to run: points at its setup', async () => {
+    fx.sttReady = false
+    fx.sttReason = 'unavailable'
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    expect(await screen.findByTestId('desktop-agent-voice-off')).toHaveTextContent('Set up voice input in Settings')
+    expect(bridge.claimMic).not.toHaveBeenCalled()
+  })
+
+  it('shows the dictation engine\'s error', async () => {
+    fx.voiceError = 'Microphone not found'
+    mount(state('idle'))
+    expect(await screen.findByText('Microphone not found')).toBeInTheDocument()
+  })
+
+  it('idle in typing mode: focuses the field and does not listen', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(document.activeElement).toBe(field()))
+    expect(fx.startVoice).not.toHaveBeenCalled()
+    expect(bridge.getMicStatus).not.toHaveBeenCalled()
+  })
+
+  // The mark has no field and the opened island's is not the pill's: the field
+  // the summons focuses mounts with the pill, after the press.
+  it.each([
+    ['the done mark', 'done', { state: 'idle', reason: '', target_app: '' }, false],
+    ['the stopped mark', 'stopped', { state: 'stopped', reason: 'person', target_app: '' }, false],
+    ['the island opened from the done mark', 'done', { state: 'idle', reason: '', target_app: '' }, true],
+  ] as const)('typing mode, the shortcut on %s shows the pill with its field focused', async (_where, ending, run, opened) => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state(run.state, { run: { ...run } }))
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', ending))
+    if (opened) await openIsland()
+    act(() => shortcut())
+    await viewIs('pill')
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('listening: sends what was heard', async () => {
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: true }))
+    act(() => shortcut())
+    expect(fx.stopVoice).toHaveBeenLastCalledWith('send')
+    expect(api.summonDesktopAgent).toHaveBeenCalledTimes(1)
+
+    // The engine hands over the transcript, then fires its release submit.
+    act(() => fx.host?.setInput('open Safari'))
+    act(() => fx.host?.onAutoSubmit())
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'open Safari' })))
+  })
+
+  it('live: stops the run', async () => {
+    mount(state('running'))
+    await screen.findByTestId('desktop-agent-stop')
+    await act(async () => { shortcut() })
+    expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
+    expect(api.summonDesktopAgent).not.toHaveBeenCalled()
+    expect(fx.startVoice).not.toHaveBeenCalled()
+  })
+
+  it('never asks macOS for the microphone: shows Allow microphone instead', async () => {
+    installBridge('not-determined')
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    expect(await screen.findByTestId('desktop-agent-allow-mic')).toHaveTextContent('Allow microphone in Settings')
+    expect(bridge.askMic).not.toHaveBeenCalled()
+    expect(bridge.claimMic).not.toHaveBeenCalled()
+    expect(fx.startVoice).not.toHaveBeenCalled()
+  })
+})
+
+describe('desktop agent panel: its own input', () => {
+  it('marks a pointer down and a key down in the window once each, before the page sees them', async () => {
+    mount(state('running'))
+    await openIsland()
+    vi.mocked(api.noteDesktopAgentPanelInput).mockClear()
+    // Capture phase: a control that stops the event still leaves the mark.
+    field().addEventListener('keydown', e => e.stopPropagation())
+    fireEvent.pointerDown(panel())
+    expect(api.noteDesktopAgentPanelInput).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(field(), { key: 'a', code: 'KeyA' })
+    expect(api.noteDesktopAgentPanelInput).toHaveBeenCalledTimes(2)
+  })
+
+  it('a refused mark throws nothing and shows nothing', async () => {
+    vi.spyOn(api, 'noteDesktopAgentPanelInput').mockRejectedValue(new ApiError(404, 'not found'))
+    mount(state('idle'))
+    await ready()
+    await act(async () => { fireEvent.pointerDown(panel()) })
+    expect(api.noteDesktopAgentPanelInput).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('stops marking once the panel unmounts', async () => {
+    const view = mount(state('idle'))
+    await ready()
+    view.unmount()
+    fireEvent.pointerDown(document.body)
+    fireEvent.keyDown(document.body, { key: 'a', code: 'KeyA' })
+    expect(api.noteDesktopAgentPanelInput).not.toHaveBeenCalled()
+  })
+})
+
+describe('desktop agent panel: approvals', () => {
+  const PENDING = { pendingApproval: { role: 'permission', content: '' }, approvalLabel: 'Click in Notes' }
+  const CARD = { role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: 'ap-1', tool_call_id: 'call-1' } }
+  const cardRow = (store: ReturnType<typeof createTestStore>) =>
+    selectSlotMessages(store.getState(), SLOT).find(m => m.role === 'permission')
+  const runTo = (view: ReturnType<typeof mount>, run: DesktopAgentState['run']) =>
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state(run.state, { run })) })
+  async function withCard(store = createTestStore()) {
+    const view = mount(state('running'), store)
+    await viewIs('mark')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD })) })
+    await screen.findByTestId('desktop-agent-approval')
+    return view
+  }
+
+  it('a card opens the island by itself, and the island closes back to the mark once it is answered', async () => {
+    const view = await withCard()
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    // Escape does not close a card the run waits on.
+    escape()
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    act(() => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'approved' })) })
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
+    await viewIs('mark')
+  })
+
+  it('the person\'s Stop settles the card as denied, so it goes', async () => {
+    const view = await withCard()
+    runTo(view, { state: 'stopped', reason: 'person', target_app: '' })
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
+    expect(cardRow(view.store)?.meta?.resolved).toBe('rejected')
+  })
+
+  it('the person\'s Stop clears every card the run raised, a coordinator\'s and a question included', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: {
+        role: 'permission', content: 'Write File', cls: 'msg msg-p',
+        meta: { approval_id: 'co-1', registry: 'coordinator', source: 'subagent', approval_target: { origin: 'coordinator', id: 'co-1', slot: SLOT, instance: 'inst-1' } },
+      } }))
+      view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: [{ question: 'Which note?', options: [{ label: 'Groceries' }] }] }))
+    })
+    await screen.findByTestId('desktop-agent-approval')
+    expect(screen.getByText('Which note?')).toBeInTheDocument()
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    runTo(view, { state: 'stopped', reason: 'person', target_app: '' })
+    // Stopped never shows beside a card that still asks.
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
+    expect(screen.queryByTestId('desktop-agent-approval')).toBeNull()
+    expect(screen.queryByText('Which note?')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-deny')).toBeNull()
+  })
+
+  it('a run that ended settles its card stale', async () => {
+    const view = await withCard()
+    runTo(view, { state: 'idle', reason: 'done', target_app: '' })
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
+    expect(cardRow(view.store)?.meta?.resolved).toBe('stale')
+  })
+
+  it('a run that is idle while its chat\'s turn still runs keeps the card', async () => {
+    const view = await withCard(runningStore())
+    runTo(view, { state: 'idle', reason: '', target_app: '' })
+    await screen.findByTestId('desktop-agent-stop')
+    expect(screen.getByTestId('desktop-agent-approval')).toBeInTheDocument()
+    expect(cardRow(view.store)?.meta?.resolved).toBeUndefined()
+  })
+
+  it('a paused run, and a stop for Computer Use turned off, keep the card in view', async () => {
+    const view = await withCard()
+    runTo(view, { state: 'paused', reason: 'takeover', target_app: 'Notes' })
+    await screen.findByTestId('desktop-agent-resume')
+    expect(screen.getByTestId('desktop-agent-approval')).toBeInTheDocument()
+    runTo(view, { state: 'stopped', reason: 'computer_use_off', target_app: '' })
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-resume')).toBeNull())
+    expect(screen.getByTestId('desktop-agent-approval')).toBeInTheDocument()
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    expect(cardRow(view.store)?.meta?.resolved).toBeUndefined()
+  })
+
+  it('an ordinary card is Deny or Allow', async () => {
+    fx.approval = PENDING
+    mount(state('running'))
+    const card = await screen.findByTestId('desktop-agent-approval')
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    expect(card).toHaveAttribute('data-deny-override', 'false')
+    expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
+    expect(screen.queryByTestId('deny-override-warning')).toBeNull()
+    fireEvent.click(screen.getByTestId('desktop-agent-allow'))
+    expect(fx.handleApprovalAction).toHaveBeenLastCalledWith('approved')
+    fireEvent.click(screen.getByTestId('desktop-agent-deny'))
+    expect(fx.handleApprovalAction).toHaveBeenLastCalledWith('rejected')
+  })
+
+  it.each([
+    ['Allow once', 'deny_override_once'],
+    ['Allow for this session', 'deny_override_session'],
+  ])('a security-rule override card offers the chat\'s override: %s', async (label, action) => {
+    fx.approval = {
+      ...PENDING,
+      approvalLabel: 'Running: rm -rf /',
+      approvalDenyRule: 'rm -rf /.*',
+      approvalDenyFamily: 'wipe',
+      approvalDenyDetail: 'Blocks recursive force-deletion rooted at the filesystem root.',
+      approvalDenyCommand: 'rm -rf /',
+    }
+    mount(state('running'))
+    const card = await screen.findByTestId('desktop-agent-approval')
+    expect(card).toHaveAttribute('data-deny-override', 'true')
+    // No plain Allow: it would answer a card only the override decisions settle.
+    expect(screen.queryByTestId('desktop-agent-allow')).toBeNull()
+    expect(screen.getByTestId('deny-override-warning')).toHaveTextContent('rm -rf /.*')
+    expect(screen.getByTestId('deny-override-command')).toHaveTextContent('rm -rf /')
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    fireEvent.click(screen.getAllByRole('menuitem').find(item => item.textContent?.startsWith(label))!)
+    expect(fx.handleApprovalAction).toHaveBeenCalledExactlyOnceWith(action)
+    fireEvent.click(screen.getByTestId('desktop-agent-deny'))
+    expect(fx.handleApprovalAction).toHaveBeenLastCalledWith('rejected')
+  })
+
+  it.each([
+    ['the panel\'s Stop', () => fireEvent.click(screen.getByTestId('desktop-agent-stop'))],
+    ['a stop the shell sent', () => shellStop()],
+  ])('from %s on, the card sends no decision, though the stop is still on its way', async (_, pressStop) => {
+    fx.approval = PENDING
+    let answerStop: (s: DesktopAgentState) => void = () => {}
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise(resolve => { answerStop = resolve }))
+    const view = mount(state('running'))
+    await screen.findByTestId('desktop-agent-approval')
+    act(() => {
+      pressStop()
+      // Allow pressed before the render that locks the card.
+      fireEvent.click(screen.getByTestId('desktop-agent-allow'))
+    })
+    expect(fx.handleApprovalAction).not.toHaveBeenCalled()
+    expect(screen.getByTestId('desktop-agent-allow')).toBeDisabled()
+    expect(screen.getByTestId('desktop-agent-deny')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('desktop-agent-allow'))
+    fireEvent.click(screen.getByTestId('desktop-agent-deny'))
+    expect(fx.handleApprovalAction).not.toHaveBeenCalled()
+    const stopped = state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })
+    await act(async () => { answerStop(stopped) })
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, stopped) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
+    expect(fx.handleApprovalAction).not.toHaveBeenCalled()
+  })
+
+  it('a security-rule override card is locked from the Stop too', async () => {
+    fx.approval = { ...PENDING, approvalDenyRule: 'rm -rf /.*', approvalDenyFamily: 'wipe', approvalDenyCommand: 'rm -rf /' }
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise(() => {}))
+    mount(state('running'))
+    await screen.findByTestId('desktop-agent-approval')
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    expect(screen.getByTestId('deny-override-trigger')).toBeDisabled()
+    expect(screen.getByTestId('desktop-agent-deny')).toBeDisabled()
+  })
+
+  it('a Stop whose request failed opens the card again', async () => {
+    fx.approval = PENDING
+    let failStop: () => void = () => {}
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise((_, reject) => { failStop = () => reject(new ApiError(500, 'down')) }))
+    mount(state('running'))
+    await screen.findByTestId('desktop-agent-approval')
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    expect(screen.getByTestId('desktop-agent-allow')).toBeDisabled()
+    await act(async () => { failStop() })
+    expect(screen.getByTestId('desktop-agent-allow')).not.toBeDisabled()
+    fireEvent.click(screen.getByTestId('desktop-agent-allow'))
+    expect(fx.handleApprovalAction).toHaveBeenCalledExactlyOnceWith('approved')
+  })
+
+  it('once the stopped run is no longer live, the next run\'s card is open', async () => {
+    fx.approval = PENDING
+    const view = mount(state('running'))
+    await screen.findByTestId('desktop-agent-approval')
+    await act(async () => { shellStop() })
+    expect(screen.getByTestId('desktop-agent-allow')).toBeDisabled()
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } })) })
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: false }))
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-allow')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('desktop-agent-allow'))
+    expect(fx.handleApprovalAction).toHaveBeenCalledExactlyOnceWith('approved')
+  })
+
+  it('a stop the shell sent while nothing ran leaves the next run\'s card open', async () => {
+    fx.approval = PENDING
+    const view = mount(state('idle'))
+    await screen.findByTestId('desktop-agent-approval')
+    await act(async () => { shellStop() })
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await screen.findByTestId('desktop-agent-stop')
+    expect(screen.getByTestId('desktop-agent-allow')).not.toBeDisabled()
+    fireEvent.click(screen.getByTestId('desktop-agent-allow'))
+    expect(fx.handleApprovalAction).toHaveBeenCalledExactlyOnceWith('approved')
+  })
+
+  it('a decision that did not land shows as an error while the card stays pending', async () => {
+    fx.approval = { ...PENDING, approvalNoticeKind: 'error', approvalNotice: 'Could not submit that decision.' }
+    mount(state('running'))
+    await screen.findByTestId('desktop-agent-approval')
+    const notice = screen.getByTestId('desktop-agent-approval-error')
+    expect(notice).toHaveTextContent('Could not submit that decision.')
+    expect(notice).not.toHaveTextContent(i18nT('components.askAgent.ask_the_agent'))
+    expect(screen.queryByTestId('desktop-agent-approval-status')).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('components.errorNotice.dismiss') }))
+    expect(fx.setApprovalNotice).toHaveBeenCalledWith(null)
+  })
+
+  it('a settled decision reads as status in the opened island, not as an error, and holds nothing open', async () => {
+    fx.approval = { approvalNoticeKind: 'settled', approvalNotice: 'Allowed' }
+    mount(state('running'))
+    await viewIs('mark')
+    await openIsland()
+    expect(screen.getByTestId('desktop-agent-approval-status')).toHaveTextContent('Allowed')
+    expect(screen.queryByTestId('desktop-agent-approval-error')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-approval')).toBeNull()
+  })
+})
+
+describe('desktop agent panel: questions', () => {
+  const QUESTIONS = [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Work' }] }]
+  const ask = (store: ReturnType<typeof createTestStore>, card: { ask_id?: string; card_id?: string; native?: boolean }) =>
+    act(() => { store.dispatch(setQuestionCard({ slot: SLOT, questions: QUESTIONS, ...card })) })
+  const answer = (label: string) => {
+    fireEvent.click(screen.getByText(label))
+    fireEvent.click(screen.getByText('Submit'))
+  }
+
+  it('a question opens the island, is answered through its wait, and the island closes back to the mark', async () => {
+    const resolve = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+    const view = mount(state('running'))
+    await viewIs('mark')
+    ask(view.store, { ask_id: 'ask-1' })
+    await viewIs('island')
+    answer('Groceries')
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith('ask-1', { 'Which note?': 'Groceries' }))
+    expect(fx.sendTurn).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByText('Which note?')).toBeNull())
+    await viewIs('mark')
+  })
+
+  it('the card is not held below its own height, so its buttons show', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    ask(view.store, { ask_id: 'ask-1' })
+    const region = await screen.findByTestId('desktop-agent-question')
+    expect(region).toHaveTextContent('Submit')
+    expect(region.className).not.toContain('max-h-')
+    expect(region.className).toContain('min-h-0')
+  })
+
+  it('shows only the desktop chat\'s card', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => { view.store.dispatch(setQuestionCard({ slot: 'other-chat', ask_id: 'ask-9', questions: QUESTIONS })) })
+    expect(screen.queryByText('Which note?')).toBeNull()
+    expect(panel()).toHaveAttribute('data-view', 'mark')
+  })
+
+  it('a native card\'s answer steers into the turn waiting on it', async () => {
+    const view = mount(state('running'), runningStore())
+    await viewIs('mark')
+    ask(view.store, { card_id: 'card-1', native: true })
+    await viewIs('island')
+    answer('Work')
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'Work', steer: true }))
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  it('any other answer is sent as a request and leaves the field\'s words', async () => {
+    const view = mount(state('idle'))
+    await ready()
+    type('my draft')
+    ask(view.store, {})
+    await viewIs('island')
+    answer('Work')
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ slot: SLOT, message: 'Work' })))
+    expect(calls).toEqual(['ask', 'sendTurn'])
+    await viewIs('mark')
+    await openIsland()
+    expect(field().value).toBe('my draft')
+  })
+
+  it('an answer whose wait is gone comes back into the field, unsent', async () => {
+    vi.spyOn(api, 'answerQuestion').mockRejectedValue(new ApiError(404, 'gone'))
+    const view = mount(state('running'))
+    await viewIs('mark')
+    ask(view.store, { ask_id: 'ask-1' })
+    await viewIs('island')
+    answer('Groceries')
+    await waitFor(() => expect(field().value).toBe('Groceries'))
+    expect(screen.getByTestId('desktop-agent-error')).toHaveTextContent(answerRestoredNotice(QUESTIONS))
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    expect(fx.sendTurn).not.toHaveBeenCalled()
+  })
+
+  describe('from the person\'s Stop until the run ends, no card is answered here', () => {
+    const STOPS = [
+      ['the panel\'s Stop', () => fireEvent.click(screen.getByTestId('desktop-agent-stop'))],
+      ['a stop the shell sent', () => shellStop()],
+    ] as const
+    const inCard = () => within(screen.getByTestId('desktop-agent-question'))
+    const submitOf = () => inCard().getByRole('button', { name: /Submit/ })
+    const dismissOf = () => inCard().getByRole('button', { name: i18nT('components.questionCard.dismiss_question_without_answering') })
+    const enterInAnswerField = () => fireEvent.keyDown(inCard().getByPlaceholderText(i18nT('components.questionCard.or_type_a_custom_answer')), { key: 'Enter', code: 'Enter' })
+    const PRESSES = [
+      ['Submit', () => fireEvent.click(submitOf())],
+      ['Dismiss', () => fireEvent.click(dismissOf())],
+      ['Enter in its answer field', enterInAnswerField],
+    ] as const
+    const CASES = STOPS.flatMap(([stop, pressStop]) => PRESSES.map(([control, pressCard]) => [stop, control, pressStop, pressCard] as const))
+    /** The panel's stop request, still on its way until the test answers it. */
+    function stopOnItsWay() {
+      let answerStop: (s: DesktopAgentState) => void = () => {}
+      vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise(resolve => { answerStop = resolve }))
+      return (s: DesktopAgentState) => answerStop(s)
+    }
+    const STOPPED = state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })
+
+    it.each(CASES)('from %s on, %s on a card with a wait answers nothing, though the stop is still on its way', async (_, _control, pressStop, pressCard) => {
+      const resolve = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+      const answerStop = stopOnItsWay()
+      const view = mount(state('running'))
+      await viewIs('mark')
+      ask(view.store, { ask_id: 'ask-1' })
+      await viewIs('island')
+      fireEvent.click(screen.getByText('Groceries'))
+      act(() => {
+        pressStop()
+        // Pressed before the render that locks the card.
+        pressCard()
+      })
+      expect(resolve).not.toHaveBeenCalled()
+      expect(submitOf()).toBeDisabled()
+      expect(dismissOf()).toBeDisabled()
+      fireEvent.click(submitOf())
+      fireEvent.click(dismissOf())
+      enterInAnswerField()
+      expect(resolve).not.toHaveBeenCalled()
+      await act(async () => { answerStop(STOPPED) })
+      act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, STOPPED) })
+      await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
+      expect(resolve).not.toHaveBeenCalled()
+    })
+
+    it.each(CASES)('from %s on, %s on a card with no wait sends no request and posts no dismissal', async (_, _control, pressStop, pressCard) => {
+      const dismissStatus = vi.spyOn(api, 'dismissQuestionCard').mockResolvedValue({ ok: true } as never)
+      stopOnItsWay()
+      const view = mount(state('running'))
+      await viewIs('mark')
+      ask(view.store, { card_id: 'card-1' })
+      await viewIs('island')
+      fireEvent.click(screen.getByText('Work'))
+      act(() => {
+        pressStop()
+        pressCard()
+      })
+      // A request's send starts by disarming the dictation, before anything it awaits.
+      expect(fx.disarmForSend).not.toHaveBeenCalled()
+      expect(fx.sendTurn).not.toHaveBeenCalled()
+      expect(dismissStatus).not.toHaveBeenCalled()
+      expect(screen.getByText('Which note?')).toBeInTheDocument()
+      expect(submitOf()).toBeDisabled()
+      expect(dismissOf()).toBeDisabled()
+    })
+
+    it('a Stop whose request failed opens the card again', async () => {
+      const resolve = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+      let failStop: () => void = () => {}
+      vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise((_, reject) => { failStop = () => reject(new ApiError(500, 'down')) }))
+      const view = mount(state('running'))
+      await viewIs('mark')
+      ask(view.store, { ask_id: 'ask-1' })
+      await viewIs('island')
+      fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+      expect(dismissOf()).toBeDisabled()
+      await act(async () => { failStop() })
+      expect(dismissOf()).not.toBeDisabled()
+      answer('Groceries')
+      expect(resolve).toHaveBeenCalledExactlyOnceWith('ask-1', { 'Which note?': 'Groceries' })
+    })
+
+    it.each([
+      ['steered into the turn a native card waits on', true],
+      ['sent as a request', false],
+    ])('an answer that reaches the panel is not %s: it comes back into the field', async (_, native) => {
+      stopOnItsWay()
+      vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(state('running'))
+      const store = native ? runningStore() : createTestStore()
+      if (native) store.dispatch(setQuestionCard({ slot: SLOT, card_id: 'card-1', native: true, questions: QUESTIONS }))
+      const { result } = renderHookWithProviders(() => useDesktopAgentPanel(), { store })
+      await waitFor(() => expect(result.current.slot).toBe(SLOT))
+      expect(result.current.live).toBe(true)
+      act(() => { void result.current.stop() })
+      expect(result.current.cardsOpen()).toBe(false)
+      act(() => { result.current.answerQuestion('Work') })
+      expect(fx.sendTurn).not.toHaveBeenCalled()
+      expect(fx.disarmForSend).not.toHaveBeenCalled()
+      expect(result.current.text).toBe('Work')
+    })
+
+    // The card reads the same lock first, so only the hook reaches this.
+    it('an answer that reaches the panel after the Stop comes back into a focused field', async () => {
+      stopOnItsWay()
+      vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(state('running'))
+      const { result } = renderHookWithProviders(() => useDesktopAgentPanel(), { store: createTestStore() })
+      await waitFor(() => expect(result.current.slot).toBe(SLOT))
+      // The field on screen, which the hook sees only through its ref.
+      const input = document.createElement('input')
+      document.body.append(input)
+      onTestFinished(() => input.remove())
+      act(() => result.current.fieldRef(input))
+      expect(document.activeElement).not.toBe(input)
+      act(() => { void result.current.stop() })
+      act(() => { result.current.answerQuestion('Work') })
+      expect(result.current.text).toBe('Work')
+      expect(document.activeElement).toBe(input)
+    })
+  })
+})
+
+describe('desktop agent panel: voice settings', () => {
+  it('the voice-off hint opens Settings > Voice in the main window and steps aside', async () => {
+    fx.sttReady = false
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    fireEvent.click(await screen.findByTestId('desktop-agent-voice-settings'))
+    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: '/settings/voice' })
+    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('desktop-agent-voice-off')).toBeNull()
+  })
+})

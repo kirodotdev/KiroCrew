@@ -594,6 +594,13 @@ class ResourceWakeDispatcher:
                 raise asyncio.CancelledError
             return True
         label = server_label(server)
+        # The values the dashboard copy fills in: the bell note and the transcript row.
+        copy: dict[str, str | int] = {
+            "subscription": subscription_id,
+            "server": label,
+            "limit": self._limit,
+            "day": day,
+        }
         body = (
             f"Resource subscription {subscription_id} on {label} reached its "
             f"{self._limit} wakes for {day} (UTC) and is paused until the next UTC day. "
@@ -605,6 +612,7 @@ class ResourceWakeDispatcher:
                 "Resource subscription paused",
                 body,
                 meta={"subscription": subscription_id, "server": label},
+                i18n={"id": "resource_wake_budget_paused", "params": copy},
             )
         except Exception as exc:  # noqa: BLE001 - the transcript row below still reports it
             logger.warning(
@@ -616,13 +624,7 @@ class ResourceWakeDispatcher:
             "notice",
             body,
             "msg msg-info",
-            meta=gn.gateway_notice_meta(
-                gn.GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED,
-                subscription=subscription_id,
-                server=label,
-                limit=self._limit,
-                day=day,
-            ),
+            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED, **copy),
         )
         if cancelled:
             raise asyncio.CancelledError

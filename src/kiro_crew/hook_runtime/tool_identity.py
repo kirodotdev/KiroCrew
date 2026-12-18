@@ -26,9 +26,11 @@ if TYPE_CHECKING:
         _GLOBAL_INLINE_FLAGS_RE,
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         _HOST_SEARCH_BUILTIN_TOOLS,
+        _MCP_ARGS_MAX_STRING,
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
+        _TOOL_REGEX_CACHE_MAX,
         _TOOL_TITLE_PREFIXES,
         CORE_MCP_SERVER,
         CU_CLASS_OBSERVE,
@@ -40,11 +42,14 @@ if TYPE_CHECKING:
         ToolHookResult,
         _bounded_pattern_search,
         _every_operation_names_a_path,
+        _tool_regex_cache,
+        _tool_regex_cache_lock,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
         computer_use_action_from_title,
         logger,
+        mcp_title_to_ref,
         policy_aliases,
         security,
         target_paths,
@@ -107,9 +112,9 @@ class ToolCall:
     #: ``description`` rather than the literal command (``select_tool_title`` in
     #: ``acp/_dispatch_parts/surfaced_text.py`` prefers ``description`` over ``command``), so it is
     #: UNTRUSTED for security decisions: every deny tier also runs against
-    #: ``command`` when one is present, and a match on EITHER denies. Auto-approve
-    #: stays keyed on the title only -- failing to auto-approve merely falls
-    #: through to interactive approval.
+    #: ``command`` when one is present, and a match on EITHER denies. A shell
+    #: call without a verified MCP identity has its ``auto_approve_tools`` grant
+    #: read from ``command``, never the title (``shell_grant_match``).
     title: str
     #: The ACP semantic kind (``read``/``edit``/``fetch``/…), passed through
     #: verbatim from the frame, so an arbitrary agent-influenced string. It lets
@@ -215,6 +220,13 @@ class ToolCall:
     #: ``spec-write-allowlist`` tier joins a relative write target to. ``""``
     #: leaves a relative target uncovered.
     spec_write_cwd: str = ""
+    #: ``AcpEvent.session_cwd``: the folder the host started or bound the session
+    #: in. The read-only tier auto-approves a Windows read of a share at or under it.
+    session_cwd: str = ""
+    #: ``AcpEvent.scratch_binding``: the ``KIROCREW_SCRATCH`` value the host gave the
+    #: session's process, which the self-kill floor writes into a ``$KIROCREW_SCRATCH/...``
+    #: read (``security.self_kill_scratch_var``). ``""`` leaves the read refused, as on main.
+    scratch_binding: str = ""
     #: ``AcpEvent.spec_denied_grant``: grants that hold only after the
     #: ``spec-denies`` row finds no deny naming the call. ``None`` grants nothing.
     spec_denied_grant: SpecDeniedGrant | None = None
@@ -252,13 +264,38 @@ class ToolCall:
     #: its own name and its kiro-cli policy name, and the deepseek half of the
     #: read-only built-in proof.
     deepseek_tool_name: str = ""
+    #: The ``mcp__<server>__<tool>`` name the harness's own ``tool_call`` frame
+    #: stated for the call (:func:`stated_mcp_name`). claude-agent-acp sends no
+    #: ``_meta.kiro`` and titles an MCP call ``<server>: <tool>``, so this is the
+    #: only place such a call keeps the name a deny rule is written in. A deny
+    #: target, and the ``mcp-auto-deny`` tier's reading of a call with no server.
+    #: Never a grant: which ``__`` ends the server is a guess.
+    stated_mcp_name: str = ""
+    #: Whether the name the harness's own ``tool_call`` frame stated
+    #: (``AcpEvent.harness_tool_id``) is one of claude's file-write built-ins
+    #: (:func:`kiro_crew.agent_sdk.is_claude_file_write`). claude-agent-acp states
+    #: ``NotebookEdit`` as kind ``other`` with no diff block, so only this name puts
+    #: it before the ``spec-write-allowlist`` row. Read by that row alone; never a grant.
+    stated_file_write: bool = False
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
+    #: The engine or adapter named the call its backend's own sub-agent tool
+    #: (:func:`names_subagent_tool`), so the spawn policy judges it with or without
+    #: a target. Never a grant.
+    subagent_tool: bool = False
     #: The agent that ACTUALLY ran (``read_effective_agent``), never the slot's
     #: alias: the app-own-server grant recovers a builtin app's identity from it
     #: for a slot that carries none. Not on the event, so ``from_event`` leaves it
     #: empty unless the site overrides it; empty yields no identity (fail-closed).
     resolved_agent: str = ""
+    #: The agent the session was started with (``wrapper_chain.effective_agent``,
+    #: the reading behind ``resolved_agent``), for a surface that stamps no
+    #: ``resolved_agent``. A subagent and a task step stamp the one the session's own
+    #: switch moved it to; else a subagent stamps the agent its run names, since its
+    #: shared runtime's ``_agent`` is the parent's. Read only to check a standing
+    #: grant's launch binding (``tool_grant_launch_audit``), so it lends no app
+    #: identity. Not on the event; empty leaves the binding unchecked.
+    served_agent: str = ""
     #: ``(app, agent)`` of an unattended run that has no slot: the app the gateway
     #: stamped on the run (a cron job's ``created_by``) and the agent that actually
     #: ran it. Read by the ``app-own-tools`` grant alone, and only when the surface
@@ -286,6 +323,7 @@ class ToolCall:
         ``resolved_agent`` the event does not carry). A name that is not a field is
         a ``TypeError`` at the site, never a silently ignored keyword.
         """
+        from kiro_crew.agent_sdk import is_claude_file_write
         from kiro_crew.agent_sdk.kas_tool_view import worker_deny_records
 
         unknown = set(overrides) - set(cls.__dataclass_fields__)
@@ -321,6 +359,8 @@ class ToolCall:
                 getattr(event, "spec_write_allowlist", None)
             ),
             "spec_write_cwd": _plain_str(getattr(event, "spec_write_cwd", "")),
+            "session_cwd": _plain_str(getattr(event, "session_cwd", "")),
+            "scratch_binding": _plain_str(getattr(event, "scratch_binding", "")),
             "spec_denied_grant": as_spec_denied_grant(getattr(event, "spec_denied_grant", None)),
             "spec_unjudged_denies": worker_deny_records(getattr(event, "spec_unjudged_denies", ())),
             "spec_shell_readonly": getattr(event, "spec_shell_readonly", False) is True,
@@ -332,7 +372,12 @@ class ToolCall:
             "harness_builtin_tool": getattr(event, "harness_builtin_tool", "") or "",
             "fetch_url": proven_fetch_url(event),
             "deepseek_tool_name": getattr(event, "deepseek_tool_name", "") or "",
+            "stated_mcp_name": stated_mcp_name(event),
+            "stated_file_write": is_claude_file_write(
+                _plain_str(getattr(event, "harness_tool_id", ""))
+            ),
             "spawn_target": getattr(event, "spawn_target", "") or "",
+            "subagent_tool": names_subagent_tool(event),
         }
         values.update(overrides)
         return cls(**values)
@@ -340,9 +385,9 @@ class ToolCall:
     def kwargs(self) -> dict[str, Any]:
         """The event-derived keywords of ``HookManager.on_tool_call`` for this call.
 
-        ``title``, ``resolved_agent`` and ``app_run`` are left out: a site passes
-        the title positionally and the other two beside the surface keywords, so a
-        splat of this dict can never collide with any of them.
+        ``title``, ``resolved_agent``, ``served_agent`` and ``app_run`` are left
+        out: a site passes the title positionally and the others beside the surface
+        keywords, so a splat of this dict can never collide with any of them.
         """
         return {
             "tool_kind": self.kind,
@@ -362,6 +407,8 @@ class ToolCall:
             "spec_shell_allowlist": self.spec_shell_allowlist,
             "spec_write_allowlist": self.spec_write_allowlist,
             "spec_write_cwd": self.spec_write_cwd,
+            "session_cwd": self.session_cwd,
+            "scratch_binding": self.scratch_binding,
             "spec_denied_grant": self.spec_denied_grant,
             "spec_unjudged_denies": self.spec_unjudged_denies,
             "spec_shell_readonly": self.spec_shell_readonly,
@@ -371,7 +418,10 @@ class ToolCall:
             "harness_builtin_tool": self.harness_builtin_tool,
             "fetch_url": self.fetch_url,
             "deepseek_tool_name": self.deepseek_tool_name,
+            "stated_mcp_name": self.stated_mcp_name,
+            "stated_file_write": self.stated_file_write,
             "spawn_target": self.spawn_target,
+            "subagent_tool": self.subagent_tool,
         }
 
     def names_fetch_url(self, text: str) -> bool:
@@ -416,6 +466,23 @@ def _allowlist_patterns(value: object) -> tuple[str, ...] | None:
     if not isinstance(value, (tuple, list)):
         return ()
     return tuple(p for p in value if isinstance(p, str) and p)
+
+
+def raw_shell_commands(call: Any) -> list[str]:
+    """*call*'s own ``command``/``cmd`` argument when no shell command was recovered.
+
+    The source ``GateFacts.raw_shell_commands`` judges, shared with soft confirm
+    (``security.soft_confirm.event_command``) so the two readings cannot drift.
+    Empty for a call that names its MCP server.
+    """
+    raw_params = call.raw_params
+    commands: list[str] = []
+    if not call.command and not call.mcp_server and isinstance(raw_params, dict):
+        for key in ("command", "cmd"):
+            raw_command = raw_params.get(key)
+            if isinstance(raw_command, str) and raw_command and raw_command not in commands:
+                commands.append(raw_command)
+    return commands
 
 
 def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
@@ -859,7 +926,9 @@ def set_builtin_app_agents(mapping: "Mapping[str, str]") -> None:
     Called beside the two sets (``builtin_adoption_gate.publish_gate_app_trust``)
     with ``apps.execution.builtin_app_agents()`` —
     derived only from shipped manifests whose install is builtin-owned (or adopted
-    with a kept server, ``apps.builtin_adoption_gate``), with
+    from its pin with a kept server or with agent tools its wheel copy declares,
+    ``apps.builtin_adoption_gate``; once a release deleted that copy, the agent
+    names its pin row froze), with
     ambiguous names already dropped. Dependency-inverted like
     ``set_builtin_app_names`` so ``hooks`` never imports ``apps``. Idempotent; a
     later call replaces the map.
@@ -894,7 +963,9 @@ def _builtin_app_for_agent(resolved_agent: str) -> str:
     itself is built solely from IMMUTABLE shipped manifests, so nothing the
     client sent decides which app an agent belongs to.
 
-    Used ONLY to satisfy the app-own-server auto-approve. Deliberately NOT
+    Used ONLY to satisfy the app-own-server auto-approve and the app-own-tools
+    one (``apps.own_agent_tools.gate_grants``, which also needs the run's own app
+    stamp to name the same app). Deliberately NOT
     written back to ``Slot._app``: that field also drives app ISOLATION (which
     app may delete or retitle a slot), so marking a dashboard-created slot
     app-owned would widen those checks. Pure in-memory lookup; fail-closed before
@@ -925,6 +996,86 @@ def mcp_identity_ref(mcp_server_name: str, mcp_tool_name: str) -> str:
     if not mcp_tool_name:
         return f"@{mcp_server_name}"
     return f"@{mcp_server_name}/{mcp_tool_name}"
+
+
+def mcp_deny_refs(call: ToolCall, normalized: str) -> list[str]:
+    """The spellings of *call*'s MCP identity the ``mcp-auto-deny`` tier matches:
+    ``@server/tool``, ``Running: @server/tool`` and the bare ``@server``.
+
+    The identity is the ``_meta.kiro`` server/tool pair when the call carries one
+    (verified or not). A call with no server is read from the two places a harness
+    that sends no ``_meta.kiro`` (claude) names its MCP tool as
+    ``mcp__<server>__<tool>``: its title without the display prefix (*normalized*),
+    and the name its ``tool_call`` frame stated (:attr:`ToolCall.stated_mcp_name`),
+    which is all that keeps the name once the title reads ``<server>: <tool>``.
+    Each goes through ``mcp_title_to_ref``, the last-``__`` split the governance
+    ceilings use, and a rule on either denies. This reading feeds that deny and
+    nothing else: the title is agent-influenced and the split is a guess, so no
+    grant tier ever sees it.
+    """
+    if call.mcp_server:
+        tool_ref = mcp_identity_ref(call.mcp_server, call.mcp_tool)
+        identities = [(tool_ref, mcp_identity_ref(call.mcp_server, ""))]
+    else:
+        tool_refs = [
+            mcp_title_to_ref(name)
+            for name in dict.fromkeys((normalized, call.stated_mcp_name))
+            if name.startswith("mcp__")
+        ]
+        identities = [(ref, ref.partition("/")[0]) for ref in tool_refs]
+    return [
+        ref
+        for tool_ref, server_ref in identities
+        if server_ref != "@"
+        for ref in (tool_ref, f"Running: {tool_ref}", server_ref)
+    ]
+
+
+def stated_mcp_name(event: object) -> str:
+    """The ``mcp__<server>__<tool>`` name the harness stated for the call, or ``""``.
+
+    Read from ``harness_tool_id``, the name the harness itself stamped on the
+    preceding ``tool_call`` frame (claude: ``claude#mcp__srv__tool``), never from
+    the title. Any other stated name, and an id no harness table qualifies, is ``""``.
+    """
+    # Imported at call time, as in ``proven_fetch_url``.
+    from kiro_crew.agent_sdk import harness_id_tool_name
+
+    name = harness_id_tool_name(_plain_str(getattr(event, "harness_tool_id", "")))
+    return name if name.startswith("mcp__") else ""
+
+
+def names_subagent_tool(event: object) -> bool:
+    """Whether the engine or adapter named the call its backend's own sub-agent tool.
+
+    Read from the stated identity only, never the title: the ``_meta`` tool name of
+    a built-in under a kiro-cli spelling of ``use_subagent`` (kiro-cli's
+    ``subagent``), KAS's own ``toolId`` for either of its sub-agent tools
+    (``invoke_sub_agent``, or a per-agent ``subagent_<id>``), or a
+    ``<backend>#<tool>`` id that backend's table lists under ``use_subagent``
+    (MiMo Code's ``actor``).
+    """
+    # Imported at call time, as in ``proven_fetch_url``.
+    from kiro_crew.agent_sdk import is_harness_subagent
+    from kiro_crew.platform.tool_names import (
+        KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME,
+        KIRO_CLI_TOOL_SPELLINGS,
+    )
+
+    name = _plain_str(getattr(event, "tool_name", ""))
+    if not getattr(event, "mcp_server_name", "") and (
+        KIRO_CLI_TOOL_SPELLINGS.get(name, name) == "use_subagent"
+    ):
+        return True
+    tool_id = _plain_str(getattr(event, "harness_tool_id", ""))
+    # KAS's per-agent spelling, as ``acp.kas_subagent_targets._PER_AGENT_TOOL_PREFIXES``
+    # lists it; hook_runtime may not import ``kiro_crew.acp``.
+    if getattr(event, "kas_builtin_ids", False) is True and (
+        tool_id in KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"]
+        or tool_id.startswith("subagent_")
+    ):
+        return True
+    return is_harness_subagent(tool_id)
 
 
 def proven_fetch_url(event: object) -> str:
@@ -1122,7 +1273,10 @@ def _context_matches(matcher: str, mode: str, context: str) -> bool:
         # still inherit the matcher default. Suppressing the prefix for every
         # scoped group accidentally made the suffix case-sensitive too.
         pattern = matcher if _has_global_inline_flags(matcher) else f"(?i){matcher}"
-        result = _bounded_pattern_search(pattern, context)
+        # The context is a whole message or final answer, so it gets the
+        # per-string cap rather than the tool-argument default; the child's
+        # timeout still bounds a backtracking pattern.
+        result = _bounded_pattern_search(pattern, context, max_value_len=_MCP_ARGS_MAX_STRING)
         if result is None:
             # Timeout, oversized, or invalid pattern — fail closed (no match)
             logger.warning("Hook regex matcher timed out or invalid: %s", matcher[:80])
@@ -1147,6 +1301,21 @@ def _tool_matches(pattern: str, tool_name: str) -> bool:
     return fnmatch.fnmatch(tool_name.lower(), pattern.lower())
 
 
+def _grant_matches(pattern: str, tool_name: str) -> bool:
+    """Match an ``auto_approve_tools`` grant the way :func:`_tool_matches` does,
+    except that ``/`` and ``\\`` stay different characters.
+
+    ``fnmatchcase`` on lowered strings, not ``fnmatch``: on Windows ``fnmatch``
+    runs ``ntpath.normcase``, which also folds ``/`` into ``\\``, so a grant for
+    ``Running: del /q foo`` would approve ``Running: del \\q foo``. Deny and
+    confirm lists keep :func:`_tool_matches`; folding there only denies or asks
+    more.
+    """
+    if pattern == "*":
+        return True
+    return fnmatch.fnmatchcase(tool_name.lower(), pattern.lower())
+
+
 def _hook_matcher_alternatives(matcher: str) -> list[str]:
     """The patterns a PreToolUse/PostToolUse hook's tool *matcher* stands for.
 
@@ -1167,6 +1336,34 @@ def _hook_tool_matches(matcher: str, tool_name: str) -> bool:
     there a ``|`` meaning would widen a saved pattern.
     """
     return any(_tool_matches(alt, tool_name) for alt in _hook_matcher_alternatives(matcher))
+
+
+def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
+    """Whether the regex *pattern* finds a match in *tool_id*, the call's stated tool id.
+
+    ``re.search`` semantics, case-sensitive, as the engine tests a hook file's
+    matcher. Run by :func:`_bounded_pattern_search`, the bounded child
+    :func:`_context_matches` also uses, so a pattern past its length cap, an invalid
+    one or one that does not finish in time counts as no match and the hook does not
+    run; that is logged. Completed answers are kept in ``_tool_regex_cache`` per
+    ``(pattern, tool_id)``, so a repeated pair starts no child.
+    """
+    key = (pattern, tool_id)
+    with _tool_regex_cache_lock:
+        cached = _tool_regex_cache.get(key)
+        if cached is not None:
+            _tool_regex_cache.move_to_end(key)
+            return cached
+    found = _bounded_pattern_search(pattern, tool_id)
+    if found is None:
+        logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+        return False
+    with _tool_regex_cache_lock:
+        _tool_regex_cache[key] = found
+        _tool_regex_cache.move_to_end(key)
+        while len(_tool_regex_cache) > _TOOL_REGEX_CACHE_MAX:
+            _tool_regex_cache.popitem(last=False)
+    return found
 
 
 def _has_global_inline_flags(pattern: str) -> bool:

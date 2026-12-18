@@ -246,7 +246,7 @@ async def test_a_held_steer_is_recorded_when_the_turn_reads_it(_held):
     _held.cs.crew_steer_consumed(state, slot, "use main")
     await asyncio.gather(*state._background_tasks)
     assert _held.calls == [(CONDUCTOR, WORKER, "use main")]
-    # Read once, recorded once.
+    # A repeat of the same steer is recorded only once.
     _held.cs.crew_steer_consumed(state, slot, "use main")
     assert not state._background_tasks and len(_held.calls) == 1
 

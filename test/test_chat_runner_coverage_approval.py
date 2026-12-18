@@ -11,6 +11,9 @@ shared builders are in ``chat_runner_coverage_helpers.py``.
 from __future__ import annotations
 
 import json
+import ntpath
+import os
+import posixpath
 import time
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -28,8 +31,9 @@ from chat_runner_coverage_helpers import (
     _write_recorder,
 )
 
-from kiro_crew import name_grant
+from kiro_crew import hooks, name_grant, person_ask
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
     GrantDeadline,
     base_trust_patterns,
@@ -47,6 +51,24 @@ def _card_outcomes(slot) -> list:
 
 def _tool_rows(slot) -> list[str]:
     return [m.get("content", "") for m in slot.messages if m.get("role") == "tool"]
+
+
+class _NtOs:
+    """``os`` as a Windows gateway sees it, for the share test alone."""
+
+    name, sep, altsep, path = "nt", "\\", "/", ntpath
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+class _PosixOs:
+    """``os`` as a macOS or Linux gateway sees it, whatever the host running the test."""
+
+    name, sep, altsep, path = "posix", "/", None, posixpath
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
 
 
 # ── _run_chat: auto-approve rungs ─────────────────────────────────────────
@@ -67,6 +89,127 @@ class TestRunChatAutoApproveRungs:
             chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=None)
         ):
             yield
+
+    @staticmethod
+    def _plan_handoff() -> LLMEvent:
+        """KAS's ``update_workflow`` plan approval in a chat."""
+        plan = _permission(
+            title="Add 2 workflow steps to wf_1",
+            tool_input="{}",
+            tool_kind="other",
+            is_shell=False,
+        )
+        plan.harness_tool_id = "update_workflow"
+        return plan
+
+    @pytest.mark.parametrize("grant", ["trust", "yolo"])
+    @pytest.mark.asyncio
+    async def test_a_kas_plan_handoff_goes_ahead_under_trust_or_yolo(self, tmp_path, grant):
+        """Trust or a live YOLO answers KAS's plan approval like any other request."""
+        # Given: a chat in Trust, or reached by a live YOLO
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        if grant == "trust":
+            slot._trust = True
+        else:
+            state.is_yolo_active = MagicMock(return_value=True)
+            state.yolo_reaches = MagicMock(return_value=True)
+        _set_stream(client, [self._plan_handoff(), _complete()])
+        # A request shown anyway is declined at once, so the test fails on its asserts.
+        state.push_slots_update.side_effect = lambda: _answer_card(slot, "rejected")
+        # When: KAS asks to approve a workflow plan
+        await _drive(state, slot)
+        # Then: it goes ahead with no permission request
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+        assert not [m for m in slot.messages if m.get("role") == "permission"]
+
+    @pytest.mark.parametrize("mode", ["trust", "yolo"])
+    @pytest.mark.asyncio
+    async def test_a_waiting_kas_plan_handoff_is_answered_by_a_mode_switch(self, tmp_path, mode):
+        """In Normal mode the plan asks, and a Trust or YOLO switch answers it."""
+        from kiro_crew.dashboard.chat_api import slot_approval
+
+        # Given: a Normal chat whose plan approval waits for the person
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [self._plan_handoff(), _complete()])
+        asked: list[str] = []
+
+        def _switch_when_registered():
+            future = slot._approval_futures.get("req-cov-1")
+            if future is not None and not future.done():
+                asked.append("asked")
+                # When: the person switches the chat to Trust or YOLO
+                slot_approval._sweep_pending_approvals(state, slot, mode, lambda c: c)
+                # (a request the switch left pending is declined here)
+                _answer_card(slot, "rejected")
+
+        state.push_slots_update.side_effect = _switch_when_registered
+        await _drive(state, slot)
+        # Then: the request was shown, and the switch approved it
+        assert asked == ["asked"]
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+
+    @pytest.mark.asyncio
+    async def test_a_kas_plan_approval_shows_no_person_ask_notice(self, tmp_path):
+        """The chat turn takes KAS's plan approval like any other request, so in Normal
+        mode ``person_ask``'s plan term adds no "Auto-approve not applied" line to the chat."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        plan = _permission(
+            title="Add 2 workflow steps to wf_1",
+            tool_input="{}",
+            tool_kind="other",
+            is_shell=False,
+        )
+        plan.harness_tool_id = "update_workflow"
+        _set_stream(client, [plan, _complete()])
+        prompted: list[str] = []
+
+        def _allow_once_when_registered():
+            future = slot._approval_futures.get("req-cov-1")
+            if future is not None and not future.done():
+                prompted.append("card")
+                future.set_result("approved")
+
+        state.push_slots_update.side_effect = _allow_once_when_registered
+        await _drive(state, slot)
+
+        assert prompted == ["card"], "the plan reached the person's card"
+        shown = [str(m.get("content", "")) for m in slot.messages]
+        assert not [text for text in shown if person_ask.PLAN_HELD_PHRASE in text], shown
+
+    @staticmethod
+    def _kas_question(*, answers_only: bool = True) -> LLMEvent:
+        """A ``user_input`` question the chat's own KAS session asks.
+
+        The shape of kiro-agent's legacy bridge (``acp-event-adapter.ts``
+        ``handleUserInputViaPermissionRequest``): the question as the title, one
+        ``allow_once`` option per answer, no reject, no ``_meta.kiro.toolId``.
+        """
+        question = _permission(
+            title="Which branch should I target?",
+            tool_input="",
+            tool_kind="other",
+            is_shell=False,
+        )
+        question.options = [{"id": "q1-main", "label": "main"}, {"id": "q1-dev", "label": "dev"}]
+        question.kas_builtin_ids = True
+        question.answers_only = answers_only
+        return question
+
+    @pytest.mark.asyncio
+    async def test_a_kas_tool_approval_under_trust_is_still_auto_approved(self, tmp_path):
+        """Control: a KAS request that offers a reject is a tool approval, and Trust answers it."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._trust = True
+        _set_stream(client, [self._kas_question(answers_only=False), _complete()])
+
+        await _drive(state, slot)
+
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+        assert not [m for m in slot.messages if m.get("role") == "permission"]
 
     @pytest.mark.asyncio
     async def test_a_non_shell_approval_mints_no_shell_witness(self, tmp_path):
@@ -713,6 +856,42 @@ class TestRunChatAutoApproveRungs:
             and c.kwargs.get("outcome") == "auto_approved"
         ]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("on_windows", [True, False])
+    async def test_trust_reads_asks_for_a_windows_read_of_an_unfamiliar_share(
+        self, tmp_path, monkeypatch, on_windows
+    ):
+        """On Windows opening a share signs in to its host, so a read naming one the
+        tool gate asks for goes to the card under trust-reads too, and the card
+        offers no trust-reads grant that would not cover it; elsewhere it is a path
+        and trust-reads approves it."""
+        monkeypatch.setattr(hooks, "os", _NtOs() if on_windows else _PosixOs())
+        # ``raising=False``: prove.py runs this test against the base too.
+        monkeypatch.setattr(hooks, "_mapped_drives", dict, raising=False)
+        command = "cat //host.invalid/share/notes.txt"
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._trust_reads = True
+        _set_stream(
+            client,
+            [_permission(tool_input=json.dumps({"command": command})), _complete()],
+        )
+        slot._empty_response_retries = 2
+        with (
+            patch.object(chat_runner, "sel") as mock_sel,
+            patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+        ):
+            mock_sel.return_value = MagicMock()
+            await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+
+        if not on_windows:
+            client.approve_tool.assert_awaited()
+            return
+        client.approve_tool.assert_not_awaited()
+        cards = [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
+        assert cards and all(not card.get("is_read_only") for card in cards), cards
+
     # ── Reads mode and Kiro Crew's own read-only MCP tools ───────────────────
 
     @staticmethod
@@ -989,7 +1168,7 @@ class TestRunChatAutoApproveRungs:
         client.approve_tool.side_effect = transport.approve_tool
         monkeypatch.setattr(permission_floor, "refusal_for", lambda _event: None)
 
-        async def _expire_while_checking(_command):
+        async def _expire_while_checking(_command, **_):
             # The executor hop lasts past the deadline (a slow pool, a host
             # suspended mid-call): the grant is live when matched, gone after.
             slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
@@ -1089,6 +1268,25 @@ class TestRunChatAutoApproveRungs:
 
 
 class TestRunChatApprovalWindow:
+    @pytest.mark.asyncio
+    async def test_a_trust_reads_press_rechecks_held_step_approvals(self, tmp_path):
+        """A Trust-reads answer changes the chat's mode, so held Kiro Workflows
+        steps are judged again once, with no chat whose held calls it approved."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [_permission(), _complete()])
+        state.push_slots_update.side_effect = lambda: _answer_card(slot, "approved_trust_reads")
+
+        with patch(
+            "kiro_crew.dashboard.kas_workflow_triggers.recheck_step_approvals",
+            new=AsyncMock(return_value=0),
+        ) as recheck:
+            await _drive(state, slot)
+
+        assert slot._trust_reads is True
+        recheck.assert_awaited_once_with()
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+
     @pytest.mark.asyncio
     async def test_non_shell_card_separates_display_from_collision_free_trust_key(self, tmp_path):
         state, client = _runner_state(tmp_path)

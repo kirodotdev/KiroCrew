@@ -52,7 +52,7 @@ _STEPERR_DRAIN_S = 5.0
 
 #: The Dev Fleet gateway reads this process's merged output with
 #: ``asyncio.StreamReader.readline()``, whose limit is 64 KiB of BYTES
-#: (``dev_fleet/runtime.py``). A line past it raises there, and that handler
+#: (Dev Fleet's ``runtime.py``). A line past it raises there, and that handler
 #: reaps the whole process tree -- so the ceiling forwarded under is not ours to
 #: pick.
 _GATEWAY_LINE_BYTES = 64 * 1024
@@ -766,6 +766,8 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # one open.
         for pump in pumps:
             pump.join(timeout=_STEPERR_DRAIN_S)
+        if any(pump.is_alive() for pump in pumps):
+            _say(f"  step pid={proc.pid} exited rc={rc}, output pipe still held")
     except BaseException:
         # An interrupt (Ctrl-C on a long pip/npm step, a shutdown signal)
         # unwinds this frame; without this the step keeps mutating the
@@ -774,6 +776,7 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # callers, kept here because the relay took over its spawn.
         proc.kill()
         proc.wait()
+        _say(f"  step pid={proc.pid} killed on interrupt")
         raise
     if rc != 0:
         _last_failed_step = (idx, list(tail))
@@ -862,8 +865,8 @@ def _find_uv() -> str | None:
 
     Resolution is :func:`kiro_crew.env.resolve_uv` — ``uv`` is a declared
     dependency shipped as a wheel, located through ``uv.find_uv_bin()`` and then
-    ``PATH`` — the same ladder the pptx-maker engine uses. ``None`` is a
-    reportable condition (the pip path runs), never an exception.
+    ``PATH`` — the same ladder the backend SDK's ``uv_executable`` answers. ``None``
+    is a reportable condition (the pip path runs), never an exception.
     """
     if not env_flag_enabled(USE_UV_ENV):
         return None

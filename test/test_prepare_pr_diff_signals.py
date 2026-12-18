@@ -20,12 +20,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -315,7 +317,14 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture
@@ -355,6 +364,94 @@ def test_end_to_end_inventory_alone_is_unchanged(repo: Path) -> None:
     assert rc == 0
     assert "=== Files (name-status) ===" in out
     assert "Body check" not in out
+
+
+def test_the_default_base_is_the_remote_branch_even_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no base argument, the base comes from ``refs/remotes/origin/HEAD`` and is
+    read as ``refs/remotes/origin/<base>``. Beside a local branch named
+    ``origin/trunk``, git's ``--short`` record turns into ``remotes/origin/trunk``,
+    and a short ``origin/trunk`` names that branch, here left at HEAD, so the change
+    would read as empty. ``main`` runs in this process."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+    monkeypatch.chdir(repo)
+
+    assert ds.main(["diff_signals.py"]) == 0
+
+    assert "src/kiro_crew/chat/send.py" in capsys.readouterr().out
+
+
+def test_a_missing_remote_base_is_reported_even_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A local branch named ``origin/main`` does not stand in for an unfetched base:
+    the check that the base exists asks for ``refs/remotes/origin/main``."""
+    _git(repo, "branch", "origin/main", "HEAD")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    monkeypatch.chdir(repo)
+
+    assert ds.main(["diff_signals.py", "main"]) == 2
+
+    assert "origin/main not found" in capsys.readouterr().err
+
+
+def test_every_read_of_the_base_names_the_remote_ref_in_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The three CI check scripts, the branch title and the sibling check's merge base
+    are read from ``refs/remotes/origin/<base>``, never the short ``origin/<base>`` a
+    local branch of that name would answer. git and the check scripts' own runs are
+    stubbed: what this pins is the ref each read names."""
+    reads: list[list[str]] = []
+
+    def recording_run(args):
+        reads.append(list(args))
+        return 0, "x", ""
+
+    def no_child(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(ds, "run", recording_run)
+    monkeypatch.setattr(ds, "subprocess", SimpleNamespace(run=no_child))
+
+    ds.branch_title("main")
+    ds.template_check("", "main")
+    ds.sibling_check("", "main")
+    ds.proof_check("", "main", "unused-git-dir")
+
+    named = [arg for argv in reads for arg in argv[1:] if "origin/" in arg]
+    assert {arg.split(":")[0].split("..")[0] for arg in named} == {"refs/remotes/origin/main"}
+    assert sum(argv[1:2] == ["show"] for argv in reads) == 3
+    assert any(argv[1:2] == ["merge-base"] for argv in reads)
+
+
+def test_branch_title_is_the_subject_of_a_signed_commit_under_show_signature(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``log.showSignature`` git prints a signed commit's verification lines
+    before its ``--pretty=oneline`` line, where the subject is read."""
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
+    key = tmp_path / "signing-key"
+    subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
+    )
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "config", "gpg.format", "ssh")
+    _git(repo, "config", "user.signingkey", str(key))
+    _git(repo, "commit", "-q", "-S", "--allow-empty", "-m", "fix: the subject")
+    _git(repo, "config", "log.showSignature", "true")
+    monkeypatch.chdir(repo)
+
+    assert ds.branch_title("main") == "fix: the subject"
 
 
 def _body(repo: Path) -> Path:
@@ -510,7 +607,8 @@ TEMPLATE_CHECK = ROOT / ".github" / "scripts" / "pr-description-check.sh"
 TEMPLATE_BODY = (
     "## Problem / Motivation\n\n**Goal:** send once.\n\n## Why it matters\n\nx\n\n"
     "## Not a goal\n\nx\n\n## What changed\n\nchat/send.py sends once. security.py "
-    "allows it. .github is weakened.\n\n## Tests\n\nx\n"
+    "allows it. .github is weakened.\n\n## Tests\n\nx\n\n"
+    "## Real-machine verification\n\nN/A -- the diff runs nothing.\n"
 )
 
 

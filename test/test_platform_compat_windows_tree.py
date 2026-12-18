@@ -13,9 +13,12 @@ are pinned to module scope. A topic of the ``test_platform_compat`` family; see
 
 from __future__ import annotations
 
+import ctypes
 import os
+import struct
 import threading
 import types
+from ctypes import wintypes
 
 import pytest
 
@@ -1201,7 +1204,7 @@ class TestWindowsDescendantFailureDiagnostics:
         monkeypatch.setattr(pc, "close_process_handle", closed.append)
         assert pc.descendant_termination_handles(100, {}, 8001) == ({} if vanished else {101: 9001})
         assert closed == []
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == pc.logger.name] == []
 
     def test_failure_evidence_sink_cannot_change_opener_result(self, monkeypatch):
         self.kernel(monkeypatch)
@@ -1212,3 +1215,99 @@ class TestWindowsDescendantFailureDiagnostics:
                 raise RuntimeError("sensitive-secret")
 
         assert pc._open_process_termination_handle(101, failure=BrokenList()) is None
+
+
+class TestWindowsTreeJobMemberPids:
+    """The members of the Job object an admitted tree keeps, read only while it pins its root."""
+
+    @pytest.fixture
+    def tree(self, monkeypatch):
+        state = pc._PendingWindowsTreeCleanup(8001, (100, 10, None))
+        state.job = 7001
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", {state})
+        return state
+
+    def test_a_complete_read_lists_every_member(self, monkeypatch, tree):
+        reads: list[tuple[int, int]] = []
+
+        def query(job, capacity):
+            reads.append((job, capacity))
+            return 3, [100, 101, 102]
+
+        monkeypatch.setattr(pc, "_query_job_member_pids", query)
+        assert pc.windows_tree_job_member_pids(100) == [100, 101, 102]
+        assert reads == [(7001, pc._JOB_MEMBER_READ_CAPACITY)]
+
+    def test_a_job_larger_than_the_first_buffer_is_read_once_more_at_its_size(
+        self, monkeypatch, tree
+    ):
+        reads: list[int] = []
+        answers = iter([(70, list(range(64))), (70, list(range(70)))])
+
+        def query(_job, capacity):
+            reads.append(capacity)
+            return next(answers)
+
+        monkeypatch.setattr(pc, "_query_job_member_pids", query)
+        assert pc.windows_tree_job_member_pids(100) == list(range(70))
+        assert reads == [pc._JOB_MEMBER_READ_CAPACITY, 70 + pc._JOB_MEMBER_READ_CAPACITY]
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            [(70, list(range(64))), (75, list(range(70)))],
+            [None],
+            [(70, list(range(64))), None],
+        ],
+        ids=["still-incomplete", "query-failed", "retry-failed"],
+    )
+    def test_an_incomplete_or_failed_read_is_unknown(self, monkeypatch, tree, answers):
+        replies = iter(answers)
+        monkeypatch.setattr(pc, "_query_job_member_pids", lambda _job, _capacity: next(replies))
+        assert pc.windows_tree_job_member_pids(100) is None
+
+    def test_no_job_no_pin_or_a_retired_tree_names_no_members(self, monkeypatch, tree):
+        monkeypatch.setattr(
+            pc, "_query_job_member_pids", lambda *_a: pytest.fail("no job may be queried")
+        )
+        assert pc.windows_tree_job_member_pids(101) is None
+        tree.job = None
+        assert pc.windows_tree_job_member_pids(100) is None
+        tree.job = 7001
+        tree.retired = True
+        assert pc.windows_tree_job_member_pids(100) is None
+        tree.retired = False
+        tree.handles.clear()
+        assert pc.windows_tree_job_member_pids(100) is None
+
+    @pytest.mark.parametrize(
+        ("ok", "error", "counts", "expected"),
+        [
+            (1, 0, (2, 2), (2, [100, 101])),
+            (0, 234, (3, 2), (3, [100, 101])),  # ERROR_MORE_DATA
+            (0, 5, (0, 0), None),
+        ],
+        ids=["complete", "more-data", "refused"],
+    )
+    def test_the_query_reads_both_counts_and_the_pids_off_its_raw_buffer(
+        self, monkeypatch, ok, error, counts, expected
+    ):
+        # The Win64 layout: two 4-byte DWORD counts, then 8-byte ULONG_PTR pids at offset 8.
+        # A POSIX host's ``wintypes.DWORD`` is an 8-byte c_ulong, so pin Windows' size.
+        monkeypatch.setattr(wintypes, "DWORD", ctypes.c_uint32)
+        calls = []
+
+        def query(handle, info_class, buffer, length, returned):
+            calls.append((handle.value, info_class, length, returned))
+            struct.pack_into("=II", buffer, 0, *counts)
+            pids = [100, 101][: counts[1]]
+            struct.pack_into(f"={len(pids)}Q", buffer, 8, *pids)
+            return ok
+
+        kernel = types.SimpleNamespace(QueryInformationJobObject=query)
+        monkeypatch.setattr(pc.ctypes, "WinDLL", lambda *_a, **_k: kernel, raising=False)
+        monkeypatch.setattr(pc, "_windows_last_error", lambda: error)
+        assert pc._query_job_member_pids(7001, 2) == expected
+        # JobObjectBasicProcessIdList (3), and room for the counts plus two pids.
+        assert calls == [(7001, 3, 8 + 2 * 8, None)]

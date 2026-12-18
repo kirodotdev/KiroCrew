@@ -17,6 +17,7 @@ vi.mock('../api/client', () => ({ api: mockApi }))
 
 import AgentSkillsEditor from '../components/AgentSkillsEditor'
 import { Dialog, DialogBody, DialogContent, DialogTitle } from '../components/ui/dialog'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 // Long enough to overflow the popup's capped height, and no filler name contains
 // "prep", so the filter narrows to exactly one row.
@@ -155,6 +156,29 @@ describe('AgentSkillsEditor add-skill popup inside a modal dialog (#6358 class)'
 
     expect((screen.getByPlaceholderText('Type to filter…') as HTMLInputElement).value).toBe('')
     expect(screen.getAllByRole('option')).toHaveLength(CATALOG.length)
+  })
+
+  it('closes only the popup on Escape, ahead of a tip opened before it, and the read-back stop still hears it', async () => {
+    // A tip (this editor's own InfoTip) is an overlay layer on the Escape stack (#25202).
+    function OlderTip({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.overlay)
+      return null
+    }
+    const tipEscape = vi.fn()
+    const readBack = vi.fn()
+    document.addEventListener('keydown', readBack, true)
+    try {
+      render(<OlderTip onEscape={tipEscape} />)
+      renderInModalDialog()
+      await openAddMenu()
+      fireEvent.keyDown(listbox(), { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('listbox', { name: /available skills/i })).not.toBeInTheDocument())
+      expect(screen.getByRole('dialog', { name: 'Edit agent specialist' })).toBeInTheDocument()
+      expect(tipEscape, 'one Escape closes the popup and leaves the tip open').not.toHaveBeenCalled()
+      expect(readBack).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('keydown', readBack, true)
+    }
   })
 })
 

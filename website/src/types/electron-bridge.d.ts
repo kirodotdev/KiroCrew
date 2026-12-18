@@ -102,6 +102,8 @@ declare global {
     /** The OS session locked (macOS and Windows only). Optional: absent in a
      *  browser and on an older shell. */
     onSessionLocked?: (cb: () => void) => () => void
+    /** The OS refused to open an http(s) link the page asked for. */
+    onExternalOpenFailed?: (cb: (url: string) => void) => () => void
     /** A macOS swipe the shell relays as one route-history step (-1 Back,
      *  1 Forward). Optional: absent in a browser and on an older shell. */
     onHistoryStep?: (cb: (delta: unknown) => void) => () => void
@@ -126,6 +128,8 @@ declare global {
     setGlobalHotkey?: (accelerator: string) => Promise<ElectronGlobalHotkeyInfo>
     /** Evict the HTTP cache of one loopback pane origin; resolves to whether a purge ran. */
     clearPaneHttpCache?: (origin: string) => Promise<boolean>
+    /** A remote-crew pane failed to load a document (its URL). Absent on a remote gateway window and an older shell. */
+    onPaneLoadFailed?: (cb: (url: string) => void) => () => void
     /** Memory and CPU of the remote Crews loaded in this window. Absent on a remote gateway window and an older shell. */
     remoteCrewUsage?: (origins: string[]) => Promise<RemoteCrewUsage>
     /** Copy the image drawn at a main-frame point (CSS pixels). Optional: absent on an older shell. */
@@ -170,6 +174,13 @@ declare global {
     set: (on: boolean) => Promise<MinimizeToTrayState>
   }
 
+  /** Whether the desktop pets' overlays are hidden from screen capture. On by
+   *  default; the answer is the value the main process holds. */
+  interface PetContentProtectionAPI {
+    get: () => Promise<boolean>
+    set: (on: boolean) => Promise<boolean>
+  }
+
   /** First-run setup's "connect to a crew on another machine" exit. `start`
    *  opens the desktop app's remote-crew form; on "switching" the window is
    *  about to leave this page for the crew's dashboard. */
@@ -185,6 +196,108 @@ declare global {
   interface GatewayRestartAPI {
     available: () => Promise<boolean>
     restart: () => Promise<'restarting' | 'unavailable'>
+  }
+
+  /** Signs the page back in before the session banner shows
+   *  (electron/sign-in-again.js): the app mints a token for the gateway it runs
+   *  and exchanges it in this window's own session. Resolves two facts about
+   *  that exchange, never the token. Absent in plain browsers and in windows on
+   *  another machine's gateway. */
+  interface DesktopSignInAPI {
+    signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
+  }
+
+  /** Has macOS ask for one of Computer Use's two grants, from a setup click,
+   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`),
+   *  then opens the grant's pane and the permission guide. Resolves one word;
+   *  see `GrantAnswer` in pages/settings/computerUseSetup.ts. macOS desktop app
+   *  only. */
+  interface ComputerUseGrantAPI {
+    ask: (grant: 'accessibility' | 'screen_recording') => Promise<string>
+    /** This app's own readings of the two grants, which never prompt
+     *  (`computer-use:grant-state`): `{ accessibility, screen_recording }`, each
+     *  `granted`, `missing`, `unknown`, or `restart` for Screen Recording turned
+     *  on after a reading in this run said otherwise. Optional: a desktop app
+     *  older than this page has only `ask`. */
+    state?: () => Promise<unknown>
+    /** Hears that those readings changed while a permission guide this
+     *  document's Allow showed is open (`computer-use:grant-changed`), with no
+     *  payload; returns its unsubscribe. Optional, as `state` is. */
+    onChanged?: (cb: () => void) => () => void
+  }
+
+  /** The permission guide window's own bridge (`permission-guide:*`): the tile
+   *  (this app's bundle name and Finder icon as a data URL, or null), the drag
+   *  of that bundle, which main starts and names, the close button, and the
+   *  hand-off of the prompts its "Ask the agent" staged, which resolves whether
+   *  the main window staged them in its chat. `onHandoff` is the main window's
+   *  side: it hears those prompts once the desktop app let this window take
+   *  them up, with no deadline from then on, answers or resolves true once it
+   *  staged them (main closes the guide only then), and returns its
+   *  unsubscribe. macOS desktop app only. */
+  interface PermissionGuideAPI {
+    tile: () => Promise<unknown>
+    drag: () => void
+    close: () => void
+    handoff: (prompts: string[]) => Promise<unknown>
+    onHandoff: (cb: (prompts: unknown) => boolean | Promise<boolean>) => () => void
+  }
+
+  /** The desktop agent's shortcut and setup, as the app holds them
+   *  (electron-store `desktopAgent.*`). `offered` is false when this app did
+   *  not spawn the gateway the window loads. */
+  interface DesktopAgentConfig {
+    enabled: boolean
+    hotkey: string
+    suggested: string
+    offered: boolean
+  }
+
+  /** Why the app refused a shortcut: `reserved` when another owner holds it,
+   *  `unavailable` when macOS would not register it, `invalid` when it does not
+   *  parse. Empty on success. */
+  type DesktopAgentConfigError = '' | 'reserved' | 'unavailable' | 'invalid'
+
+  type DesktopAgentMicStatus = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+
+  /** The desktop agent's bridge (`electron/` desktop agent owner): its
+   *  shortcut, the panel window, the microphone and the tray Stop. macOS
+   *  desktop app that spawned its own gateway only; every listener returns its
+   *  unsubscribe. */
+  interface DesktopAgentAPI {
+    getConfig: () => Promise<DesktopAgentConfig>
+    setConfig: (cfg: { enabled?: boolean; hotkey?: string }) => Promise<{ ok: boolean; error: DesktopAgentConfigError }>
+    /** Start the Ask app nested in this app, as a Dock click does. Resolves
+     *  whether it opened. Absent in an app that predates it. */
+    openAskApp?: () => Promise<boolean>
+    /** The shortcut was pressed; the panel decides what it means. */
+    onShortcut: (cb: () => void) => () => void
+    /** The Ask app was clicked: the field takes the keys, never a listen, a send or a
+     *  stop. Absent in an app that predates it. */
+    onSummon?: (cb: () => void) => () => void
+    /** What the panel is doing, for the tray Stop item and the shortcut.
+     *  Resolves true once the app has applied it, false when it refused it
+     *  (the panel's document went away while it waited, or the app's gate
+     *  refused the sender): the panel asks for a run only after a live report
+     *  the app took, so the app can stop that run if the panel goes away. */
+    reportState: (state: { live: boolean; listening: boolean }) => Promise<boolean>
+    hidePanel: () => void
+    /** Never prompts. */
+    getMicStatus: () => Promise<DesktopAgentMicStatus>
+    /** Asks macOS for the microphone, from a setup click only. */
+    askMic: () => Promise<{ granted: boolean; error: '' | 'no_recent_input' | 'unavailable' }>
+    /** The shell sent a stop (the tray's Stop, the shortcut during a run):
+     *  the panel ends its listening and sends and sends no stop of its own. */
+    onShellStop: (cb: () => void) => () => void
+    /** The panel started listening: a dashboard window's dictation stops. */
+    onStopOtherVoice: (cb: () => void) => () => void
+    /** The panel takes the microphone; the app tells every other window. */
+    claimMic: () => void
+    /** The size of what the panel shows; the app clamps it and resizes the
+     *  panel window, top edge and horizontal center fixed. Resolves true once
+     *  the window has taken it, false when it was refused. Absent in an app
+     *  that predates it. */
+    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean>
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
@@ -233,14 +346,17 @@ declare global {
   }
 
   /**
-   * The OS-native folder chooser (desktop shell only). Neither call takes an
-   * argument: the dialog's options are fixed in the main process.
+   * The OS-native folder chooser (desktop shell only). The dialog's options are
+   * fixed in the main process; the page can only suggest where it starts.
    */
   interface FolderPickAPI {
     /** Whether this window's gateway runs on this machine, so a pick can work. */
     available: () => Promise<boolean>
-    /** The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown. */
-    pick: () => Promise<string | null>
+    /**
+     * The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown.
+     * `startFolder` is where the dialog opens; the shell uses the home folder unless it is an existing local directory.
+     */
+    pick: (startFolder?: string) => Promise<string | null>
   }
 
   interface WakaTimeConnectAPI {
@@ -401,6 +517,8 @@ declare global {
      *  the local bundled gateway's policy provider was accepted via the
      *  three-gate assertLocalDashboard check. */
     policyGoverned?: boolean
+    /** The version an overnight restart did not bring in; "" when none. */
+    overnightFailed?: string
   }
 
   interface UpdateResult {
@@ -440,8 +558,13 @@ declare global {
     closeActionAPI?: CloseActionAPI
     trayIconAPI?: TrayIconAPI
     minimizeToTrayAPI?: MinimizeToTrayAPI
+    petContentProtectionAPI?: PetContentProtectionAPI
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
+    desktopSignInAPI?: DesktopSignInAPI
+    computerUseGrantAPI?: ComputerUseGrantAPI
+    permissionGuideAPI?: PermissionGuideAPI
+    desktopAgentAPI?: DesktopAgentAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI

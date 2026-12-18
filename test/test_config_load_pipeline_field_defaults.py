@@ -344,10 +344,11 @@ def _move_cases() -> list:
                 (sections.ChannelConfig, "thread_follow", False),
                 # Kept only beside the agent it names, so the moved default is that agent.
                 (sections.ChannelConfig, "shared_agent", "reviewer"),
+                (sections.ChannelConfig, "show_thinking", True),
             ],
             {"slack": {"channels": {"C1": {}}}},
             lambda c: dataclasses.astuple(c.slack_channels["C1"]),
-            ("always", "reviewer", "helper", False, "reviewer"),
+            ("always", "reviewer", "helper", False, "reviewer", True),
         ),
         _case(
             "workspaces.dir-omitted",
@@ -885,7 +886,8 @@ def _stub_roster_migration_cases() -> list:
     the effective set and the configured roster.
     """
     gateway = sections.McpGatewayConfig
-    moves = [(gateway, "enabled", True), (gateway, "stub_servers", ["moved"])]
+    # ``enabled`` defaults on, so the move is to off.
+    moves = [(gateway, "enabled", False), (gateway, "stub_servers", ["moved"])]
 
     def roster(c: loader.KiroCrewConfig) -> tuple[list[str], list[str]]:
         return c.mcp_gateway.stub_servers, c.mcp_gateway.stub_roster

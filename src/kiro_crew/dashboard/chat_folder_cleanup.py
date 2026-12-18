@@ -15,7 +15,7 @@ A folder is removable when nothing that still runs would notice it going:
 * it is not, and does not hold, the folder Settings files new chats into
   (``dashboard.default_session_folder``), which is kept by id the same way,
 * none of its rows carries a setting the person chose (project directory,
-  default agent, steering directories, tags, color, icon), and
+  default agent, steering directories, tags, color, icon, Chat expiry time), and
 * it is not a channel folder: neither one stamped for a channel nor one whose
   name a channel's ``session_folder`` setting names. Inbound channel sessions
   are filed by looking that name up, and only a settings save creates the
@@ -28,7 +28,9 @@ A folder is removable when nothing that still runs would notice it going:
 
 Archived sessions do not keep a folder, except one inside a Bot's home. Deleting the folder leaves them in
 Older Sessions, unfiled, the same as the single-folder delete does: a
-``folder_id`` that names no folder is ignored when the history is read.
+``folder_id`` that names no folder is ignored when the history is read. While
+the session store cannot be listed in full, those archived sessions are
+unknown, so the request deletes nothing, as for an unreadable cron store.
 
 Top-level folders are spared unless the request asks for them. They are the
 ones a person usually made by hand, while the deep ones are what agents leave
@@ -40,8 +42,17 @@ Picking the folder stands in for the top-level opt-in and for the setting rule,
 so a configured folder in that tree goes too; every other rule above still
 keeps a folder. Its dry run previews the tree as it will be once the sessions
 in it are closed, so it does not count them; the delete counts every session
-still live. A root inside a Bot's home removes nothing: closing that tree's
-sessions would end the Bot's work, so every folder there stays.
+still live. The real run closes the sessions the person saw (``close``) itself,
+before that count and as the person's ✕ does, a Bot's sessions included, so the
+sessions it closes and the ones it counts come from the same slot table; with
+``close_only`` it closes them and deletes no folder. Only the person's browser may
+send ``close``: an internal-secret caller is refused 403 ``close_forbidden`` and
+closes a session through ``DELETE /api/chat/slots/{slot}`` and its fences instead,
+a dashboard session that is not the owner's (a channel allowlist link) gets 403
+``owner_only`` from ``require_owner_for_dashboard_caller`` as on that route,
+and a root inside a Bot's home refuses ``close`` with 409 ``bot_home_tree``. A root inside a Bot's home
+removes nothing: closing that tree's sessions would end the Bot's work, so every
+folder there stays.
 """
 
 from __future__ import annotations
@@ -61,11 +72,14 @@ from kiro_crew.dashboard.chat_folders import (
     _CHAT_FOLDER_PENDING_ICON_TASKS,
     _audit_origin,
     _effective_request_app,
-    _folder_history_counts,
     _prune_icon_tasks_from_other_loops,
     _refuse_unattributable_caller,
+    archived_folder_counts,
 )
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.mate_folders import is_mate_home, mate_home_subtree_ids
 from kiro_crew.dashboard.mate_subfolder_delete import is_person_browser
 from kiro_crew.dashboard.state import DashboardState
@@ -84,6 +98,7 @@ _KEEP_FIELDS = (
     "default_agent",
     "default_destination_crew",
     "default_prompt",
+    "chat_expiry_hours",
     "steering_dirs",
     "tags",
     "color",
@@ -381,9 +396,17 @@ class _CronUnreadable(Exception):
     """The cron store was busy or unreadable."""
 
 
+class _HistoryUnreadable(Exception):
+    """The session store was not listed in full, so archived sessions are unknown."""
+
+
 def _unreadable(exc: Exception) -> web.Response:
     logger.warning("folder cleanup: refused, %s", type(exc).__name__, exc_info=exc)
-    return _cron_unreadable() if isinstance(exc, _CronUnreadable) else _config_unreadable()
+    if isinstance(exc, _CronUnreadable):
+        return _cron_unreadable()
+    if isinstance(exc, _HistoryUnreadable):
+        return _history_unreadable()
+    return _config_unreadable()
 
 
 def _cron_unreadable() -> web.Response:
@@ -406,6 +429,16 @@ def _config_unreadable() -> web.Response:
     )
 
 
+def _history_unreadable() -> web.Response:
+    return web.json_response(
+        {
+            "error": "archived sessions could not be read, so no folder was deleted",
+            "code": "history_unreadable",
+        },
+        status=503,
+    )
+
+
 async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
     """POST /api/chat/folders/cleanup — delete folders that hold no live session.
 
@@ -414,7 +447,10 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
     folder's tree (see the module docstring). A dry run answers
     ``{"ids": [...], "archived": {id: n}}`` and changes nothing. A real run
     must send back the ``ids`` the person saw in the preview, and deletes only
-    those that are still removable; it answers ``{"deleted": [...]}``.
+    those that are still removable; it answers ``{"deleted": [...]}``. With a
+    ``root``, ``"close": [<session key>, ...]`` closes those sessions first and
+    adds ``closed`` and ``stayed_open`` to the answer; ``"close_only": true``
+    closes them and skips the folder delete (``ids`` is then not read).
 
     Person only, like the single-folder delete: an app or crew member is
     refused, because the emptiness of a folder cannot be checked in the same
@@ -445,9 +481,61 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
     source, caller = _audit_origin(request)
     # Any caller but the person's browser keeps every folder in a Bot's home.
     bot_subfolders_open = is_person_browser("", request)
+    close_only = body.get("close_only") is True
+    to_close = body.get("close", [])
+    if not isinstance(to_close, list) or not all(isinstance(key, str) for key in to_close):
+        return web.json_response(
+            {"error": "close must list the previewed session keys", "code": "invalid_close"},
+            status=400,
+        )
+    incarnations = body.get("incarnations", {})
+    if not isinstance(incarnations, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in incarnations.items()
+    ):
+        return web.json_response(
+            {"error": "incarnations must map session keys to ids", "code": "invalid_close"},
+            status=400,
+        )
+    if (close_only or to_close) and not root:
+        # Closing sessions is scoped to one folder's tree, never the whole sidebar.
+        return web.json_response(
+            {"error": "closing sessions needs a root folder", "code": "invalid_root"}, status=400
+        )
+    if (close_only or to_close) and not bot_subfolders_open:
+        # Only the person's own browser may close sessions through this route. An
+        # internal-secret caller (an agent tool, a sandboxed process, a script cron)
+        # closes a session through DELETE /api/chat/slots/{slot}, whose own-slot and
+        # creator fences then apply to it.
+        sel().log_api_access(
+            caller=caller,
+            operation="chat.folder_cleanup_close",
+            outcome="denied",
+            source=source,
+            error="only the person's browser may close sessions here",
+        )
+        return web.json_response(
+            {"error": "only the person can close sessions here", "code": "close_forbidden"},
+            status=403,
+        )
+    if close_only or to_close:
+        # A non-owner dashboard session (a channel allowlist link) carries the same
+        # empty app claim as the owner's, so the browser check above admits it. It
+        # may not close the owner's sessions, as on DELETE /api/chat/slots/{slot}.
+        denied = await require_owner_for_dashboard_caller(request, "chat.folder_cleanup_close")
+        if denied is not None:
+            return denied
+    if (close_only or to_close) and root in mate_home_subtree_ids(state._folders):
+        # Closing a tree inside a Bot's home would end the Bot's work, and that tree
+        # removes no folder either (see the module docstring).
+        return web.json_response(
+            {"error": "sessions in a Bot's folder are not closed here", "code": "bot_home_tree"},
+            status=409,
+        )
     previewed = body.get("ids")
-    if not dry_run and (
-        not isinstance(previewed, list) or not all(isinstance(fid, str) for fid in previewed)
+    if (
+        not dry_run
+        and not close_only
+        and (not isinstance(previewed, list) or not all(isinstance(fid, str) for fid in previewed))
     ):
         return web.json_response(
             {"error": "ids must list the previewed folder ids", "code": "invalid_ids"},
@@ -481,7 +569,11 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         # The archive scan is a synchronous walk of the session store; keep it
         # off the loop like the folder list read does.
         loop = asyncio.get_running_loop()
-        history = await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+        history, listed = await loop.run_in_executor(
+            discovery_executor(), archived_folder_counts, state
+        )
+        if not listed:
+            return _unreadable(_HistoryUnreadable())
         # Read committed folder state under the store lock: an unlocked read
         # could see a mutation whose write is about to be rolled back.
         # A root preview shows the tree once its sessions are closed.
@@ -523,6 +615,24 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
             }
         )
 
+    # The server closes the tree's sessions itself, before the folder check below,
+    # so the sessions it closes are read from the same slot table that check counts.
+    closed, stayed_open = (
+        await close_tree_sessions(state, root, to_close, incarnations) if to_close else ([], [])
+    )
+    if to_close:
+        sel().log_api_access(
+            caller=caller,
+            operation="chat.folder_cleanup_close",
+            outcome="allowed",
+            source=source,
+            resources=f"closed={len(closed)} stayed_open={len(stayed_open)}",
+        )
+    if close_only:
+        return web.json_response(
+            {"ok": True, "deleted": [], "count": 0, "closed": closed, "stayed_open": stayed_open}
+        )
+
     referents: dict[str, set[str]] = {}
 
     async def _prepare() -> None:
@@ -534,7 +644,11 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         # and is seen here -- or runs after and finds the folder gone.
         jobs, default_ids, referents["names"] = await _referents()
         loop = asyncio.get_running_loop()
-        history = await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+        history, listed = await loop.run_in_executor(
+            discovery_executor(), archived_folder_counts, state
+        )
+        if not listed:
+            raise _HistoryUnreadable()
         referents["archived"] = {fid for fid, n in history.items() if n}
         # The default folder is kept the way a job's folder is: as occupied.
         referents["jobs"] = jobs | default_ids
@@ -562,7 +676,7 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
 
     try:
         removed = await state.mutate_folders(_prune, prepare=_prepare)
-    except (_CronUnreadable, _ConfigUnreadable) as exc:
+    except (_CronUnreadable, _ConfigUnreadable, _HistoryUnreadable) as exc:
         return _unreadable(exc)
     _prune_icon_tasks_from_other_loops(asyncio.get_running_loop())
     for fid in removed:
@@ -580,4 +694,58 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
         resources=f"count={len(removed)}",
     )
     logger.info("folder cleanup: deleted %d folder(s)", len(removed))
-    return web.json_response({"ok": True, "deleted": removed, "count": len(removed)})
+    return web.json_response(
+        {
+            "ok": True,
+            "deleted": removed,
+            "count": len(removed),
+            **({"closed": closed, "stayed_open": stayed_open} if to_close else {}),
+        }
+    )
+
+
+async def close_tree_sessions(
+    state: DashboardState,
+    root: str,
+    keys: Iterable[str],
+    incarnations: dict[str, str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Close each of *keys* still open and still filed under *root*, as the ✕ does.
+
+    *keys* are the sessions the person saw in the preview, so one filed in the
+    tree after it stays open, and one moved out of the tree meanwhile is left
+    alone. *incarnations* names the incarnation each key had then, as the row ✕
+    sends ``?incarnation=``: a slot that has since been replaced under the same
+    key is a session the person never saw, so it stays open and is not reported. Each close is the person's own (:func:`close_as_person`), so a
+    conductor's open workers close with it, a Bot's session included. Returns
+    ``(closed, stayed_open)`` keys; a worker that would not close with its
+    conductor is in ``stayed_open`` too.
+    """
+    from kiro_crew.dashboard.chat_folders_records import chat_folder_subtree_ids
+    from kiro_crew.dashboard.chat_handlers import close_as_person
+
+    closed: list[str] = []
+    stayed_open: list[str] = []
+    for key in dict.fromkeys(keys):
+        slot = state._slots.get(key)
+        if slot is None:
+            continue
+        # Read again per session: each close awaits, and a folder can move meanwhile.
+        if str(getattr(slot, "folder_id", "") or "") not in chat_folder_subtree_ids(state, root):
+            continue
+        expected = (incarnations or {}).get(key, "")
+        if expected and getattr(slot, "_dashboard_card_identity", None) != expected:
+            continue
+        try:
+            workers, failed = await close_as_person(state, slot, key)
+        except Exception as exc:  # noqa: BLE001 - one refusal must not stop the rest
+            logger.warning("folder cleanup: session %s stayed open: %s", key, exc)
+            stayed_open.append(key)
+            continue
+        closed.append(key)
+        closed.extend(workers)
+        stayed_open.extend(failed)
+    # A worker whose close failed with its conductor can close on its own turn
+    # later in the list: only a session still unclosed at the end stayed open.
+    done = set(closed)
+    return closed, [key for key in dict.fromkeys(stayed_open) if key not in done]

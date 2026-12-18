@@ -44,7 +44,7 @@ from kiro_crew.testing.wait import async_wait_until
 
 # A real builtin: its name is declared by a SHIPPED app.json, so it is exempt at
 # the gate and must never be granted or torn down by this surface.
-_BUILTIN = "file-explorer"
+_BUILTIN = "workflows"
 
 
 async def _noop_hook(name: str, record: dict, **_kw: object) -> dict:

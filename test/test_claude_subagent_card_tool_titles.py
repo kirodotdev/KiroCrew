@@ -73,9 +73,9 @@ AGENT_CAPTURE = (
 )
 
 READ_CALL = "toolu_read_image_1"
-BASH_CALL = "toolu_bdrk_01MLg8fA8HbYbHwwzr1mTn7D"
-EDIT_CALL = "toolu_bdrk_012AnrKZiua3A22gg5QLVYmr"
-FETCH_CALL = "toolu_bdrk_01Nzp8UtsQ3GtMAeBC18ciLg"
+BASH_CALL = "toolu_stub_002_0"
+EDIT_CALL = "toolu_stub_003_0"
+FETCH_CALL = "toolu_stub_005_0"
 AGENT_CALL = "toolu_0001"
 CHILD_CALL = "toolu_0002"
 
@@ -210,7 +210,7 @@ def test_only_a_member_says_it_refines_tool_titles(backend: str) -> None:
 async def test_an_auto_allowed_read_is_renamed_on_its_card_row() -> None:
     """The Read the adapter announces as "Read File" reads as the file it read."""
     info, fired = await _run(_frames(READ_FIXTURE, ACP_BACKEND_CLAUDE))
-    refined = "Read /work/website/public/icon-192.png"
+    refined = "Read website/public/icon-192.png"
     assert _card(fired) == [("Read File", READ_CALL, False), (refined, READ_CALL, True)]
     [call, refinement] = [extra for kind, extra in fired if kind == "subagent_tool"]
     # The refinement lists no new call: the count the call frame moved stays.
@@ -287,15 +287,21 @@ async def test_interleaved_calls_each_rename_their_own_row() -> None:
 @pytest.mark.asyncio
 async def test_an_agent_call_names_its_childs_task_on_the_card() -> None:
     """The Agent call announced as "Task" reads as the task it handed its child, once
-    however often the adapter repeats it; the child's own call is listed as the run's
-    calls are, and the child's roster and text draw nothing on the card."""
+    however often the adapter repeats it; the child's own call is listed, and its
+    result sent, as the run's calls are, and the child's roster and text draw nothing
+    on the card."""
     info, fired = await _run(_agent_frames())
     assert _card(fired) == [
         ("Task", AGENT_CALL, False),
         ("say pong", AGENT_CALL, True),
         ("SubagentHandback", CHILD_CALL, False),
     ]
-    assert {kind for kind, _ in fired} == {"subagent_spawn", "subagent_tool", "subagent_chunk"}
+    assert {kind for kind, _ in fired} == {
+        "subagent_spawn",
+        "subagent_tool",
+        "subagent_tool_result",
+        "subagent_chunk",
+    }
     assert info.last_tool == "SubagentHandback"
 
 

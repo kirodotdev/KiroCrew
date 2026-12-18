@@ -19,11 +19,11 @@ Instance fields read: ``_gone_replay_uris``, ``stdin``, ``supports_caller_identi
 
 from __future__ import annotations
 
-import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     _JSONRPC_SERVER_ERROR,
     BackendGone,
@@ -34,9 +34,6 @@ from kiro_crew.mcp_gateway.backend_wire import (
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # Upper bound on the number of distinct URIs one stub may hold resource

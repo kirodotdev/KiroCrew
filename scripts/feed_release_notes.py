@@ -8,11 +8,13 @@ section is picked the way Settings > Releases picks the installed build's row
 (``changelog.build_release_list``): ``0.4.0-insider.14`` reads ``## [0.4.0]``, and a
 version with no section (a nightly) gets empty notes.
 
-Usage: feed_release_notes.py <version>   -> prints one JSON string
+Usage: feed_release_notes.py <version>   -> prints one YAML double-quoted scalar
 
-A JSON string is also a YAML double-quoted scalar, printed on one line in plain
-ASCII: no changelog text can break the channel file, and no line of it can pass
-for the top-level ``version:`` that ``check_feed_advance.py`` scans for.
+The scalar is printed on one line in plain ASCII: no changelog text can break the
+channel file, and no line of it can pass for the top-level ``version:`` that
+``check_feed_advance.py`` scans for. It is a JSON string except that a character
+past U+FFFF is written ``\\UXXXXXXXX``: JSON's surrogate pair (``\\ud83e\\uddf5``)
+is refused by strict YAML parsers: libyaml (Homebrew's livecheck) and go-yaml (yq).
 """
 
 from __future__ import annotations
@@ -40,12 +42,30 @@ def release_notes(markdown: str, version: str) -> str:
     return next((release.body for release in releases if release.is_current), "")
 
 
+def _escape(char: str) -> str:
+    if " " <= char <= "~":
+        return char
+    code = ord(char)
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+
+
+def yaml_scalar(text: str) -> str:
+    """*text* as a printable-ASCII YAML double-quoted scalar.
+
+    ``json.dumps`` escapes the quote, the backslash and C0 controls, and every
+    escape it writes is printable ASCII, so any other character it leaves (DEL and
+    all non-ASCII) is the text itself and is escaped here, the way
+    ``ensure_ascii`` would, except past U+FFFF.
+    """
+    return "".join(map(_escape, json.dumps(text, ensure_ascii=False)))
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: feed_release_notes.py <version>", file=sys.stderr)
         return 2
     markdown = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    print(json.dumps(release_notes(markdown, argv[1])))
+    print(yaml_scalar(release_notes(markdown, argv[1])))
     return 0
 
 

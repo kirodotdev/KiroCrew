@@ -1,5 +1,15 @@
 {
   "_comment": "Canonical model registry. Source of truth for Python (model_registry.py) and frontend (modelRegistry.ts). Canonical keys are versioned+capability. providers maps canonical -> per-provider id: 'claude_code' is the claude-agent-acp id (global.anthropic.*[1m]), 'acp' is the kiro-cli id (bare dotted, e.g. 'claude-opus-4.8', as advertised by 'kiro-cli chat --list-models'). window = context tokens. Aliases include each provider id's bare (prefix-stripped) form, e.g. 'claude-opus-4-8[1m]', because claude-agent-acp advertises bare ids without the 'global.anthropic.' prefix; listing them lets from_provider_id fold the advertised rows onto the canonical key so the dropdown does not show duplicates. A bare alias such as 'opus' may repeat on a newer row; the alias index keeps the first row that lists it, so a newer row goes after the row that owns its bare alias.",
+  "amazon-ergo-1.0": {
+    "display": "Ergo 1.0 (1M context)",
+    "description": "Amazon agentic coding model, text input only",
+    "window": 1000000,
+    "released_at": "2026-12-01",
+    "supports_effort": true,
+    "supports_image": false,
+    "aliases": ["amazon-ergo"],
+    "providers": { "acp": "amazon-ergo" }
+  },
   "fable-5-1m": {
     "display": "Fable 5 (1M context)",
     "description": "Most intelligent, demanding reasoning and agentic work",

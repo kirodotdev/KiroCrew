@@ -7,11 +7,43 @@ reports.
 
 from __future__ import annotations
 
+import errno
+import os
 import sys
 
 import pytest
 
 from kiro_crew import cli_doctor
+from kiro_crew.agent_sdk.kiro_cli_release import kiro_cli_update_step
+from kiro_crew.auth import bridge
+from kiro_crew.doctor_checks import confinement
+
+#: The real vault probes, kept before any test patches them.
+_VAULT_HOLDS_IDENTITY = bridge.vault_holds_identity
+_DESCRIBE_VAULT_IDENTITY = bridge.describe_vault_identity
+
+
+def _refuse_the_vault(monkeypatch, tmp_path, *, confined: bool) -> str:
+    """Make the vault refuse its read, as the macOS agent sandbox does: the real probes
+    then report a sign-in that may not be usable. Returns the refused path."""
+    denied = str(tmp_path / "kas" / ".vault" / "secrets.enc")
+
+    class _RefusedStore:
+        def resolve(self) -> None:
+            return None
+
+        def holds_no_identity(self) -> bool:
+            raise PermissionError(errno.EPERM, "Operation not permitted", denied)
+
+    monkeypatch.setattr(bridge, "default_token_store", _RefusedStore)
+    monkeypatch.setattr(bridge, "vault_holds_identity", _VAULT_HOLDS_IDENTITY)
+    monkeypatch.setattr(bridge, "describe_vault_identity", _DESCRIBE_VAULT_IDENTITY)
+    monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: confined)
+    return denied
+
+
+#: The row a refused read prints from an agent's shell.
+_HIDDEN_VAULT = "⏭  skipped — {denied} is not readable from this shell"
 
 
 class TestDoctorAgentAuth:
@@ -220,6 +252,31 @@ class TestDoctorAgentAuth:
         assert probes == 1
         assert "✅ kiro-cli's own sign-in" in out
         assert "Kiro Crew vault" not in out
+
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent"),
+        [
+            (True, "kas auth: " + _HIDDEN_VAULT, ("sign out", "Kiro Crew vault (signed in")),
+            (False, "⚠️  Kiro Crew vault (signed in through Kiro Crew)", ("skipped",)),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_is_a_skip_from_its_shell(
+        self, monkeypatch, capsys, tmp_path, confined, printed, absent
+    ) -> None:
+        """From an agent's shell a refused vault read is the sandbox's, so the row
+        names no verdict and no remedy; from the user's own terminal it is a fault."""
+        from kiro_crew import acp_backends
+
+        monkeypatch.setattr(acp_backends, "selectable_backend_values", lambda: ["kas"])
+        monkeypatch.setattr(cli_doctor, "_kiro_cli_signed_in", lambda: True)
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/opt/kiro/bin/kiro-cli")
+        denied = _refuse_the_vault(monkeypatch, tmp_path, confined=confined)
+        cli_doctor._doctor_agent_auth()
+        out = capsys.readouterr().out
+        assert printed.format(denied=repr(denied)) in out
+        for text in absent:
+            assert text not in out, text
 
 
 class TestDoctorKasBundle:
@@ -476,6 +533,25 @@ class TestDoctorKasBundle:
         assert "not signed in" in out
         assert issues == []
 
+    def test_the_api_key_opt_in_names_the_key_as_the_auth_owner(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_sign_in`` with an empty vault: the engine signs in with
+        the key, so the vault's "not signed in" warning would send a headless host
+        to a sign-in it does not need."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, "0.66.33")
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in" in out
+        assert "Kiro Crew vault" not in out
+        assert "not signed in" not in out
+        assert issues == []
+
     def test_the_pinned_engine_reports_the_block_written_from_the_engine_gate(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -660,6 +736,53 @@ class TestDoctorKasBundle:
         assert f"crew vault:  {detail}" in out
         assert kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY in out
         assert "auth owner:  Kiro Crew vault" in out
+        assert "kirocrew kas logout" not in out
+
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent"),
+        [
+            (True, "crew vault: " + _HIDDEN_VAULT, ("may not be usable", "kas login", "sign out")),
+            (False, "crew vault:  ⚠️  signed in through Kiro Crew, but", ("skipped",)),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_names_no_sign_in(
+        self, monkeypatch, capsys, tmp_path, confined, printed, absent
+    ):
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        denied = _refuse_the_vault(monkeypatch, tmp_path, confined=confined)
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert printed.format(denied=repr(denied)) in out
+        for text in absent:
+            assert text not in out, text
+        assert issues == []
+
+    def test_a_stored_sign_in_that_keeps_the_key_out_names_the_sign_out(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_sign_in`` is on and the key is set, but a stored
+        sign-in owns the route: the row says how to let the key in."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: True)
+        detail = "social/Google, expired, refresh token rejected -> not usable"
+        monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: detail)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_waits_on_sign_out", lambda environ: True)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert "run `kirocrew kas logout`, then `kirocrew restart`." in out
 
 
 class TestDoctorAgentAuthOnTheBundleRoute:
@@ -702,6 +825,14 @@ class TestDoctorAgentAuthOnTheBundleRoute:
         assert "Sign in with `kirocrew kas login`" in out
         assert "could not check" not in out
         assert "kiro-cli login" not in out
+
+    def test_the_api_key_opt_in_is_the_signed_in_row(self, monkeypatch, capsys):
+        """``agent.kas_api_key_sign_in`` with an empty vault: no browser sign-in remedy."""
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        out = self._run(monkeypatch, capsys, vault_holds=False)
+        assert "✅ KIRO_API_KEY (agent.kas_api_key_sign_in)" in out
+        assert "not signed in" not in out
+        assert "kirocrew kas login" not in out
 
     def test_a_signed_in_vault_mentions_no_second_store(self, monkeypatch, capsys):
         detail = "social/Google, expires in 42m, refresh token present -> usable"
@@ -900,6 +1031,33 @@ class TestDoctorKas:
         # An unknown version also withholds the spec permissions block, which
         # the doctor reports as its own issue; nothing else is raised.
         assert [i for i in issues if "permissions` block" not in i] == []
+
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent"),
+        [
+            (True, "crew vault: " + _HIDDEN_VAULT, ("kas logout", "sign out")),
+            (False, "crew vault:  sign-in vault could not be read -> NOT usable", ("skipped",)),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_names_no_sign_out(
+        self, monkeypatch, capsys, tmp_path, confined, printed, absent
+    ) -> None:
+        """The relay route's remedy for an unusable vault is ``kirocrew kas logout``,
+        which from an agent's shell would sign out a sign-in that is fine."""
+        self._patch_cfg(monkeypatch, "kas")
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/x/kiro-cli")
+        monkeypatch.setattr(
+            cli_doctor,
+            "_kas_relay_help",
+            lambda _binary: "--agent-engine <ENGINE>  v1, v2 (default), or v3",
+        )
+        denied = _refuse_the_vault(monkeypatch, tmp_path, confined=confined)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert printed.format(denied=repr(denied)) in out
+        for text in absent:
+            assert text not in out, text
 
     def test_engine_missing_appends_issue(self, monkeypatch, capsys) -> None:
         """A kiro-cli that offers engines but not ours cannot serve KAS."""
@@ -1290,9 +1448,24 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
         assert "your Kiro CLI selection stays on kiro-cli's v2 engine" in out
-        assert "Fix: run `kiro-cli update`, then restart Kiro Crew." in out
+        assert "Fix: To update that copy, run this, then restart Kiro Crew:" in out
+        # The step is the helper's own text for doctor's binary, so no spelling is retyped here.
+        step = kiro_cli_update_step(os.path.abspath("/opt/kiro-cli"), os.environ).splitlines()
+        assert all(line in out for line in step)
         assert "switch agent.acp_backend to kiro" not in out
         assert len(issues) == 1 and issues[0].startswith("kiro-cli is too old for its v3")
+
+    def test_a_relative_kiro_cli_is_named_by_its_absolute_path(self, monkeypatch, capsys, tmp_path):
+        """The fix line runs from any folder, not only the one doctor ran in."""
+        cfg = type("C", (), {"agent": type("A", (), {"acp_backend": "", "kas_bundle": False})()})
+        monkeypatch.setattr(cli_doctor.KiroCrewConfig, "load", classmethod(lambda cls: cfg()))
+        monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: True)
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "./kiro-cli")
+        monkeypatch.chdir(tmp_path)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        step = kiro_cli_update_step(str(tmp_path / "kiro-cli"), os.environ).splitlines()
+        assert all(line in out for line in step)
 
     _V3_HELP = (
         "Usage: kiro-cli acp [OPTIONS]\n  --agent-engine <ENGINE>  [possible values: v2, v3]\n"
@@ -1377,22 +1550,32 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         assert issues[0].startswith("kiro-cli cannot serve the KAS engine")
 
     @pytest.mark.parametrize(
-        ("selected", "verdict", "expected"),
+        ("selected", "verdict", "kas_selectable", "expected"),
         [
-            (True, (None, None), False),
-            (True, (False, "no v3"), False),
-            (True, (True, None), True),
-            (False, (None, None), True),
+            (True, (None, None), True, False),
+            (True, (False, "no v3"), True, False),
+            (True, (True, None), True, True),
+            (True, (True, None), False, False),
+            (False, (None, None), True, True),
+            (False, (None, None), False, True),
         ],
-        ids=["kiro-pick-unknown", "kiro-pick-gap", "kiro-pick-on-kas", "kas-pick"],
+        ids=[
+            "kiro-pick-unknown",
+            "kiro-pick-gap",
+            "kiro-pick-on-kas",
+            "kiro-pick-kas-not-selectable",
+            "kas-pick",
+            "kas-pick-kas-not-selectable",
+        ],
     )
     def test_kas_only_rows_run_only_where_the_pick_runs_on_kas(
-        self, monkeypatch, capsys, selected, verdict, expected
+        self, monkeypatch, capsys, selected, verdict, kas_selectable, expected
     ):
         """A Kiro CLI pick kept on v2 gets no KAS permissions or tool-name rows."""
         ran: list[str] = []
         monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: selected)
         monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: verdict)
+        monkeypatch.setattr(cli_doctor, "_kas_selectable", lambda: kas_selectable)
         monkeypatch.setattr(
             cli_doctor, "_report_kas_spec_permissions", lambda issues: ran.append("perm")
         )

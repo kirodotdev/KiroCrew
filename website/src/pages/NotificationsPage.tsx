@@ -21,6 +21,12 @@ import { fmtNumber } from '../i18n/format'
  *  docs/system-specs/modules/app-notifications.md. */
 export const NOTE_DEEP_LINK_PARAM = 'note'
 
+/** Deep-link query param naming a notification by its `key` instead:
+ *  `/notifications?note_key=<key>` opens the note with that key. For an
+ *  in-app link to a note whose `ts` the linking page cannot know, such as the
+ *  `config-syntax-error` note a refused save points at. */
+export const NOTE_KEY_DEEP_LINK_PARAM = 'note_key'
+
 /**
  * Full Notifications page (route /notifications). Page chrome + master/detail
  * layout only; the feed (filter/list) and detail view are the same shared
@@ -30,6 +36,7 @@ export const NOTE_DEEP_LINK_PARAM = 'note'
 export default function NotificationsPage() {
   const dispatch = useAppDispatch()
   const items = useAppSelector(s => s.notifications.items)
+  const feedLoaded = useAppSelector(s => s.notifications.loaded === true)
   const [selectedTs, setSelectedTs] = useState<string | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   // Deep-link id captured off the URL, held here until the feed can resolve
@@ -37,6 +44,11 @@ export default function NotificationsPage() {
   // over WS), so the id must survive past first render instead of being
   // resolved against a possibly-empty list.
   const [pendingNoteTs, setPendingNoteTs] = useState<string | null>(null)
+  const [pendingNoteKey, setPendingNoteKey] = useState<string | null>(null)
+  // A link by key that the loaded feed has no note for says so, instead of an
+  // unexplained empty page. It goes once the note arrives or any note is picked.
+  const keyedNoteMissing = pendingNoteKey !== null && feedLoaded
+    && !items.some(i => i.key === pendingNoteKey)
   const isMobile = useIsMobile()
 
   // Mobile shares ONE page-level scroll container between feed and detail
@@ -105,6 +117,7 @@ export default function NotificationsPage() {
     // Back can return them to the same place (the effect above restores it).
     if (scrollRef.current) feedScrollTop.current = scrollRef.current.scrollTop
     setPendingNoteTs(null)
+    setPendingNoteKey(null)
     setSelectedTs(n.ts)
     if (!n.acked) dispatch(ackNotification(n.ts))
   }, [dispatch])
@@ -115,11 +128,14 @@ export default function NotificationsPage() {
   // param cannot drop a deep link the still-loading feed has yet to satisfy.
   useEffect(() => {
     const id = searchParams.get(NOTE_DEEP_LINK_PARAM)
-    if (!id) return
-    setPendingNoteTs(id)
+    const key = searchParams.get(NOTE_KEY_DEEP_LINK_PARAM)
+    if (!id && !key) return
+    if (id) setPendingNoteTs(id)
+    else setPendingNoteKey(key)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete(NOTE_DEEP_LINK_PARAM)
+      next.delete(NOTE_KEY_DEEP_LINK_PARAM)
       return next
     }, { replace: true })
   }, [searchParams, setSearchParams])
@@ -137,12 +153,15 @@ export default function NotificationsPage() {
   // delivers it, and an expired/cleared id simply never matches — the plain
   // page renders with nothing selected and no error surface.
   useEffect(() => {
-    if (!pendingNoteTs) return
-    const n = items.find(i => i.ts === pendingNoteTs)
+    if (!pendingNoteTs && !pendingNoteKey) return
+    // The bell keeps one note per (source, key), so a key names one note.
+    const n = pendingNoteTs
+      ? items.find(i => i.ts === pendingNoteTs)
+      : items.find(i => i.key === pendingNoteKey)
     if (!n) return
     handleSelect(n)
     setRevealTs(n.ts)
-  }, [pendingNoteTs, items, handleSelect])
+  }, [pendingNoteTs, pendingNoteKey, items, handleSelect])
 
   return (
     <>
@@ -160,6 +179,12 @@ export default function NotificationsPage() {
           <StatCard label={i18nT('pages.notificationsPage.hooks')} value={fmtNumber(byCat('hook'))} />
           <StatCard label={i18nT('pages.notificationsPage.heartbeat')} value={fmtNumber(byCat('heartbeat'))} />
         </div>
+
+        {keyedNoteMissing && (
+          <p role="status" className="m-0 mb-3 text-[13px] text-muted shrink-0" data-testid="note-key-missing">
+            {i18nT('pages.notificationsPage.note_key_missing')}
+          </p>
+        )}
 
         {/* Split layout: feed + detail */}
         <div className={`flex gap-4 ${isMobile ? '' : 'flex-1 min-h-0'}`}>

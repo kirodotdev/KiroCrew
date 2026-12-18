@@ -14,9 +14,12 @@ import type { ChatLaunchOptions } from '../app-sdk'
  */
 export const PREFILL_STORAGE_KEY = 'kirocrew_prefill'
 
-/** Seed the composer prefill for a slot. Returns whether sessionStorage accepted it. */
-export function writePrefill(slotKey: string, prompt: string): boolean {
-  return safeSetSessionItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey, prompt, ts: Date.now() }))
+/**
+ * Seed the composer prefill for a slot. Returns whether sessionStorage accepted it.
+ * `external` marks text that an external link chose (see `utils/externalPrefill`).
+ */
+export function writePrefill(slotKey: string, prompt: string, external = false): boolean {
+  return safeSetSessionItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey, prompt, ts: Date.now(), ...(external ? { external: true } : {}) }))
 }
 
 /** `window.__mc_chat_launch`: the slot the App SDK's `openChat` writes and ChatPage's launch intake reads. */
@@ -110,7 +113,9 @@ export function writeChatLaunch(launch: ChatLaunchOptions): void {
  * `/chat?sid=<slotKey>` is the dashboard's session deep link — the System page's
  * session rows, Telemetry's conversation links and the app SDK all build it — and
  * `?slot=` is the legacy spelling ChatPage still reads. A `/chat/<slug>` prefix is
- * decorative (ChatPage writes it from the session title), so it is accepted too.
+ * accepted too: ChatPage writes it from the session title, and only a mount on a
+ * sid-less address reads it (`pages/chat/chatPathSegment.ts`); this and in-app
+ * navigation ignore it.
  *
  * Used to tell a session deep link apart from an ordinary route, because the two
  * cannot be honoured the same way: `navigate()` alone only selects a session while
@@ -129,41 +134,6 @@ export function chatDeepLinkSlot(path: string): string {
   const onChat = url.pathname === '/chat' || url.pathname.startsWith('/chat/')
   if (!onChat) return ''
   return url.searchParams.get('sid') || url.searchParams.get('slot') || ''
-}
-
-/**
- * Does a dashboard path name one app's detail page (`/apps/detail/<name>`)?
- *
- * The desktop app's `kirocrew://apps/detail/<name>` link resolves to this route.
- * Apps are installed in the local Crew, so like a session deep link it must
- * bring the local Crew forward rather than navigate a pane hidden behind a
- * Remote Crew.
- */
-export function isAppDetailPath(path: string): boolean {
-  let url: URL
-  try {
-    url = new URL(path, 'http://dashboard.invalid')
-  } catch {
-    return false
-  }
-  const prefix = '/apps/detail/'
-  return url.pathname.startsWith(prefix) && url.pathname.length > prefix.length
-}
-
-/**
- * Does a dashboard path name the Bots page (`/members`, with or without `?member=`)?
- *
- * The desktop app's `kirocrew://members` link resolves to this route. Its Bots
- * are the local Crew's, so like an app detail link it brings the local Crew forward.
- */
-export function isMembersPath(path: string): boolean {
-  let url: URL
-  try {
-    url = new URL(path, 'http://dashboard.invalid')
-  } catch {
-    return false
-  }
-  return url.pathname === '/members'
 }
 
 /**

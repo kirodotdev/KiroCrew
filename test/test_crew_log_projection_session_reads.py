@@ -370,8 +370,10 @@ def test_open_session_log_is_none_for_a_session_that_has_none():
     assert crew_log.open_session_log("s-nothing") is None
 
 
-def test_known_types_is_the_declared_session_vocabulary():
-    assert crew_log.KNOWN_TYPES == frozenset(lg.SESSION_ENTRY_TYPES)
+def test_known_types_is_the_declared_session_vocabulary_and_the_retired_types():
+    from kiro_crew.crew_log.entry_types import RETIRED_SESSION_ENTRY_TYPES as retired
+
+    assert crew_log.KNOWN_TYPES == frozenset(lg.SESSION_ENTRY_TYPES) | retired
 
 
 def test_the_fold_registry_and_the_public_name_list_agree():

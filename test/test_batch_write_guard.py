@@ -184,6 +184,8 @@ def _shell(command: str) -> AcpEvent:
         'cat <<< "ready"\ngh pr merge 7 --squash',
         "gh pr \\\nmerge 7 --squash",
         "git \\\n  push origin x",
+        # A quote in a heredoc body inside a quoted substitution hides no later command.
+        "echo \"$(cat <<'EOF'\nfix it; it's done\nEOF\n)\" && gh pr merge 5",
         # Real separators still split, with or without spaces around them.
         "cd /w && git push origin x; ls | wc -l",
         "ls;git push origin x",
@@ -602,7 +604,7 @@ def _with_steer(transport, monkeypatch):
     order: list[str] = []
     steered: list[str] = []
 
-    async def _steer(text):
+    async def _steer(text, *, origin: str = "user"):
         order.append("steer")
         steered.append(text)
         return True
@@ -1032,7 +1034,7 @@ def test_a_kept_refusal_is_held_under_a_bounded_key(tmp_path, make_transport):
 
     transport = make_transport(tmp_path)
     huge = "q" * (1024 * 1024)
-    guard._keep_refusal(transport, huge, "why")
+    guard.keep_refusal(transport, huge, "why")
     assert all(len(k) <= TOOL_CALL_CACHE_MAX_KEY_CHARS for k in transport._batch_refusals)
     assert transport.take_batch_refusal(huge) == "why"
     assert transport.take_batch_refusal(huge) is None

@@ -28,13 +28,12 @@ Rank weighs harnesses fixed and user impact against size; ties go to the fix tha
 | 6 | R-LAU-7 | opencode, pi | S | reuse the deepseek and codex tree kill | no | #35757 (open) | probe process leak |
 | 7 | R-MOD-1, R-MOD-2 | copilot | M | config options | yes | #36118 (open) | no model or effort picker on copilot |
 | 8 | R-STR-3 | copilot | M | | yes | #34088 (open) | copilot turns hang on a background shell |
-| 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them |
+| 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them (Antigravity joined `ACP_BACKENDS_REPORT_USAGE` in #46692, on its live `turn-live-tools.jsonl` capture) |
 | 10 | R-SIDE-1 | codex, opencode, pi, copilot | M each | new captures | yes | pi: #21744 (open) | no Side Chat tools |
 | 11 | R-MCP-8 | claude, codex, opencode, goose, copilot, deepseek | S | reuse the notice at `dashboard/chat_turn/turn_spec_hooks.py` for every harness outside `REMOTE_MCP_OAUTH` | no | no open PR | low value: a dropped `oauth` block is silent |
 | 12 | R-MCP-2 | copilot | M | member dispatch mount | yes | no open PR | copilot cannot host member chats |
 | 13 | R-STR-1 | copilot, deepseek | M | new captures | yes | no open PR | no mid-turn steer |
-| 14 | R-LAU-5 | deepseek | M | name the dsh release in the capture header, re-capture, then add a `PINNED_FIXTURE_ADAPTERS` row | lane pin | no open PR | indirect: fixture drift goes unseen |
-| 15 | R-LIFE-5 | claude, codex, opencode, goose, pi, copilot, deepseek | M each | new reader per session store | yes | no open PR | low value; Send session carries the transcript only, by design today |
+| 14 | R-LIFE-5 | claude, codex, opencode, goose, pi, copilot, deepseek | M each | new reader per session store | yes | no open PR | low value; Send session carries the transcript only, by design today |
 
 The largest ❓ clusters, where one install per harness clears many cells at once: R-LAU-8 (9 harnesses, #34147 open), R-MCP-10 (8), R-MCP-14 (8), R-ERR-5 (8), R-LAU-11 (7), R-SPEC-13 (7), R-ROW-1 (7), R-MCP-5 (7), R-MCP-7 (7).
 
@@ -50,8 +49,8 @@ The largest ❓ clusters, where one install per harness clears many cells at onc
 | goose | 37 | 7 | 18 | 11 | 37/62 (60%) |
 | pi | 31 | 8 | 21 | 13 | 31/60 (52%) |
 | copilot | 28 | 13 | 18 | 14 | 28/59 (47%) |
-| deepseek | 30 | 9 | 19 | 15 | 30/58 (52%) |
-| all 9 | 378 | 61 | 130 | 88 | 73 rows × 9 = 657 cells |
+| deepseek | 31 | 8 | 19 | 15 | 31/58 (53%) |
+| all 9 | 380 | 60 | 129 | 88 | 73 rows × 9 = 657 cells |
 
 Counts cover the 73 rows shown in the matrix. The 10 rows marked 🔒 are left out of the counts.
 
@@ -63,9 +62,9 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 |---|---|---|---|---|---|---|---|---|---|---|
 | R-LAU-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | shared degrade path; `test_harness_parity.py::test_unselectable_backend_degrades_to_default` |
 | R-LAU-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `test_acp_launch_goldens.py` |
-| R-LAU-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | range table `acp/client_turn_control.py` (goose 1.50.x, codex-acp 2.x, claude-agent-acp 0.94.x, pi-acp 0.0.34, dsh 0.2.x read from its npm manifest because dsh-acp reports 0.0.1, kiro-cli 2.27.0 to 3.x, held to the kiro and KAS captures by `test_real_adapter_fixture_pins.py`; a KAS relay is read by the kiro-cli it runs under, the bundle is pinned); opencode major `acp/harness/opencode.py`; copilot exact pin `acp/client_copilot.py`, `agent_sdk/backends_launch.py` |
+| R-LAU-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | range table `acp/client_turn_control.py` (goose 1.62.x, codex-acp 2.x, claude-agent-acp 0.115.x, pi-acp 0.0.35, dsh 0.2.x read from its npm manifest because dsh-acp reports 0.0.1, kiro-cli 2.27.0 to 3.x, held to the kiro and KAS captures by `test_real_adapter_fixture_pins.py`; a KAS relay is read by the kiro-cli it runs under, the bundle is pinned); opencode major `acp/harness/opencode.py`; copilot exact pin `acp/client_copilot.py`, `agent_sdk/backends_launch.py` |
 | R-LAU-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `agent_sdk/backend_install.py` probe per harness |
-| R-LAU-5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | `test/test_real_adapter_fixture_pins.py` pins codex, opencode, claude, pi, copilot, goose; kiro/KAS floor tests in the same file |
+| R-LAU-5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `test/test_real_adapter_fixture_pins.py` pins codex, opencode, claude, pi, copilot, goose, deepseek; kiro/KAS floor tests in the same file |
 | R-LAU-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | direct client `acp/client_start.py` (initialize OSError/AcpError with stderr); runtime `acp/runtime_liveness.py` (#30533); doctor (#27562) |
 | R-LAU-7 | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | codex probe `acp/harness/codex.py` (`kill_popen_tree`); deepseek `acp/harness/deepseek.py` (`start_new_session`); session process group `acp/launch.py` |
 | R-LAU-8 | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | no refusal path on main |
@@ -85,7 +84,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-APP-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-2 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (no override card) |
+| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (Trust leaves the override card to a person) |
 | R-APP-5 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Crew fires: `CREW_FIRES_SPEC_HOOKS` `agent_sdk/backends_routing.py`; others named in card `ineffective` (hooks / hooks_pre_tool_use) |
@@ -267,11 +266,10 @@ Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-
 
 ### deepseek
 
-✅ 30, ❌ 9, ❓ 19, ➖ 15.
+✅ 31, ❌ 8, ❓ 19, ➖ 15.
 
 | Req | Size | Where | Reuse or new design | Install to verify | User impact | Owner |
 |---|---|---|---|---|---|---|
-| R-LAU-5 | M | absent from `PINNED_FIXTURE_ADAPTERS`: dsh-acp answers `initialize` as 0.0.1 on every release, so a capture names no dsh release to hold to the pin | new: the dsh release in the capture header, then re-capture | yes (lane pin) | indirect | no open PR |
 | R-LAU-9 | S | `acp/launch.py` runs `retrying_spawn_factory` only when set; `acp/client_spawn_env.py` builds `LaunchTools` without it, so `is_windows_spawn_blocked` (`acp/runtime_spawn_launch.py`) never runs on the direct client | reuse KAS fix: pass `retrying_spawn_factory` or classify in `launch.py` | no (Windows host to confirm) | Windows AppLocker/EDR block shown as a transport error | no open PR |
 | R-LAU-12 | S | `dashboard/openai_compat.py` calls `reject_if_kiro_unverified` for every `/v1/chat/completions`, whatever harness the slot runs | reuse `rerun_signs_in_via_kiro_cli` (`kiro_readiness.py`) | no | OpenAI-compatible endpoint refused when kiro-cli is signed out on a host whose default harness is not kiro | no open PR |
 | R-SPEC-7 | S | shared `_load_agent_prompt` `context_assembly/agent_spec.py`: `data.get('prompt')` only, `expanduser()` only, returns `''` on a bad file | reuse KAS reader `acp/kas_prompt.py` | no | a kiro-cli agent with `systemPrompt` or `$HOME` in `file://` runs with no persona | no open PR |
@@ -282,6 +280,15 @@ Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-
 | R-ERR-3 | S | `undelivered_call_watch.py` matches only `KAS_TOOL_UNAVAILABLE_RE` (`agent_sdk/kas_tool_names.py`) | reuse the watcher with a per-harness pattern row | yes (capture each harness's 'tool not available' text) | a non-KAS worker's lost `work_report` is never flagged to its conductor | no open PR |
 
 Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-SPEC-6, R-SPEC-13, R-MCP-5, R-MCP-7, R-MCP-10, R-MCP-14, R-STR-3, R-SUB-2, R-LIFE-1, R-LIFE-2, R-LIFE-3, R-USE-4, R-PRM-1, R-ROW-1, R-CMD-1, R-ERR-2, R-ERR-5.
+
+> **Addendum (2026-12-12, #46692):** Antigravity is not a column in this
+> snapshot (read 2026-11-13, before it joined the matrix). Since then it
+> joined `ACP_BACKENDS_REPORT_USAGE` (`agent_sdk/backends_turns.py`) on the
+> live capture `acp_frames/antigravity/turn-live-tools.jsonl`, so its
+> R-USE-1 cell would read \u2705 (token counts on the `session/prompt`
+> result), and the ranked-list row above no longer names it. The matrix
+> and counts above are left as the dated snapshot they declare themselves
+> to be; a re-read with Antigravity as a tenth column is separate work.
 
 ## Not checked
 

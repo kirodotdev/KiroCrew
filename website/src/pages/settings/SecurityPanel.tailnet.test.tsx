@@ -107,13 +107,23 @@ describe('SecurityPanel — tailnet origin', () => {
   it('active: states the session-pin limitation plainly and links issue #1762', async () => {
     await renderTailnet(status())
 
-    // Not softened: the pin CANNOT bind, and the reason (every request arrives
-    // from loopback) is named rather than implied.
+    // Not softened: the pin CANNOT bind, and what that means for the link is
+    // said plainly.
     expect(screen.getByText(/cannot bind behind tailscale serve/i)).toBeInTheDocument()
-    expect(screen.getByText(/127\.0\.0\.1/)).toBeInTheDocument()
+    expect(screen.getByText(/works from any device on your tailnet\. Treat the link as a password/)).toBeInTheDocument()
 
     const link = screen.getByRole('link', { name: /Tracking issue #1762/ })
     expect(link).toHaveAttribute('href', expect.stringContaining('/issues/1762'))
+  })
+
+  it('active: the origin is a tab stop that shows its full text in the tip on focus, with no native title', async () => {
+    await renderTailnet(status())
+
+    const origin = screen.getByText(ORIGIN)
+    expect(origin).toHaveAttribute('title', '')
+    expect(origin).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(origin)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(ORIGIN)
   })
 
   it('active: Copy writes the origin to the clipboard and Open links to it', async () => {
@@ -152,7 +162,7 @@ describe('SecurityPanel — tailnet origin', () => {
     expect(screen.getByText('Nothing added')).toBeInTheDocument()
     expect(screen.getByText('Never')).toBeInTheDocument()
     // The whole point of the state: on, but the Origin check still refuses.
-    expect(screen.getByText(/still refused by the origin check/i)).toBeInTheDocument()
+    expect(screen.getByText(/tailscale serve is still refused/i)).toBeInTheDocument()
     expect(screen.queryByText('Dashboard origin')).not.toBeInTheDocument()
 
     // No daemon claim of any kind — the endpoint ships no daemon-state field, so

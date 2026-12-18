@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     EMPTY_RUNG_CONTINUE,
     EMPTY_RUNG_GIVE_UP,
     EMPTY_RUNG_REPLAY,
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
         REDACTED_CREDENTIAL_TAG,
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         STOP_REASON_REFUSAL,
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
@@ -220,7 +222,14 @@ def _segment_row_meta(
         return meta
     out = dict(meta) if meta else {}
     if agent_started:
-        out[AGENT_ORIGIN_META_KEY] = agent_origin_meta()
+        # A turn KAS started for a background job also names why and which job.
+        wake_sid = getattr(slot, "_turn_kas_wake_sid", "") or ""
+        wake = None
+        if wake_sid:
+            from kiro_crew.agent_sdk.background_tasks import STORE as _bg_store
+
+            wake = _bg_store.wake_origin(wake_sid)
+        out[AGENT_ORIGIN_META_KEY] = agent_origin_meta(wake)
     if notice_only:
         out["kind"] = "compaction"
         out["notice"] = REGENERATE_NOTICE_ONLY
@@ -310,6 +319,19 @@ def _cleared_segment_text(slot: _ChatSlot) -> str:
     return ""
 
 
+def _reset_segment_text(turn: _ChatTurn) -> None:
+    """Empty the turn's streamed text mid-segment and end its deferred cut.
+
+    ``turn._deferred_cut_text`` records the segment a tool call or approval
+    prompt deferred its cut over, and a compaction terminal keeps the pending
+    text only when it starts with that record. The record describes the text
+    this empties, so it ends with it: a record that outlived its text would
+    make the next terminal drop the answer streamed after it.
+    """
+    turn.assistant_text = _cleared_segment_text(turn.slot)
+    turn._deferred_cut_text = ""
+
+
 def _hold_segment_tail(slot: _ChatSlot, text: str, tail: str) -> str | None:
     """Leave *tail* off the slot's raw segment copy and return *text* without it.
 
@@ -381,6 +403,10 @@ def _give_back_run(
     if not text:
         return
     slot.push_wire_frame("chunk", text)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.note_given_back(state, slot.key, text)
     if row.get("variant_idx") != variant_idx:
         return
     before = row.get("content") or ""
@@ -736,12 +762,16 @@ def _append_command_reply(slot: _ChatSlot, text: str) -> None:
     the row's ``meta`` on the same ``slot.append`` call, so the live frame
     carries them too (see :func:`_segment_row_meta`). The segment's raw copy,
     message id and decision strip are left alone: they belong to the model's
-    turn, not to a command answered without one.
+    turn, not to a command answered without one. ``meta.localCommand`` marks the
+    row as a command's reply, so the cancelled-turn restore does not read the
+    command as the turn a Stop cut off.
     """
     pending: dict[str, str] = {}
     redacted, redactions = _redact_segment_text(slot, text, _reveal_pending=pending)
     _commit_reveals(slot, redactions, pending)
-    meta = {"redactions": redactions} if redactions else None
+    meta: dict = {"localCommand": True}
+    if redactions:
+        meta["redactions"] = redactions
     row = slot.append("assistant", redacted, "msg msg-a", meta=meta)
     # A Regenerate whose message is a command replaces its previous reply with
     # this row at the turn's end, as it does with a model reply.
@@ -792,7 +822,10 @@ def _flush_segment(
     # stop_events from prior turns stay in place.
     def _is_stop_event(m: dict) -> bool:
         cls_val = m.get("cls", "")
-        if not cls_val or not isinstance(cls_val, str):
+        # Every chunk and tool row of the segment reaches this check, and its
+        # cls cannot parse to a stop event without the literal discriminator
+        # (the prefilter ``is_stop_event_row`` uses), so skip the parse.
+        if not isinstance(cls_val, str) or "stop_event" not in cls_val:
             return False
         try:
             parsed = json.loads(cls_val)
@@ -841,6 +874,11 @@ def _flush_segment(
     # turn normally takes — so skipping it leaks the whole stream on any slot
     # that is not asked for another turn.
     slot.release_pending_chunks()
+    # The live turn stream's item for this segment ends with it. Imported here:
+    # this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.cut(state, slot.key)
     # Repair a glued option marker before persisting. A mid-turn steer reply (or
     # any concatenation seam upstream) can append prose directly after an
     # ``[OPTIONS: ...]`` line with no separator, producing a single line the render
@@ -1351,7 +1389,35 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         _recovering_compaction = True
         turn._recovering_compaction = _recovering_compaction
     elif (
+        turn._kas_observe
+        and _stop_reason != STOP_REASON_CANCELLED
+        and not turn._produced_visible_output
+        and not turn._terminal_directive_applied
+        and not _refusal_reasons
+    ):
+        # An observe turn sent nothing, so an empty one is not a model that
+        # failed to answer: KAS ran no turn here (its nudge went to a busy
+        # session's next turn, or there was none) or its turn only ran tools.
+        # Neither retry rung applies -- replaying the observe message reads
+        # nothing again, and a continuation would be a REAL prompt nobody
+        # asked for. Say so once when nothing at all happened.
+        if _turn_tool_calls == 0:
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            slot.append(
+                "notice",
+                "ℹ️ Kiro Agent did not reply to the workflow in this chat.",
+                "msg msg-info",
+                meta={
+                    "kind": EMPTY_TURN_NOTICE_KIND,
+                    **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_WORKFLOW_NO_REPLY),
+                },
+            )
+    elif (
         _stop_reason != STOP_REASON_CANCELLED
+        # A turn cut at the request cap gets its own card in
+        # _turn_ending_chain; an automatic continue would spend another cap.
+        and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
         and not _refusal_reasons
@@ -1498,7 +1564,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                         ),
                     },
                 )
-                _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                _empty_continue_msg = (
+                    _QUIET_END_REFUSED_CONTINUE_MSG
+                    if turn._terminal_directive_refused
+                    else _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                )
             else:
                 slot.append(
                     "notice",

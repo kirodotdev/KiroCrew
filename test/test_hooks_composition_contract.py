@@ -200,20 +200,26 @@ _MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in nam
 
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
-#: one-module file; these are the tool gate's tiers (``gate_tiers``) and its typed
-#: input (``ToolCall``, beside the extraction it absorbed).
+#: one-module file; these are the tool gate's tiers (``gate_tiers``), the table's own
+#: checks (``gate_table``) and its typed input (``ToolCall``, beside the extraction it
+#: absorbed).
 _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
     "gate_tiers": tuple("""
         GateFacts _tier_unverifiable_shell _tier_targets _rule_sensitive_path
         _rule_sensitive_bash _rule_exfil _tier_param_paths _tier_write_protected
         _tier_deny_rules _tier_mcp_auto_deny _tier_search_target _tier_governance
-        _tier_app_own_server _tier_operator_grants _tier_read_only shell_rules
-        gate_tier_problems
+        _tier_app_own_server _tier_operator_grants _tier_read_only
         """.split()),
-    "safe_reads": ("screen_windows_linked_ancestors",),
-    "script_hooks": ("_script_hook_enabled_from",),
+    "gate_table": ("shell_rules", "gate_tier_problems"),
+    "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
+    "script_hooks": ("_script_hook_enabled_from", "_hook_path"),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),
+    "windows_paths": tuple("""
+        share_read_needs_card reads_unfamiliar_share share_read_asks _command_words
+        _share_text _unc_folder_holds _share_of _mapped_shares _mapped_drives
+        unc_root_refused
+        """.split()),
 }
 
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every moved name,
@@ -238,7 +244,8 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``safe_read_file_bytes_nolink`` and ``validate_file_path`` take the same keyword (the
 #: member start's spec read), so their callers fit too.
 #: ``safe_read_prefix`` takes a keyword-only ``refuse=None`` (a caller's fence on
-#: the opened descriptor's kernel path), so its callers fit too.
+#: the opened descriptor's kernel path) and a keyword-only ``canonical_gate=False``
+#: (the dashboard branch label's inline gate), so its callers fit too.
 #: ``permission_pre_tool_block`` takes a keyword ``acp_session_id=None`` that only
 #: its spec hooks read, so its callers fit too.
 #: ``fire_tool_hooks`` and ``permission_pre_tool_block`` take a trailing
@@ -252,7 +259,22 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``safe_file_identity`` takes a keyword-only ``hold=None`` (an ``ExitStack`` that
 #: keeps the sampled descriptor open, so a replaced inode's number cannot be
 #: reused before the next sample), so its callers fit too.
-_BASE_SHAPE_DIGEST = "2f457c7b64470c2221cb447d314c0bbd7b73e607b9f47352b95409c24ff1678d"
+#: ``permission_pre_tool_block`` takes a trailing ``on_policy_refused=None`` keyword
+#: (a cron turn learns that a policy refused to run the hook that blocks), so every
+#: existing caller still fits.
+#: ``_governance_denial`` takes a keyword ``mcp_identity_trusted=False`` (whether
+#: ``mcp_ref`` came from a provenance-verified source, so a title restating it is
+#: judged deny-only), so every existing caller still fits.
+#: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
+#: ``trim=True`` (the search-target tier also judges the root untrimmed), so their
+#: callers fit too.
+#: ``stat_identity`` and ``safe_read_file_bytes_with_identity`` take a keyword-only
+#: ``canonical_gate=False`` (the dashboard chat-document save's inline gate), so their
+#: callers fit too.
+#: ``_governance_denial`` also takes a keyword ``subagent_tool=False`` (the call names
+#: its backend's own sub-agent tool, so the spawn policy judges it with no target), so
+#: every existing caller still fits.
+_BASE_SHAPE_DIGEST = "30af164a4fac7030cdcd589f4f6e410c0177f5824a3fcd31bdef107f09c84a83"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in
@@ -260,6 +282,7 @@ _BASE_SHAPE_DIGEST = "2f457c7b64470c2221cb447d314c0bbd7b73e607b9f47352b95409c24f
 _FACADE_DEFS = (
     "uncounted_gate",
     "unattended_turn",
+    "approver_present",
     "GateRule",
     "GateTier",
     "_unc_data_home_root",

@@ -236,6 +236,28 @@ class TestResolveChokepoint:
         assert await tailnet.resolve_tailnet_host(False) == ""
 
 
+class TestPreventSleepRead:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("doc", "reads"), [(_PIN_DOC, 0), (None, 1)])
+    async def test_only_an_unpinned_host_runs_the_keep_awake_serve_read(
+        self, isolated_home, monkeypatch, doc, reads
+    ) -> None:
+        """The poll's ``tailscale serve status`` read is a CLI run the pin closes."""
+        from kiro_crew.dashboard import server as srv
+
+        calls: list[int] = []
+
+        def _serve_state(port: int, **_k: object) -> SimpleNamespace:
+            calls.append(port)
+            return SimpleNamespace(published=True)
+
+        monkeypatch.setattr(srv, "_tailnet_awake_cache", (0.0, False))
+        monkeypatch.setattr(srv.tailnet_serve, "serve_state", _serve_state)
+        _install_policy(monkeypatch, doc)
+        assert await srv._tailnet_publish_keeps_awake(5476) is bool(reads)
+        assert len(calls) == reads
+
+
 # ── The endpoint's state machine ──────────────────────────────────────────
 
 

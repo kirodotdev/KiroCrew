@@ -7,6 +7,7 @@ ephemeral port, injected sleeps and fake reader models. No network, no model dow
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 
@@ -539,6 +540,44 @@ def test_paired_m2_uses_recall_all_like_the_section() -> None:
     assert pair["dim"] == "M2" and pair["delta"] != 0
 
 
+async def _says_biscuit(_prompt: str) -> str:
+    return "Biscuit"
+
+
+async def _says_yes(_prompt: str) -> str:
+    return "yes"
+
+
+@pytest.mark.parametrize(
+    ("extra", "llms", "metric", "n"),
+    [
+        # One query judged: both cells show judge accuracy over it, so the pair does too.
+        ({"mode": "answer"}, {"reader": _says_biscuit, "judge": _says_yes}, "judge_accuracy", 1),
+        # Nothing judged: the cells and the pair stay on recall.
+        ({}, {}, "recall_any@5", 2),
+        ({"mode": "answer"}, {"reader": _says_biscuit}, "recall_any@5", 2),
+    ],
+)
+def test_paired_compares_the_metric_the_cells_show(extra, llms, metric, n) -> None:
+    unit = _unit()
+    # q1 has a reference answer the judge scores; q2 has none, so its ``correct`` is None.
+    queries = (dataclasses.replace(unit.queries[0], gold_answer="Biscuit"), unit.queries[1])
+    corpus = ItemCorpus("tiny", "v", (dataclasses.replace(unit, queries=queries),))
+    run = _run(["baseline:none", "baseline:recency"], **extra)
+    targets = {"baseline:none": NoneBaseline(), "baseline:recency": RecencyBaseline()}
+    run.plan = provider_run.plan(run, corpus, SUITE, targets)
+    asyncio.run(provider_run.run_bench(run, corpus, SUITE, targets, **llms))
+    built = report.build(
+        run, provider_run.read_results(run.id), suite={**SUITE.to_dict(), "variant": "v"}
+    )
+
+    left, right = (p["dims"]["M1"] for p in built["providers"])
+    (pair,) = [p for p in built["paired"] if p["dim"] == "M1"]
+    assert left["metric"] == right["metric"] == metric
+    assert pair["n"] == left["n"] == right["n"] == n
+    assert pair["delta"] == round(right["value"] - left["value"], 4)
+
+
 def test_ranked_ids_map_by_origin_and_label_the_proxy() -> None:
     unit = _unit()
     ids, missed = ranked_ids(
@@ -726,6 +765,29 @@ def test_an_updated_fact_is_newer_than_the_value_it_replaced(tmp_path) -> None:
     assert old[0][2] < current.at
     # The old value reads as the text a fact item shows, not its JSON encoding.
     assert old[0][1] == "The owner lives in Denver."
+
+
+def test_a_proposal_awaiting_review_adds_no_knowledge_update_probe(tmp_path, opened) -> None:
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    path = tmp_path / "memory.db"
+    store = opened(VectorMemoryStore(db_path=path))
+    store.init()
+    store.set_semantic("user.city", "The owner lives in Denver.", 0.9, "owner")
+    assert store.delete_semantic("user.city", source="user_explicit")
+    # Consolidation re-learning a forgotten fact files a proposal for review instead.
+    assert store.set_semantic("user.city", "The owner lives in Portland.", 0.9, "consolidation")
+    assert store.get_semantic("user.city") is None
+    saved = store.set_semantic("user.city", "The owner lives in Seattle.", 1.0, "user_explicit")
+    assert saved is None
+    store.close()
+    copy = own_memory.snapshot_store(path, tmp_path / "copy" / "default.db")
+    items, revisions = own_memory._items_from_copy(copy, "default")
+    # Denver was replaced once, by the owner's save; the proposal replaced nothing.
+    assert [r[1] for r in revisions] == ["The owner lives in Denver."]
+    options = own_memory.EvalSetOptions(stores=["default"], probes=("P3",))
+    _written, queries = own_memory.build_probes(items, revisions, options)
+    assert [q.query_id for q in queries] == ["P3:default:fact:user.city:0"]
 
 
 def test_a_resume_refuses_a_provider_that_changed() -> None:

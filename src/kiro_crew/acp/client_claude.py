@@ -2,19 +2,23 @@
 
 ``AcpClient`` is the client every per-session backend shares. Everything that only a
 claude-agent-acp session does lives here instead: the ``settings.local.json`` seed and
-its ownership, the session envelope (``_meta``), the starting-mode pin, the MCP array
-claude reads, its compaction notices and its steering floor. ``AcpClient`` reaches each
-of them through a hook it declares with the behaviour every other backend keeps, and
-this class overrides the hook. Building ``AcpClient`` for the claude backend builds this
+its ownership, the session envelope (``_meta``), the starting-mode pin, the requested
+``auto`` mode it applies and follows, the MCP array claude reads, its compaction notices
+and its steering floor. ``ClaudeAcpClient`` binds its Claude-only steps here and
+overrides existing ``AcpClient`` seams for the ordering that requested ``auto`` needs.
+Building ``AcpClient`` for the claude backend builds this
 class (``AcpClient.__new__``), so no caller names it.
 
 The members are bound from the claude owner modules (``client_claude_session``,
-``client_claude_seed``, ``client_seed_ownership``) the way ``AcpClient`` binds its own
-owners, and the class keeps the facade as its module for reprs, pickles and type hints.
+``client_claude_seed``, ``client_seed_ownership``, ``client_claude_mode`` and
+``client_claude_mode_seams``) the way
+``AcpClient`` binds its own owners, and the class keeps the facade as its module for
+reprs, pickles and type hints.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import uuid
@@ -23,8 +27,12 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs
+from kiro_crew.acp import client_claude_mode as _client_claude_mode
+from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
 from kiro_crew.acp import client_claude_session as _client_claude_session
+from kiro_crew.acp import client_claude_session_reissue as _client_claude_session_reissue
+from kiro_crew.acp import client_claude_starting_mode as _client_claude_starting_mode
 from kiro_crew.acp import client_claude_turn as _client_claude_turn
 from kiro_crew.acp import client_new_conversation as _client_new_conversation
 from kiro_crew.acp import client_seed_ownership as _client_seed_ownership
@@ -44,17 +52,23 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _claude_adapter_disk_version: str
     # Fields first set by a member an owner module defines, declared so the class names them.
     _claude_shipped_restrictions: frozenset[tuple[str, str]]
+    _claude_shipped_hold: Any
+    _claude_project_hold_by_hold: bool
     _adopted_substitute_model: str
 
     #: This backend seeds (and must re-seed) a per-session settings file.
     _seeds_local_settings = True
+    #: A start Claude Code refuses for settings over stdin starts again in the flag
+    #: (``client_claude_mode_seams``), so this client may send them over stdin.
+    _claude_restarts_on_stdin_refusal = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # The permission mode the caller asked for (``AcpClient._permission_mode``):
-        # None = nothing asked for a mode, so _write_claude_local_settings seeds no
-        # defaultMode and the session starts in the mode the user's own settings
-        # name. With KIROCREW_CC_PIN_INHERITED_MODE on, _pin_claude_starting_mode
+        # None = nothing asked for a mode, so _write_claude_local_settings seeds
+        # defaultMode "default" unless another settings file picks the mode, and then
+        # seeds none and the session starts in that file's mode. With
+        # KIROCREW_CC_PIN_INHERITED_MODE on, _pin_claude_starting_mode
         # then moves a session carrying Crew's tools that starts in "auto" or
         # "bypassPermissions" to "default". A Side Chat session
         # (``_side_read_only``) starts with only the read built-ins and no MCP
@@ -66,6 +80,10 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
         # and a side session whose envelope would carry none is not started.
         self._claude_side_read_denies: tuple[str, ...] = ()
+        # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
+        self._claude_credential_asks: tuple[str, ...] = ()
+        # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
+        self._claude_write_asks: tuple[str, ...] = ()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
@@ -75,23 +93,97 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
         self._claude_project_mcp_unreadable = False
+        # Whether a settings file keeps this session's commands in Claude Code's own
+        # sandbox, recorded at spawn. True until then, so an unread answer never
+        # turns that sandbox off (_claude_session_meta).
+        self._claude_keeps_commands_in_own_sandbox = True
+        # The folder's own .claude settings files left out until the owner says
+        # yes, read off-loop before each envelope (claude_project_settings_gate).
+        self._claude_project_settings_hold: Any = None
+        # Crew's own seed, carried inline when that hold leaves the local tier out.
+        self._claude_project_settings_seed: dict[str, Any] | None = None
         # True once this session has CREATED <work_dir>/.claude/settings.local.json
         # itself. Only then does reset remove it, and only then does a re-seed
         # overwrite it. The writer refuses a path that already holds a file it did
         # not author, so Crew never owns the undo for someone else's project
         # settings -- see _write_claude_local_settings.
         self._claude_settings_authored = False
+        # The (st_dev, st_ino) of <work_dir>/.claude when this session's seed write
+        # created it, so the teardown removes that same folder once nothing else is
+        # left in it; None when the folder was already there.
+        self._claude_settings_dir_identity: tuple[int, int] | None = None
         # True while the project owns settings.local.json and this session leaves
         # that file out of its setting sources, carrying Crew's settings inline in
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.
         self._claude_local_settings_excluded = False
+        # True when that file is another open Crew session's seed and the folder's
+        # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
+        self._claude_project_tier_by_hold = False
         self._claude_inline_settings: dict[str, Any] | None = None
+        # The project file's own ask rules among them, which the envelope never drops
+        # to fit the command line (client_claude_session._inline_settings_for_delivery).
+        self._claude_inline_project_asks: frozenset[str] = frozenset()
+        # Whether the last exclusion's project rules were past the argv budget even
+        # without Crew's own file asks, and whether a start was refused for sending
+        # such settings over stdin beside the launcher's own ``--settings``. The
+        # refusal is kept for the client's life: the launcher does not change.
+        self._claude_rules_past_budget = False
+        self._claude_stdin_settings_refused = False
+        # Whether the last envelope sent its settings over stdin (_claude_session_meta).
+        self._claude_sent_settings_over_stdin = False
+        # Whether Claude Code refused this session's settings over stdin, so its later
+        # starts pass them in --settings; kept for the client's life
+        # (client_claude_mode_seams._start_again_with_settings_in_flag).
+        self._claude_settings_in_flag = False
+        # Whether the last session envelope sent left the project tier in, so
+        # Claude Code loads the project's own memory files (_claude_session_meta).
+        self._claude_project_memory_loaded = False
+        # Whether that envelope left the held local source out, so Crew carries
+        # CLAUDE.local.md; None until an envelope is built (_claude_session_meta).
+        self._claude_local_memory_held: bool | None = None
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
         # Why this session's MCP array is withheld and what the person can do,
         # set where the seed declines (``settings_withheld_reason``); None otherwise.
         self._claude_tools_withheld_reason: tuple[str, str] | None = None
+        # The mode the adapter confirmed this session in, or None. A requested-auto
+        # session follows every mode report off the wire while watched. A report
+        # during start is restored before the first prompt; after start settles, a
+        # report that lands in a mode the session may not hold stops the captured
+        # process before its reader can dispatch an agent-started turn.
+        self._claude_confirmed_mode: str | None = None
+        # The mode the session's latest bounded mode report names, written by
+        # _track_claude_starting_mode and _read_message; only the unasked-call audit reads it.
+        self._claude_reported_mode: str | None = None
+        self._claude_mode_watched = False
+        self._claude_mode_restore_due = False
+        # Set by the installed-policy deny hook for the process it queued to stop,
+        # until that session is found asking or another one starts. The same task
+        # slot stops a settled requested-auto session that reports a mode it may not
+        # hold; the captured process keeps either stop from reaching a replacement.
+        self._claude_policy_deny_due = False
+        # The process whose policy denial is already recorded, so the deny hook and the
+        # pre-prompt restore write one record for it between them.
+        self._claude_policy_denial_recorded_for: Any | None = None
+        self._claude_policy_stop_task: asyncio.Task[bool] | None = None
+        self._claude_policy_stop_process: Any | None = None
+        self._claude_policy_stop_is_policy = False
+        self._claude_move_stop_task: asyncio.Task[None] | None = None
+        self._claude_move_stop_process: Any | None = None
+        # The response whose starting mode was pinned, retained until the
+        # Claude-owned drain applies the requested mode after the startup model.
+        self._claude_start_response: dict[str, Any] | None = None
+        # True from the read-back after the pin until the start's last step: a mode
+        # report read meanwhile is restored by that start, not stopped
+        # (_track_claude_starting_mode, _note_claude_mode_report).
+        self._claude_mode_settling = False
+        # A ``set_mode`` ``auto`` this session left unanswered and undone: an ``auto``
+        # reported after that is moved back as well (_apply_claude_requested_mode).
+        self._claude_auto_withdrawn = False
+        # The user turned this session's Auto mode off from the dashboard; cleared when
+        # the session starts again (leave_claude_auto_mode, _track_claude_starting_mode).
+        self._claude_auto_mode_turned_off = False
         # The exact bytes this session last wrote to that path, held as the str
         # whose utf-8 encoding IS those bytes -- the writer emits binary so no
         # newline translation can come between the two on any platform. Creating
@@ -239,6 +331,51 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         ClaudeAcpClient._restore_aside_without_clobber(aside, path, moved_ident)
         return None
 
+    def project_settings_excluded_cause(self) -> str:
+        """Why this session leaves every project settings tier out, or ``""``.
+
+        Non-empty when the session took the exclusion path for a ``settings.local.json``
+        Crew does not own (``_exclude_foreign_local_settings``, or a shared-runtime
+        session's ``_session_mcp_excludes_local``): no owner's yes makes the folder's
+        own settings load then. A str, so the shared runtime's harness-state read
+        (``AcpSessionProvider._harness_state_text``) forwards it. ``""`` when the
+        folder's settings hold decides ``settings.json`` (``_claude_project_tier_by_hold``).
+        """
+        if getattr(self, "_claude_project_tier_by_hold", False) is True:
+            return ""
+        if getattr(self, "_claude_local_settings_excluded", False) is True or (
+            getattr(self, "_session_mcp_excludes_local", False) is True
+        ):
+            return "settings.local.json is not Crew's"
+        return ""
+
+    def project_memory_source(self) -> str:
+        """``"project"`` while :attr:`loads_project_memory` holds, else ``""``. A str, so
+        the shared runtime's harness-state read forwards it (``AcpProvider``)."""
+        return "project" if self.loads_project_memory else ""
+
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether the last ``session/new`` or ``session/load`` envelope sent carried no
+        ``settingSources``, so the adapter's default user, project and local sources
+        apply and Claude Code loads the project's ``CLAUDE.md`` files itself."""
+        return getattr(self, "_claude_project_memory_loaded", False)
+
+    def local_memory_state(self) -> str:
+        """``"held"`` / ``"loaded"`` per :attr:`local_memory_held`, else ``""``. A str,
+        so the shared runtime's harness-state read forwards it (``AcpProvider``)."""
+        held = self.local_memory_held
+        if held is None:
+            return ""
+        return "held" if held else "loaded"
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether the last envelope sent left the folder's held ``local`` source out,
+        as the hold read for this session said; ``None`` before one is built."""
+        held = getattr(self, "_claude_local_memory_held", None)
+        return held if isinstance(held, bool) else None
+
     @property
     def _permission_surface_governed(self) -> bool:
         """Whether Crew controls this session's native permission surface.
@@ -267,6 +404,16 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
             or getattr(self, "_permission_surface_share_validated", False)
             or getattr(self, "_claude_local_settings_excluded", False)
         )
+
+    @property
+    def _follows_requested_mode(self) -> bool:
+        """Whether this session requested ``auto`` and follows every mode report it reads.
+
+        Set by the read-back after the pin (:meth:`_track_claude_starting_mode`) and
+        cleared when a start opens another session (:meth:`_forget_confirmed_mode`).
+        ``getattr`` because tests build clients without ``__init__``.
+        """
+        return getattr(self, "_claude_mode_watched", False)
 
     # Author an ``AcpClient`` session's claude ``settings.local.json`` seed: ``kiro_crew.acp.client_claude_seed``.
     _share_settings_seed_if_identical = _client_claude_seed._share_settings_seed_if_identical
@@ -330,30 +477,52 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _prepare_claude_side_read_denies = _client_claude_session._prepare_claude_side_read_denies
     _prepare_claude_held_asks = _client_claude_session._prepare_claude_held_asks
     _claude_session_meta = _client_claude_session._claude_session_meta
-    _claude_session_excludes_local = _client_claude_session._claude_session_excludes_local
-    _claude_set_mode = _client_claude_session._claude_set_mode
-    _claude_stop_session = _client_claude_session._claude_stop_session
+    _claude_session_excludes_local = _client_claude_starting_mode._claude_session_excludes_local
+    _claude_set_mode = _client_claude_starting_mode._claude_set_mode
+    _claude_stop_session = _client_claude_starting_mode._claude_stop_session
     _verify_claude_project_denies_unchanged = (
-        _client_claude_session._verify_claude_project_denies_unchanged
+        _client_claude_starting_mode._verify_claude_project_denies_unchanged
     )
-    _pin_claude_starting_mode = _client_claude_session._pin_claude_starting_mode
-    _reassert_adapter_resolved_model = _client_claude_session._reassert_adapter_resolved_model
+    _pin_claude_starting_mode = _client_claude_starting_mode._pin_claude_starting_mode
+    _reassert_adapter_resolved_model = (
+        _client_claude_session_reissue._reassert_adapter_resolved_model
+    )
     _claude_session_mcp_servers = _client_claude_session._claude_session_mcp_servers
-    _fork_session = _client_claude_session._fork_session
+    _fork_session = _client_claude_session_reissue._fork_session
 
-    # The ``AcpClient`` hooks this class fills, each bound from the claude owner
-    # that holds its body.
+    # Apply a requested ``auto`` and follow the session's mode reports:
+    # ``kiro_crew.acp.client_claude_mode``.
+    _track_claude_starting_mode = _client_claude_mode._track_claude_starting_mode
+    _note_claude_mode_report = _client_claude_mode._note_claude_mode_report
+    _apply_claude_requested_mode = _client_claude_mode._apply_claude_requested_mode
+    _restore_claude_asking_mode_if_due = _client_claude_mode._restore_claude_asking_mode_if_due
+    _leave_claude_approving_mode_for_model_switch = (
+        _client_claude_mode._leave_claude_approving_mode_for_model_switch
+    )
+    claude_auto_mode_confirmed = _client_claude_mode.claude_auto_mode_confirmed
+    claude_auto_mode_turned_off = _client_claude_mode.claude_auto_mode_turned_off
+    leave_claude_auto_mode = _client_claude_mode.leave_claude_auto_mode
+
+    # The ``AcpClient`` seams this class overrides with Claude-owned behavior.
     _pins_starting_mode = True
     _ends_background_only_turns = True
     _harness_session_mcp_servers = _client_claude_session._harness_session_mcp_servers
     _harness_session_meta = _client_claude_session._harness_session_meta
-    _retry_after_model_substitution = _client_claude_session._retry_after_model_substitution
-    _reissue_naming_model = _client_claude_session._reissue_naming_model
+    _retry_after_model_substitution = _client_claude_session_reissue._retry_after_model_substitution
+    _reissue_naming_model = _client_claude_session_reissue._reissue_naming_model
     _local_settings_exclusion = _client_claude_session._local_settings_exclusion
     _note_worker_builtin_tools = _client_claude_session._note_worker_builtin_tools
-    _ensure_served_default = _client_claude_session._ensure_served_default
+    _ensure_served_default = _client_claude_session_reissue._ensure_served_default
     _note_harness_adapter_version = _client_claude_session._note_harness_adapter_version
     _pin_starting_mode = _client_claude_session._pin_starting_mode
+    _forget_confirmed_mode = _client_claude_mode_seams._forget_confirmed_mode
+    _initialize_params = _client_claude_mode_seams._initialize_params
+    _drain_notifications = _client_claude_mode_seams._drain_notifications
+    _read_message = _client_claude_mode_seams._read_message
+    _push_model_config_option = _client_claude_mode_seams._push_model_config_option
+    ensure_ready = _client_claude_mode_seams.ensure_ready
+    _initialize_session = _client_claude_mode_seams._initialize_session
+    _unasked_call_attribution = _client_claude_mode._unasked_call_attribution
     _session_excludes_local_settings = _client_claude_session._session_excludes_local_settings
     _write_settings_seed = _client_claude_seed._write_settings_seed
     _discard_settings_seed = _client_seed_ownership._discard_settings_seed

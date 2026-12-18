@@ -30,7 +30,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { createSlot, switchSlot, endLocalTurn, setQuestionCard, setQuestionDraft, setFolderSuggestion, pendingQuestionFor, resolveQuestionCard } from '../store/chatSlice'
 import dashboardReducer, { markSlotUnread, sseConnected, sseDisconnected, sseSlots, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
-import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
+import { PREFILL_STORAGE_KEY, applyNavIntentInMain } from '../utils/navIntent'
 import { DRAFTS_KEY, saveDrafts, setDraft, __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { loadFileDrafts, saveFileDrafts } from '../utils/chatFileDrafts'
 import { loadPasteDrafts, savePasteDrafts, __resetForTests as resetPasteDrafts } from '../utils/chatPasteDrafts'
@@ -418,6 +418,21 @@ describe('App SDK chat launch intent', () => {
     expect(createChatSlot).not.toHaveBeenCalled()
   })
 
+  it('sends a launch a pop-out forwarded as context, as it sends one staged here', async () => {
+    // The main window's half of a pop-out's forwarded `chatLaunch`: it re-stages the
+    // launch on this window, and the routed chat sends it like any launch.
+    applyNavIntentInMain(
+      { path: '/chat?sid=chat-other', chatLaunch: { message: PROMPT, slotKey: 'chat-other' } },
+      { navigate: () => {}, switchSlot: () => {}, mayLeave: () => true },
+    )
+    await renderAt('/chat?sid=chat-other', 'Target notes', 'chat-old')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][0]).toBe(PROMPT)
+    expect(sendChat.mock.calls[0][1]).toBe('chat-other')
+    // `launchOrigin` is `api.sendChat`'s last argument.
+    expect(sendChat.mock.calls[0][9]).toBe('software')
+  })
+
   it('seeds an existing slot without sending or creating a replacement', async () => {
     launch({ message: PROMPT, slotKey: 'chat-old', autoSend: false })
     const store = await renderAt('/chat?sid=chat-old')
@@ -542,6 +557,9 @@ describe('App SDK chat launch intent', () => {
       await act(async () => { fireEvent.keyDown(composer(), { key: 'Enter' }) })
     }
     await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    // Only the launch's text, which no person typed, goes out as context
+    // (`launchOrigin` is `api.sendChat`'s last argument); the typed send carries none.
+    expect(sendChat.mock.calls[0][9]).toBe(isolated ? 'software' : undefined)
     await act(async () => { await Promise.resolve() })
     if (isolated) {
       expect(answerQuestion).not.toHaveBeenCalled()
@@ -1234,13 +1252,19 @@ describe('App SDK chat launch intent', () => {
 
 
 describe('Signed channel link', () => {
-  /** Hand the boot-time token capture a signed chat link, the shape the channel redirect issues. */
-  function openLink(payload: Record<string, unknown>) {
+  /** Hand the boot-time token capture a signed chat link, the shape the channel redirect issues.
+   *  `accepted` is the gateway's answer for that exact token (`/api/auth/me`
+   *  token_accepted): false for a forged or expired one, or a promise the test settles. */
+  function openLink(payload: Record<string, unknown>, accepted: boolean | 'unreachable' | Promise<boolean> = true) {
     const token = `${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_')}.sig`
     captureUrlToken({
       location: { href: `http://localhost/chat?token=${token}` },
       history: { state: null, replaceState: () => {} },
-    } as unknown as Pick<Window, 'location' | 'history'>)
+    } as unknown as Pick<Window, 'location' | 'history'>, async t => {
+      expect(t).toBe(token)
+      if (accepted === 'unreachable') throw new TypeError('Failed to fetch')
+      return await accepted
+    })
   }
 
   beforeEach(() => {
@@ -1276,6 +1300,36 @@ describe('Signed channel link', () => {
     expect(composer().value).toBe('')
     expect(sendChat).not.toHaveBeenCalled()
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it.each([false, 'unreachable'] as const)('acts on no claim of a token the gateway did not accept (%s)', async (accepted) => {
+    // Every claim a link can carry: a prompt, a Slack thread and a session.
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5', session_key: 'dashboard:chat-other' }, accepted)
+    const store = await renderAt('/chat?sid=chat-old')
+
+    // Normal URL selection finishing proves that the token guard was released.
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+    expect(chatSlotDetail).not.toHaveBeenCalledWith('chat-other', expect.anything())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(composer().value).toBe('')
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('opens a chat as usual when the gateway refuses the link after the page has loaded', async () => {
+    let answer: (ok: boolean) => void = () => {}
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' }, new Promise<boolean>(r => { answer = r }))
+    const store = await renderAt('/chat')
+    // Slots are listed and connected, but the page picks nothing while the link is pending.
+    expect(store.getState().chat.activeSlot).toBeNull()
+
+    await act(async () => { answer(false) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).not.toBeNull())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
   })
 
   it.each([{}, { channel: 'C123' }, { thread_ts: '1700.5' }])('ignores a token without a prompt or usable Slack context (%j)', async (claims) => {

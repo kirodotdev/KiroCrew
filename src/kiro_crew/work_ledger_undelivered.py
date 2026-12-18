@@ -217,7 +217,7 @@ def read_undelivered(conductor_slot_key: str, item: Any) -> dict[str, str] | Non
         or tool not in WORKER_TOOLS
         or not isinstance(at, str)
         or not isinstance(item_id, str)
-        or not _ITEM_ID_RE.match(item_id)
+        or not _ITEM_ID_RE.fullmatch(item_id)
         or item_id != getattr(item, "item_id", None)
         or raw.get("conductor_slot_key") != conductor_slot_key
     ):

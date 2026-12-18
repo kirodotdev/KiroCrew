@@ -244,16 +244,22 @@ def record_waiting(state: Any, slot: Any, *, cards: bool = True) -> bool:
     """
     from kiro_crew.dashboard import member_waiting
 
-    items, total = member_waiting.waiting_list(state, slot.key, cards=cards)
+    read: list[list[dict[str, Any]]] = []
+    items, total = member_waiting.waiting_list(state, slot.key, cards=cards, read=read)
     data = {"items": items, "total": total}
     sid = _sid(slot)
     appended = _record(slot.key, "waiting", sid, data)
     if cards:
-        _arm_card_expiry(state, slot.key, data if sid else None)
+        _arm_card_expiry(state, slot.key, data if sid else None, read[0] if read else None)
     return appended
 
 
-def _arm_card_expiry(state: Any, slot_key: str, recorded: "dict[str, Any] | None") -> None:
+def _arm_card_expiry(
+    state: Any,
+    slot_key: str,
+    recorded: "dict[str, Any] | None",
+    cards: "list[dict[str, Any]] | None" = None,
+) -> None:
     """Read *slot_key*'s waiting list again once its soonest open change card expires.
 
     A card expires by the clock alone, which writes nothing to the thread's log, so
@@ -265,7 +271,8 @@ def _arm_card_expiry(state: Any, slot_key: str, recorded: "dict[str, Any] | None
     so nothing else would retry it. *recorded* is None for a thread with no session,
     which records afresh on its first growth. A timer does not outlive the gateway:
     :func:`_read_restored_threads` reads each idle thread's list at start-up, which
-    arms it again.
+    arms it again. *cards* is the store's answer for the thread when the caller
+    has just read it; None, the store was not read, so it is read here.
     """
     from kiro_crew.dashboard import change_cards
 
@@ -273,7 +280,8 @@ def _arm_card_expiry(state: Any, slot_key: str, recorded: "dict[str, Any] | None
     if loop is None:
         return
     try:
-        cards = change_cards.card_store_for(state).pending(slot_key)
+        if cards is None:
+            cards = change_cards.card_store_for(state).pending(slot_key)
     except Exception:
         logger.debug("Bot feed: card expiry not armed for %s", slot_key, exc_info=True)
         return

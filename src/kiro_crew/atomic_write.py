@@ -497,7 +497,7 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     if budget_s is not None:
         _replace_with_budget(src, dst, budget_s)
         return
-    _retry_sharing_window(os.replace, src, dst)
+    _retry_sharing_window(os.replace, src, dst, clear_read_only=True)
 
 
 def replace_with_retry_checked(
@@ -518,24 +518,65 @@ def replace_with_retry_checked(
         before_each()
         os.replace(source, target)
 
-    _retry_sharing_window(_checked_replace, src, dst)
+    _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
 
 
-def rename_with_retry(src: Path | str, dst: Path | str) -> None:
+def rename_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | None = None) -> None:
     """``os.rename(src, dst)``, retrying the same window as :func:`replace_with_retry`.
 
     For a move that must never overwrite: on Windows ``os.rename`` refuses an
     existing *dst* with ``FileExistsError``, which is not retried. The retry
     budget, the Windows-only gate, the no-sleep-on-the-event-loop rule and the
     final attempt outside the loop are the count arm's, shared through one loop.
+    A *budget_s* uses the elapsed-time arm instead, as ``replace_with_retry`` does.
     """
+    if budget_s is not None:
+        _replace_with_budget(src, dst, budget_s, rename=os.rename)
+        return
     _retry_sharing_window(os.rename, src, dst)
 
 
+def _clear_read_only_destination(dst: Path | str) -> bool:
+    """Clear the Windows read-only attribute on the file at *dst*; True if it was set.
+
+    Windows refuses to replace a file that carries the read-only attribute
+    (``WinError 5``), and no retry clears it, so the rename would sleep through its
+    whole budget and fail. POSIX replaces such a file, since the rename needs
+    write access to the folder only, so clearing it here gives a replace the same
+    result on both. On Windows ``st_mode`` lacks ``S_IWRITE`` exactly when the
+    attribute is set, and ``os.chmod`` only toggles that attribute, so the file's
+    ACL is untouched and a refusal the ACL makes still fails the next attempt.
+    A link or other name surrogate is left alone, as ``rmtree_force`` leaves it.
+    """
+    try:
+        info = os.lstat(dst)
+        if (
+            stat.S_ISREG(info.st_mode)
+            and not info.st_mode & stat.S_IWRITE
+            and not platform_compat.lstat_is_name_surrogate(info)
+        ):
+            os.chmod(dst, stat.S_IMODE(info.st_mode) | stat.S_IWRITE)
+            # The path stays out: a caller's path can name a secret (a token file).
+            logger.info("cleared the read-only attribute on a destination to replace it")
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _retry_sharing_window(
-    rename: Callable[[str, str], None], src: Path | str, dst: Path | str
+    rename: Callable[[str, str], None],
+    src: Path | str,
+    dst: Path | str,
+    *,
+    clear_read_only: bool = False,
 ) -> None:
-    """The count arm of :func:`replace_with_retry`, for any by-name rename."""
+    """The count arm of :func:`replace_with_retry`, for any by-name rename.
+
+    *clear_read_only* is for a rename that replaces: a refused attempt over a
+    read-only destination clears the attribute and tries again at once (see
+    :func:`_clear_read_only_destination`). A no-overwrite rename leaves it unset.
+    """
     for attempt in range(_REPLACE_MAX_ATTEMPTS - 1):
         try:
             rename(str(src), str(dst))
@@ -543,6 +584,8 @@ def _retry_sharing_window(
         except PermissionError:
             if not platform_compat.IS_WINDOWS:
                 raise
+            if clear_read_only and _clear_read_only_destination(dst):
+                continue
             if on_event_loop():
                 logger.debug(
                     "atomic rename contended at %s on the event loop; "
@@ -560,8 +603,15 @@ def _retry_sharing_window(
     rename(str(src), str(dst))
 
 
-def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> None:
-    """The elapsed-time arm of :func:`replace_with_retry`.
+def _replace_with_budget(
+    src: Path | str,
+    dst: Path | str,
+    budget_s: float,
+    *,
+    rename: Callable[[str, str], None] | None = None,
+) -> None:
+    """The elapsed-time arm of :func:`replace_with_retry` (and of a budgeted
+    :func:`rename_with_retry`, which passes ``os.rename`` as *rename*).
 
     Retries ``os.replace`` while a reader holds the destination, doubling the
     sleep from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` to
@@ -570,17 +620,23 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
     plain ``os.replace`` rather than renaming nothing. POSIX and the event loop
     re-raise on the first fault exactly as the count arm does.
     """
+    move = rename if rename is not None else os.replace
     started = time.monotonic()
     backoff = _REPLACE_BUDGET_MIN_BACKOFF_SECONDS
     attempts = 0
+    cleared = False
     while True:
         try:
-            os.replace(str(src), str(dst))
+            move(str(src), str(dst))
             return
         except PermissionError:
             attempts += 1
             if not platform_compat.IS_WINDOWS:
                 raise
+            # Once: a cleared attribute that comes back is left to the budget.
+            if not cleared and _clear_read_only_destination(dst):
+                cleared = True
+                continue
             if on_event_loop():
                 logger.debug(
                     "atomic rename contended at %s on the event loop; "
@@ -604,7 +660,7 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
             time.sleep(min(backoff, max(0.0, budget_s - elapsed)))
             backoff = min(backoff * 2, _REPLACE_BUDGET_MAX_BACKOFF_SECONDS)
     try:
-        os.replace(str(src), str(dst))
+        move(str(src), str(dst))
     except PermissionError:
         # The size records how big the file was when a reader outlasted the
         # budget, so later sightings show whether long holds follow its size.
@@ -1035,6 +1091,7 @@ def _link_trust_anchor(parent: Path) -> tuple[Path, tuple[str, ...]] | None:
     """
     roots = _owned_roots()
     if not roots:
+        logger.debug("link anchor not found: roots=0")
         return None
     lexical = parent if parent.is_absolute() else Path(os.path.abspath(parent))
     resolved = _resolved_or_none(lexical)
@@ -1052,6 +1109,10 @@ def _link_trust_anchor(parent: Path) -> tuple[Path, tuple[str, ...]] | None:
         names = lexical.parts[len(lexical.parts) - best :] if best else ()
         anchor = lexical.parents[best - 1] if best else lexical
         return anchor, names
+    # A count and a boolean only, never the path. Both containment tests failed
+    # to get here; ``resolved`` tells an unresolvable parent from one that
+    # resolved outside every root.
+    logger.debug("link anchor not found: roots=%d resolved=%s", len(roots), resolved is not None)
     return None
 
 
@@ -1060,8 +1121,8 @@ def refuse_linked_parent(path: Path | str) -> None:
 
     ``atomic_write(restrict_to_owner=True)`` applies this automatically, and
     that chokepoint is where the guard normally lives. A secret writer that
-    must stage its temp OUTSIDE the target's parent (md-notebook's masked
-    top-level staging directory) cannot route through ``atomic_write`` itself, so it
+    must stage its temp OUTSIDE the target's parent (a masked staging
+    directory beside the target's) cannot route through ``atomic_write`` itself, so it
     calls this on the same paths its ``mkdir``/``mkstemp``/``replace`` will
     walk — BEFORE the mkdirs, which follow a planted link and would build the
     tree under its target. Raises ``OSError`` on refusal, like the private
@@ -1650,11 +1711,10 @@ def _stage_temp(
         fd, open_fd = -1, fd
         os.close(open_fd)
     except BaseException:
-        # BaseException, not Exception. Three of the hand-rolled writers this
-        # helper replaces already cleaned up under ``except BaseException``:
-        # ``webhooks.write_json_atomic`` and both md_notebook temp writers. So
-        # catching only ``Exception`` would leave a temp file behind on Ctrl-C
-        # where the original removed it.
+        # BaseException, not Exception. Hand-rolled writers this helper
+        # replaced (``webhooks.write_json_atomic`` among them) already cleaned
+        # up under ``except BaseException``, so catching only ``Exception``
+        # would leave a temp file behind on Ctrl-C where the original removed it.
         #
         # Propagation is unchanged: the exception is re-raised untouched, so
         # KeyboardInterrupt and SystemExit still reach the caller. A close of
@@ -1670,7 +1730,13 @@ def _stage_temp(
     return tmp
 
 
-def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | None = None) -> str:
+def stage_replacement(
+    path: Path | str,
+    content: str | bytes,
+    *,
+    mode: int | None = None,
+    on_staged: Callable[[int], None] | None = None,
+) -> str:
     """Write *content* to a new, synced temp file beside *path*; return its name.
 
     The staging half of ``atomic_write(path, content, fsync=True)`` on its default
@@ -1681,15 +1747,27 @@ def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | Non
     :func:`publish_replacement` or :func:`discard_replacement`, always one of them.
     On any failure here, the close included, the temp file is removed and the
     error raised. An explicit *mode* wins over the default, as in ``atomic_write``.
+    *on_staged* gets the open descriptor after *content* is written and may
+    append more bytes; the one ``fsync`` runs after it.
     """
     path = Path(path)
     in_data_home = is_owner_only_target(path)
     if mode is None:
         mode = OWNER_ONLY_FILE_MODE if in_data_home else _get_default_mode()
+    then_sync: Callable[[int], None] | None = None
+    if on_staged is not None:
+        extend = on_staged
+
+        def extend_then_sync(fd: int) -> None:
+            extend(fd)
+            os.fsync(fd)
+
+        then_sync = extend_then_sync
     return _stage_temp(
         path,
         content,
-        fsync=True,
+        fsync=on_staged is None,
+        on_staged=then_sync,
         mode=mode,
         newline=None,
         in_data_home=in_data_home,

@@ -1,11 +1,11 @@
 /**
  * Overview lower-region panel slot.
  *
- * Overview ends at the deep-surface summary grid (Usage + Memory), leaving the
- * rest of the page empty. A downstream edition that needs real estate there —
- * something too big for a 150px stat tile, e.g. a scannable code or a compact
- * live chart — has nowhere to put it, and the only alternative is editing
- * OverviewPage.tsx on every upstream sync.
+ * Overview's status (health line and stat tiles) now shows on Settings >
+ * About, and this panel renders right below it. A downstream edition that
+ * needs real estate there — something too big for a 150px stat tile, e.g. a
+ * scannable code or a compact live chart — would otherwise have nowhere to
+ * put it but an edit to OverviewPage.tsx on every upstream sync.
  *
  * This slot is deliberately SINGULAR, which is the whole design:
  *
@@ -29,9 +29,9 @@ export interface OverviewPanel {
   /** Stable key, used for the ErrorBoundary scope and the collision message. */
   id: string
   /**
-   * The panel. Rendered full-width below the summary grid, with no props: a
-   * slot owner reads whatever it needs itself, exactly as the built-in
-   * summary cards do.
+   * The panel. Rendered full-width below the status tiles on Settings >
+   * About, with no props: a slot owner reads whatever it needs itself,
+   * exactly as the built-in summary cards do.
    */
   component: ComponentType
 }

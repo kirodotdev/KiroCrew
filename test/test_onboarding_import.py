@@ -147,27 +147,21 @@ class TestSourceDetection:
             "workspaces": 1,
         }
 
-    def test_openclaw_profile_is_normalized_for_state_discovery(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "profile, state_dir",
+        [
+            pytest.param("Review", ".openclaw-review", id="profile_is_normalized"),
+            pytest.param("default", ".openclaw", id="default_profile_uses_unprofiled_state"),
+        ],
+    )
+    def test_openclaw_profile_picks_its_state(
+        self, tmp_path: Path, profile: str, state_dir: str
+    ) -> None:
         home = tmp_path / "home"
-        state = home / ".openclaw-review"
+        state = home / state_dir
         state.mkdir(parents=True)
 
-        result = _api().detect_sources(
-            home=home,
-            env={"OPENCLAW_PROFILE": "Review"},
-        )
-
-        assert _source(result, "openclaw")["root"] == str(state)
-
-    def test_openclaw_default_profile_uses_unprofiled_state(self, tmp_path: Path) -> None:
-        home = tmp_path / "home"
-        state = home / ".openclaw"
-        state.mkdir(parents=True)
-
-        result = _api().detect_sources(
-            home=home,
-            env={"OPENCLAW_PROFILE": "default"},
-        )
+        result = _api().detect_sources(home=home, env={"OPENCLAW_PROFILE": profile})
 
         assert _source(result, "openclaw")["root"] == str(state)
 

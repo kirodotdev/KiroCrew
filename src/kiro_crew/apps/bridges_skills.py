@@ -54,6 +54,7 @@ def _register_skills(
     manifest: AppManifest,
     app_root: Path,
     io_failures: list[str] | None = None,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """Symlink app skill directories into ~/.kiro/crew/skills/.
 
@@ -69,18 +70,27 @@ def _register_skills(
     ``io_failures``, when supplied, collects the skills skipped because the path
     screen could not check them, which a later registration can still link.
 
+    ``left_out``, when supplied, receives one line per declared skill this pass
+    did not link for a reason a retry does not fix (the entry as the manifest
+    spells it and the reason), so enable and update can show the person what to fix.
+
     Returns list of registered skill names (namespaced).
     """
     registered: list[str] = []
+
+    def skipped(entry: str, reason: str) -> None:
+        if left_out is not None:
+            left_out.append(f"skill {entry!r} was not registered: {reason}")
+
     if not manifest.skills:
         # Nothing to link. Creating the namespaced dir anyway leaves an EMPTY
         # ``skills/<app_name>/`` behind, and when a PACKAGED builtin skill shares
         # the app's name that empty dir masks it: ``_ensure_builtin_skills`` copies
         # at gateway start, app registration runs after, and the mkdir then leaves a
         # directory whose ``SKILL.md`` is gone — so every SOP the app's cron prompts
-        # point at silently does not exist on disk. Observed with ops-mission-control,
-        # whose skill ships under ``builtin_skills/`` precisely because a builtin's
-        # app dir is never copied into the data home.
+        # point at silently does not exist on disk. A former built-in whose skill
+        # shipped under ``builtin_skills/`` (Ops Mission Control's did, because a
+        # builtin's app dir is never copied into the data home) shares its name so.
         return registered
 
     skills_root = _skills_dir()
@@ -101,12 +111,15 @@ def _register_skills(
             logger.warning(
                 "App %s: skill path is refused by the path screen: %s", app_name, skill_path
             )
+            skipped(skill_path_str, "the path is refused by the path screen")
             continue
         if contained is Containment.OUTSIDE:
             logger.warning("App %s: skill path escapes app root: %s", app_name, skill_path)
+            skipped(skill_path_str, "the path is outside the app")
             continue
         if not skill_path.is_dir():
             logger.warning("App %s: skill directory not found: %s", app_name, skill_path)
+            skipped(skill_path_str, "directory not found")
             continue
 
         skill_name = skill_path.name
@@ -149,6 +162,7 @@ def _register_skills(
             logger.info("Registered skill: %s -> %s", namespaced, skill_path)
         except OSError as exc:
             logger.warning("Failed to link skill %s: %s", skill_name, exc)
+            skipped(skill_path_str, f"the link failed ({exc.strerror or type(exc).__name__})")
 
     _write_app_skill_links()
     if registered:
@@ -183,8 +197,9 @@ def _deregister_skills(app_name: str) -> int:
     skill's real directory, not an app-owned link farm. Blowing it away deletes a
     shipped skill and every SOP under it, leaving the app's cron prompts pointing at
     missing files — silently, since a missing skill file is not an error anywhere.
-    Real case: ops-mission-control, whose skill ships under ``builtin_skills/``
-    because a builtin app's own directory is never copied into the data home.
+    Real case: a former built-in whose skill shipped under ``builtin_skills/`` (Ops
+    Mission Control's did), because a builtin app's own directory is never copied
+    into the data home.
     """
     skills_root = _skills_dir()
     app_skills_dir = skills_root / app_name

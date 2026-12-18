@@ -142,7 +142,7 @@ def next_cursor_request(
         )
 
     if date_from is not None or date_to is not None:
-        raise ValueError(f"{operation_id!r} is a plain cursor endpoint and takes no date " "window")
+        raise ValueError(f"{operation_id!r} is a plain cursor endpoint and takes no date window")
     return CursorRequest(page_size=page_size, next_page_token=next_page_token)
 
 

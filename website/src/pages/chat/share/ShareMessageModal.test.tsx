@@ -189,6 +189,24 @@ describe('ShareMessageModal', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Post text' }), { target: { value: 'wow' } })
     await clickWhenEnabled('share-x')
     await waitFor(() => expect(open).toHaveBeenCalledWith('https://x.com/intent/post?text=wow', '_blank', 'noopener,noreferrer'))
+    // That late open runs after awaits, where a blocker refuses it too, so the
+    // composer address itself is left on screen.
+    // Text, never a link: any open of it must re-read the site policy, which
+    // the Share on buttons do.
+    expect(screen.getByTestId('share-intent-url')).toHaveTextContent('https://x.com/intent/post?text=wow')
+    expect(screen.queryByRole('link', { name: 'https://x.com/intent/post?text=wow' })).toBeNull()
+  })
+
+  it('shows no composer address when the pre-opened tab carried the open', async () => {
+    vi.stubGlobal('ClipboardItem', class { constructor(_items: unknown) {} })
+    stubClipboard({ write: vi.fn().mockResolvedValue(undefined) })
+    const tab = { opener: {} as unknown, location: { href: '' } }
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    await renderModal()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Post text' }), { target: { value: 'wow' } })
+    await clickWhenEnabled('share-x')
+    await waitFor(() => expect(tab.location.href).toBe('https://x.com/intent/post?text=wow'))
+    expect(screen.queryByTestId('share-intent-url')).toBeNull()
   })
 
   it('shows a focus ring on the editable card text and mirrors edits into the scan', async () => {

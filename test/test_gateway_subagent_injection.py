@@ -16,9 +16,10 @@ report delivered.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from test_gateway_subagent_wiring import (
@@ -32,6 +33,7 @@ from test_gateway_subagent_wiring import (
     recording_clock,
 )
 
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.slack import gateway as gw_mod
 
 
@@ -280,7 +282,10 @@ async def test_a_tab_still_busy_after_the_wait_queues_and_counts_one_turn(
     await done.done(info)
 
     assert [(kind, sorted(meta)) for _t, kind, meta in slot.queued] == [
-        (gw_mod.SUBAGENT_COMPLETION_KIND, [gw_mod.SUBAGENT_COMPLETION_META_KEY])
+        (
+            gw_mod.SUBAGENT_COMPLETION_KIND,
+            sorted([gw_mod.SUBAGENT_COMPLETION_META_KEY, TEXT_INJECTED_META_KEY]),
+        )
     ]
     assert slot._synthesis_completion_turns == 1
     assert [content for content, _ids in slot.owed] == [slot.queued[0][0]]
@@ -337,7 +342,7 @@ async def test_an_idle_tab_queues_the_completion_and_drains_it_at_once(done: _Do
 
     ((text, kind, meta),) = slot.queued
     assert kind == gw_mod.SUBAGENT_COMPLETION_KIND
-    assert sorted(meta) == [gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert sorted(meta) == sorted([gw_mod.SUBAGENT_COMPLETION_META_KEY, TEXT_INJECTED_META_KEY])
     assert text.startswith(gw_mod.SUBAGENT_COMPLETION_PREFIX)
     # The drain settles the delivery once the announce is consumed.
     assert [content for content, _ids in slot.owed] == [text]
@@ -349,7 +354,9 @@ async def test_an_idle_tab_queues_the_completion_and_drains_it_at_once(done: _Do
     assert slot._turn_admission_reserved is False
     assert slot._synthesis_completion_turns == 1
     assert slot._subagent_deliveries_inflight == 0
-    done.state.push_slots_update.assert_called_once_with()
+    # Two frames: the drain publishes the slot when its reservation ends, and
+    # the injection publishes the queued-or-started outcome. Both coalesce.
+    assert done.state.push_slots_update.call_args_list == [call(), call()]
 
 
 @pytest.mark.asyncio
@@ -656,13 +663,26 @@ async def test_a_cron_parent_gets_the_redacted_reply_and_its_session_reset(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ended", ["before the claim", "while the claim waited"])
+@pytest.mark.parametrize(
+    ("ended", "logged"),
+    [
+        pytest.param("before the claim", "has no live session", id="before the claim"),
+        pytest.param(
+            "while the claim waited",
+            "came back as a new session when this completion claimed it",
+            id="while the claim waited",
+        ),
+    ],
+)
 async def test_a_cron_parent_whose_session_is_gone_is_told_by_the_bell_alone(
-    done: _Done, ended: str
+    done: _Done, ended: str, logged: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A ``cron:`` key is stateless, so a session started for it holds none of the
     run. No prompt is sent to one, a session the claim started is reset before its
-    release, the bell carries the result and the report stays undelivered."""
+    release, the bell carries the result and the report stays undelivered. The
+    gateway log names which way the parent went, so its reader looks for the right
+    event: no session at all, or a registered one the claim found replaced by a new
+    session (it ended while the claim waited, or its provider had already died)."""
     key = "cron:j1:r1"
     if ended == "before the claim":
         done.parent_live = False
@@ -672,7 +692,12 @@ async def test_a_cron_parent_whose_session_is_gone_is_told_by_the_bell_alone(
         claim = [("acquire", key), ("reset", key), ("cancel", key), ("release", key)]
     info = make_info(parent=key)
 
-    await done.done(info)
+    with caplog.at_level(logging.WARNING):
+        await done.done(info)
+
+    assert [r.getMessage() for r in caplog.records if "only the bell has it" in r.getMessage()] == [
+        f"Subagent {info.id}: cron parent {key} {logged}; only the bell has it"
+    ]
 
     # The last ``reset`` is the route's own cleanup, finding no session left.
     assert _owner_calls(done) == [*claim, ("reset", key)]

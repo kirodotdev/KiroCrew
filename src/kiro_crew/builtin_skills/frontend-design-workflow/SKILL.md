@@ -46,6 +46,18 @@ deleting something. If the request leaves *any* visual choice open
   migrating to a standard library component (Radix, shadcn, etc.), adopt
   the stock look and drop hand-rolled behavior the library covers natively.
 - Prefer proper icon libraries over emojis in UI surfaces.
+- **Show, don't describe.** A line of copy stays on the screen only if a user
+  would make a real mistake without it. Let the label (a verb and an object),
+  the control, its state, the heading and the placement carry the meaning.
+  Do not add a subtitle that restates its heading or lists the controls
+  below it, or a paragraph of explanation under a toggle. Do not add a line
+  that repeats the control's state or describes internals (storage, sync,
+  background work, config keys). Put optional detail a user wants once in an
+  info tip beside the label. Keep visible what the user needs before acting:
+  an error and its fix, a cost, data that leaves the machine, a required
+  restart, a lock, an action that cannot be undone. Button labels fit on one
+  line and keep their object. If the project has its own copy rules (in Kiro Crew,
+  `website/docs/frontend-conventions.md` § UI copy), follow them.
 - For an animated figure inside product UI, such as a gauge or a diagram, see
   also the `living-ui` skill.
 
@@ -87,8 +99,11 @@ or where the new control lives. The reviewer answers:
   being told where it is?
 - **Plain language**: do labels, empty states, and messages make sense
   without developer jargon?
-- **Zero-context comprehension**: does the screen explain itself to
-  someone who never read the PR, the docs, or this conversation?
+- **Zero-context comprehension**: do the labels, controls and layout make
+  the screen clear to someone who never read the PR, the docs, or this
+  conversation?
+- **Skipped prose**: which lines of text did you skip to get the task done?
+  Each one is a candidate to delete or move into an info tip.
 
 Automated code reviewers cover correctness and consistency; this review
 covers first-run usability. Fold its findings into the change before

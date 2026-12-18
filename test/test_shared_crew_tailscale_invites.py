@@ -25,6 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard import tailnet, tailnet_live_allowlist
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY
 from kiro_crew.shared_crew import access_set, routes_invites, tailscale_allowlist
 from kiro_crew.shared_crew import tailscale_invite_store as store
 from kiro_crew.shared_crew import tailscale_invites as invites
@@ -986,6 +987,8 @@ async def test_revoke_closes_the_revoked_persons_open_sockets() -> None:
     closed = await routes_invites.close_revoked_sockets(app, frozenset({"ann@example.com"}))
     assert closed == 2
     assert ann.closed and unnamed.closed and not bob.closed and not local.closed
+    # The gateway ended these sockets, so their close lines name the server side.
+    assert ann[CLOSE_SIDE_KEY] == unnamed[CLOSE_SIDE_KEY] == "server"
 
 
 @pytest.mark.asyncio

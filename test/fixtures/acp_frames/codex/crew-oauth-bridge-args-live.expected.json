@@ -5,11 +5,12 @@
         "authStatus": {}
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
-        "acp": false,
+        "acp": true,
         "http": true,
         "sse": false
       },
@@ -24,12 +25,13 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
-        "subagents": {},
-        "systemPrompt": {}
+        "systemPrompt": {},
+        "title": {}
       }
     },
-    "agent_version": "2.3.0",
+    "agent_version": "2.13.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -46,7 +48,36 @@
     }
   },
   {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "active": true,
+          "description": "stub",
+          "label": "Custom model gateway"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
     "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
       {
         "category": "mode",
         "currentValue": "agent",
@@ -75,21 +106,6 @@
           }
         ],
         "type": "select"
-      },
-      {
-        "category": "model",
-        "currentValue": "gpt-5-codex",
-        "description": "Model Codex uses for the session",
-        "id": "model",
-        "name": "Model",
-        "options": [
-          {
-            "description": null,
-            "name": "5 Codex",
-            "value": "gpt-5-codex"
-          }
-        ],
-        "type": "select"
       }
     ],
     "frame": "response",
@@ -107,7 +123,28 @@
     "session_id": "codex-crew-oauth-session-1"
   },
   {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
+  },
+  {
     "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
       {
         "category": "mode",
         "currentValue": "read-only",
@@ -133,21 +170,6 @@
           {
             "name": "Default",
             "value": "default"
-          }
-        ],
-        "type": "select"
-      },
-      {
-        "category": "model",
-        "currentValue": "gpt-5-codex",
-        "description": "Model Codex uses for the session",
-        "id": "model",
-        "name": "Model",
-        "options": [
-          {
-            "description": null,
-            "name": "5 Codex",
-            "value": "gpt-5-codex"
           }
         ],
         "type": "select"
@@ -193,13 +215,13 @@
           "server": "github",
           "tool": "get_issue"
         },
-        "title": "mcp.github.get_issue",
+        "title": "github: get_issue",
         "tool_call_id": "call_probe_1",
         "tool_identity_trusted": true,
         "tool_input": "{\n  \"server\": \"github\",\n  \"tool\": \"get_issue\",\n  \"arguments\": {\n    \"owner\": \"octo\",\n    \"repo\": \"hello\",\n    \"issue_number\": 7\n  }\n}",
         "tool_kind": "execute",
         "tool_name": "get_issue",
-        "wire_title": "mcp.github.get_issue"
+        "wire_title": "github: get_issue"
       }
     ],
     "frame": "session/update",
@@ -302,6 +324,22 @@
   },
   {
     "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg_1",
+        "text": "STUB-REPLY-1"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-REPLY-1",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
     "events": [],
     "frame": "session/update",
     "session_update": "usage_update",
@@ -310,12 +348,6 @@
       258400
     ],
     "usage_cost": null
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -333,5 +365,11 @@
       0
     ],
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   }
 ]

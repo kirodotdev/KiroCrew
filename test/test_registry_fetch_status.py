@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from external_registry_helpers import cache_dir_fixture  # noqa: F401
 
+from conftest import requires_symlinks
 from kiro_crew.apps import registry, routes
 from kiro_crew.apps.registry import (
     _EXTERNAL_REGISTRY_CACHE_TTL,
@@ -108,6 +109,17 @@ class TestTheCause:
                 "host_key",
             ),
             ("git@git.example.com: Permission denied (publickey).", "auth"),
+            (
+                "You (someone) do not have sufficient permissions to read from this "
+                "repository (pkg/apps)\nfatal: Could not read from remote repository.\n\n"
+                "Please make sure you have the correct access rights\nand the repository exists.",
+                "no_access",
+            ),
+            (
+                "ERROR: the repository does not exist or you do not have permission to "
+                "access it.\nfatal: Could not read from remote repository.",
+                "other",
+            ),
             ("fatal: Authentication failed for 'https://git.example.com/r'", "auth"),
             ("fatal: unable to access 'x': Could not resolve proxy: proxy.example.com", "network"),
             (
@@ -180,6 +192,18 @@ class TestTheMarkerKeepsTheCause:
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
     def test_a_fifo_at_the_marker_reads_as_absent_without_blocking(self, identity):
         os.mkfifo(_external_registry_failure_path(identity))
+
+        assert registry._read_external_registry_failure_cause(identity) is None
+
+    @requires_symlinks
+    def test_a_link_at_the_marker_reads_as_absent(self, identity, tmp_path):
+        _write_external_registry_failure(identity, "dns")
+        marker = _external_registry_failure_path(identity)
+        assert registry._read_external_registry_failure_cause(identity) == "dns"
+        target = tmp_path / "elsewhere.failed.json"
+        target.write_bytes(marker.read_bytes())
+        marker.unlink()
+        marker.symlink_to(target)
 
         assert registry._read_external_registry_failure_cause(identity) is None
 

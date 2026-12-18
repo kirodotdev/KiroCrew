@@ -10,6 +10,7 @@ import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api, ApiError } from '../api/client'
+import { pressMouse } from './mousePress'
 
 const rect = (top: number, left: number, width = 80, height = 24): DOMRect => ({
   top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON: () => ({}),
@@ -54,7 +55,7 @@ async function expectInAppPickerIntact() {
   expect(await screen.findByText('/home/u/projA')).toBeInTheDocument()
   expect(screen.getByText('Favorites')).toBeInTheDocument()
   expect(screen.getByText('Recent')).toBeInTheDocument()
-  fireEvent.mouseDown(screen.getByText('Browse'))
+  pressMouse(screen.getByText('Browse'))
   expect(await screen.findByRole('combobox', { name: 'Project directory path' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Select' })).toBeInTheDocument()
 }
@@ -90,12 +91,41 @@ describe('ProjectPicker: OS-native folder chooser', () => {
     fireEvent.click(await screen.findByRole('button', { name: BUTTON_NAME }))
 
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith('/home/u/chosen'))
-    // The bridge is asked with no arguments: the renderer chooses no dialog options.
+    // The dialog starts in the folder the picker lists; that is all the bridge is told.
     expect(bridge.pick).toHaveBeenCalledTimes(1)
-    expect(bridge.pick).toHaveBeenCalledWith()
+    expect(bridge.pick).toHaveBeenCalledWith('/home/u')
     // The same listing a typed path takes vouches for the folder before it is used.
     expect(api.browseDirs).toHaveBeenCalledWith('/home/u/chosen')
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("starts the dialog in the caller's folder while its listing has not landed", async () => {
+    const bridge = installBridge({ picked: null })
+    vi.mocked(api.browseDirs).mockImplementation(() => new Promise(() => {}))
+    renderWithProviders(
+      <ProjectPicker open={true} onOpenChange={vi.fn()} anchorRect={rect(100, 50)} onSelect={vi.fn()} startPath="/home/u/projA" />,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: BUTTON_NAME }))
+    await waitFor(() => expect(bridge.pick).toHaveBeenCalledWith('/home/u/projA'))
+  })
+
+  it("does not start a reopen's dialog in the last open's folder before this open's listing lands", async () => {
+    const bridge = installBridge({ picked: null })
+    vi.mocked(api.browseDirs).mockResolvedValue({ path: '/home/u/a', parent: '/home/u', dirs: [] })
+    const view = renderWithProviders(
+      <ProjectPicker open={true} onOpenChange={vi.fn()} anchorRect={rect(100, 50)} onSelect={vi.fn()} startPath="/home/u/a" />,
+    )
+    pressMouse(await screen.findByText('Browse'))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Project directory path' })).toHaveValue('/home/u/a/'))
+
+    view.rerender(<ProjectPicker open={false} onOpenChange={vi.fn()} anchorRect={rect(100, 50)} onSelect={vi.fn()} startPath="/home/u/a" />)
+    vi.mocked(api.browseDirs).mockImplementation(() => new Promise(() => {}))
+    view.rerender(<ProjectPicker open={true} onOpenChange={vi.fn()} anchorRect={rect(100, 50)} onSelect={vi.fn()} startPath="/home/u/b" />)
+    const button = await screen.findByRole('button', { name: BUTTON_NAME })
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(button)
+    await waitFor(() => expect(bridge.pick).toHaveBeenCalledTimes(1))
+    expect(bridge.pick).toHaveBeenCalledWith('/home/u/b')
   })
 
   it('keeps the picker open and unchanged when the dialog is cancelled', async () => {

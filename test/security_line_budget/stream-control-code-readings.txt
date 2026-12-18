@@ -1,0 +1,2 @@
++5
+A stream reads its text in the three control-code readings the whole-text filter reads, and keeps what follows a dropped run in the chunk the drop starts in buffered for the next chunk or flush, as the whole text keeps it.

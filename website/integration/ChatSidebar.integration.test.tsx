@@ -7,7 +7,7 @@ vi.mock('@radix-ui/react-context-menu', () => import('./__mocks__/@radix-ui/reac
 
 import ChatSidebar from '../src/pages/ChatSidebar'
 import AppConfirmHost from '../src/components/AppConfirmHost'
-import { renderWithProviders, createTestStore } from './helpers'
+import { renderWithProviders, createTestStore, openSessionSubmenu } from './helpers'
 import { sseConnected } from '../src/store/dashboardSlice'
 import { server } from './mocks/server'
 import { http, HttpResponse } from 'msw'
@@ -734,6 +734,8 @@ describe('ChatSidebar Cleanup', () => {
     renderWithProviders(<ChatSidebar {...defaultProps} />)
     const row = await screen.findByText('Pipeline debug')
     fireEvent.contextMenu(row)
+    // Copy link sits in the menu's Copy submenu.
+    await openSessionSubmenu('session-menu-copy')
     const copyItem = await screen.findByRole('menuitem', { name: /Copy link/ })
     fireEvent.click(copyItem)
     await waitFor(() => expect(writeText).toHaveBeenCalled())

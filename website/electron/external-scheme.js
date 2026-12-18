@@ -22,7 +22,7 @@
 //
 // This module owns the scheme decision so it is unit-testable without a live
 // Electron process, mirroring display-media.js. The renderer half of the fix
-// (window.open instead of location.href) lives in ComputerUsePanel.tsx.
+// (window.open instead of location.href) lives in pages/settings/computerUseSetup.ts.
 "use strict";
 
 const { HOSTNAME_RE } = require("./validation");
@@ -55,10 +55,11 @@ const { HOSTNAME_RE } = require("./validation");
 // handled separately (see classifyNavigation) because they may also be
 // same-origin, which stays in-app.
 //
-// MUST stay byte-identical to the backend's SETTINGS_URL_* constants
-// (`computer_use/permissions.py`) and their frontend mirrors
-// (`PANE_*` in ComputerUsePanel.tsx). A drift here is a dead button, not a
-// security hole — the panel's own test pins the frontend pair.
+// MUST stay byte-identical to the panel's pane URLs (`PANE_URL` in
+// pages/settings/computerUseSetup.ts), the only sender. A drift here is a dead
+// button, not a security hole; this module's own test pins the pair. The
+// dashboard window's handler below and the desktop agent panel's
+// (runtime/desktop-agent/panel-window.js) both read this one list.
 const EXTERNAL_URLS = Object.freeze([
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
@@ -68,7 +69,7 @@ const EXTERNAL_URLS = Object.freeze([
 // confirms. Any other `vscode:` or `kiro:` URL (an extension URI handler) stays
 // blocked. Matched on the raw string, for the same reason as EXTERNAL_URLS.
 const EDITOR_LINK_RE =
-  /^(vscode|vscode-insiders|kiro):\/\/(?:file(\/[A-Za-z]:)?|vscode-remote\/ssh-remote\+([^/]+))(\/[A-Za-z0-9._~@+%/-]*)(?::\d{1,7}){0,2}$/;
+  /^(vscode|vscode-insiders|kiro):\/\/(?:file(\/[A-Za-z]:)?|vscode-remote\/ssh-remote\+([^/]+))(\/[A-Za-z0-9._~@+%/-]*)(?:(?::\d{1,7}){0,2}|\?windowId=_blank)$/;
 
 /**
  * The editor and machine an editor link opens a file on, or null when `url` is
@@ -76,7 +77,8 @@ const EDITOR_LINK_RE =
  *
  * Accepts `vscode://file/<path>` and
  * `vscode://vscode-remote/ssh-remote+<host>/<path>`, each with an optional
- * `:line[:col]`, and the same for `vscode-insiders://` and `kiro://` (Kiro is a
+ * `:line[:col]` or the exact query `?windowId=_blank` (which opens a folder in a
+ * new window; no other query is accepted), and the same for `vscode-insiders://` and `kiro://` (Kiro is a
  * VS Code build and reads the same authorities). A local file may start
  * with a Windows drive letter (`vscode://file/C:/<path>`). The host must be a DNS
  * name or SSH alias, and the decoded path must have no `..` segment. A local
@@ -201,8 +203,10 @@ function classifyNavigation(url, appOrigin) {
  * @param {(url: string) => Promise<void>|void} openExternal shell.openExternal
  * @param {string} url the target
  * @param {(msg: string) => void} log diagnostic sink
+ * @param {(url: string) => void} [onFailed] told when the OS refused the URL,
+ *   so the page can say so instead of leaving a press that opened nothing
  */
-function openExternalSafely(openExternal, url, log) {
+function openExternalSafely(openExternal, url, log, onFailed) {
   // A throwing sink must not become the failure. In the async branch below it
   // would otherwise surface as an unhandledRejection — the very thing this
   // helper exists to prevent.
@@ -213,16 +217,36 @@ function openExternalSafely(openExternal, url, log) {
       /* a diagnostic must never be load-bearing */
     }
   };
+  const failed = () => {
+    try {
+      if (onFailed) onFailed(url);
+    } catch {
+      /* telling the page is best effort, like the log line */
+    }
+  };
   try {
     const pending = openExternal(url);
     if (pending && typeof pending.catch === "function") {
-      pending.catch((err) =>
-        note(`openExternal rejected: ${err && err.message ? err.message : err}`),
-      );
+      pending.catch((err) => {
+        note(`openExternal rejected: ${err && err.message ? err.message : err}`);
+        failed();
+      });
     }
   } catch (err) {
     note(`openExternal threw: ${err && err.message ? err.message : err}`);
+    failed();
   }
+}
+
+/**
+ * Tell a window's page that the OS refused a link it asked to open, so the page
+ * shows the link itself instead of leaving a press that opened nothing.
+ *
+ * @param {{isDestroyed: () => boolean, send: (channel: string, url: string) => void}} contents
+ * @param {string} url the refused http(s) URL
+ */
+function sendOpenFailed(contents, url) {
+  if (contents && !contents.isDestroyed()) contents.send("external-open-failed", url);
 }
 
 /**
@@ -243,7 +267,10 @@ function openExternalSafely(openExternal, url, log) {
  *   share path) keys the user chose not to be asked about again; share one
  *   across windows
  * @param {(msg: string) => void} [deps.log] diagnostic sink
- * @returns {(details: {url: string}) => {action: "allow"|"deny"}}
+ * @param {(url: string, source?: object) => void} [deps.onOpenFailed] told when the
+ *   OS refused a cross-origin web URL this handler handed it, with the contents
+ *   that asked (the second argument the caller passed the handler)
+ * @returns {(details: {url: string}, source?: object) => {action: "allow"|"deny"}}
  */
 function createWindowOpenHandler(deps) {
   if (!deps || typeof deps.openExternal !== "function") {
@@ -259,13 +286,16 @@ function createWindowOpenHandler(deps) {
   // The WHOLE body is guarded, not just the classification: a throwing `log`
   // sink (a closed stdout / EPIPE) or a hostile `url` getter would otherwise
   // escape into Electron's setWindowOpenHandler. Fail closed to `deny`.
-  return function handleWindowOpen(details) {
+  return function handleWindowOpen(details, source) {
     try {
       const url = details && details.url;
       const verdict = classifyNavigation(url, deps.getAppOrigin());
       if (verdict === "allow") return { action: "allow" };
       if (verdict === "external") {
-        openExternalSafely(deps.openExternal, url, log);
+        // Only a web URL is reported back: the page shows it as a link.
+        const web = WEB_SCHEMES.includes(new URL(url).protocol);
+        const onFailed = web && deps.onOpenFailed ? (u) => deps.onOpenFailed(u, source) : undefined;
+        openExternalSafely(deps.openExternal, url, log, onFailed);
       } else if (verdict === "confirm" && remembered.has(editorTargetKey(url))) {
         openExternalSafely(deps.openExternal, url, log);
       } else if (verdict === "confirm" && typeof deps.confirmOpen === "function" && !prompting) {
@@ -364,6 +394,7 @@ module.exports = {
   createNavigationGuard,
   createRedirectGuard,
   createWindowOpenHandler,
+  sendOpenFailed,
   isEditorLink,
   openExternalSafely,
 };

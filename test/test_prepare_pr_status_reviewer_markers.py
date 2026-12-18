@@ -20,10 +20,8 @@ from prepare_pr_status_helpers import (
 )
 from skill_script_helpers import is_rollup_graphql_read, rollup_graphql_response
 
-# ---------------------------------------------------------------------------
 # Reviewer-marker freshness + blocking markers + head-run
 # assertion move from babysit prose into the script.
-# ---------------------------------------------------------------------------
 
 
 def test_fresh_stamps_with_no_block_marker_stay_clean() -> None:
@@ -747,10 +745,8 @@ def test_degraded_rollup_reason_is_distinct_from_a_genuine_no_checks_pr(capsys) 
     assert degraded_status != genuine_status
 
 
-# ---------------------------------------------------------------------------
 # A settled reviewer round acts even while the rest of the rollup runs: the
 # AI-review lanes are the gate, not the test matrix.
-# ---------------------------------------------------------------------------
 
 
 def test_settled_reviewer_round_acts_while_other_checks_still_run() -> None:

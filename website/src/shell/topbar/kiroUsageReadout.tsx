@@ -9,7 +9,9 @@ import type { KiroAccountUsage } from '../../components/KiroAccountModal'
 import { fmtCompact } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useKiroAccountReading } from '../../hooks/useKiroAccountReading'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import HoverTip from '../../components/HoverTip'
+import { usageWindowsPillText } from '../../components/KiroUsageWindows'
 
 /** {@link useKiroAccountReading} plus the account modal's open state and the
  *  capsule's "Sign in to Kiro" segment. */
@@ -25,8 +27,10 @@ export function useKiroUsageReadout() {
   // sign-in status, never from the usage read: off KAS that read goes through
   // kiro-cli and says nothing about Crew's sign-in. A stored sign-in shows
   // nothing here (no balance is read for it off KAS); a lapsed one is the
-  // app-level sign-in notice's to report.
-  const signInOffered = useKiroSignInOffered() === true
+  // app-level sign-in notice's to report. Signing the Crew in is the Crew's
+  // owner's, so a Shared Crew teammate is not offered it.
+  const { notOwner } = useViewerIsNotOwner()
+  const signInOffered = useKiroSignInOffered() === true && !notOwner
   const { data: kasLogin } = useQuery<KasLoginStatus>({
     queryKey: ['kas-login'],
     queryFn: api.kasLoginStatus,
@@ -109,7 +113,7 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // states are one coin glyph apart in opacity alone.
       node = (<HoverTip key="usage" label={i18nT('app.kiro_credit_usage_unavailable')}><button className={`${seg} text-muted opacity-60`} onClick={() => setKiroUsageOpen(true)} aria-label={i18nT('app.kiro_credit_usage_unavailable')}><Coins size={12} /> <span className="font-mono text-[11px] tabular-nums">—</span></button></HoverTip>)
     } else if (kiroUsageState === 'api-key') {
-      // The sessions bill a KIRO_API_KEY, not the login kiro-cli holds, so there
+      // The sessions bill a KIRO_API_KEY, whose balance is not read here, so there
       // is no balance to show. A muted dash with the same info mark as the
       // account-only state, so it reads as a configuration and not a failed read;
       // the modal behind it says whose credits are being spent.
@@ -134,8 +138,13 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // Names the account and subscription, not just the balance: this pill
       // is the desktop's way to the plan page behind the modal (#23812).
       const title = i18nT('app.kiro_account_credits')
+      // With usage windows (sent only while the `usage_limit_windows` preview is
+      // on) the pill shows each window's share instead of the credit count.
+      const windows = kiroUsageState.windows
       node = (<HoverTip key="usage" label={title}><button className={kiroUsageState.stale ? `${seg} opacity-60` : seg} onClick={() => setKiroUsageOpen(true)} aria-label={title}>
-        <Coins size={12} /> {!isMobile && <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}<span className="text-muted">/{limitStr}</span></span>}
+        <Coins size={12} /> {!isMobile && (windows
+          ? <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums" data-testid="kiro-usage-windows-pill">{usageWindowsPillText(windows)}</span>
+          : <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}<span className="text-muted">/{limitStr}</span></span>)}
       </button></HoverTip>)
     }
   }

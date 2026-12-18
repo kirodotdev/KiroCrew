@@ -65,7 +65,7 @@ class SurfaceClient(CodeChannelsClient):
     ) -> dict[str, Any]:
         """Every surface call goes through the channel policy first.
 
-        The raw ``agents.*`` API never reaches ``SlackClient``'s
+        The raw ``agents.*`` API never reaches ``RealSlackClient``'s
         ``require_channel``, so the per-channel ceiling (``allowed_channel_ids``,
         tightest wins) is applied here, at the one seam all surface writes and
         reads share, and every refusal is audited. Fails closed. The host's

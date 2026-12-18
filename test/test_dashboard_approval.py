@@ -491,7 +491,9 @@ class TestPendingProjectReset:
         with _patch_stats():
             await _run_chat(state, slot, "hello")
 
-        state.sessions.reset.assert_any_await("dashboard:chat-1-test", skip_if_busy=True)
+        state.sessions.reset.assert_any_await(
+            "dashboard:chat-1-test", skip_if_busy=True, forget_unused_start=True
+        )
         # reset() must appear before get_or_create() on the parent sessions mock.
         sess_calls = state.sessions.mock_calls
         reset_pos = next(i for i, c in enumerate(sess_calls) if c[0] == "reset")
@@ -542,7 +544,9 @@ class TestPendingProjectReset:
         with _patch_stats():
             await _run_chat(state, slot, "hello")
 
-        state.sessions.reset.assert_any_await("dashboard:chat-1-test", skip_if_busy=True)
+        state.sessions.reset.assert_any_await(
+            "dashboard:chat-1-test", skip_if_busy=True, forget_unused_start=True
+        )
         assert slot._pending_reset_history_key is None
 
 
@@ -1272,6 +1276,26 @@ class TestHookToolInputFromRawParams:
             json.loads(event.tool_input)  # the diff alone
         inputs = await self._pre_fire_inputs(tmp_path, "", site=site, event=event)
         assert inputs == [params] * len(inputs)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("site", ["auto_approve", "allow_then_card", "trusted_slot"])
+    async def test_a_deferred_mcp_call_hands_the_hook_its_arguments(self, tmp_path, site):
+        """A KAS Tool Search call's params are the ``{tool_id, arguments}`` envelope
+        (``kas/mcp-live-apply-live.jsonl``); the hook reads the server's arguments."""
+        raw = {"tool_id": "probe-a::probe_a_echo", "arguments": {"text": "one"}}
+        event = LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="@probe-a/probe_a_echo",
+            request_id="req-1",
+            tool_input=json.dumps(raw, indent=2),
+            raw_tool_params=raw,
+            raw_params_trusted=True,
+            tool_name="probe_a_echo",
+            mcp_server_name="probe-a",
+            mcp_identity_trusted=True,
+        )
+        inputs = await self._pre_fire_inputs(tmp_path, "", site=site, event=event)
+        assert inputs == [{"text": "one"}] * len(inputs)
 
     @pytest.mark.asyncio
     async def test_the_tool_call_frames_informational_fire_carries_the_params(

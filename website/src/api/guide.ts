@@ -43,6 +43,12 @@ export interface GuideAction {
   auto_plan?: UiGuidePlan
   /** `ui.find`: what this tab last reported its search found. */
   find?: GuideFindReport
+  /** `app.show`: the declared control's label and the page inside the app that
+   *  shows it, from the app's manifest as the gateway read it; `caution` when
+   *  the label removes something. */
+  label?: string
+  page?: string
+  caution?: boolean
   /** The offering agent's own words for this action, shown under its FINAL
    *  step; plain text the gateway checked (no links, no markup). */
   note?: string
@@ -196,6 +202,16 @@ export const guideApi = {
   replay: (g: Pick<Guide, 'guide_id' | 'revision'>): Promise<Guide | null> => {
     const { post, j } = apiTransport
     return post('/api/guide/replay', { guide_id: g.guide_id, revision: g.revision }).then(j).then(unwrap)
+  },
+  /** A guide link's press: open its one action as a guide this tab already
+   *  owns (no offer, no Start). `placements` as for `claim`. */
+  open: (action: Pick<GuideAction, 'id' | 'params'>, placements: readonly (string | null)[]): Promise<Guide | null> => {
+    const { post, j } = apiTransport
+    return post('/api/guide/open', {
+      tab_id: TAB_ID,
+      actions: [{ id: action.id, params: action.params }],
+      placements,
+    }).then(j).then(unwrap)
   },
 }
 

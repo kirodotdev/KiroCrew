@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.config import loader as L
 from kiro_crew.config import superseded_defaults as SD
@@ -330,7 +331,10 @@ def test_a_fifo_overlay_is_not_opened_by_the_language_row(tmp_path, monkeypatch)
 def test_only_a_moved_meaning_reaches_the_load_line(tmp_path, monkeypatch, caplog):
     """The load line is one line so it does not grow with the registry; the only
     note it carries is the one an operator needs before an unread ``--keep``."""
-    assert {e.dotted_key for e in SD.SUPERSEDED_DEFAULTS if e.meaning_moved} == {"skills.lazy_load"}
+    assert {e.dotted_key for e in SD.SUPERSEDED_DEFAULTS if e.meaning_moved} == {
+        "skills.lazy_load",
+        "agent.session_control",
+    }
     _point_home(tmp_path, monkeypatch)
     _write_config(
         tmp_path,
@@ -414,20 +418,29 @@ def test_stored_session_control_false_is_reported_but_not_adopted(
     tmp_path,
     monkeypatch,
     capsys,
+    caplog,
 ):
+    """The load line and Doctor both say what a stored false still lets dispatch,
+    and which switch withdraws it, so ``--keep`` is not read as a full withdrawal."""
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {"session_control": False}})
 
     assert superseded_default_drift(_on_disk(tmp_path)) == [SESSION_CONTROL_ENTRY]
-    cfg = KiroCrewConfig.load()
+    with caplog.at_level(logging.WARNING):
+        cfg = KiroCrewConfig.load()
     assert cfg.agent.session_control is False
     assert _on_disk(tmp_path)["agent"]["session_control"] is False
+    warned = _superseded_warnings(caplog)
+    assert len(warned) == 1
+    assert "Conductor in your own dashboard tab" in warned[0]
+    assert "agent.member_dispatch to false" in warned[0]
 
     issues: list[str] = []
     SD.render_doctor_section(issues)
     out = capsys.readouterr().out
     assert "agent.session_control" in out
     assert "kirocrew config defaults --adopt" in out
+    assert "agent.member_dispatch to false" in out
     assert issues == []
 
 
@@ -480,6 +493,26 @@ def test_malformed_registry_key_raises_loudly():
     )
     with pytest.raises(ValueError):
         SD._split_dotted(bad.dotted_key)
+    for malformed in ("", ".field", "section.", "memory..mode", "memory.index."):
+        with pytest.raises(ValueError):
+            SD._split_dotted(malformed)
+
+
+def test_a_key_splits_into_its_sections_and_field():
+    assert SD._split_dotted("agent.subagent_timeout_secs") == (
+        ("agent",),
+        "subagent_timeout_secs",
+    )
+    assert SD._split_dotted("memory.index.mode") == (("memory", "index"), "mode")
+
+
+def test_a_nested_key_is_read_and_removed_at_its_own_depth():
+    data = {"memory": {"index": {"mode": "off", "backend": "local"}, "mode": "x"}}
+    assert SD.stored_value_or_none(data, "memory.index.mode") == "off"
+    assert SD.stored_value_or_none({"memory": {"index": "off"}}, "memory.index.mode") is None
+    assert SD.stored_value_or_none({}, "memory.index.mode") is None
+    assert SD.drop_drifted_keys(data, ["memory.index.mode"]) == ["memory.index.mode"]
+    assert data == {"memory": {"index": {"backend": "local"}, "mode": "x"}}
 
 
 def test_drift_summary_names_value_default_and_release():
@@ -632,8 +665,11 @@ def test_every_registered_key_ends_at_the_live_default():
         newest[entry.dotted_key] = entry
 
     for dotted, entry in newest.items():
-        section, field = dotted.split(".")
-        live = getattr(getattr(KiroCrewConfig(), section), field)
+        *sections, field = dotted.split(".")
+        owner: object = KiroCrewConfig()
+        for name in sections:
+            owner = getattr(owner, name)
+        live = getattr(owner, field)
         if dotted == "agent.sandbox_allow_unsandboxed_exec":
             # An undeclared key resolves through the platform, not the dataclass;
             # test_the_windows_exec_row_ends_at_the_windows_default pins that end.
@@ -644,8 +680,8 @@ def test_every_registered_key_ends_at_the_live_default():
             f"new entry for the later change instead of leaving this one stale"
         )
         assert any(
-            f.name == field for f in dc_fields(getattr(KiroCrewConfig(), section))
-        ), f"{dotted}: no such field on the {section} config"
+            f.name == field for f in dc_fields(owner)
+        ), f"{dotted}: no such field on the {'.'.join(sections)} config"
 
 
 def test_the_windows_exec_row_ends_at_the_windows_default(monkeypatch):
@@ -836,7 +872,7 @@ def test_dropping_an_unacked_key_never_touches_the_file(tmp_path, monkeypatch):
     assert not SD.ack_file_path().exists()
 
 
-@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="os.symlink needs elevation on Windows")
+@requires_symlinks
 def test_a_link_at_the_ack_path_is_refused_not_written_through(tmp_path, monkeypatch):
     """The config writers FOLLOW a link on purpose (dotfiles repos). That is wrong for
     a path the agent can name: following it would overwrite the link's target."""
@@ -851,7 +887,7 @@ def test_a_link_at_the_ack_path_is_refused_not_written_through(tmp_path, monkeyp
     assert victim.read_text(encoding="utf-8") == '{"keep": "me"}'
 
 
-@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="os.symlink needs elevation on Windows")
+@requires_symlinks
 def test_a_link_swapped_in_after_the_check_is_replaced_not_followed(tmp_path, monkeypatch):
     """The check reports the condition; the rename-over-leaf is what makes it
     unexploitable, so a link winning the race still cannot reach its target."""
@@ -1041,6 +1077,10 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # Windows only: a pre-0.6.0 save wrote false on every host, and under KAS
         # it refuses every Windows spawn; no build asked a Windows owner for it.
         "agent.sandbox_allow_unsandboxed_exec",
+        # Only in a file a pre-0.16 build wrote: "off" was the default those builds
+        # materialized, and holding it makes every recall read the whole store; an
+        # off a 0.16+ build wrote or an acknowledged one is kept.
+        "memory.index.mode",
     }
     # The other side as an exact set too, so an appended row has to be placed on
     # one side by name. Each of these keeps its old value because that value is a
@@ -1069,9 +1109,23 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         "telemetry.retention_days",
         "telemetry.max_total_mb",
         "memory.embedding_idle_evict_secs",
+        # A stored false in a pre-0.15 file may be the owner's own off from the
+        # Settings switch, which is never turned back on.
+        "mcp_gateway.enabled",
         # A stored false may be the owner keeping this gateway from opening SSH or
         # SSM tunnels to remote crews; adopting would open them without consent.
         "instances.enabled",
+        # "off" is the lesson origin gate's documented rollback, so a stored off
+        # may be the owner's choice.
+        "memory.lesson_origin_gate",
+        # The same rollback reason for the two gates that followed it to enforce.
+        "memory.fact_origin_gate",
+        "memory.member_lesson_dedup",
+        # The four memory stages that went to enforce in the 0.14 line keep the same reason.
+        "memory.kind_routing",
+        "memory.lesson_fold",
+        "memory.rule_authority_order",
+        "memory.relevance_rule",
     }
 
 
@@ -1086,7 +1140,9 @@ def test_the_spec_table_lists_every_registered_row():
     text = spec.read_text(encoding="utf-8")
     start = text.index("### Auto-adoption, and the line it does not cross")
     section = text[start : text.index("\n## ", start)]
-    rows = re.findall(r"^\| `([a-z_]+\.[a-z_]+)` \| [^|]+ \| (adopts|reports) \|", section, re.M)
+    rows = re.findall(
+        r"^\| `([a-z_]+(?:\.[a-z_]+)+)` \| [^|]+ \| (adopts|reports) \|", section, re.M
+    )
     table = {key: mode == "adopts" for key, mode in rows}
     assert len(rows) == len(table), "a key is listed twice in the spec table"
     assert table == {e.dotted_key: e.auto_adopt for e in SD.SUPERSEDED_DEFAULTS}

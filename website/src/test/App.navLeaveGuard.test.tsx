@@ -18,6 +18,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, fireEvent, cleanup, act } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { useAppSelector } from '../store'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { setActiveSlot } from '../store/chatSlice'
@@ -167,7 +168,7 @@ const navRow = (name: RegExp) => screen.getByRole('button', { name })
 const typeDraft = (value: string) =>
   fireEvent.change(screen.getByLabelText('draft'), { target: { value } })
 const draftValue = () => (screen.getByLabelText('draft') as HTMLInputElement).value
-const paneReady = () => waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument())
+const paneReady = () => waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
 const LAZY_PAGE_TIMEOUT_MS = 5000
 
 describe('sidebar navigation leave guard', () => {

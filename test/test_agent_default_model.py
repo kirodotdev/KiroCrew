@@ -316,6 +316,118 @@ class TestEffectiveModelPrecedence:
         assert resolve_effective_model(cfg, agent) == "claude-haiku-4.5"
 
 
+class TestResolvedModelSaysWhenTheAgentSetIt:
+    """``agent_model`` on GET /api/agents/resolved-model: the composer chip marks
+    a model the agent set, which the crew-only ``pinned`` cannot say."""
+
+    async def _get(self, cfg: KiroCrewConfig, agent: str) -> dict:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.handlers import api_kirocrew_agent_resolved_model
+
+        app = web.Application()
+        app.router.add_get("/api/agents/resolved-model", api_kirocrew_agent_resolved_model)
+        with unittest.mock.patch.object(KiroCrewConfig, "load", return_value=cfg):
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.get("/api/agents/resolved-model", params={"agent": agent})
+                return await resp.json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("agents", "agent", "want_model", "want_agent_model", "want_pinned"),
+        [
+            pytest.param(
+                {"crew": {"kiro_agent": "kirocrew", "model": ""}},
+                "pinned",
+                "claude-sonnet-4.6",
+                True,
+                False,
+                id="test_a_template_files_own_model_is_the_agents",
+            ),
+            pytest.param(
+                {"crew": {"kiro_agent": "kirocrew", "model": ""}},
+                "unpinned",
+                "claude-haiku-4.5",
+                False,
+                False,
+                id="test_the_default_model_alone_is_not_the_agents",
+            ),
+            pytest.param(
+                {"crew": {"kiro_agent": "kirocrew", "model": "claude-opus-5"}},
+                "crew",
+                "claude-opus-5",
+                True,
+                True,
+                id="test_a_crew_pin_is_the_agents",
+            ),
+        ],
+    )
+    async def test_agent_model(
+        self,
+        specs_dir: Path,
+        agents: dict,
+        agent: str,
+        want_model: str,
+        want_agent_model: bool,
+        want_pinned: bool,
+    ) -> None:
+        body = await self._get(_cfg(agents, "claude-haiku-4.5"), agent)
+        assert body["model"] == want_model
+        assert body.get("agent_model") is want_agent_model
+        assert body["pinned"] is want_pinned
+
+
+class TestRosterRowCarriesTheModelTheAgentSets:
+    """``own_model`` on GET /api/agents rows: the Bots list says Inherited only for
+    a Bot that follows the Default Model. ``model`` stays the crew pin alone."""
+
+    async def _rows(self, cfg: KiroCrewConfig) -> dict[str, dict]:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.handlers import api_kirocrew_agents
+
+        app = web.Application()
+        app.router.add_get("/api/agents", api_kirocrew_agents)
+        with unittest.mock.patch.object(KiroCrewConfig, "load", return_value=cfg):
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.get("/api/agents")
+                assert resp.status == 200
+                return {row["name"]: row for row in (await resp.json())["agents"]}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("crew", "want_model", "want_own_model"),
+        [
+            pytest.param(
+                {"kiro_agent": "pinned", "model": ""},
+                "",
+                "claude-sonnet-4.6",
+                id="test_a_template_files_model_is_the_rows_own_model",
+            ),
+            pytest.param(
+                {"kiro_agent": "unpinned", "model": ""},
+                "",
+                "",
+                id="test_a_bot_that_sets_nothing_has_no_own_model",
+            ),
+            pytest.param(
+                {"kiro_agent": "unpinned", "model": "claude-opus-5"},
+                "claude-opus-5",
+                "claude-opus-5",
+                id="test_a_crew_pin_is_the_rows_own_model",
+            ),
+        ],
+    )
+    async def test_own_model(
+        self, specs_dir: Path, crew: dict, want_model: str, want_own_model: str
+    ) -> None:
+        rows = await self._rows(_cfg({"crew": crew}, "claude-haiku-4.5"))
+        assert rows["crew"]["model"] == want_model
+        assert rows["crew"].get("own_model") == want_own_model
+
+
 class TestSessionModelCoversEverySurface:
     """The crew tier must apply to Slack / cron / spawn, not just dashboard chat.
 

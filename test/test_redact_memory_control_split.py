@@ -79,9 +79,8 @@ INVISIBLE_SEPARATORS = [
     pytest.param("\u17b4", id="khmer-inherent-vowel"),
 ]
 
-#: Complete sequences, whose printable payload is content and survives. The token stays
-#: split around that payload, which is safe because the output carries no invisible
-#: character for a consumer to act on.
+#: Complete sequences. In text with no credential the printable payload is content and
+#: survives; a credential read with one inside it is replaced together with it.
 PAYLOAD_SEPARATORS = [
     pytest.param(b"\x1b[0m", id="csi-sgr-reset"),
     pytest.param(b"\x9b0m", id="csi-8bit-with-parameters"),
@@ -103,8 +102,8 @@ ALL_SEPARATORS = (
     CONTROL_ONLY_SEPARATORS + INVISIBLE_SEPARATORS + PAYLOAD_SEPARATORS + CONTENT_SEPARATORS
 )
 
-#: Every separator whose removal rejoins the token, so the credential is matched.
-REJOINING_SEPARATORS = CONTROL_ONLY_SEPARATORS + INVISIBLE_SEPARATORS
+#: Every separator the scan reads past, so the credential is matched.
+REJOINING_SEPARATORS = CONTROL_ONLY_SEPARATORS + INVISIBLE_SEPARATORS + PAYLOAD_SEPARATORS
 
 
 def _split_credential(separator: bytes | str) -> str:
@@ -205,17 +204,25 @@ def test_a_sequence_payload_survives_as_text(separator: bytes) -> None:
 
     Consuming them would mean deleting however much visible text sits between an
     introducer and the next terminator, which loses a user's stored note instead of
-    sanitising it. The token stays split around the payload, and safely so: the bytes
-    that would have told a terminal to hide it are gone.
+    sanitising it. Only the control characters go.
+    """
+    text = separator.decode("latin-1")
+    printable = "".join(ch for ch in text if ch not in INVISIBLE_CHARACTERS)
+
+    assert _redact_memory_field(f"never commit{text} to main") == f"never commit{printable} to main"
+
+
+@pytest.mark.parametrize("separator", PAYLOAD_SEPARATORS)
+def test_a_credential_holding_a_whole_sequence_is_redacted(separator: bytes) -> None:
+    """A credential read with a complete sequence inside it goes together with it.
+
+    The scan reads past the whole sequence and maps the value it finds back onto the
+    stored text, so the tag replaces the value and the sequence inside it, and nothing
+    of either is left beside the tag.
     """
     redacted = _redact_memory_field(f"never commit {_split_credential(separator)}")
-    printable = [ch for ch in separator.decode("latin-1") if ch not in INVISIBLE_CHARACTERS]
 
-    # A payload of letters and digits joins the token's own run once the control bytes
-    # go, which makes the run too long for the published format: it stays split too.
-    assert CREDENTIAL not in redacted
-    for character in printable:
-        assert character in redacted
+    assert redacted == "never commit [REDACTED: credential]"
 
 
 def test_visible_text_between_an_introducer_and_a_terminator_is_kept() -> None:

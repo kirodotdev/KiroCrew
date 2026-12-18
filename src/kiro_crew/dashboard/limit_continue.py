@@ -41,6 +41,11 @@ from aiohttp import web
 from kiro_crew.dashboard.chat_utils import USAGE_LIMIT_KIND
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.slot_ownership import slot_not_found
+from kiro_crew.dashboard.system_notices import (
+    SESSION_RELOAD_KIND,
+    SESSION_SWITCH_KIND,
+    is_system_notice,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -126,12 +131,21 @@ def _instant(raw: object) -> float | None:
     return moment.timestamp() if moment.tzinfo is not None else None
 
 
+#: System notice kinds that follow a person's own change to the chat, so they
+#: still end the wait. Every other system notice (``system_notices.is_system_notice``:
+#: compaction and the watchdog's recycle and hold notices, which the gateway also
+#: appends to an idle chat with no turn, or a Task Runner notice) is walked past.
+_PERSON_CHANGE_KINDS = frozenset({SESSION_SWITCH_KIND, SESSION_RELOAD_KIND})
+
+
 def limit_reset_of(messages: list[dict]) -> float | None:
     """When the limit the chat ends on resets (epoch seconds), else ``None``.
 
     Walks back to the newest ``error`` row. It counts only when it is a usage-limit
     row naming a readable ``reset_at``; a user or assistant row with content first
-    means the chat moved on.
+    means the chat moved on. A system notice is not a turn and is walked past,
+    except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
+    a person's own change to the chat and still ends the wait.
     """
     for m in reversed(messages):
         role = m.get("role")
@@ -139,6 +153,8 @@ def limit_reset_of(messages: list[dict]) -> float | None:
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         if role == "error":
             return _instant(meta.get("reset_at")) if meta.get("kind") == USAGE_LIMIT_KIND else None
+        if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
+            continue
         if role in ("user", "assistant") and m.get("content"):
             return None
     return None
@@ -371,6 +387,13 @@ async def api_chat_slot_limit_continue(request: web.Request) -> web.Response:
     slot = state._slots.get(request.match_info["slot"])
     if slot is None:
         return slot_not_found()
+    from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+
+    latest_user = next((row for row in reversed(slot.messages) if row.get("role") == "user"), None)
+    for row in [latest_user, *slot._queue]:
+        refusal = app_row_replay_refusal(slot, row)
+        if refusal is not None:
+            return refusal
     reset_at = limit_reset_of(slot.messages)
     if reset_at is None:
         return _declined("this chat does not end on a usage limit that names a reset time")

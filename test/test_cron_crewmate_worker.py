@@ -9,6 +9,7 @@ that crewmate's kit. A job captured under 1.0 (``template_id`` ``kirocrew`` with
 a member id) takes the same path. A non-crewmate job is unchanged.
 """
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -124,7 +125,7 @@ async def _fire(
     )
     if prior_run:
         # What a fire under 1.0 left under the job's stable key.
-        bind_session_execution("cron:hourly", captured)
+        await asyncio.to_thread(bind_session_execution, "cron:hourly", captured)
     with pytest.raises(RuntimeError, match="stop before the provider"):
         await callback(job)
     return gw.sessions.get_or_create.call_args, captured

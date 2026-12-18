@@ -545,14 +545,14 @@ class TestPoolSizeConfig:
         assert _get_pool_size(config) == 5
 
     def test_pool_size_clamped_to_max_10(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 99}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 10
 
     def test_pool_size_clamped_to_min_1(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 0}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 1
 
 
 # Extraction model resolution
@@ -1000,29 +1000,6 @@ class TestBackgroundDeferralStaysRetryable:
                 side_effect=ImportChunkBudgetError(budget=50, window_secs=60.0, spent=60)))
 
             asyncio.run(kh._background_url_sync(sid, "https://example.com/a", "a", store, pipeline))
-
-            row = store.db.execute(
-                "SELECT sync_status, properties FROM sources WHERE id = ?", (sid,)).fetchone()
-            reason = json.loads(row["properties"] or "{}").get("pending_reason")
-            assert (row["sync_status"], reason) == ("pending", "import_budget")
-        finally:
-            store.close()
-
-    def test_research_findings_deferral_says_why(self, tmp_path):
-        from types import SimpleNamespace
-
-        from kiro_crew.apps.builtins.auto_research.campaign import publication
-        from kiro_crew.knowledge.ingestion import ImportChunkBudgetError
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        findings = str(tmp_path / "findings.md")
-        store = KnowledgeStore(str(tmp_path / "k.db"))
-        try:
-            sid = publication._add_source_marked_syncing(store, "Research: q", findings)
-            pipeline = SimpleNamespace(ingest_file=AsyncMock(
-                side_effect=ImportChunkBudgetError(budget=50, window_secs=60.0, spent=60)))
-
-            asyncio.run(publication._ingest_findings(pipeline, store, findings, sid, "c1"))
 
             row = store.db.execute(
                 "SELECT sync_status, properties FROM sources WHERE id = ?", (sid,)).fetchone()

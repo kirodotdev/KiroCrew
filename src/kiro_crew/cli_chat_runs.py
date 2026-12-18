@@ -1,4 +1,4 @@
-"""The terminal chats ``kirocrew chat --list`` prints and ``--continue`` reopens.
+"""The terminal chats ``kirocrew chat --list`` prints and ``--continue``/``--resume`` reopen.
 
 Each ``kirocrew chat`` run that completes a turn keeps one entry in
 ``<data home>/cli_chat_runs.json``: the backend session id, the directory the
@@ -7,9 +7,10 @@ command was started in, the last message time, the first prompt line, the
 reads the file; the dashboard History does not list these chats.
 
 ``--continue`` reopens the newest entry for the current directory and the same
-``--agent`` through the backend's own session restore, on KAS and kiro-cli only.
-When the session does not come back it says so and exits non-zero: it never
-starts a new chat in its place.
+``--agent``, and ``--resume <id>`` the entry with that session id from any
+directory, through the backend's own session restore, on KAS and kiro-cli only.
+When the session does not come back it says so and exits non-zero; only with
+``--or-new`` does it say so and go on in a new chat instead.
 
 The file sits in a data home the agent can write, so an entry can choose which
 session is loaded (a plain id token and text within its length bounds; any other
@@ -49,7 +50,7 @@ MAX_FIELD_CHARS = 32_768
 
 
 class CannotContinue(Exception):
-    """``--continue`` cannot reopen the chat; the message says why."""
+    """``--continue`` or ``--resume`` cannot reopen the chat; the message says why."""
 
 
 class _Provider(Protocol):
@@ -184,21 +185,34 @@ def print_runs() -> None:
         print(safe_terminal_line(line))
 
 
-def choose_resume(agent: str | None) -> RunEntry:
-    """The newest chat in this directory for *agent*, claimed by this process.
+def _pick(entries: list[RunEntry], agent: str, session_id: str | None) -> RunEntry:
+    """``--resume``'s entry for *session_id*, else ``--continue``'s for this directory."""
+    if session_id is None:
+        here = _here()
+        entry = next((e for e in entries if e.cwd == here and e.agent == agent), None)
+        if entry is None:
+            named = f" for --agent {agent}" if agent else " started without --agent"
+            raise CannotContinue(f"No earlier terminal chat in this directory{named}.")
+        return entry
+    entry = next((e for e in entries if e.session_id == session_id), None)
+    if entry is None:
+        raise CannotContinue("No terminal chat has that id; `kirocrew chat --list` shows them.")
+    if entry.agent != agent:
+        named = f"--agent {safe_terminal_line(entry.agent)}" if entry.agent else "no --agent"
+        raise CannotContinue(f"That chat was started with {named}; reopen it the same way.")
+    return entry
+
+
+def choose_resume(agent: str | None, session_id: str | None = None) -> RunEntry:
+    """The chat :func:`_pick` names for *agent*, claimed by this process.
 
     The claim names this process on the entry at once, so a second ``--continue``
-    sees the chat as open even before this run completes a turn.
+    or ``--resume`` sees the chat as open even before this run completes a turn.
     """
-    wanted = agent or ""
     try:
-        here = _here()
         with _locked():
             entries = _read()
-            entry = next((e for e in entries if e.cwd == here and e.agent == wanted), None)
-            if entry is None:
-                named = f" for --agent {wanted}" if wanted else " started without --agent"
-                raise CannotContinue(f"No earlier terminal chat in this directory{named}.")
+            entry = _pick(entries, agent or "", session_id)
             alive = platform_compat.process_incarnation_id(entry.pid)
             if entry.pid_token and alive == entry.pid_token:
                 raise CannotContinue(
@@ -226,8 +240,10 @@ class ChatRun:
 
     #: The ``--agent`` name given on the command line, ``""`` for none.
     agent: str = ""
-    #: The entry ``--continue`` chose; ``None`` for a new chat.
+    #: The entry ``--continue`` or ``--resume`` chose; ``None`` for a new chat.
     resume: RunEntry | None = None
+    #: ``--or-new``: a chat that cannot be reopened gives way to a new one.
+    or_new: bool = False
     #: The session this run's entry names; ``""`` until a turn completed.
     session_id: str = ""
     first_prompt: str = ""
@@ -247,28 +263,64 @@ def _record(run: ChatRun, session_id: str, at: float) -> None:
         _save(sorted(kept, key=lambda e: e.last_at, reverse=True))
 
 
+def _cannot(run: ChatRun, reason: str) -> None:
+    """Refuse with *reason*; with ``--or-new``, say it and go on in a new chat."""
+    if not run.or_new:
+        raise CannotContinue(reason)
+    print(safe_terminal_line(f"{reason} Starting a new chat instead."), file=sys.stderr)
+
+
+def _release(claimed: RunEntry) -> None:
+    """Hand back *claimed*, so a chat ``--or-new`` gave up is not shown as still open."""
+    with _locked():
+        entries = _read()
+        _save([replace(e, pid=0, pid_token="") if e == claimed else e for e in entries])
+
+
+async def _give_up(run: ChatRun, claimed: RunEntry, reason: str) -> None:
+    """:func:`_cannot` for the chat *run* claimed; with ``--or-new`` the claim is handed back."""
+    _cannot(run, reason)
+    try:
+        await asyncio.to_thread(_release, claimed)
+    except OSError as exc:
+        logger.warning("Could not hand back the earlier terminal chat: %s", exc)
+
+
+def pick_resume(run: ChatRun, session_id: str | None) -> None:
+    """Set the chat *run* reopens: ``--resume``'s *session_id*, else ``--continue``'s."""
+    try:
+        run.resume = choose_resume(run.agent, session_id)
+    except CannotContinue as exc:
+        _cannot(run, str(exc))
+
+
 async def start_run(provider: _Provider, run: ChatRun | None) -> None:
     """Start *provider*, restoring the chat *run* continues.
 
-    Raises :class:`CannotContinue` before the start on a backend other than KAS
-    and kiro-cli, and after it when the backend came back on any session but the
-    one asked for: a load that fails falls through to a fresh session, which
-    ``--continue`` must not hand the person as their earlier chat. The caller's
-    ``finally`` shuts the provider down either way.
+    Raises :class:`CannotContinue` (unless ``--or-new``, see :func:`_give_up`) before
+    the start on a backend other than KAS and kiro-cli, and after it when the
+    backend came back on any session but the one asked for: a load that fails
+    falls through to a fresh session, which must not be handed to the person as
+    their earlier chat. The caller's ``finally`` shuts the provider down either way.
     """
-    resume = run.resume if run is not None else None
-    if resume is None:
+    if run is None or run.resume is None:
         await provider.start()
         return
+    resume = run.resume
     if not _on_kiro_harness(provider):
-        raise CannotContinue("--continue works on the KAS and Kiro CLI backends only.")
+        reason = "Reopening a chat works on the KAS and Kiro CLI backends only."
+        await _give_up(run, resume, reason)
+        await provider.start()
+        return
     cast(Any, provider).client.set_resume_session_id(resume.session_id)
     await provider.start()
     # Read after the start: the kiro path swaps in the client that served the load.
     restored = cast(Any, provider).client.resumed is True
     if not (restored and provider.session_id == resume.session_id):
         sid = resume.session_id
-        raise CannotContinue(f"The earlier chat {sid} could not be restored; nothing was sent.")
+        reason = f"The earlier chat {sid} could not be restored; nothing was sent to it."
+        await _give_up(run, resume, reason)
+        return
     when = _when(resume.last_at)
     line = f"↪ Continuing your chat from {when}: {resume.first_prompt}"
     print(safe_terminal_line(line), file=sys.stderr)
@@ -282,7 +334,7 @@ async def note_turn(run: ChatRun | None, provider: _Provider, message: str) -> N
     try:
         await asyncio.to_thread(_record, run, session_id, time.time())
     except Exception as exc:
-        # The record only serves a later --continue; this chat goes on without it.
-        logger.warning("Could not record this terminal chat for --continue: %s", exc)
+        # The record only serves a later --continue or --resume; this chat goes on without it.
+        logger.warning("Could not record this terminal chat for --continue/--resume: %s", exc)
         return
     run.session_id = session_id

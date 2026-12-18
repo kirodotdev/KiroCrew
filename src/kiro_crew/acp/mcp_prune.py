@@ -7,8 +7,8 @@ named in the log and recorded on the session's MCP report as failed. ``AcpClient
 records it when it begins the session's report; ``AcpRuntime`` when it opens it.
 
 A server the spec writer already dropped for a command not found never reaches any
-array, on any host; :func:`spec_dropped_servers` reads that drop record so
-``AcpClient`` names it on the report the same way.
+array, on any host; :func:`spec_dropped_servers` reads that drop record so both
+drivers name it on the report the same way.
 """
 
 from __future__ import annotations
@@ -30,7 +30,14 @@ from kiro_crew.mcp_utils import mcp_server_alias
 # The client's logger name: these lines have always been filed under it.
 logger = logging.getLogger("kiro_crew.acp.client")
 
-__all__ = ["PruneResult", "prune_session_servers", "record_pruned", "spec_dropped_servers"]
+__all__ = [
+    "PruneResult",
+    "prune_session_servers",
+    "record_pruned",
+    "seed_lag_dropped",
+    "spec_dropped_servers",
+    "stub_lost_dropped",
+]
 
 
 @dataclass(frozen=True)
@@ -96,10 +103,18 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
     otherwise say nothing. Read from the rebuild's drop record, for an agent that
     carries the default agent's servers, minus any name *spec* (the session's own
     snapshot) still defines. Each name and reason is bounded like an array prune's
-    entry; the caller caps the count with the pruned ones (:func:`record_pruned`).
+    entry; :func:`record_pruned` caps the count with the pruned ones.
 
-    Blocking (one small file read) and non-raising: callers run it in the hop that
-    already snapshots the spec, and an unreadable record reads as nothing dropped.
+    A server some MCP scope switches off now is left out, as doctor and the MCP page
+    leave it out: a toggle runs no rebuild, so the record can predate the switch, and
+    a rebuild records no switched-off server. The worker never rebuilds the default
+    agent before it starts, so without this its session names the server as failed
+    until something else does.
+
+    Blocking (one small file read, and the MCP scope files when the record names a
+    server) and non-raising: callers run it in the hop that already snapshots the
+    spec, an unreadable record reads as nothing dropped, and an unreadable scope
+    switches nothing off.
     """
     if agent not in _DEFAULT_SERVER_AGENTS:
         return ()
@@ -108,6 +123,11 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
     except Exception:
         logger.debug("dropped-server record unreadable", exc_info=True)
         return ()
+    if not dropped:
+        return ()
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
+
+    muted = mcp_scope_muted_aliases()
     servers = spec.get("mcpServers") if isinstance(spec, dict) else None
     defined = servers if isinstance(servers, dict) else {}
     # The record keeps the raw config key (``npm:@playwright/mcp``); the spec, its
@@ -126,7 +146,34 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
             ),
         )
         for alias, command in sorted(by_alias.items())
-        if alias not in defined
+        if alias not in defined and alias not in muted
+    )
+
+
+#: Why a claude worker's server is not in its session when the whole array was withheld
+#: for settings that lack a deny rule its spec asks for: the next start writes them again.
+SEED_LAG_REASON = "this session's settings lack a tool limit its spec sets (start a new session)"
+
+
+def seed_lag_dropped(servers: list[Any]) -> tuple[PrunedServer, ...]:
+    """Each named server of *servers*, an array withheld whole for that lag, as pruned."""
+    return tuple(
+        PrunedServer(sanitize_sink_text(e["name"], MCP_REPORT_NAME_CAP), SEED_LAG_REASON)
+        for e in servers
+        if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
+    )
+
+
+#: Why a pi worker's server is not in its session when the gateway stub its spec entry
+#: was withheld for is missing at this start: the next start looks the stub up again.
+STUB_LOST_REASON = "Kiro Crew had no gateway stub for it at this start (start a new session)"
+
+
+def stub_lost_dropped(names: Any) -> tuple[PrunedServer, ...]:
+    """Each of *names*, servers whose reserved gateway stub this start lacks, as pruned."""
+    return tuple(
+        PrunedServer(sanitize_sink_text(name, MCP_REPORT_NAME_CAP), STUB_LOST_REASON)
+        for name in sorted(names)
     )
 
 
@@ -136,10 +183,13 @@ def record_pruned(
     """Record each pruned server on *report* as failed; the names it admitted.
 
     Called after the report's session began, since beginning it clears the failed
-    bucket. A name the bucket refused gets no row anywhere.
+    bucket. *pruned* may join an array prune's servers and the spec writer's drops:
+    one cap covers both, and the overflow is counted with *omitted*. A name the
+    bucket refused gets no row anywhere.
     """
+    omitted += max(0, len(pruned) - MCP_REPORT_BUCKET_CAP)
     admitted: list[str] = []
-    for server in pruned:
+    for server in pruned[:MCP_REPORT_BUCKET_CAP]:
         if report.record_pruned(server.name, server.reason) and server.name not in admitted:
             admitted.append(server.name)
     report.record_pruned_omitted(omitted)

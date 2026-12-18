@@ -29,7 +29,7 @@ from kiro_crew.apps.official_catalog import CatalogUnavailable
 from kiro_crew.apps.registry import (
     _entry_git_url,
     _git_target_is_unsupported,
-    _normalize_git_target,
+    _grant_repository,
     get_registry_app,
     resolve_installed_trust_repository,
 )
@@ -126,7 +126,7 @@ def _trusted_repositories_raw(agent_raw: dict) -> dict[str, str]:
         # as a side effect of mutating an unrelated app's settings.
         if _git_target_is_unsupported(repository):
             continue
-        normalized = _normalize_git_target(repository)
+        normalized = _grant_repository(repository)
         if normalized:
             repositories[name] = normalized
     return repositories
@@ -179,9 +179,7 @@ def build_trusted_apps_snapshot() -> dict:
                 entry = get_registry_app(name)
                 entry_url = _entry_git_url(entry) if entry else ""
                 repository = (
-                    ""
-                    if _git_target_is_unsupported(entry_url)
-                    else _normalize_git_target(entry_url)
+                    "" if _git_target_is_unsupported(entry_url) else _grant_repository(entry_url)
                 )
             except CatalogUnavailable:
                 repository = ""
@@ -249,15 +247,32 @@ _TRUST_SETTING_NAMES = (
 
 
 def _overlay_owned_trust_settings() -> list[str]:
-    """Return the trust settings ``config.local.json`` currently owns (blocking I/O)."""
+    """Return the trust settings ``config.local.json`` currently owns (blocking I/O).
+
+    Raises :class:`ConfigCorruptError` when a Windows read is still refused after the
+    sharing-window retry. Another program holding the file open looks the same as a
+    permission that denies reading, and the loader skips the overlay only until a hold
+    ends, so an answer of "owns nothing" there could let a revoke report success.
+    """
+    # Function-local, so the security facade serves no new name.
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
     path = config_local_path()
     try:
         # No is_file() check first: a deleted overlay whose endorsed copy is still in
         # force is read as that copy, as the load reads it (FileNotFoundError, an
         # OSError, means neither exists).
-        raw = json.loads(read_endorsed_config_text(path))
+        raw = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
+    except PermissionError as exc:
+        if platform_compat.IS_WINDOWS:
+            raise ConfigCorruptError(
+                f"{path} could not be read (another program may be holding it open, or its "
+                f"permissions deny reading); try again: {exc}"
+            ) from exc
+        return []  # a POSIX permission fault: the loader ignores the file, as below
     except (OSError, UnicodeError, json.JSONDecodeError):
-        # Unreadable overlay: the loader ignores it, so config.json IS effective.
+        # Unreadable or broken overlay: the loader ignores it, so config.json IS effective.
         # Refusing here would block a legitimate revoke on an unrelated broken file.
         return []
     agent = raw.get("agent") if isinstance(raw, dict) else None
@@ -473,7 +488,7 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    consent_repository = _normalize_git_target(consent_raw or "")
+    consent_repository = _grant_repository(consent_raw or "")
 
     # Validation and the write must be ONE critical section, held against the
     # same per-app lock every other lifecycle transition takes. Uninstall's
@@ -514,7 +529,7 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             entry_url = _entry_git_url(entry)
             if _git_target_is_unsupported(entry_url):
                 return False, ""
-            return True, _normalize_git_target(entry_url)
+            return True, _grant_repository(entry_url)
 
         # Whether the app is INSTALLED right now, kept separate from "known". A
         # registry-only name is grantable on purpose (the install-consent flow grants
@@ -869,6 +884,15 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
                     # the operator we changed something we did not touch.
                     if was_enabled:
                         disabled = bool(await _run_off_loop(lambda: disable_app(name).ok))
+                    if disabled:
+                        # The disable paused the App's Crew API grant: stop its turns.
+                        from kiro_crew.dashboard.crew_api_response_cancel import (
+                            stop_ended_grant_turns_after,
+                        )
+
+                        await stop_ended_grant_turns_after(
+                            request.app.get("state"), "trust revoke", request
+                        )
                     # after_app_change is called inside teardown_app_runtime; no
                     # separate call needed here.
 
@@ -1364,6 +1388,11 @@ async def _stop_apps_running_on_blanket_trust(
         except Exception:  # noqa: BLE001 - one app must not block the others
             logger.warning("could not stop blanket-trusted app %r", name, exc_info=True)
             still_running.append(name)
+    if stopped:
+        # Each disable paused that App's Crew API grant: stop their turns, once.
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        await stop_ended_grant_turns_after(request.app.get("state"), "blanket-trust sweep", request)
     return stopped, still_running, bot_stop_failed
 
 

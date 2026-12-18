@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # Nothing in this version writes the directory; this is the collector it never
 # had.
 _LEGACY_PID_BINDING_DIR = ("member-memory-bindings", "pids")
-_LEGACY_PID_BINDING_NAME_RE = re.compile(r"^(\d+)\.(?:json|namespace\.json)$")
+_LEGACY_PID_BINDING_NAME_RE = re.compile(r"^(\d+)\.(?:json|namespace\.json)\Z")
 # A record is only ever removed when it is BOTH older than this AND names no
 # live process. Age alone would race a just-written record; a dead pid alone
 # would delete a record whose pid number has been recycled away from the process
@@ -72,7 +72,7 @@ def prune_legacy_member_pid_bindings(
         for entry in scan:
             if removed >= max(0, int(budget)):
                 break
-            match = _LEGACY_PID_BINDING_NAME_RE.match(entry.name)
+            match = _LEGACY_PID_BINDING_NAME_RE.fullmatch(entry.name)
             if match is None:
                 # An unrecognised name is left alone: this sweep owns exactly the
                 # record shape it can attribute to a pid, and a directory the
@@ -294,7 +294,12 @@ def local_owner_bootstrap_allowed(request: Any) -> bool:
 def _verified_host_process(pid: int) -> bool:
     """Require an ordinary host process for the local owner-token bootstrap."""
     if sys.platform == "linux":
-        return platform_compat.process_namespaces_match(pid, os.getpid()) is True
+        match = platform_compat.process_namespaces_match(pid, os.getpid())
+        if match is None:
+            match = platform_compat.process_mount_namespaces_match_without_user_namespaces(
+                pid, os.getpid()
+            )
+        return match is True
     if sys.platform == "darwin":
         return platform_compat.process_is_sandboxed(pid) is False
     return sys.platform == "win32"

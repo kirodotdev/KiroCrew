@@ -26,17 +26,21 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     AcpError,
+    TurnUsage,
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.llm_helpers_parts.backend_errors import is_context_overflow_error
 from kiro_crew.llm_helpers_parts.model_fallback import reactive_model_candidate
 from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 from kiro_crew.llm_helpers_parts.turn_usage import (
+    _billing_stat_holders,
     _billing_stats,
     _provider_label,
     provider_last_turn_usage,
+    record_interaction_event,
     usage_has_billing,
 )
 from kiro_crew.metrics.usage_attrs import TRIGGER_SYSTEM
@@ -73,7 +77,7 @@ class _MemberPassRuntime:
     client: Any = None
 
 
-#: The pass running on this task, inside :func:`member_consolidation_pass`.
+#: The pass running on this task, set by :func:`begin_member_consolidation_pass`.
 _member_pass: ContextVar[_MemberPassRuntime | None] = ContextVar(
     "kirocrew_member_consolidation_pass", default=None
 )
@@ -172,6 +176,24 @@ class BackgroundAdmissionRefused(RuntimeError):
     its own type lets a caller that must not record the failure as an ordinary
     one (the knowledge pool) tell it apart.
     """
+
+
+async def _close_cut_turn(client: Any, what: str) -> None:
+    """Close a turn the caller's timeout cut, so its bill is read before accounting.
+
+    The backend bills a prompt as it ends, and a cut turn has not ended. The
+    session handle under *client* declares ``close_abandoned_turn``: the cancel
+    and grace the next prompt would otherwise spend, billing the frames it reads.
+    Found the way the billing read finds the stats, and off the TYPE, so a mock's
+    attribute is not taken for it. A failed close only loses that turn's bill.
+    """
+    for node in _billing_stat_holders(client):
+        if callable(getattr(type(node), "close_abandoned_turn", None)):
+            try:
+                await node.close_abandoned_turn()
+            except Exception:
+                logger.debug("closing a cut background turn failed task=%s", what, exc_info=True)
+            return
 
 
 async def _refuse_while_memory_critical(what: str) -> None:
@@ -345,14 +367,19 @@ async def run_bg_oneliner(
                     source=sel_source or "bg_oneliner",
                     request_id=str(event.request_id),
                 )
+                _why = (
+                    "this background one-liner is tool-free by contract; answer "
+                    "from the prompt alone"
+                )
+                reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                 await _steer_host_deny(
                     session,
                     event,
-                    "this background one-liner is tool-free by contract; answer "
-                    "from the prompt alone",
+                    _why,
                     cause=DENY_CAUSE_SURFACE_POLICY,
+                    reason_sent=bool(reject_kwargs),
                 )
-                await session.reject_tool(event.request_id)
+                await session.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_TOOL_CALL:
                 # An AUTO-APPROVED tool arrives with no permission request to
                 # reject; audit it so no invocation escapes the SEL log
@@ -380,9 +407,14 @@ async def run_bg_oneliner(
     # the model's window; the recycle in the teardown below then forces a fresh
     # provider instead of trusting the reported percentage.
     overflowed = False
+    # Set only once a drive returned its answer: the teardown reports the one
+    # interaction event of a completed call, never one that raised or was cut.
+    completed = False
     try:
         try:
-            return await _run(model)
+            answer = await _run(model)
+            completed = True
+            return answer
         except AcpError as exc:
             # The model was rejected mid-prompt (an unserved "auto", or an id the
             # account cannot run). "auto" is never advertised, so it cannot be
@@ -400,7 +432,9 @@ async def run_bg_oneliner(
             logger.warning(
                 "bg oneliner: model %r rejected; retrying once with %r", rejected, fallback
             )
-            return await _run(fallback)
+            answer = await _run(fallback)
+            completed = True
+            return answer
     except BaseException as exc:
         overflowed = is_context_overflow_error(exc)
         raise
@@ -409,7 +443,12 @@ async def run_bg_oneliner(
         # tears down. Every one-liner caller records spend here, so none can
         # forget to. The inner finally matters: CancelledError on the persist
         # await is a BaseException, and would otherwise skip destroy() and leak
-        # the session's runtime.
+        # the session's runtime. A cancel during the close is raised once the
+        # turn is accounted for and destroyed, so it cannot skip the row.
+        close_cancelled: asyncio.CancelledError | None = None
+        # The turn's usage as accounted below, for the interaction event; None
+        # when the accounting failed first, and the event then reads it itself.
+        turn_usage: TurnUsage | None = None
         try:
             try:
                 # Lazy: the usage module's import chain reaches back into this
@@ -417,7 +456,20 @@ async def run_bg_oneliner(
                 # llm_helpers), and it pulls ~600 modules at boot.
                 from kiro_crew.dashboard.handlers.usage import persist_token_record_async
 
-                usage = provider_last_turn_usage(session, since=stats_before)
+                # A turn ``timeout`` cut is billed only as it ends, and destroy()
+                # would end it unread.
+                try:
+                    await _close_cut_turn(session, sel_source)
+                except asyncio.CancelledError as exc:
+                    close_cancelled = exc
+                # A handle queued on a shared permit records the stats its own turn
+                # found there: empty, that turn was cut while it waited and ran nothing.
+                since = stats_before
+                at_permit = getattr(session, "stats_at_permit", None)
+                if isinstance(at_permit, tuple):
+                    since = at_permit[0] if at_permit else _billing_stats(session)
+                usage = provider_last_turn_usage(session, since=since)
+                turn_usage = usage
                 # The shared predicate: a claude-seam turn can bill cost or cache
                 # tokens with zero credits AND zero fresh tokens, which a gate on
                 # the kiro dimensions alone would drop.
@@ -451,6 +503,10 @@ async def run_bg_oneliner(
                     )
             except Exception:
                 logger.debug("bg oneliner accounting failed source=%s", sel_source, exc_info=True)
+            # Before destroy(), which releases the session the model is read from.
+            # Best-effort inside the helper, so it cannot skip the destroy below.
+            if completed:
+                record_interaction_event(session, sel_session_key, "background", usage=turn_usage)
         finally:
             await session.destroy()
             # A provider-backed handle appended this turn to the ONE shared ``_bg``
@@ -462,6 +518,8 @@ async def run_bg_oneliner(
                     await sessions.recycle_background(context_overflowed=overflowed)
                 except Exception:
                     logger.debug("bg oneliner recycle failed source=%s", sel_source, exc_info=True)
+        if close_cancelled is not None:
+            raise close_cancelled
 
 
 def _background_crew_log_owner(sessions: Any, crew_log_session_key: str, crew_log_kind: str) -> str:
@@ -610,8 +668,9 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
     The cheap path is ``new_conversation()``: a fresh session on the SAME running
     process and the old session's teardown, which removes that one session's
     backend record (KAS ``_kiro/session/delete``; kiro-cli terminate plus the
-    guarded unlink of ``sessions/cli/<sid>.json(+.jsonl)``) or, on claude, ends it
-    with ``session/close``. If the provider has none or it raises (a backend on
+    guarded unlink of ``sessions/cli/<sid>.json(+.jsonl)``) or, on a backend on its
+    own ``AcpClient``, ends it with the harness's teardown verb (``session/close`` on
+    claude). If the provider has none or it raises (a backend on
     its own ``AcpClient`` outside ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` raises
     ``NotImplementedError``), ``reset`` replaces the process,
     and the key's stateless classification means the next turn starts with no
@@ -703,6 +762,22 @@ def _background_spawn_backend(sessions: Any) -> str | None:
     except Exception:
         return None
     return backend if isinstance(backend, str) else None
+
+
+def _background_backend_override(sessions: Any) -> str | None:
+    """The ``backend_override`` a background session on *sessions* is created with, or ``None``.
+
+    ``SessionManager._bg_backend_override``; ``None`` when *sessions* has none or it
+    raises, which keeps the factory's own selection.
+    """
+    read = getattr(sessions, "_bg_backend_override", None)
+    if not callable(read):
+        return None
+    try:
+        override = read()
+    except Exception:
+        return None
+    return override if isinstance(override, str) else None
 
 
 async def _lite_spec_unconfirmed(
@@ -851,6 +926,9 @@ async def background_turn(
     lite_before_spawn = False
     rewrites_begun = _lite_rewrites["begun"]
     spawn_backend = _background_spawn_backend(sessions)
+    spawn_override = (
+        _background_backend_override(sessions) if resolved_agent == BACKGROUND_AGENT else None
+    )
     if resolved_agent == BACKGROUND_AGENT:
         from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
 
@@ -882,11 +960,14 @@ async def background_turn(
             if memory_store:
                 await _retire_member_call(sessions, key, memory_store, log)
             raise _lite_spec_refusal(key)
+    # A registered background backend policy may move the background agent off the
+    # chats' harness (``background_backend``); the factory starts this session there.
+    # Read beside ``spawn_backend`` above, so both answer from the same facts.
+    create_kwargs: dict[str, Any] = {} if agent is None else {"agent": agent}
+    if spawn_override is not None:
+        create_kwargs["backend_override"] = spawn_override
     try:
-        if agent is None:
-            client, _new, _resumed = await sessions.get_or_create(key)
-        else:
-            client, _new, _resumed = await sessions.get_or_create(key, agent=agent)
+        client, _new, _resumed = await sessions.get_or_create(key, **create_kwargs)
     except BaseException:
         if memory_store:
             await _retire_member_call(sessions, key, memory_store, log)
@@ -958,25 +1039,43 @@ async def background_turn(
     # not charged as turn time. The acp provider never fills TurnUsage.duration_ms,
     # so this is the only duration a background row can carry.
     turn_started = time.monotonic()
+    # Set only when the caller's block exits without raising: a turn the caller
+    # saw fail, or one a cancel or timeout cut, reports no interaction event.
+    block_completed = False
     try:
         with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
             yield client
+        block_completed = True
     finally:
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
-        # Snapshot the billing BEFORE releasing. ``last_prompt_stats`` is shared
-        # mutable state on the session: the next waiter's turn carries it over
-        # (zeroing credits) or starts accumulating its own, so a read after
-        # release attributes that waiter's spend to this task, or loses the row
-        # entirely. This read is a synchronous attribute walk, so taking it here
-        # costs nothing and keeps release ahead of every await.
-        usage = provider_last_turn_usage(client, since=stats_before)
         # Release is synchronous and runs in a ``finally``, so no cancellation can
         # leave this task holding the shared semaphore: CancelledError is a
-        # BaseException that no `except Exception` catches. The one await ahead
-        # of it, the fresh conversation, runs while the permit is still held, so
-        # no waiter can take the key between this turn and the reset.
+        # BaseException that no `except Exception` catches. The awaits ahead of
+        # it, the cut turn's close and the fresh conversation, run while the
+        # permit is still held, so no waiter can take the key between this turn
+        # and either of them.
         fresh = False
+        # A cancel during the close is deferred: it is raised once the turn is
+        # settled, so it cannot skip the accounting, recycle or member retire below.
+        close_cancelled: asyncio.CancelledError | None = None
         try:
+            # A turn the caller's timeout cut is billed only as it ends.
+            try:
+                await _close_cut_turn(client, task)
+            except asyncio.CancelledError as exc:
+                close_cancelled = exc
+            # Snapshot the billing BEFORE releasing. ``last_prompt_stats`` is
+            # shared mutable state on the session: the next waiter's turn carries
+            # it over (zeroing credits) or starts accumulating its own, so a read
+            # after release attributes that waiter's spend to this task, or loses
+            # the row entirely.
+            usage = provider_last_turn_usage(client, since=stats_before)
+            # One interaction event for a turn that reached the provider (it billed)
+            # inside a block that finished. A block that sent nothing bills nothing,
+            # the guard the usage row below uses. Read before release, while the
+            # served model is still this turn's.
+            if block_completed and usage_has_billing(usage):
+                record_interaction_event(client, key, "background", usage=usage)
             # On a backend with no shared runtime, ``_bg``'s one-liners wait on
             # this very entry (``_ProviderBgSession``) and the reset fallback would
             # pop it under them, so such a ``_bg`` turn recycles instead.
@@ -1060,3 +1159,5 @@ async def background_turn(
                     )
             except Exception:
                 logger.debug("background recycle failed task=%s", task, exc_info=True)
+        if close_cancelled is not None:
+            raise close_cancelled

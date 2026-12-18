@@ -52,6 +52,8 @@ def _load_owner(stem):
 
 _rounds = _load_owner("_review_rounds")
 same_head = _rounds.same_head
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_bounded_run.py", "_review_pushes_bounded_run")
 
 
 # The PR-level seam trigger: pushes after a BLOCKED head, read from GitHub alone.
@@ -212,7 +214,7 @@ def blocked_push_count(repo, number, run, since="", stop_at=None):
 def _gh(args):
     """(rc, stdout, stderr) of one command; a hung or missing ``gh`` is a failed read."""
     try:
-        proc = subprocess.run(
+        proc = _bounded_run.run(
             args,
             capture_output=True,
             text=True,

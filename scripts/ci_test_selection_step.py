@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """SHADOW step of ci.yml's `changes` job: score this pull request, write its verdict.
 
-SHADOW ONLY: nothing reads the verdict to skip a test, and the step sets no job
-output. It fetches the newest selection bundle a nightly `test-map.yml` run
-published, scores the checked-out merge commit against its first parent with
-`scripts/ci_test_selection.py`, and writes the verdict JSON that the workflow
-uploads as `test-selection-verdict` for `scripts/ci_test_selection_ledger.py`.
+The step sets no job output, and nothing reads the verdict to skip a test unless
+the repository variable `TEST_SELECTION` is `enforce`
+(`scripts/ci_test_selection_enforce.py`). It fetches the newest selection bundle
+a nightly `test-map.yml` run published, scores the checked-out merge commit
+against its first parent with `scripts/ci_test_selection.py`, and writes the
+verdict JSON that the workflow uploads as `test-selection-verdict` for
+`scripts/ci_test_selection_ledger.py`.
 
     python3 scripts/ci_test_selection_step.py
 
@@ -47,6 +49,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -239,6 +242,8 @@ def member(
     """The file `name` read out of an artifact's zip, at most `most` bytes of it.
 
     With `alone`, the archive must hold nothing else: the bundle's publisher uploads one file.
+    An archive that does not unzip (a bad header, corrupt or cut-short compressed data)
+    raises `NoBundle`, as `ci_test_selection_ledger`'s own verdict reader treats one.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -248,7 +253,14 @@ def member(
             if infos[0].file_size > most:
                 raise NoBundle(f"{name} is over {most} bytes")
             return zipped.read(infos[0])
-    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        OSError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
         raise NoBundle(f"unreadable archive: {type(exc).__name__}") from exc
 
 
@@ -295,7 +307,7 @@ def summary_line(verdict: Mapping[str, Any], age: timedelta | None) -> str:
     if "modified_py" in timings:
         took += f"; {timings['modified_py']} modified .py files"
     return (
-        f"Test selection (shadow, nothing acts on it): verdict `{verdict['verdict']}`, "
+        f"Test selection (shadow): verdict `{verdict['verdict']}`, "
         f"reason: {str(verdict['reason'])[:SUMMARY_REASON_CHARS]}, "
         f"would run {verdict['would_run_share']:.1%} of the Linux "
         f"test node ids, {built}. Took: {took}."

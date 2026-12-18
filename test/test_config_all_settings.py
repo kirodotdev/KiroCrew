@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +11,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.cli_config_settings_checks import settings_value_error
+from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
 from kiro_crew.dashboard.handlers import config_all_settings as all_settings
 from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
@@ -35,6 +38,16 @@ def _make_app() -> web.Application:
     app.router.add_patch("/api/config/kirocrew", api_kirocrew_config_patch)
     app.router.add_get("/api/config/schema", api_config_schema)
     return app
+
+
+@pytest.fixture(autouse=True)
+def _fresh_resource_limit_warnings(_floor_monkeypatch):
+    """The resource-limit refusal log is once per key per process: each test gets its own
+    record, so a case's warning does not depend on which case ran first on the worker.
+    Patched through the facade, which writes every module holding the name."""
+    from kiro_crew.config import sections
+
+    _floor_monkeypatch.setattr(sections, "_WARNED_RESOURCE_LIMIT_KEYS", set())
 
 
 @pytest.fixture
@@ -93,7 +106,8 @@ def test_a_security_or_channel_key_is_never_edited_here(path: str) -> None:
         ("agent.sandbox", {"tab": "developer", "sub": "config"}),
         ("slack.show_thinking", {"tab": "channels", "sub": "slack"}),
         ("slack.command", {"tab": "channels", "sub": "slack"}),
-        ("memory.embedding_dim", {"tab": "developer", "sub": "memory"}),
+        ("memory.embedding_dim", {"tab": "memory", "params": {"focus": "settings"}}),
+        ("memory.embed_model_path", {"tab": "memory", "params": {"focus": "settings"}}),
         ("stt.transcribe_region", {"tab": "voice", "highlight": "voice.aws-region-transcribe"}),
     ],
 )
@@ -103,11 +117,6 @@ def test_a_key_with_its_own_control_elsewhere_links_there(path: str, page: dict)
 
 #: Keys a Settings panel saves through PATCH /api/config/kirocrew, with that panel's tab.
 _PANEL_WRITTEN_LINKS = {
-    # Settings -> Agent Harness, the Strands setup card (StrandsSetupCard.tsx).
-    "agent.strands_provider": {"tab": "agent"},
-    "agent.strands_model": {"tab": "agent"},
-    # Settings -> Overview -> Memory, the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
     # Settings -> Remote Crew, the default-destination picker.
     "instances.default_destination": {"tab": "instances"},
 }
@@ -129,6 +138,32 @@ async def test_the_role_efforts_settings_chat_writes_are_not_listed() -> None:
         entries = (await resp.json())["entries"]
     listed = [e["path"] for e in entries if "allSettings" in e]
     assert [p for p in listed if p.startswith("agent.role_efforts")] == []
+
+
+def test_the_repeated_failures_note_switch_links_to_its_row() -> None:
+    assert all_settings.descriptor(_BY_PATH["memory.repeated_failures_notice"]) == {
+        "mode": "control",
+        "settingId": "memory.weekly-note-in-the-bell",
+    }
+
+
+#: Keys whose Settings control now names its configKey, with that control's search id.
+_CONTROL_ROW_LINKS = {
+    "agent.strands_provider": "agent.provider-strands",
+    "agent.strands_model": "agent.model-strands",
+    "decisions.nudge_wake.provider": "developer.which-judge-answers",
+    "decisions.nudge_wake.llm_model": "developer.model-for-the-small-model-judge",
+    "instances.warm_set_cap": "instances.crews-kept-loaded",
+    "dashboard.crewmate_threads": "developer.reply-threads-on-bot-chat-messages",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_CONTROL_ROW_LINKS))
+def test_a_key_whose_control_names_it_links_to_that_row(path: str) -> None:
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "control",
+        "settingId": _CONTROL_ROW_LINKS[path],
+    }
 
 
 def test_the_mcp_sign_ins_switch_is_a_link_row() -> None:
@@ -179,7 +214,7 @@ def test_every_owning_page_link_names_a_real_tab_and_control() -> None:
 
     registry = Path(kiro_crew.__file__).parent / "docs" / "settings-registry.generated.json"
     rows = json.loads(registry.read_text(encoding="utf-8"))["settings"]
-    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "overview"}
+    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "memory"}
     ids = {r["id"] for r in rows}
     for path, page in all_settings._OWNING_PAGES.items():
         assert path in _BY_PATH, path
@@ -279,6 +314,12 @@ _REVIEWED_EDITABLE = frozenset(
         # Whether an authenticated caller's traceparent header parents the turn it
         # starts. It adds no listener, route or credential and needs Traces Enabled.
         "telemetry.accept_traceparent",
+        # A threshold for one local bell notice about the user's own credit use. It
+        # sends nothing out and reads no credential.
+        "telemetry.day_spike_factor",
+        # Whether a scheduled run held for the host's own sign-in tells anyone. It
+        # changes no sign-in, credential or hold, only whether a notice is sent.
+        "cron.sign_in_notice",
     }
 )
 
@@ -409,6 +450,160 @@ async def test_patch_refuses_a_security_bounded_value_outside_the_loader_range(t
     status, body = await _send({"path": "session.reconcile_max_kills", "value": 5})
     assert status == 200, body
     assert _stored(tmp_config)["session"]["reconcile_max_kills"] == 5
+
+
+def _loaded(path: str, value: object) -> object:
+    """What the loader runs for *path* when ``config.json`` holds *value* there."""
+    names = path.split(".")
+    data: dict[str, object] = {names[-1]: value}
+    for name in reversed(names[:-1]):
+        data = {name: data}
+    doc = ConfigDocument(
+        ticket=0,
+        path=Path("config.json"),
+        data=data,
+        loaded=True,
+        content_digest=None,
+    )
+    loaded: object = build_config(doc)
+    for name in names:
+        # A section the loader keeps as a plain mapping is read by key.
+        loaded = loaded[name] if isinstance(loaded, dict) else getattr(loaded, name)
+    return loaded
+
+
+async def _assert_refused(tmp_config, path: str, value: object) -> None:
+    section = path.split(".")[0]
+    before = _stored(tmp_config).get(section)
+    status, body = await _send({"path": path, "value": value})
+    assert status == 400, f"{path}={value} answered {status}; it runs {_loaded(path, value)}"
+    assert body["error"].startswith("must be between ")
+    assert settings_value_error(path, value) == body["error"]
+    assert _stored(tmp_config).get(section) == before
+
+
+#: Saves reported to answer 200 and then run as another value, because the key's
+#: loader replaces the value rather than clamp it: a 35-day ceiling runs as the
+#: shipped 7 days, a 100% notice and an hour of 24 as off, a port of 0 as 7778, and a
+#: CPU weight or a cgroup percent outside its range as unset.
+_REPLACED_SAVES = [
+    ("monitoring.max_runtime_secs", 35 * 86400),
+    ("monitoring.budget_notice_pct", 100),
+    ("work_ledger.max_depth", 11),
+    ("messaging.daily_reset_hour", 24),
+    ("instances.tunnel_base_port", 0),
+    ("instances.tunnel_base_port", 65536),
+    ("instances.max_recovery_attempts", 0),
+    ("instances.probe_failure_threshold", 0),
+    ("instances.connect_timeout_secs", 0.5),
+    ("instances.mint_timeout_secs", 5.0),
+    ("skills.auto_similarity_threshold", 1.5),
+    ("resource_limits.cpu_weight", 0),
+    ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.scope_memory_high_pct", 101),
+    ("resource_limits.slice_reclaim_trigger_pct", 100),
+]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"), [(p, v) for p, v in _REPLACED_SAVES if p.startswith("resource_limits.")]
+)
+def test_each_resource_limit_case_sees_its_own_refusal_warning(path, value, caplog) -> None:
+    """A case that runs after another on the same worker still gets the loader's warning."""
+    caplog.set_level("WARNING", logger="kiro_crew.config.loader")
+    assert _loaded(path, value) is None
+    key = path.split(".")[1]
+    assert any(f"resource_limits.{key} = {value!r}" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(("path", "value"), _REPLACED_SAVES)
+async def test_patch_refuses_a_value_the_loader_would_replace(tmp_config, path, value) -> None:
+    """A 200 for one would read back as the loader's replacement, not the saved value.
+
+    ``kirocrew config set`` asks the same rule (``settings_value_error``)."""
+    assert _loaded(path, value) != value
+    await _assert_refused(tmp_config, path, value)
+
+
+async def test_each_declared_bound_is_the_last_value_its_loader_keeps(tmp_config) -> None:
+    """Every field that declares ``min``/``max`` saves and runs its bound as given, and
+    the rule refuses the value just past it, which its loader replaces."""
+    declared = all_settings._declared_bounds()
+    assert {path for path, _ in _REPLACED_SAVES} <= set(declared)
+    for path, (low, high) in sorted(declared.items()):
+        step = 1 if _BY_PATH[path].type == "integer" else 0.5
+        for bound, past in [(b, b + d) for b, d in ((low, -step), (high, step)) if b is not None]:
+            assert _loaded(path, bound) == bound, path
+            assert _loaded(path, past) != past, path
+            await _assert_refused(tmp_config, path, past)
+            status, body = await _send({"path": path, "value": bound})
+            assert status == 200, body
+            saved = _stored(tmp_config)
+            for name in path.split("."):
+                saved = saved[name]
+            assert saved == bound, path
+
+
+def test_no_number_rule_accepts_a_save_the_loader_reads_as_no_value() -> None:
+    """A loader that ignores a number outside its range hands back no value, so a rule
+    that accepts one answers 200 for a key that then runs unset. Every number key with
+    a save rule is tried at the rule's own bounds, and at 0 and 1 where it takes them."""
+    checked = 0
+    for entry in SCHEMA_REGISTRY:
+        spec = _editable_config_spec(entry.path)
+        if entry.type not in ("integer", "number") or spec is None:
+            continue
+        if spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
+            continue
+        step = 1 if entry.type == "integer" else 0.5
+        edges = [spec.get("min"), spec.get("max"), 0, 1]
+        if "exclusive_min" in spec:
+            edges.append(spec["exclusive_min"] + step)
+        for edge in (e for e in edges if e is not None):
+            value = int(edge) if entry.type == "integer" else float(edge)
+            if settings_value_error(entry.path, value) is not None:
+                continue
+            checked += 1
+            ran = _loaded(entry.path, value)
+            is_number = isinstance(ran, (int, float)) and not isinstance(ran, bool)
+            assert is_number, f"{entry.path}={value} saves and then runs as {ran!r}"
+    assert checked, "no number key has a save rule, so this test checks nothing"
+
+
+#: Numbers whose loader runs ``0`` or less as the default but keeps a small value above it.
+_POSITIVE_ONLY = [
+    "work_ledger.remote_dispatch_memory_gb",
+    "work_ledger.remote_dispatch_disk_gb",
+    "work_ledger.remote_dispatch_retire_minutes",
+    "instances.recover_backoff_max_secs",
+]
+
+
+@pytest.mark.parametrize("path", _POSITIVE_ONLY)
+async def test_patch_refuses_zero_where_the_loader_runs_it_as_the_default(tmp_config, path) -> None:
+    """A 200 for ``0`` read back as the default (kirodotdev/KiroCrew#52832); a value just
+    above it saves and runs as given. ``kirocrew config set`` gives the same refusal."""
+    section = path.split(".")[0]
+    for value in (0, -1):
+        assert _loaded(path, value) != value
+        before = _stored(tmp_config).get(section)
+        status, body = await _send({"path": path, "value": value})
+        assert status == 400, f"{path}={value} answered {status}; it runs {_loaded(path, value)}"
+        assert body["error"].startswith("must be more than 0.0 and at most "), body
+        assert settings_value_error(path, value) == body["error"]
+        assert _stored(tmp_config).get(section) == before
+    assert _loaded(path, 0.5) == 0.5
+    status, body = await _send({"path": path, "value": 0.5})
+    assert status == 200, body
+    assert _stored(tmp_config)[section][path.split(".")[1]] == 0.5
+
+
+@pytest.mark.parametrize("path", _POSITIVE_ONLY)
+def test_the_record_publishes_the_exclusive_bound_the_save_enforces(path) -> None:
+    """An inclusive ``min`` of 0.0 in ``allSettings`` would offer the one value refused."""
+    record = all_settings.descriptor(_BY_PATH[path])
+    assert record is not None and record["mode"] == "edit", record
+    assert record["exclusive_min"] == 0.0 and "min" not in record, record
 
 
 @pytest.mark.parametrize(
@@ -561,6 +756,7 @@ async def test_patch_stores_a_loadable_timezone(tmp_config, value) -> None:
         ("agent.kas_sso_start_url", "http://example-org.awsapps.com/start"),
         ("agent.kas_sso_start_url", "https://example-org.awsapps.com/start?x=1"),
         ("agent.kas_sso_region", "evil.com/"),
+        ("agent.kas_sso_region", "us-east-1\n"),
     ],
 )
 async def test_patch_refuses_a_company_sign_in_value_sign_in_would_refuse(
@@ -631,6 +827,33 @@ async def test_patch_refuses_unset_on_a_curated_key(tmp_config) -> None:
     status, body = await _send({"path": "session.timeout_secs", "unset": True})
     assert status == 400
     assert "unset is not allowed" in body["error"]
+
+
+def test_only_pinned_memory_is_a_resettable_curated_key() -> None:
+    resettable = {path for path, spec in _EDITABLE_CONFIG.items() if spec.get("resettable")}
+    assert resettable == {"memory.pinned_memory"}
+
+
+async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    path = "memory.pinned_memory"
+    # The Memory page's switch owns the key, so its Advanced row is a link to it.
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "control",
+        "settingId": "memory.pinned-memory",
+    }
+    status, body = await _send({"path": path, "value": "enforce"})
+    assert status == 200, body
+    assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
+
+    status, body = await _send({"path": path, "unset": True})
+    assert status == 200, body
+    assert "pinned_memory" not in _stored(tmp_config)["memory"]
+    assert KiroCrewConfig.load().memory.pinned_memory == "off"
+    # Unset together with if_unset stays refused, as for a schema-derived key.
+    status, body = await _send({"path": path, "unset": True, "if_unset": True})
+    assert status == 400 and "unset is not allowed" in body["error"]
 
 
 async def test_schema_route_carries_the_descriptor() -> None:
@@ -736,8 +959,8 @@ async def test_patch_refuses_a_key_whose_control_lives_on_another_page(tmp_confi
 #: that route's control. A generic write here would skip the route's rule.
 _ROUTE_OWNED_LINKS = {
     # PUT /api/memory/settings floors these at 7 days and 0.5 hours.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
     # POST /api/logs/level, from Settings -> Developer -> Logs.
     "agent.log_level": {"tab": "developer", "sub": "logs"},
 }
@@ -761,24 +984,6 @@ def test_the_embedding_provider_is_read_only_because_the_memory_setup_owns_it() 
     assert all_settings.generic_spec("memory.embedding_provider") is None
 
 
-@pytest.mark.parametrize(
-    "path,value",
-    [
-        # 0 days would prune every past day's history on the next heartbeat.
-        ("memory.history_max_days", 0),
-        ("memory.history_max_days", 6),
-        ("memory.history_idle_hours", 0.0),
-        ("agent.log_level", "DEBUG"),
-        ("memory.embedding_provider", "ollama_http"),
-    ],
-)
-async def test_patch_refuses_a_key_another_route_writes(tmp_config, path, value) -> None:
-    section, key = path.split(".")
-    status, body = await _send({"path": path, "value": value})
-    assert status == 400, body
-    assert key not in _stored(tmp_config).get(section, {})
-
-
 #: The MCP safety switches: written only by the owner-gated
 #: ``/api/security/safety-switches`` route, from Settings -> Security -> Safety switches.
 _SAFETY_SWITCH_LINKS = {
@@ -799,9 +1004,20 @@ def test_a_safety_switch_links_to_its_security_control(path: str) -> None:
     assert _editable_config_spec(path) is None
 
 
-@pytest.mark.parametrize("path", sorted(_SAFETY_SWITCH_LINKS))
-@pytest.mark.parametrize("value", [True, False])
-async def test_patch_refuses_a_safety_switch(tmp_config, path: str, value: bool) -> None:
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        # 0 days would prune every past day's history on the next heartbeat.
+        ("memory.history_max_days", 0),
+        ("memory.history_max_days", 6),
+        ("memory.history_idle_hours", 0.0),
+        ("agent.log_level", "DEBUG"),
+        ("memory.embedding_provider", "ollama_http"),
+        # A safety switch is written only by its owner-gated security route.
+        *[(path, value) for path in sorted(_SAFETY_SWITCH_LINKS) for value in (True, False)],
+    ],
+)
+async def test_patch_refuses_a_key_another_route_writes(tmp_config, path, value) -> None:
     section, key = path.split(".")
     status, body = await _send({"path": path, "value": value})
     assert status == 400, body

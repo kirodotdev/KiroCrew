@@ -167,7 +167,7 @@ class TestSlotsGet:
 
         response = await await_until(asyncio.ensure_future(api_chat_slots(request)))
 
-        assert json.loads(response.text) == restored
+        assert json.loads(response.text) == [{**restored[0], "owner_drafting": False}]
         assert "X-Kiro-Slots-Held-Keys" not in response.headers
         assert "X-Kiro-Slots-Hold-Channels" not in response.headers
 

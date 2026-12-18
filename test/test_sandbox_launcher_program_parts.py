@@ -71,7 +71,7 @@ _SRC = Path(program.__file__).resolve().parent
 _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "STORE_GLOBAL", "DELETE_GLOBAL"})
 
 #: The parts, by module stem, in the order their text runs in the program.
-_PART_STEMS = ("pinned_mounts", "mask_stages", "exec_lockdown")
+_PART_STEMS = ("pinned_mounts", "mask_stages", "sealed_roots", "exec_lockdown")
 #: The line in a part that its program text starts below.
 _TEXT_STARTS = "# -- the launcher program continues below this line --\n"
 #: Text that marks where the program's pieces join, none of which the program may carry.

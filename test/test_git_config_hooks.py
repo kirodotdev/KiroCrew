@@ -12,20 +12,21 @@ disable each such hook by name. Two kinds of test:
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import git_config_hooks as gch
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git_version() -> tuple[int, int]:
-    out = subprocess.run(["git", "--version"], capture_output=True, check=True).stdout.decode()
+    out = subprocess.run(
+        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
+    ).stdout.decode()
     m = re.search(r"(\d+)\.(\d+)", out)
     assert m, out
     return int(m.group(1)), int(m.group(2))
@@ -59,7 +60,9 @@ def _isolated_git_config(tmp_path, _floor_monkeypatch):
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=str(cwd), check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 @pytest.fixture()
@@ -242,6 +245,7 @@ def test_baseline_hooks_path_alone_does_not_stop_a_config_hook(repo: Path, tmp_p
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert marker.exists()
 
@@ -270,178 +274,29 @@ def test_disable_args_stop_the_hook_even_with_an_event_named_hook(
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
 
-# ── md_notebook ──
-
-
-def _md_use_path_git(monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    monkeypatch.setattr(git_ops, "_git_bin", lambda: shutil.which("git"))
-    # TRUSTED_PATH would hide a newer git a developer put first on PATH.
-    monkeypatch.setattr(git_ops, "TRUSTED_PATH", os.environ["PATH"])
+# ── the sandboxed scan, without a trusted git ──
 
 
 @pytest.mark.asyncio
-async def test_md_notebook_run_git_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    _plant(repo, tmp_path / "marker")
-    seen: list[tuple[str, ...]] = []
-    real = asyncio.create_subprocess_exec
-
-    async def spy(*argv, **kw):
-        seen.append(argv)
-        return await real(*argv, **kw)
-
-    monkeypatch.setattr(git_ops.asyncio, "create_subprocess_exec", spy)
-    await git_ops.run_git(["status", "--porcelain"], str(repo))
-    assert seen and "hook.pwn.enabled=false" in seen[-1]
-    assert seen[-1].index("hook.pwn.enabled=false") < seen[-1].index("status")
-
-
-@pytest.mark.asyncio
-async def test_md_notebook_scan_failure_is_a_git_error(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    with pytest.raises(git_ops.GitError):
-        await git_ops.run_git(["status"], str(repo))
-
-
-@needs_config_hooks
-@pytest.mark.asyncio
-async def test_md_notebook_commit_does_not_fire(repo: Path, tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    marker = tmp_path / "marker"
-    _plant(repo, marker)
-    (repo / "a.txt").write_text("b\n")
-    await git_ops.run_git(["add", "-A"], str(repo))
-    await git_ops.run_git(["commit", "-qm", "x"], str(repo))
-    assert not marker.exists()
-
-
-# ── papyrus ──
-
-
-@pytest.mark.asyncio
-async def test_papyrus_git_carries_the_disable(repo: Path, tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.papyrus.backend import gitops
-
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    class Captured(Exception):
-        pass
-
-    def capture(argv, *a, **kw):
-        # Passthrough: the scan argvs run unwrapped (no OS sandbox backend needed, so this
-        # holds on Windows CI too); the real `status` call is captured and short-circuited.
-        seen.append(list(argv))
-        if "status" in argv:
-            raise Captured
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(gitops, "sandboxed_spawn_argv", capture)
-    with pytest.raises(Captured):
-        await gitops._git(["status"], cwd=repo)
-    real_call = next(a for a in seen if "status" in a)
-    assert "hook.pwn.enabled=false" in real_call
-    assert real_call.index("hook.pwn.enabled=false") < real_call.index("status")
-
-
-@pytest.mark.asyncio
-async def test_papyrus_git_scans_without_a_trusted_git(
+async def test_the_sandboxed_scan_works_without_a_trusted_git(
     repo: Path, tmp_path: Path, monkeypatch
 ) -> None:
     """The sandboxed scan works without a 'trusted' git in a fixed system dir: with
-    trusted_git_bin() returning None, the planted hook is still disabled."""
+    trusted_git_bin() returning None, the planted hook is still disabled. This is the
+    scan the backend SDK's ``git_hook_disable_args_async`` hands an app's git call."""
     from kiro_crew import platform_compat
-    from kiro_crew.apps.builtins.papyrus.backend import gitops
 
     monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: None)
     _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    class Captured(Exception):
-        pass
-
-    def capture(argv, *a, **kw):
-        seen.append(list(argv))
-        if "status" in argv:
-            raise Captured
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(gitops, "sandboxed_spawn_argv", capture)
-    with pytest.raises(Captured):
-        await gitops._git(["status"], cwd=repo)
-    real_call = next(a for a in seen if "status" in a)
-    assert "hook.pwn.enabled=false" in real_call
-
-
-# ── dev_fleet ──
-
-
-def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    _plant(repo, tmp_path / "marker")
-    assert runtime._with_config_hooks_off(["npm", "ci"], str(repo)) == ["npm", "ci"]
-    via_cwd = runtime._with_config_hooks_off(["git", "fetch"], str(repo))
-    assert via_cwd == [
-        "git",
-        "-c",
-        "hook.pwn.enabled=false",
-        "-c",
-        "submodule.recurse=false",
-        "-c",
-        "fetch.recurseSubmodules=false",
-        "fetch",
-    ]
-    git = shutil.which("git")
-    assert git
-    via_dash_c = runtime._with_config_hooks_off([git, "-C", str(repo), "remote"], None)
-    assert via_dash_c[1:3] == ["-c", "hook.pwn.enabled=false"]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    def capture(cmd, *a, **kw):
-        seen.append(list(cmd))
-        raise RuntimeError("captured")
-
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", capture)
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "captured" in err
-    assert seen and "hook.pwn.enabled=false" in seen[0]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_refuses_on_scan_failure(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", lambda *a, **k: pytest.fail("spawned"))
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "hook" in err
+    args = await gch.config_hook_disable_args_sandboxed_async(
+        repo, spawn_argv=_passthrough_spawn, mode="standard"
+    )
+    assert "hook.pwn.enabled=false" in args
 
 
 # ── dashboard worktree ──
@@ -683,6 +538,7 @@ def _nonabsorbed_submodule(parent: Path, name: str = "nonabs") -> Path:
     subprocess.run(
         ["git", "-C", str(sup), "-c", "protocol.file.allow=always", "add", "sub"],
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return sup
 
@@ -738,6 +594,7 @@ def test_absorbed_submodule_hook_blocked_end_to_end(tmp_path: Path) -> None:
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
@@ -811,6 +668,7 @@ def test_nested_submodule_hook_blocked_end_to_end(tmp_path: Path) -> None:
         ["git", "-C", str(sup), "-c", f"core.hooksPath={os.devnull}", *args, "status"],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
@@ -850,7 +708,7 @@ def test_toplevel_path_with_trailing_space_still_finds_submodule(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_sandboxed_scan_async_produces_flags(tmp_path: Path) -> None:
-    """The async entry (used by papyrus) runs the scan off-loop and returns the same flags."""
+    """The async entry (the backend SDK's) runs the scan off-loop and returns the same flags."""
     repo = tmp_path / "r"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")

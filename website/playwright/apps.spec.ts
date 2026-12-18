@@ -14,11 +14,17 @@
  *   published catalog and no per-row manifest clone. Discover renders catalog
  *   rows only, never the wheel's installed builtins, so no builtin appears
  *   here; the Updates tab is therefore always all-current.
- * - Every shipped built-in is registered, so Notes (name: "md-notebook") is
+ * - Every shipped built-in is registered, so the sample built-in below is
  *   installed (default-disabled, which Library still lists)
  */
 
 import { test, expect, type Page } from '@playwright/test'
+
+/**
+ * The sample built-in: a wheel copy that still ships, with no backend process
+ * of its own, whose page route is its own name (`/auto-improvement`).
+ */
+const BUILTIN = { name: 'auto-improvement', displayName: 'Auto-Improvement' }
 
 /**
  * Catalog cards. The same aria-label is emitted by FeaturedSpotlight AND
@@ -32,10 +38,10 @@ function browseCards(page: Page) {
 /**
  * An installed app in the Library launchpad grid. Each app renders as a
  * LaunchpadTile whose root carries `data-testid="launchpad-tile-<name>"`
- * (the app NAME, e.g. "md-notebook" -- not the display name). Anchoring on the
- * testid also keeps the lookup unambiguous: the tile's overflow trigger is a
- * button whose accessible name CONTAINS the display name ("More actions for
- * Notes"), and an enabled builtin also appears in the nav rail.
+ * (the app NAME, e.g. "auto-improvement" -- not the display name). Anchoring
+ * on the testid also keeps the lookup unambiguous: the tile's overflow trigger is
+ * a button whose accessible name CONTAINS the display name ("More actions for
+ * Auto-Improvement"), and an enabled builtin also appears in the nav rail.
  */
 function launchpadTile(page: Page, appName: string) {
   return page.getByTestId(`launchpad-tile-${appName}`)
@@ -122,23 +128,23 @@ test.describe('Discover Page — /apps', () => {
 })
 
 test.describe('Library Page — /apps/library', () => {
-  test('lists the installed Notes app as a launchpad tile', async ({ page }) => {
+  test('lists an installed built-in as a launchpad tile', async ({ page }) => {
     await gotoLibrary(page)
-    await expect(launchpadTile(page, 'md-notebook')).toBeVisible({ timeout: 10000 })
-    await expect(tileFace(page, 'md-notebook', 'Notes')).toBeVisible()
+    await expect(launchpadTile(page, BUILTIN.name)).toBeVisible({ timeout: 10000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible()
   })
 
   test('search narrows to matching installed apps', async ({ page }) => {
     await gotoLibrary(page)
-    await expect(tileFace(page, 'md-notebook', 'Notes')).toBeVisible({ timeout: 10000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible({ timeout: 10000 })
 
     const search = page.getByRole('textbox', { name: 'Search library' })
     await search.fill('zzz_no_match_xyz')
     await expect(page.getByTestId('empty-state-title')).toHaveText('No matching apps', { timeout: 5000 })
-    await expect(launchpadTile(page, 'md-notebook')).toHaveCount(0)
+    await expect(launchpadTile(page, BUILTIN.name)).toHaveCount(0)
 
     await search.clear()
-    await expect(tileFace(page, 'md-notebook', 'Notes')).toBeVisible({ timeout: 5000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible({ timeout: 5000 })
   })
 
   test('page round-trip: Library and Discover are independently routable', async ({ page }) => {
@@ -146,7 +152,7 @@ test.describe('Library Page — /apps/library', () => {
     await expect(page.getByRole('heading', { name: 'All apps' })).toBeVisible({ timeout: 5000 })
 
     await gotoLibrary(page)
-    await expect(tileFace(page, 'md-notebook', 'Notes')).toBeVisible({ timeout: 10000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible({ timeout: 10000 })
     await expect(page.getByRole('heading', { name: 'All apps' })).toHaveCount(0)
 
     await gotoDiscover(page)
@@ -155,10 +161,10 @@ test.describe('Library Page — /apps/library', () => {
 })
 
 test.describe('App Detail Page — /apps/detail/:name', () => {
-  test('renders detail view for Notes', async ({ page }) => {
-    await gotoDetail(page, 'md-notebook')
+  test('renders detail view for a built-in', async ({ page }) => {
+    await gotoDetail(page, BUILTIN.name)
     // The detail page shows the display name
-    await expect(page.locator('text=Notes').first()).toBeVisible({ timeout: 10000 })
+    await expect(page.locator(`text=${BUILTIN.displayName}`).first()).toBeVisible({ timeout: 10000 })
     await expect(page.getByRole('button', { name: 'Back to Apps' })).toBeVisible()
   })
 
@@ -179,8 +185,8 @@ test.describe('App Detail Page — /apps/detail/:name', () => {
   })
 
   test('detail page shows Details metadata card', async ({ page }) => {
-    await gotoDetail(page, 'md-notebook')
-    await expect(page.locator('text=Notes').first()).toBeVisible({ timeout: 10000 })
+    await gotoDetail(page, BUILTIN.name)
+    await expect(page.locator(`text=${BUILTIN.displayName}`).first()).toBeVisible({ timeout: 10000 })
     // The Details card heading
     await expect(page.locator('text=Details').first()).toBeVisible({ timeout: 5000 })
   })
@@ -188,10 +194,9 @@ test.describe('App Detail Page — /apps/detail/:name', () => {
 
 test.describe('App Page — /apps/:name', () => {
   test('builtin app with native route redirects to its page', async ({ page }) => {
-    // Notes (name: "md-notebook") has route /md-notebook, so open /apps/md-notebook
-    await page.goto('/apps/md-notebook', { waitUntil: 'domcontentloaded' })
-    // Should redirect to the native route /md-notebook
-    await page.waitForURL('**/md-notebook', { timeout: 10000 })
+    // The sample's page route is /<name>, so /apps/<name> redirects to it.
+    await page.goto(`/apps/${BUILTIN.name}`, { waitUntil: 'domcontentloaded' })
+    await page.waitForURL(`**/${BUILTIN.name}`, { timeout: 10000 })
   })
 
   test('nonexistent app shows not-found state via AppHost', async ({ page }) => {

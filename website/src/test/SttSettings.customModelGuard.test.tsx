@@ -21,6 +21,7 @@ import { store } from '../store'
 import { initI18n, i18next } from '../i18n'
 import SttSettings from '../pages/settings/SttSettings'
 import { api } from '../api/client'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -170,6 +171,7 @@ describe('SttSettings custom-model pair explanation', () => {
 
     await pickModel(/^base/i)
     expect(explanation()).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('stays silent for a caller the pair was withheld from, whose rows read empty', async () => {
@@ -214,17 +216,18 @@ describe('SttSettings custom-model pair explanation', () => {
 })
 
 describe('SttSettings custom-model SHA-256 row', () => {
-  it('says where the SHA-256 comes from before what it is for', async () => {
+  it('says where the SHA-256 comes from first, in the row tip', async () => {
     mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
-    const desc = await screen.findByText(i18next.t('pages.settings.sttSettings.custom_model_sha256_desc'))
-    const firstSentence = (desc.textContent ?? '').split(/(?<=\.)\s/)[0]
+    const hint = i18next.t('pages.settings.sttSettings.custom_model_sha256_hint')
+    expect(await screen.findByTitle(hint)).toBeTruthy()
+    const firstSentence = hint.split(/(?<=\.)\s/)[0]
     expect(firstSentence).toMatch(/download page/i)
   })
 
-  it('gives the refusal reassurance once, in the hint, not again in the description', async () => {
+  it('gives the refusal reassurance once, in the tip, with no line under the row', async () => {
     mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
-    const desc = await screen.findByText(i18next.t('pages.settings.sttSettings.custom_model_sha256_desc'))
-    expect(desc.textContent).not.toMatch(/refused/i)
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    expect(screen.queryByText(/refused/i)).toBeNull()
     expect(i18next.t('pages.settings.sttSettings.custom_model_sha256_hint')).toMatch(/refused/i)
   })
 

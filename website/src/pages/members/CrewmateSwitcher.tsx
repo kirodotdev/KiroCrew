@@ -65,6 +65,10 @@ const rowOnlySignals = (m: MemberRosterRow): MemberSignals => ({
  * is on both: each row here draws the column's own `CrewmateStarButton`
  * through the same `toggleStar` (issue #30935). While the
  * column is showing the same action reads "Hide the roster".
+ * Under it, a small "Always keep it open" turns on Settings > Display > Sidebar >
+ * "Keep the roster open on the Bots page" and pins the column at once: it sits
+ * where a person who wants the column on every visit reaches for it, and the
+ * page passes it only while that setting is off.
  *
  * Under the chip the page draws `CrewmateUnreadColumn` (below): one small pill
  * per crewmate with an UNREAD message who is not the open one (issue #19045).
@@ -101,6 +105,7 @@ export default function CrewmateSwitcher({
   onCreate,
   canImport = true,
   onShowRoster,
+  onKeepRosterOpen,
   onToggleStar,
   starPending,
   signals = rowOnlySignals,
@@ -125,6 +130,11 @@ export default function CrewmateSwitcher({
    *  only ever shows; the column's own close lifts the pin. Omitted, the
    *  footer action is not drawn. */
   onShowRoster?: () => void
+  /** Turns on "Keep the roster open on the Bots page" and pins the roster
+   *  column now, from a small link under "Show the full roster". The page
+   *  omits it while that setting is on; without `onShowRoster` it is not drawn
+   *  either. */
+  onKeepRosterOpen?: () => void
   /** Stars or unstars a row: the roster's own `toggleStar`, so a star pressed
    *  here is the column's star. Omitted, the rows draw no star. */
   onToggleStar?: (m: MemberRosterRow) => void
@@ -428,6 +438,20 @@ export default function CrewmateSwitcher({
                 {t('pages.membersPage.roster_show')}
               </button>
             )}
+            {onShowRoster && onKeepRosterOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  toRosterRef.current = true
+                  setOpen(false)
+                  onKeepRosterOpen()
+                }}
+                className="block w-full pl-[52px] pr-2.5 pb-1.5 -mt-1 rounded-xl text-left text-[12px] font-medium text-accent hover:underline cursor-pointer"
+                data-testid="crewmate-switcher-keep-roster-open"
+              >
+                {t('pages.membersPage.roster_keep_open')}
+              </button>
+            )}
           </div>
         )}
       </PopoverContent>
@@ -441,6 +465,16 @@ export default function CrewmateSwitcher({
  *  pills below move with it) while fading in; leaving runs the same in reverse.
  *  The column floats over the conversation, so nothing else moves. */
 const PILL_SPRING = { duration: 0.22, ease: [0.2, 0.8, 0.2, 1] as const }
+
+/** The listed rows, other than the open Bot, that carry an unread reply. */
+export function unreadOthers(
+  members: MemberRosterRow[],
+  activeName: string,
+  signals: (m: MemberRosterRow) => MemberSignals = rowOnlySignals,
+): MemberRosterRow[] {
+  return rosterPopulation(members, { search: '', chosen: activeName })
+    .filter((m) => m.name !== activeName && signals(m).unread)
+}
 
 /**
  * The unread column under the switcher chip (issue #19045): one small pill per
@@ -477,14 +511,7 @@ export function CrewmateUnreadColumn({
 }) {
   const { t } = useTranslation()
   const reduced = useReducedMotion()
-  const population = useMemo(
-    () => rosterPopulation(members, { search: '', chosen: activeName }),
-    [members, activeName],
-  )
-  const unreadRows = useMemo(
-    () => population.filter((m) => m.name !== activeName && signals(m).unread),
-    [population, activeName, signals],
-  )
+  const unreadRows = useMemo(() => unreadOthers(members, activeName, signals), [members, activeName, signals])
   const pills = unreadRows.slice(0, UNREAD_PILLS)
   const rest = unreadRows.length - pills.length
   const unreadLabel = t('pages.membersPage.unread_message')

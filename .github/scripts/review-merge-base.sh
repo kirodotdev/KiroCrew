@@ -11,12 +11,19 @@
 # which compares two trees, needs no history, and is the diff `X...Y` gives
 # on a full clone.
 #
+# X is `base_tip BASE_SHA`: the checkout's first parent when it is GitHub's
+# merge commit (the base it was built on), else BASE_SHA. The event's base.sha
+# can be older than that parent, and the merge-base with an older ancestor is
+# the ancestor itself, so the diff would charge every base commit since to
+# the pull request. resolve-i18n-base.sh resolves from the same parent.
+#
 # The fork lanes keep their own copy inline: they source scripts from the
 # PR's base tree, and a base older than this file has no copy to source.
 #
 # Inputs, environment variables: GH_TOKEN (fetch auth and the compare read)
-# and REPO (owner/name). Both functions fail closed: `need` exits when the
-# commit is still missing, `merge_base` exits when no 40-hex SHA comes back.
+# and REPO (owner/name). `need` and `merge_base` fail closed: `need` exits
+# when the commit is still missing, `merge_base` exits when no 40-hex SHA
+# comes back.
 
 auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
 echo "::add-mask::$auth_b64"
@@ -27,6 +34,14 @@ need() {
     fetch --no-tags --quiet --depth=1 origin "$1" || true
   git cat-file -e "$1^{commit}" 2>/dev/null \
     || { echo "::error::could not fetch commit $1; failing closed."; exit 1; }
+}
+
+base_tip() {
+  if git rev-parse -q --verify HEAD^2 >/dev/null; then
+    git rev-parse HEAD^1
+  else
+    printf '%s\n' "$1"
+  fi
 }
 
 merge_base() {

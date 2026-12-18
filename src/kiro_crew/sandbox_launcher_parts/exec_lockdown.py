@@ -18,7 +18,8 @@ import sys
 
 # -- the launcher program continues below this line --
 def scrub_env(launch):
-    """Drop every credential variable, then mark the environment as sandboxed.
+    """Drop every credential variable and every temp path a seal made unwritable, then mark
+    the environment as sandboxed.
 
     The markers are set AFTER the scrub, so a scrubbed prefix cannot delete them.
     """
@@ -28,6 +29,27 @@ def scrub_env(launch):
             if key.startswith(prefix):
                 del environ[key]
                 break
+    _drop_sealed_temp_env(launch)
+    # The session and accessibility buses are masked, so no bus is reachable here.
+    # ``disabled:`` is a transport libdbus, GDBus and godbus refuse at parse, with no
+    # connect and no ``dbus-launch``: a client left with no address, or one naming a
+    # masked socket it finds is not a socket, would otherwise start a private bus daemon
+    # per command. Set on every spawn, whatever the caller passed, so an address the
+    # mask cannot cover (an abstract socket) is not handed to cooperative clients. The
+    # one spawn planned with the session services kept (the gateway's pod CLI) keeps
+    # what it was handed.
+    if not launch.keep_session_bus:
+        environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+        environ["AT_SPI_BUS_ADDRESS"] = "disabled:"
+    # /tmp is the host's, so a tmux run here would otherwise use the user's own socket
+    # directory (/tmp/tmux-<uid>) and the server $TMUX names: it would join the user's
+    # servers, and the user's later tmux would join one started here. The planned
+    # directory gives it one of its own; without one, it keeps the TMUX_TMPDIR it was
+    # handed.
+    environ.pop("TMUX", None)
+    environ.pop("TMUX_PANE", None)
+    if launch.tmux_tmpdir:
+        environ["TMUX_TMPDIR"] = launch.tmux_tmpdir
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built
     # at, so a passthrough can detect a requested-vs-active tier downgrade.
@@ -62,6 +84,125 @@ def scrub_env(launch):
         environ["GRADLE_OPTS"] = (
             environ.get("GRADLE_OPTS", "") + " -Dorg.gradle.daemon=false"
         ).strip()
+
+
+def _fold_crew_home_alias(launch, path):
+    """*path* respelled under the data home's canonical root when it sits under an alias.
+
+    The planner folds every mask, seal and window spelled under a ``crew_home_aliases``
+    root onto the canonical root, so a path checked against them is folded the same way
+    first: the first alias in order wins, and the work is lexical, as the planner's is.
+    """
+    for alias, canonical, _dev, _ino in launch.crew_home_aliases:
+        alias = alias.rstrip("/")
+        if path == alias:
+            return canonical
+        if path.startswith(alias + "/"):
+            return canonical.rstrip("/") + path[len(alias) :]
+    return path
+
+
+def _lexical(path):
+    """*path* normalized as the kernel reads it: no ``.``, ``..``, repeated or trailing ``/``.
+
+    ``normpath`` keeps a leading ``//``, which POSIX leaves to the implementation and Linux
+    reads as ``/``, so that is folded too.
+    """
+    path = os.path.normpath(path)
+    return "/" + path.lstrip("/") if path.startswith("//") else path
+
+
+def _held_in(launch, path, groups, priority, base):
+    """The kind of entry that holds the environment value *path*, by the one spelling rule.
+
+    Every containment check in this launcher on a value it did not plan (a temp or log
+    variable) applies the same rule, so a spelling cannot pass one check and fail another:
+
+    1. An empty value names nothing; the caller skips it.
+    2. A relative value is joined to *base*, the directory the process that uses it will
+       resolve it from: the child's working directory for :func:`_drop_sealed_temp_env`
+       (:func:`_exec_cwd_base`), and the launcher's own for the stand-in pin, as
+       ``tempfile`` itself does. With no *base*, a relative value counts as held by the
+       first kind in *priority*, the safe answer.
+    3. Two spellings are judged. The written one is normalized (:func:`_lexical`: ``.``,
+       ``..``, repeated, trailing and a leading doubled ``/``) and folded through
+       ``crew_home_aliases`` as the planner folded the entries; it is compared with each
+       entry normalized the same way. The resolved one is ``os.path.realpath``, which
+       follows every link that exists when the check runs (a symlinked data home, a link
+       in a window, a parent that is a link) and keeps a missing tail as written; it is
+       compared with each entry resolved the same way. Run before the masks it resolves
+       through the host's tree, after them through this namespace's.
+    4. Each spelling is held by the innermost entry at or above it, a later group in
+       *groups* winning a tie.
+    5. The answer is the first kind in *priority* that either spelling is held by, else
+       ``None``, so a value inside a tree under either spelling counts as inside it.
+
+    *groups* is ``[(kind, entries), ...]`` of planned paths.
+    """
+    if not os.path.isabs(path):
+        if not base:
+            return priority[0]
+        path = os.path.join(base, path)
+    spellings = (
+        (_lexical(_fold_crew_home_alias(launch, _lexical(path))), False),
+        (os.path.realpath(path), True),
+    )
+    reached = set()
+    for spelling, resolved in spellings:
+        best, kind = "", None
+        for group, entries in groups:
+            for entry in entries:
+                entry = os.path.realpath(entry) if resolved else _lexical(entry)
+                inside = spelling == entry or spelling.startswith(entry.rstrip("/") + "/")
+                if inside and len(entry) >= len(best):
+                    best, kind = entry, group
+        reached.add(kind)
+    return next((kind for kind in priority if kind in reached), None)
+
+
+def _exec_cwd_base(launch):
+    """The directory :func:`enter_exec_cwd` will start the child in, read through the masks.
+
+    The plan's ``exec_cwd`` when it names one, else the directory this launcher was
+    started in when it is still a directory, else the filesystem root.
+    """
+    if launch.exec_cwd:
+        return os.path.join(launch.inherited_cwd or os.sep, launch.exec_cwd)
+    if launch.inherited_cwd and os.path.isdir(launch.inherited_cwd):
+        return launch.inherited_cwd
+    return os.sep
+
+
+def _drop_sealed_temp_env(launch):
+    """Drop a temp or log variable that names a sealed mask outside every bound window.
+
+    A mask in ``seal_windowed_masks`` (the scratch root) is read-only except for the
+    private windows bound inside it. ``TMPDIR``, ``TMP``, ``TEMP`` and kiro-cli's
+    ``KIRO_CHAT_LOG_FILE`` are written to without the agent asking, so one that names a
+    path there outside every bound window can only fail with EROFS: a value inherited from
+    an agent shell under a spelling the gateway's own drop keeps
+    (``agent_scratch.drop_inherited_scratch_env`` compares paths as written, so a link, a
+    ``$HOME`` alias of the data home or a relative path passes it), or a window this
+    launcher could not bind. With the
+    variable absent the tool uses its own default (``/tmp``), where a spawn that has no
+    temp of its own already writes. ``KIROCREW_SCRATCH`` is kept: an agent writes there on
+    purpose, and that write should fail at the path it named rather than move elsewhere.
+    Each non-empty value is judged by :func:`_held_in`'s rule, a relative one from the
+    directory the child starts in, and dropped when either of its spellings is under a
+    sealed root and outside every bound window. Nothing is dropped unless a listed mask
+    was placed.
+    """
+    placed = {os.path.normpath(name) for name in launch.masked_names}
+    sealed = [os.path.normpath(r) for r in launch.seal_windowed_masks]
+    sealed = [r for r in sealed if r in placed]
+    if not sealed:
+        return
+    groups = (("sealed", sealed), ("window", list(launch.bound_windows)))
+    base = _exec_cwd_base(launch)
+    for key in ("TMPDIR", "TMP", "TEMP", "KIRO_CHAT_LOG_FILE"):
+        value = launch.environ.get(key, "")
+        if value and _held_in(launch, value, groups, ("sealed",), base) == "sealed":
+            del launch.environ[key]
 
 
 def _git_ssh_identity_opts(launch):
@@ -233,9 +374,8 @@ def drop_privileges(launch):
             "filter can be applied. The agent would keep CAP_SYS_ADMIN in "
             "this mount namespace and could unmount the credential masks, "
             "so this spawn is refused. To run anyway WITHOUT OS-level "
-            "isolation, set agent.sandbox='off' or "
-            "agent.sandbox_allow_unsandboxed_exec=true in "
-            "~/.kiro/crew/config.json."
+            "isolation, set agent.sandbox='off' in "
+            "%s." % launch.config_file_display
         )
     # CAP_LAST_CAP is 40 on 6.x kernels; 0..63 covers what may come -- dropping a cap that
     # does not exist just returns -1.
@@ -272,10 +412,15 @@ def seccomp_program(machine):
     * 0: LD arch; 1: JEQ expected_arch ? skip 1 : fall through; 2: RET KILL (an
       unexpected arch -- blocks the i386 ``int 0x80`` bypass);
     * 3: LD syscall nr; 4..4+n-1: JEQ deny_i -> DENY;
-    * k = 4+n: JEQ kill_nr ? fall into the arg check : jump ALLOW;
-    * k+1: LD args[0] low 32 bits (seccomp_data offset 16);
-      k+2: JEQ 0xFFFFFFFF ? DENY : fall through;
-    * ALLOW = k+3: RET ALLOW; DENY = k+4: RET ERRNO|EPERM.
+    * k = 4+n .. k+m-1: JEQ kill_j ? the arg check : the next row (the last row jumps
+      ALLOW);
+    * k+m: LD args[0] low 32 bits (seccomp_data offset 16);
+      k+m+1: JEQ 0xFFFFFFFF ? DENY : fall through;
+    * ALLOW = k+m+2: RET ALLOW; DENY = k+m+3: RET ERRNO|EPERM.
+
+    On x86_64 the denied and kill numbers are each listed twice, plain and with the x32
+    bit (0x40000000) set: the x32 ABI reaches the same calls by that number under the
+    same audit arch. aarch64 has one numbering, so m is 1 there.
 
     Only the LOW 32 bits of args[0] are inspected. pid_t is a 32-bit int: the kernel
     truncates the register to 32 bits, so low==0xFFFFFFFF is exactly "pid == -1"
@@ -301,6 +446,11 @@ def seccomp_program(machine):
     if _table is None:
         raise ValueError("no seccomp syscall table for machine %r" % machine)
     _deny_syscalls, _kill_nr = _table
+    _kill_nrs = [_kill_nr]
+    if machine == "x86_64":
+        _X32_SYSCALL_BIT = 0x40000000
+        _deny_syscalls += tuple(_X32_SYSCALL_BIT | _nr for _nr in _deny_syscalls)
+        _kill_nrs.append(_X32_SYSCALL_BIT | _kill_nr)
     _expected_arch = _AUDIT_ARCH_X86_64 if machine == "x86_64" else _AUDIT_ARCH_AARCH64
     _insns = []
     # Load arch: BPF_LD | BPF_W | BPF_ABS, offset=4 (seccomp_data.arch)
@@ -310,16 +460,20 @@ def seccomp_program(machine):
     _insns.append(_struct.pack("<HBBI", _BPF_RET | _BPF_K, 0, 0, _SECCOMP_RET_KILL))
     # Load syscall number: BPF_LD | BPF_W | BPF_ABS, offset=0
     _insns.append(_struct.pack("<HBBI", _BPF_LD | _BPF_W | _BPF_ABS, 0, 0, 0))
-    # For each denied syscall: JEQ -> DENY (at index k+4)
+    # For each denied syscall: JEQ -> DENY (at index k+m+3)
     _n_deny = len(_deny_syscalls)
+    _n_kill = len(_kill_nrs)
     for _i, _nr in enumerate(_deny_syscalls):
-        _jt = (_n_deny - _i - 1) + 4  # jumps to the DENY RET at k+4
+        _jt = (_n_deny - _i - 1) + _n_kill + 3  # jumps to the DENY RET at k+m+3
         _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, _jt, 0, _nr))
-    # k: nr == kill ? fall into arg check : jump to ALLOW (k+3)
-    _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, 0, 2, _kill_nr))
-    # k+1: load args[0] low word (offset 16, little-endian layout)
+    # k..k+m-1: nr == a kill number ? the arg check (k+m) : next row; the last row's
+    # miss jumps to ALLOW (k+m+2)
+    for _j, _nr in enumerate(_kill_nrs):
+        _jt, _jf = _n_kill - _j - 1, (2 if _j == _n_kill - 1 else 0)
+        _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, _jt, _jf, _nr))
+    # k+m: load args[0] low word (offset 16, little-endian layout)
     _insns.append(_struct.pack("<HBBI", _BPF_LD | _BPF_W | _BPF_ABS, 0, 0, 16))
-    # k+2: low == 0xFFFFFFFF (pid -1) ? DENY (skip 1) : fall to ALLOW
+    # k+m+1: low == 0xFFFFFFFF (pid -1) ? DENY (skip 1) : fall to ALLOW
     _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, 1, 0, 0xFFFFFFFF))
     _insns.append(_struct.pack("<HBBI", _BPF_RET | _BPF_K, 0, 0, _SECCOMP_RET_ALLOW))
     _insns.append(_struct.pack("<HBBI", _BPF_RET | _BPF_K, 0, 0, _SECCOMP_RET_ERRNO | _EPERM))
@@ -387,8 +541,8 @@ def install_seccomp(launch):
         # step exists to deny. _inside_kirocrew_sandbox() and the security spec both
         # state that a sandboxed tree is confined "by the outer namespace + seccomp", so
         # a silent skip makes that claim false while every caller still reads the spawn
-        # as isolated. sandbox_level="off" (or agent.sandbox_allow_unsandboxed_exec) is
-        # the explicit opt-out for a host that cannot be confined; a silent one is not.
+        # as isolated. sandbox_level="off" is the explicit opt-out for a host that
+        # cannot be confined; a silent one is not.
         sys.exit(
             "sandbox: BLOCKED — no seccomp syscall table for machine "
             "%r, so the namespace-escape filter (mount/umount2/unshare/"
@@ -396,9 +550,8 @@ def install_seccomp(launch):
             "able to unshare a new namespace and unmount the credential "
             "masks, so this spawn is refused. Supported: x86_64, "
             "aarch64. To run anyway WITHOUT OS-level isolation, set "
-            "agent.sandbox='off' or "
-            "agent.sandbox_allow_unsandboxed_exec=true in "
-            "~/.kiro/crew/config.json." % _machine
+            "agent.sandbox='off' in "
+            "%s." % (_machine, launch.config_file_display)
         )
     _insns = seccomp_program(_machine)
     _prog_bytes = b"".join(_insns)

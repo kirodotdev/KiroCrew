@@ -13,7 +13,9 @@ import { useCrewWorkerSummary, crewWorkersQueryKey } from '../../pages/chat/comm
 import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
+import { showInvisible } from '../../utils/invisibleText'
 import { mateRootOf } from '../../lib/crewMode'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -32,6 +34,11 @@ const rootIn = (slot: ChatSlot, tree: ApprovalTree): string =>
 
 /** When this tab first saw each pending request, so the stack is oldest first. */
 const firstSeen = new Map<string, number>()
+/** Test seam: no request seen yet, as at load. */
+function __resetFirstSeenForTests(): void {
+  firstSeen.clear()
+}
+registerModuleStateReset(__resetFirstSeenForTests)
 
 export interface CrewApprovalRequest {
   worker: string
@@ -155,12 +162,13 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   if (done) return null
   // A gone request no longer asks for a decision, so the card drops its warn tone.
   const tone = gone ? { border: 'border-border', icon: 'text-muted' } : { border: 'border-warn', icon: 'text-warn' }
-  if (compact) {
+  // A first-use AWS card takes the full form: the compact one folds the input away.
+  if (compact && approval.aws_first_use !== '1') {
     const busy = mutation.isPending || gone
     // An MCP tool ("@server/tool_name") reads as its tool's own name: its raw
     // arguments can carry session keys, which belong behind Details.
     const mcpTool = (approval.tool || '').match(/^@[^/]+\/(.+)$/)
-    const call = mcpTool ? mcpTool[1].replace(/_/g, ' ') : approvalTitle({ id: approval.request_id, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose }) || approval.tool || i18nT('components.crewMode.approval_tool_unknown')
+    const call = showInvisible(mcpTool ? mcpTool[1].replace(/_/g, ' ') : approvalTitle({ id: approval.request_id, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose }) || approval.tool || i18nT('components.crewMode.approval_tool_unknown'))
     const small = 'inline-flex items-center justify-center h-7 px-2.5 rounded-md text-[12px] font-medium border transition-colors disabled:opacity-40 shrink-0'
     return (
       <article aria-labelledby={headingId} className={`rounded-lg border ${tone.border} bg-card px-2.5 py-2 space-y-1 text-text`} data-testid="crew-approval-card" data-worker={worker}>
@@ -177,8 +185,8 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
             <summary className="inline-flex items-center gap-0.5 cursor-pointer list-none hover:text-text">
               <ChevronRight size={12} aria-hidden="true" className="transition-transform group-open:rotate-90" />{i18nT('components.crewMode.conductor_mode_details')}
             </summary>
-            {task && <p className="mt-1 text-text/80 break-words">{task}</p>}
-            <p className="mt-1 text-text/80"><span className="font-semibold">{approval.tool || i18nT('components.crewMode.approval_tool_unknown')}</span>{approval.tool_purpose ? ` · ${approval.tool_purpose}` : ''}</p>
+            {task && <p className="mt-1 text-text/80 break-words">{showInvisible(task)}</p>}
+            <p className="mt-1 text-text/80"><span className="font-semibold">{showInvisible(approval.tool || i18nT('components.crewMode.approval_tool_unknown'))}</span>{approval.tool_purpose ? ` · ${showInvisible(approval.tool_purpose)}` : ''}</p>
             {input && (
               // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact input.
               <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')} className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded px-2 py-1 font-mono text-[11px] text-text"><ApprovalInputText text={input} /></pre>
@@ -214,10 +222,10 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         <ShieldCheck size={15} aria-hidden="true" className={`shrink-0 ${tone.icon}`} />
         <span className="truncate">{gone ? title : i18nT('components.crewMode.approval_title', { name: title })}</span>
       </h3>
-      {task && <p className="text-[12px] text-muted break-words line-clamp-2">{task}</p>}
+      {task && <p className="text-[12px] text-muted break-words line-clamp-2">{showInvisible(task)}</p>}
       <p className="text-[12px] break-words">
-        <span className="font-semibold">{approval.tool || i18nT('components.crewMode.approval_tool_unknown')}</span>
-        {approval.tool_purpose ? <span className="text-muted"> · {approval.tool_purpose}</span> : null}
+        <span className="font-semibold">{showInvisible(approval.tool || i18nT('components.crewMode.approval_tool_unknown'))}</span>
+        {approval.tool_purpose ? <span className="text-muted"> · {showInvisible(approval.tool_purpose)}</span> : null}
       </p>
       {input && (
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.

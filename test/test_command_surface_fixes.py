@@ -183,7 +183,7 @@ class _Resume:
         self.pickers: dict[str, Any] = {}
         self.dashboard_state = None
 
-    async def route(self, channel_id: str) -> RoutingDecision:
+    async def route(self, channel_id: str, user_id: str) -> RoutingDecision:
         return RoutingDecision()
 
     def resumed_session(self, channel_id: str) -> str | None:
@@ -454,6 +454,7 @@ def _turn(renderer: Any, persisted: list[tuple[str, str, bool]]) -> ChannelTurn:
         user_text="ping",
         renderer=renderer,
         approval_mode="auto",
+        owner="",
         persist=lambda user_text, reply, is_new: persisted.append((user_text, reply, is_new)),
     )
 

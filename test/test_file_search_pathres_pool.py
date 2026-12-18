@@ -103,7 +103,9 @@ class TestTheWalksSubmitNothingToThePool:
                 return original(expanded, worker, **kwargs)
 
             with patch.object(security.paths, "_run_resolution_bounded", counting):
-                resp = await client.get(f"/api/file-search?q=widget&limit=50&project={real_root}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "widget", "limit": "50", "project": real_root}
+                )
                 assert resp.status == 200
                 results = (await resp.json())["results"]
         assert len(results) == _ENTRIES

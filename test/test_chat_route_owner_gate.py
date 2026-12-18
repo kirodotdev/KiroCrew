@@ -2,8 +2,8 @@
 
 The per-slot checkpoint (``slot_ownership.slot_route_denial``) decides a dashboard
 session on every ``/api/chat/slots/{slot}/...`` route and on the routes in
-``PERSON_CHECKPOINT_ROUTES``: chat send, a Bot chat's reply threads and the bulk
-chat writes. The owner and an admitted Shared Crew teammate pass; any other
+``PERSON_CHECKPOINT_ROUTES``: chat send, a completion, a Bot chat's reply threads and
+the bulk chat writes. The owner and an admitted Shared Crew teammate pass; any other
 dashboard session (a messaging-allowlist link) is refused 403 ``owner_only``; an
 internal caller keeps its own controls. HEAD is decided as its GET.
 """
@@ -11,6 +11,7 @@ internal caller keeps its own controls. HEAD is decided as its GET.
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -25,7 +26,9 @@ from kiro_crew.dashboard.routes import chat as chat_routes
 @web.middleware
 async def _identity(request: web.Request, handler):
     who = request.headers.get("X-Test-Who", "")
-    if who:
+    if who == "app":  # an app token's verified claim
+        request["app"] = "app-a"
+    elif who:
         _publish(request, who)
     else:  # an internal caller: the claim absent, the secret verified
         request["internal_auth"] = True
@@ -247,3 +250,124 @@ async def test_a_channel_link_on_chat_send_and_a_per_slot_route(label: str, refu
         assert await _owner_only(send) is refused
         slot = await client.delete("/api/chat/slots/main", params={"token": token})
         assert await _owner_only(slot) is refused
+
+
+# ── The OpenAI-compatible completions route ───────────────────────────────────
+
+
+def _completions_client(owner_id: str = OWNER, *, token_auth: bool = False) -> Any:
+    """The real ``POST /v1/chat/completions`` behind the checkpoint, beside the owner's
+    chat ``main``. Returns the client, the name of every chat the handler opened,
+    and a stand-in for the agent turn that answers at once."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from test_openai_compat import _READY_KIRO_PREREQUISITE, _make_slot
+
+    from kiro_crew.dashboard import openai_compat
+    from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
+    from kiro_crew.dashboard.token_auth import token_auth_middleware
+
+    app = _app()
+    app["kiro_prerequisite_service"] = _READY_KIRO_PREREQUISITE
+    # The handler reads much more of the dashboard state than the gate does, so
+    # the gate's attributes go on a mock, as test_openai_compat's state is.
+    state = app["state"] = MagicMock(**{**vars(app["state"]), "owner_id": owner_id})
+    state._background_tasks = set()
+    state.session_still_loading = AsyncMock(return_value=False)
+    opened: list[str] = []
+
+    def get_or_create_slot(name: str) -> Any:
+        opened.append(name)
+        if name not in state._slots:
+            slot = state._slots[name] = _make_slot()
+            slot.key, slot._app = name, ""
+        return state._slots[name]
+
+    async def turn(_state, slot, _prompt, **_kwargs) -> None:
+        slot._pending.extend([{"role": "assistant", "content": "ok"}, {"cls": "done"}])
+        slot.event.set()
+
+    get_or_create_slot("main")
+    opened.clear()
+    state.get_or_create_slot = get_or_create_slot
+    first = token_auth_middleware(local_only=True) if token_auth else _identity
+    app.middlewares.extend([first, slot_ownership_middleware])
+    app.router.add_post("/v1/chat/completions", openai_compat.api_completions)
+    return TestClient(TestServer(app)), opened, AsyncMock(side_effect=turn)
+
+
+def _completion(named: bool) -> dict:
+    body: dict = {"model": "vanellope", "messages": [{"role": "user", "content": "hi"}]}
+    if named:
+        body["id"] = "main"
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["new chat", "owner's chat"])
+@pytest.mark.parametrize(
+    ("who", "refused"), [("other", True), ("owner", False), ("relay", False), ("", False)]
+)
+async def test_a_completion_takes_the_chat_send_gate(named: bool, who: str, refused: bool) -> None:
+    """A completion runs a turn on the chat its body ``id`` names, or on a new one,
+    so the checkpoint decides it like ``POST /api/chat``: another dashboard session
+    is refused before any chat is opened or any turn runs."""
+    from kiro_crew.dashboard import openai_compat
+
+    client, opened, turn = _completions_client()
+    headers = {"X-Test-Who": who} if who else {}
+    with patch.object(openai_compat, "_run_chat", turn):
+        async with client:
+            resp = await client.post(
+                "/v1/chat/completions", json=_completion(named), headers=headers
+            )
+            payload = await resp.json(content_type=None)
+    if refused:
+        assert (resp.status, payload.get("code")) == (403, "owner_only")
+        assert (opened, turn.await_count) == ([], 0)
+    else:
+        assert resp.status == 200, payload
+        assert turn.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["new chat", "owner's chat"])
+async def test_an_app_on_a_completion_keeps_the_handlers_answer(named: bool) -> None:
+    """The checkpoint leaves an app caller to the handler's app isolation."""
+    from kiro_crew.dashboard import openai_compat
+
+    client, _opened, turn = _completions_client()
+    with patch.object(openai_compat, "_run_chat", turn):
+        async with client:
+            resp = await client.post(
+                "/v1/chat/completions", json=_completion(named), headers={"X-Test-Who": "app"}
+            )
+            payload = await resp.json(content_type=None)
+    assert (resp.status, payload["error"]["type"]) == (403, "forbidden"), payload
+    assert turn.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "owner_id", "refused"),
+    [("owner link", OWNER, False), ("no owner set", "", False), ("allow-listed", OWNER, True)],
+)
+async def test_a_link_on_a_completion(label: str, owner_id: str, refused: bool) -> None:
+    """Through real token auth: the owner's link, which ``kirocrew token`` mints under
+    the owner's id (or ``local-app`` while no owner is set), passes; an allow-listed
+    channel user's link is refused."""
+    from kiro_crew.dashboard import openai_compat
+    from kiro_crew.dashboard.token_auth import generate_token
+    from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
+
+    if label == "allow-listed":
+        token = generate_token("731405", 3600)
+    else:
+        token = generate_token(owner_id or "local-app", 3600, extra=owner_mint_extra())
+    client, _opened, turn = _completions_client(owner_id, token_auth=True)
+    with patch.object(openai_compat, "_run_chat", turn):
+        async with client:
+            resp = await client.post(
+                "/v1/chat/completions", params={"token": token}, json=_completion(False)
+            )
+            assert await _owner_only(resp) is refused, resp.status
+            assert turn.await_count == (0 if refused else 1), resp.status

@@ -32,7 +32,7 @@ function renderPill(perm: ChatMessage) {
   const store = createTestStore({
     chat: { activeSlot: 'A', messages: [toolMsg, perm], toolLog: [logEntry], slotRunning: true } as unknown as ChatState,
   })
-  renderWithProviders(<ToolCallLine message={toolMsg} running />, { store })
+  renderWithProviders(<ToolCallLine message={toolMsg} />, { store })
 }
 
 describe('ToolCallLine under a security-rule override card', () => {

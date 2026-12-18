@@ -23,6 +23,7 @@ from aiohttp import web
 
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.manager import apps_dir
+from kiro_crew.apps.routes_lifecycle import _record_damaged_refusal
 from kiro_crew.apps.startup_modules import approved_module
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.conditional_get import is_not_modified
@@ -84,10 +85,10 @@ _CONTENT_TYPES = {
 #: so the checked bytes are the bytes sent. The verified buffer and its response
 #: reader each hold at most this cap per permit; record validation is separate.
 #: Measured reality: the
-#: largest UI asset a bundled app in this tree ships is ~9 KB
-#: (``website/public/apps/agent-worlds/ui/index.mjs`` — the scaffold's vite
+#: largest UI asset a bundled app in this tree ships is ~4 KB
+#: (``website/public/apps/demo-app/ui/index.mjs``; the scaffold's vite
 #: config externalizes react/react-dom/the SDK, so bundles stay small). 8 MiB
-#: is ~900x that, matches the posture already accepted for ``_ART_MAX_BYTES``
+#: is ~2000x that, matches the posture already accepted for ``_ART_MAX_BYTES``
 #: in routes_art.py, and still clears any plausible self-bundled entry chunk. The one
 #: class it can refuse is the sourcemap of an app that bundles a very heavy
 #: dependency — a ``.map`` 404 degrades only devtools debugging of that app,
@@ -182,11 +183,18 @@ def _ui_stream_timeout_secs() -> int:
     Blocking: a config-cache MISS reads and validates `config.json`, so callers
     resolve this through `asyncio.to_thread` and never on the event loop.
     """
+    # Local import: a module-level name would be served by the routes facade.
+    from kiro_crew.config import load_memo
+
     try:
-        value = getattr(
-            KiroCrewConfig.load().agent,
-            "apps_ui_stream_timeout_secs",
-            _UI_STREAM_TIMEOUT_DEFAULT,
+        # Every streamed UI file asks, so the config is not rebuilt for it while
+        # its files are unchanged (``config.load_memo``).
+        value = load_memo.memoized(
+            "agent.apps_ui_stream_timeout_secs",
+            KiroCrewConfig.load,
+            lambda config: getattr(
+                config.agent, "apps_ui_stream_timeout_secs", _UI_STREAM_TIMEOUT_DEFAULT
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - an unreadable config keeps the default
         logger.warning(
@@ -656,6 +664,7 @@ async def handle_app_dev_mode(request: web.Request) -> web.Response:
     ``kirocrew app dev <name> --confirm-out-of-install-root``.
     """
     from kiro_crew.apps.dev_mode import set_dev_mode
+    from kiro_crew.apps.manager import InstalledRecordShapeError
     from kiro_crew.dashboard.handlers._shared import body_not_object_error
 
     name = request.match_info["name"]
@@ -671,7 +680,10 @@ async def handle_app_dev_mode(request: web.Request) -> web.Response:
         return web.json_response({"error": "enabled must be a boolean"}, status=400)
     # set_dev_mode does blocking filesystem IO (reads/writes installed.json and
     # the dev sentinel) — offload it so the gateway event loop never stalls.
-    result = await asyncio.to_thread(set_dev_mode, name, enabled)
+    try:
+        result = await asyncio.to_thread(set_dev_mode, name, enabled)
+    except InstalledRecordShapeError as exc:
+        raise _record_damaged_refusal(name, exc) from None
     if "error" in result:
         if result.get("code") == "locked_by_policy":
             return web.json_response(

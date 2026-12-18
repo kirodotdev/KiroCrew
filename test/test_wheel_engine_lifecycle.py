@@ -1200,7 +1200,9 @@ class TestBuildChildEnvironment:
         )
         monkeypatch.setenv("PYTHONPATH", str(foreign))
         monkeypatch.setenv("PIP_NO_INDEX", "1")
-        monkeypatch.setenv("PIP_FIND_LINKS", str(links))
+        # pip splits a find-links value from the environment on whitespace, so the
+        # directory goes in as a file: URL, where a space is %20.
+        monkeypatch.setenv("PIP_FIND_LINKS", links.as_uri())
         monkeypatch.setenv("PIP_DISABLE_PIP_VERSION_CHECK", "1")
         ctx = wheel_engine._BuildContext(trusted_env=False)
 

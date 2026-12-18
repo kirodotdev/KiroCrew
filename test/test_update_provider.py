@@ -478,9 +478,7 @@ class TestUpdatePinsCommandFields:
             )
 
 
-# ---------------------------------------------------------------------------
 # Helpers for mocking asyncio subprocesses
-# ---------------------------------------------------------------------------
 
 
 def _stream(data: bytes) -> asyncio.StreamReader:
@@ -616,9 +614,9 @@ class TestCommandProviderNoShellAndTimeout:
     @pytest.mark.asyncio
     async def test_check_no_trusted_shell(self) -> None:
         p = CommandProvider(check_command="echo hi", apply_command="echo ok")
-        with patch(
-            "kiro_crew.platform.update_provider._shell_exec_args",
-            return_value=None,
+        with (
+            patch.object(sys, "platform", "linux"),  # Windows names its own refusal
+            patch("kiro_crew.platform.update_provider._shell_exec_args", return_value=None),
         ):
             result = await p.check()
         assert result.error == "no trusted shell found"
@@ -650,7 +648,7 @@ class TestCommandProviderNoShellAndTimeout:
         ):
             result = await p.check()
         assert result.error == "check_command timed out"
-        proc.kill.assert_called_once()
+        proc.kill.assert_not_called()  # the tree kill worked; no racing pid kill
         _fake_process_tree.assert_awaited_once()
         assert _fake_process_tree.await_args.args[0] == proc.pid
         proc.communicate.assert_called_once()
@@ -695,7 +693,7 @@ class TestCommandProviderNoShellAndTimeout:
             patch("asyncio.wait_for", _wait_for_raising(asyncio.TimeoutError())),
         ):
             assert await p.apply() is False
-        proc.kill.assert_called_once()
+        proc.kill.assert_not_called()  # the tree kill worked; no racing pid kill
         _fake_process_tree.assert_awaited_once()
         assert _fake_process_tree.await_args.args[0] == proc.pid
         proc.communicate.assert_called_once()

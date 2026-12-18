@@ -320,8 +320,27 @@ describe('EmbeddedInstanceTabBar relay targetOrigin', () => {
     const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
     await fireAll()
     const types = post.mock.calls.map(c => (c[0] as { type: string }).type)
-    expect(types).toEqual(expect.arrayContaining(['mc-set-crew-pin', 'mc-set-stable-order', 'mc-switch-instance']))
+    expect(types).toEqual(expect.arrayContaining(['mc-set-crew-pin', 'mc-set-stable-order', 'mc-switch-instance', 'mc-relay-crews-watched']))
     for (const call of post.mock.calls) expect(call[1]).toBe(HUB)
+  })
+
+  it('tells the hub its Remote Crews rows are being looked at each time the menu opens, and only then', async () => {
+    const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+    const store = createTestStore({
+      instances: { warm: {}, activeId: null, mru: [], unread: {}, host: model({ activeId: null }) },
+    })
+    renderWithProviders(<InstanceTabBar variant="inline" />, { store })
+    const watched = () => post.mock.calls.filter(c => (c[0] as { type: string }).type === 'mc-relay-crews-watched').length
+    expect(watched()).toBe(0)
+    await userEvent.click(screen.getByRole('button', { name: /Switch crew/i }))
+    await screen.findByRole('menuitemradio', { name: /Cloud One/ })
+    expect(watched()).toBe(1)
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: /Cloud One/ })).toBeNull())
+    expect(watched()).toBe(1)
+    await userEvent.click(screen.getByRole('button', { name: /Switch crew/i }))
+    await screen.findByRole('menuitemradio', { name: /Cloud One/ })
+    expect(watched()).toBe(2)
   })
 
   it.each([
@@ -400,6 +419,47 @@ describe('EmbeddedHostBridge (option B relay)', () => {
     expect(store.getState().instances.host?.macInset).toBe(true)
     expect(store.getState().instances.host?.stableOrder).toBe(true)
     expect(document.documentElement.classList.contains('embedded-mac-inset')).toBe(true)
+  })
+
+  it('opens a plain click on a link to another origin like a target=_blank link while mounted', () => {
+    vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { unmount } = renderWithProviders(<EmbeddedHostBridge />, { store: createTestStore() })
+    const link = document.createElement('a')
+    link.setAttribute('href', 'https://example.com/x')
+    document.body.append(link)
+    // Once unmounted, this keeps the test document from following the link.
+    const stay = (e: Event) => e.preventDefault()
+    try {
+      link.click()
+      expect(open).toHaveBeenCalledWith('https://example.com/x', '_blank', 'noopener,noreferrer')
+      unmount()
+      document.addEventListener('click', stay)
+      link.click()
+      expect(open).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('click', stay)
+      link.remove()
+    }
+  })
+
+  it('leaves a link to another origin alone in the top-level dashboard', () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(false)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderWithProviders(<EmbeddedHostBridge />, { store: createTestStore() })
+    const link = document.createElement('a')
+    link.setAttribute('href', 'https://example.com/x')
+    document.body.append(link)
+    // Keeps the test document from following the link.
+    const stay = (e: Event) => e.preventDefault()
+    document.addEventListener('click', stay)
+    try {
+      link.click()
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('click', stay)
+      link.remove()
+    }
   })
 
   it('reads the desktop-app flag from the stored host model while mounted', async () => {

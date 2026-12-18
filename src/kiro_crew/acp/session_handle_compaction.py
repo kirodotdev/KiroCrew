@@ -22,6 +22,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
     parse_codex_compaction_update,
@@ -224,12 +225,13 @@ async def wait_for_compaction(
     cached = self._compact_result
     if cached is not None:
         self._compact_result = None
-        if cached.get("type") == "completed":
+        if cached.get("type") == "completed" and not self._compacts_inline():
             # The dispatch loop reset the stats when it captured this
             # mid-turn; kiro's fresh post-compaction metadata arrives ~1s
             # after the completed status — wait briefly so callers can
             # broadcast the REAL compacted usage instead of the unknown
-            # fallback.
+            # fallback. An inline harness sends no such metadata: its turn
+            # already carried the post-compaction reading.
             await self._drain_post_compaction_metadata()
         return cached
     if self._compacts_inline() and self._inline_turn_finished_cleanly():
@@ -597,7 +599,7 @@ def _codex_compaction_event(self: AcpSessionHandle, update: dict[str, Any]) -> A
         # Arm the bounded post-failure wait, as every other failure producer
         # does: the backend may never answer the prompt this compaction was
         # for. A native frame carries its reason in the update itself.
-        self._compaction_failed_at = time.monotonic()
+        self._compaction_failed_at = platform_compat.awake_now()
         self.last_compaction_transient = compaction_failure_is_transient(update)
     title = compaction_failure_detail(update) if status_type == "failed" else ""
     return AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=title)

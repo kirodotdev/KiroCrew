@@ -13,7 +13,7 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_session_start_timeout``, ``_start_collect_timeout``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
-``_bound_workspace_fd``, ``_child_env_names``, ``_expect_mcp_reports``,
+``_bound_workspace_fd``, ``_child_env_names``, ``_expect_mcp_reports``, ``_extra_env``,
 ``_governance_scope``, ``_kiro_native_spec_lookup``, ``_launch_agent``,
 ``_launch_copy_spec``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``,
 ``_member_context``, ``_native_launch_resources``, ``_native_launch_sources``,
@@ -26,6 +26,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import logging
 import os
@@ -33,16 +34,22 @@ import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from kiro_crew import member_essential_context
-from kiro_crew.acp import kas_engine_features, kas_env_launch, runtime_start
+from kiro_crew import kas_registry_loopback, member_essential_context
+from kiro_crew.acp import kas_engine_features, kas_env_launch
+from kiro_crew.acp import project_agent_commands as project_commands_mod
+from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.harness.codex import drop_config_transport_clashes
+from kiro_crew.acp.harness.kas_spec_projection import user_level_ref_spec
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
+from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
 from kiro_crew.acp.mcp_ref_guard import (
     warn_remote_header_secret_refs,
     warn_unresolved_server_refs,
     warn_unset_env_placeholders,
 )
+from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.runtime_start import _SESSION_NEW_TIMEOUT, _resolve_start_collect_timeout
 from kiro_crew.acp.session_handle import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.session_mcp import (
@@ -55,12 +62,13 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_SESSION_MCP_ARRAY,
+    ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY,
     overlay_project_scope,
 )
-from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
+    ACP_BACKENDS_SPEC_FILE_GRANTS,
 )
 from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.agent_sdk.project_mcp_holds import hold_project_servers
@@ -73,10 +81,12 @@ from kiro_crew.mcp_gateway.claim import (
     stub_entry_agents,
 )
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
     injection_server_names,
     pooled_session_servers,
+    whole_server_stubs,
 )
 from kiro_crew.providers.mirrors.registry import has_mirror, mirror_for
 from kiro_crew.sandbox import BoundWorkspaceMismatch, resolve_bound_session_workspace
@@ -153,12 +163,15 @@ def _pooled_session_servers_and_ref_spec(
     work_dir: str | Path,
     ref_spec: dict[str, Any] | None = None,
     session_key: str = "",
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None, tuple[str, ...]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, tuple[str, ...], tuple[PrunedServer, ...]]:
     """The pooled stub array AND the guard's spec snapshot, from one off-loop hop.
 
     The third element names the ``mcp.json`` servers that spec's opt-in mounts on
     *backend* (:func:`mcp_json_server_names`), read in the same hop for the same
-    reason, and empty when there is no snapshot.
+    reason, and empty when there is no snapshot. The fourth is the servers the spec
+    writer dropped from *agent*'s spec for a command not found
+    (:func:`~kiro_crew.acp.mcp_prune.spec_dropped_servers`), read here too so the
+    session's report can name them as failed with no hop of its own.
 
     Module-level so the hop is one ``to_thread`` call with no closure, and so the
     two reads stay together: adding the snapshot as a second hop would be the
@@ -169,32 +182,39 @@ def _pooled_session_servers_and_ref_spec(
     The overlay lookup's scope is :func:`overlay_project_scope`'s answer for
     *backend*, splatted at the call itself: the ``session_servers`` ratchet reads
     the scope off the call that resolves the overlay, and this is that call for
-    both of the runtime's session-array paths. The snapshot reads the spec against
-    the session's checkout regardless -- a user-level-only host scopes its overlay
-    lookup to nothing, and the guard still judges the spec it is running.
+    both of the runtime's session-array paths. The snapshot is read project-nearest,
+    and on KAS by the rule KAS resolves a user-level name by (:func:`user_level_ref_spec`).
 
     *ref_spec* is that spec when the session runs an app's launch copy, read by its
     path at spawn (``AcpRuntime._pool_lookup``). Then *agent* is the registered spec's
     overlay name, and the lookup is user-level: kiro-cli reads no checkout spec for a
     launch copy, so a checkout's file of that name says nothing about this session.
 
-    *session_key* reaches the lookup on KAS only (a positive ``backend == kas``
-    check), the one non-mirrored host a crewmate's worker runs on: its stubs are
-    the session's crewmate's (``mcp_gateway.mate_overlays``). KAS subtracts the
-    names of the entries returned here (:func:`_kas_worker_stub_names`), so the
-    subtraction and the injection come from this one lookup. The mirrored hosts
-    pass theirs in :func:`_mirrored_session_mcp`; every other host passes no key,
-    and its lookup is unchanged.
+    *session_key* reaches the lookup on KAS only (a positive ``backend == kas`` check), the one
+    non-mirrored host a crewmate's worker runs on: its stubs are the session's crewmate's
+    (``mcp_gateway.mate_overlays``). KAS subtracts the names of the entries returned here
+    (:func:`_kas_worker_stub_names`), so the subtraction and the injection come from this one
+    lookup. The mirrored hosts pass theirs in :func:`_mirrored_session_mcp`; every other host
+    passes no key, and its lookup is unchanged. KAS also takes its stubs without the per-tool
+    grant (:func:`whole_server_stubs`): every agent of a KAS chat reaches the session's one stub,
+    and KAS narrows each agent to its own ``tools`` itself.
     """
     scope_dir = None if ref_spec is not None else work_dir
-    worker: dict[str, Any] = (
-        {"worker_session_key": session_key} if session_key and backend == ACP_BACKEND_KAS else {}
-    )
+    kas = backend == ACP_BACKEND_KAS
+    worker: dict[str, Any] = {"worker_session_key": session_key} if session_key and kas else {}
     servers = pooled_session_servers(
         overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
     )
+    servers = whole_server_stubs(servers) if kas else servers
+    if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
+        ref_spec = user_level_ref_spec(agent, work_dir)
     spec = ref_spec if ref_spec is not None else _ref_spec_snapshot(agent, work_dir)
-    return servers, spec, mcp_json_server_names(spec, backend, work_dir)
+    return (
+        servers,
+        spec,
+        mcp_json_server_names(spec, backend, work_dir),
+        spec_dropped_servers(agent, spec),
+    )
 
 
 def _kas_worker_stub_names(
@@ -205,15 +225,14 @@ def _kas_worker_stub_names(
     The names of the entries :func:`_pooled_session_servers_and_ref_spec` just
     returned for this session, so KAS withholds from its projection exactly the
     servers ``session/new`` injects: one lookup answers both, and a crewmate edit
-    or an overlay refresh landing in between cannot make them differ. Handed in
-    for a crewmate worker session, and for the background helper, whose
-    projection withdraws every stub its spec does not mount. ``None`` for every
-    other host, agent, or a worker session with no key: the projection then asks
-    the overlay by agent name, as before.
+    or an overlay refresh landing in between cannot make them differ. A second
+    lookup can: the boot's first overlay rewrite landing between the two would
+    leave a chat that starts before the broker with its servers on neither side,
+    instead of running them per chat. Handed in for every KAS session. ``None``
+    for every other host, or a worker session with no key: the projection then
+    asks the overlay by agent name.
     """
-    if backend == ACP_BACKEND_KAS and (
-        (agent == MATE_WORKER_AGENT and session_key) or agent == Path(LITE_AGENT_FILENAME).stem
-    ):
+    if backend == ACP_BACKEND_KAS and (agent != MATE_WORKER_AGENT or session_key):
         return frozenset(
             str(entry["name"]) for entry in pooled if isinstance(entry, dict) and entry.get("name")
         )
@@ -235,6 +254,69 @@ def _drop_withdrawn_stubs(
     for name in sorted(withdrawn):
         logger.info("worker stub %s withdrawn: its server was muted or removed", name)
     return [e for e in mcp_servers if not (isinstance(e, dict) and e.get("name") in withdrawn)]
+
+
+def withheld_not_delivered(
+    projected: Any,
+    spec: Any,
+    withdrawn: frozenset[str],
+    servers: list[Any],
+) -> tuple[tuple[str, str], ...]:
+    """``(server, reason code)`` for each server of *spec* the array *servers* leaves out.
+
+    *projected* is the mirror's own record (``SessionProjection.withheld_servers``);
+    *withdrawn* adds the worker stubs the later spec read withdrew
+    (:func:`_drop_withdrawn_stubs`), under the code the spec gives: a muted entry is
+    switched off, a marked one in registry mode is the registry's, a gone one is
+    withdrawn. A marked entry outside registry mode is a drop for its marker, not a
+    policy, as on KAS. A name *servers* still carries is delivered and left out.
+    With no *spec* (a mirror that withheld its whole array) the withdrawal is not
+    coded: the stubs went with the array, under the code the mirror gave it.
+    """
+    from kiro_crew.acp.mcp_session_report import (
+        WITHHELD_REGISTRY,
+        WITHHELD_STUB_WITHDRAWN,
+        WITHHELD_SWITCHED_OFF,
+    )
+    from kiro_crew.acp.session_mcp import _registry_mode
+    from kiro_crew.mcp_cleanup import (
+        mcp_entry_is_muted,
+        mcp_entry_is_registry_governed,
+        mcp_scope_muted_aliases,
+    )
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    codes = dict(projected or ())
+    if not isinstance(spec, dict):
+        withdrawn = frozenset()
+    entries = spec.get("mcpServers") if isinstance(spec, dict) else None
+    entries = entries if isinstance(entries, dict) else {}
+    scope_muted = mcp_scope_muted_aliases() if withdrawn else frozenset()
+    for name in sorted(withdrawn):
+        entry = entries.get(name)
+        if not isinstance(entry, dict):
+            codes.setdefault(name, WITHHELD_STUB_WITHDRAWN)
+        elif mcp_entry_is_muted(entry) or mcp_server_alias(name) in scope_muted:
+            codes.setdefault(name, WITHHELD_SWITCHED_OFF)
+        elif not mcp_entry_is_registry_governed(entry):
+            codes.setdefault(name, WITHHELD_STUB_WITHDRAWN)
+        elif _registry_mode():
+            codes.setdefault(name, WITHHELD_REGISTRY)
+    delivered = {e.get("name") for e in servers if isinstance(e, dict)}
+    return tuple((name, code) for name, code in codes.items() if name not in delivered)
+
+
+def registry_record_waits(backend: str, session_key: str | None) -> bool:
+    """Whether a ``registry`` withhold on an array harness's session waits for a host frame.
+
+    No wait only where nothing but the session array can start the server: codex,
+    whose own config's servers are switched off (``acp.harness.codex``), and a Bot's
+    worker, which runs with ``strictMcpConfig`` on claude (``client_claude_session``).
+    Any other claude session may still load a same-named server from its own settings.
+    """
+    from kiro_crew.members import is_crewmate_worker_session
+
+    return not (backend == ACP_BACKEND_CODEX or is_crewmate_worker_session(session_key))
 
 
 class _MirroredSessionMcp(NamedTuple):
@@ -277,6 +359,13 @@ class _MirroredSessionMcp(NamedTuple):
     builtin_tools: tuple[str, ...] | None = None
     """The harness built-ins this session keeps (``SessionProjection.builtin_tools``),
     from the same parse as the array; ``None`` keeps all of them."""
+    spec_dropped: tuple[PrunedServer, ...] = ()
+    """The servers the spec writer dropped for a command not found, read beside
+    :attr:`ref_spec` (``mcp_prune.spec_dropped_servers``), and those of an array withheld
+    whole for a seed lag (``mcp_prune.seed_lag_dropped``); the report names each."""
+    withheld: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the spec :attr:`servers` leaves
+    out (:func:`withheld_not_delivered`), recorded after ``begin_session``."""
 
 
 async def _session_work_dir(self: AcpRuntime, cwd: str | Path | None = None) -> str | Path:
@@ -381,6 +470,9 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     # ``getattr``: a bare runtime built with ``object.__new__`` for the
     # projection alone (the same shape ``_kas_custom_agents`` tolerates for
     # ``_work_dir``) has never handshaken and so has nothing to enforce.
+    # The one reader of ``_tool_search_wire``. A process deferring behind KAS's own
+    # loader (``kas_engine_loader``) sent ``enabled`` false, which KAS ignores, so
+    # this lets its session start; that is safe only while this stays the one reader.
     wire = getattr(self, "_tool_search_wire", {}).get("toolSearch")
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
@@ -450,6 +542,13 @@ async def _refuse_over_ceiling_start(self: AcpRuntime, active_agent: str | None)
             await asyncio.to_thread(refuse_contested_agent_spec, active_agent)
         except agent_mod.AmbiguousAgentSpecError as exc:
             raise AcpRuntimeError(str(exc)) from exc
+    # A host that reads the spec file itself (kiro-cli) also reads a checkout's own
+    # spec for the agent at each start, MCP servers and hooks included, so that
+    # refusal runs per start as well.
+    if getattr(self, "_acp_backend", "") in ACP_BACKENDS_SPEC_FILE_GRANTS:
+        refusal = await project_commands_mod.kiro_runtime_command_refusal(self, active_agent)
+        if refusal:
+            raise AcpRuntimeError(refusal)
 
 
 def _start_launch_name(self: AcpRuntime, agent: str | None) -> str | None:
@@ -505,7 +604,7 @@ async def _kas_custom_agents(
     is a double registration.
 
     *worker_stub_names* is :func:`_kas_worker_stub_names`' answer, handed down
-    only when it is one (a KAS crewmate worker), so every other host's call is
+    only when it is one (a KAS session), so every other host's call is
     unchanged. *session_cwd* is the session's own directory, for a host that reads
     workspace settings beside the session.
 
@@ -532,7 +631,9 @@ async def _kas_custom_agents(
         member_dispatch=member_dispatch,
         crew_panel=crew_panel,
         session_key=session_key,
-        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {})),
+        # What the engine announced, and what Crew knows from its version alone.
+        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
+        | kas_engine_features.harness_version_features(self._harness),
         session_cwd=session_cwd,
         ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
         governance_app=governance_app,
@@ -543,6 +644,13 @@ async def _kas_custom_agents(
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
     self._refuse_if_loader_unreachable(agent, extras.custom_agents)
+    if extras.custom_agents is not None and not remote:
+        # Read from the engine the harness spawned; kiro builds no payload and skips it.
+        hoist = kas_engine_features.engine_reads_session_mcp_timeout(self._harness)
+        pointers = kas_registry_loopback.harness_marks_pointers(self._harness)
+        extras = dataclasses.replace(
+            extras, hoist_user_servers=hoist, hoist_registry_pointers=pointers
+        )
     return extras
 
 
@@ -715,24 +823,21 @@ async def _mirrored_session_mcp(
 ) -> _MirroredSessionMcp | None:
     """This session's ``mcpServers``, built by the host's agent-config MIRROR.
 
-    **Only called when the host HAS a mirror.** The decision is a synchronous
-    in-memory registry read at the call site
-    (:func:`~kiro_crew.providers.mirrors.registry.has_mirror`), not an await that
-    returns ``None``, because H13 asks the shared construction path to stay a
-    synchronous read: kiro and KAS reach their servers natively and must not gain
-    an awaited step, a new call frame or a new failure mode in service of an
-    adapter. ``load_session`` states the same requirement for its own resume path
-    in as many words. The guard below is therefore a second line of defence rather
-    than the gate, and it reads the registry rather than naming a backend, so a
-    host joining ``providers.mirrors`` inherits the projection.
+    **Only called when the host HAS a mirror.** The decision is a synchronous in-memory
+    registry read at the call site (:func:`~kiro_crew.providers.mirrors.registry.has_mirror`),
+    not an await that returns ``None``, because H13 asks the shared construction path to stay
+    a synchronous read: kiro and KAS reach their servers natively and must not gain an awaited
+    step, a new call frame or a new failure mode in service of an adapter. ``load_session``
+    states the same requirement for its own resume path in as many words. The guard below is
+    therefore a second line of defence rather than the gate, and it reads the registry rather
+    than naming a backend, so a host joining ``providers.mirrors`` inherits the projection.
 
-    A MIRRORED host cannot take the pooled array directly. The projection does two
-    things the pooled resolution does not: it WITHHOLDS a broker stub for a server
-    the agent's ``tools`` never references, and it returns the per-tool deny set
-    the driver enforces at the approval request. Handing the raw array to the
-    harness applies neither -- the harness narrows transports and nothing else --
-    and a mirrored host approves its own tools internally, so an unprojected stub
-    is a live tool surface Crew never granted.
+    A MIRRORED host cannot take the pooled array directly. The projection does two things
+    the pooled resolution does not: it WITHHOLDS a broker stub for a server the agent's
+    ``tools`` never references, and it returns the per-tool deny set the driver enforces at
+    the approval request. Handing the raw array to the harness applies neither -- the
+    harness narrows transports and nothing else -- and a mirrored host approves its own
+    tools internally, so an unprojected stub is a live tool surface Crew never granted.
 
     Both halves of the array go through ONE owner. The stubs are handed down as
     ``stub_elements`` rather than appended afterwards, because a stub carries the
@@ -806,9 +911,9 @@ async def _mirrored_session_mcp(
         # Its by-name lookup above answers nothing; the projection withholds
         # exactly the entries these stubs replace, from this one lookup.
         stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
-    stubs, stub_token = await self._own_stub_session(stubs, session_key)
+    stubs, stub_token = await self._own_stub_session(stubs, session_key, work_dir)
 
-    def _project_and_snapshot() -> tuple[Any, Any, frozenset[str]]:
+    def _project_and_snapshot() -> tuple[Any, Any, frozenset[str], tuple[PrunedServer, ...]]:
         # One hop, two reads of the same file: the projection the array is
         # built from and the snapshot the unresolved-ref guard judges against.
         # Both go through session_mcp's own resolution order, so they resolve
@@ -825,7 +930,7 @@ async def _mirrored_session_mcp(
         projection = mirror.session_projection(  # type: ignore[union-attr]
             active_agent,
             stub_server_names=stubbed,
-            stub_elements=stubs,
+            stub_elements=whole_server_stubs(stubs),  # a mirror mounts a server whole
             permission_surface_owned=permission_surface_owned,
             work_dir=work_dir,
             session_key=session_key,
@@ -848,11 +953,21 @@ async def _mirrored_session_mcp(
             from kiro_crew.acp.harness.kas import withdrawn_worker_stubs
 
             withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, stubbed)
-        return projection, _ref_spec_snapshot(active_agent, work_dir), withdrawn
+        snapshot = _ref_spec_snapshot(active_agent, work_dir)
+        return projection, snapshot, withdrawn, spec_dropped_servers(active_agent, snapshot)
 
-    projection, ref_spec, withdrawn = await asyncio.to_thread(_project_and_snapshot)
+    projection, ref_spec, withdrawn, spec_dropped = await asyncio.to_thread(_project_and_snapshot)
     servers = projection.params.get("mcpServers") or []
     servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)
+    # Before the app-tools and seed-lag steps below, which withhold for reasons of
+    # their own that this record does not name.
+    withheld = await asyncio.to_thread(
+        withheld_not_delivered,
+        getattr(projection, "withheld_servers", ()),
+        projection.agent_spec,
+        withdrawn,
+        servers,
+    )
     crew_bridged: list[str] = []
     if self.acp_backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
         # The AcpClient twin is in ``client_mcp_array``. Before the pickups the
@@ -864,6 +979,22 @@ async def _mirrored_session_mcp(
             session_key=session_key or "",
             agent_id=active_agent or "",
         )
+    if self.acp_backend == ACP_BACKEND_CODEX:
+        # After the bridge: its shim is a stdio element under the server's own name.
+        servers, left_out = await asyncio.to_thread(
+            drop_config_transport_clashes, servers, self._extra_env
+        )
+        # A left-out shim's bridge goes now: its name is no Connection of this session.
+        gone = [
+            n
+            for n in kas_env_launch.batch_snapshot_names(
+                [{"mcpServers": {e.get("name"): e for e in left_out}}]
+            )
+            if n in crew_bridged
+        ]
+        if gone:
+            await asyncio.to_thread(kas_env_launch.discard_batch, [], gone)
+            crew_bridged = [n for n in crew_bridged if n not in gone]
     from kiro_crew.bot_chat_app_tools import (
         carries_app_tools,
         mounted_names,
@@ -909,6 +1040,8 @@ async def _mirrored_session_mcp(
                     from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
 
                     mark_seed_lag_reproject(session_key)
+                    # Failed on the report, as the AcpClient twin records it.
+                    spec_dropped = (*spec_dropped, *seed_lag_dropped(servers))
                     servers = []
             # Settle the app-server record from the array this session is handed, as the
             # AcpClient path does (``bot_chat_app_tools.record_mounted``).
@@ -947,6 +1080,8 @@ async def _mirrored_session_mcp(
         crew_bridged=crew_bridged,
         zero_tools=projection.zero_tools,
         builtin_tools=projection.builtin_tools,
+        spec_dropped=spec_dropped,
+        withheld=withheld,
     )
 
 
@@ -1074,7 +1209,10 @@ async def _confirm_member_projection(self: AcpRuntime, handle: AcpSessionHandle)
 
 
 async def _own_stub_session(
-    self: AcpRuntime, entries: list[dict[str, Any]], session_key: str
+    self: AcpRuntime,
+    entries: list[dict[str, Any]],
+    session_key: str,
+    work_dir: str | Path = "",
 ) -> tuple[list[dict[str, Any]], str]:
     """Mint the token that names ONE session on this shared runtime.
 
@@ -1109,15 +1247,26 @@ async def _own_stub_session(
     is named by the ``rekey()`` claim instead.
     """
     token = mint_stub_session_token()
-    entries = attach_stub_session_token(entries, token)
+    from kiro_crew.mcp_gateway.session_confinement import is_per_chat_env
+
+    entries = attach_stub_session_token(
+        entries, token, per_chat=is_per_chat_env(getattr(self, "_extra_env", None))
+    )
     if session_key:
         await asyncio.to_thread(publish_session_token, token, session_key)
-    if entries and self._mcp_gateway_socket and self.pid:
+    if self._mcp_gateway_socket and self.pid:
         # Before the claim and before ``session/new``, and for a session whose
         # key is not known yet too: the stubs ``session/new`` starts are served
         # their agent's declared env only when gatewayd already holds this.
+        # With no entries it sends nothing unless the runtime is confined, which
+        # gatewayd must know before any stub of it registers.
         await send_agent_binding(
-            self._mcp_gateway_socket, self.pid, token, stub_entry_agents(entries)
+            self._mcp_gateway_socket,
+            self.pid,
+            token,
+            stub_entry_agents(entries),
+            acp_backend=getattr(self, "_acp_backend", ""),
+            sandbox_mode=confinement_mode(self),
         )
     if entries and self._mcp_gateway_socket and session_key and self.pid:
         await send_claim(
@@ -1126,6 +1275,9 @@ async def _own_stub_session(
             session_key,
             None,
             token,
+            str(work_dir or ""),
+            acp_backend=getattr(self, "_acp_backend", ""),
+            sandbox_mode=confinement_mode(self),
         )
     return entries, token
 
@@ -1344,6 +1496,9 @@ def _guard_unresolved_mcp_refs(
     adds no scheduling point to any host's session start; ``None`` -- no hop
     (a caller-supplied array) or an unreadable spec -- means nothing to say.
     *mcp_json* came from that hop too: the ``mcp.json`` servers the spec opts in to.
+    A server the report already lists as failed because Crew left it out of the
+    array (``crew_left_out``, recorded when the report opened) is configured, so
+    its ref is not also called unconfigured, as on ``AcpClient``.
     Every failure resolves to silence rather than a failed session, because a
     diagnostic that can fail a session is a worse defect than the one it
     detects. It changes nothing: not the array, not the session's fate.
@@ -1351,9 +1506,13 @@ def _guard_unresolved_mcp_refs(
     if spec is None:
         return
     try:
+        left_out = getattr(handle.mcp_session_report(), "crew_left_out", ())
+        configured = wire_servers
+        if left_out and isinstance(wire_servers, (list, tuple)):
+            configured = [*wire_servers, *({"name": name} for name in left_out)]
         unresolved = warn_unresolved_server_refs(
             spec,
-            wire_servers,
+            configured,
             backend=self.acp_backend,
             agent=agent or "",
             gateway_enabled=self._mcp_gateway_overlay is not None,
@@ -1388,8 +1547,8 @@ def _guard_unresolved_mcp_refs(
         # launches the spec's own servers (via --agent), and the mcp.json ones
         # the spec opts in to, and reports each one's start. KAS starts the
         # servers the wire array carries and those the active custom agent's
-        # ``mcpServers`` keeps (a third-party server is not hoisted on
-        # session/new), and reports each in ``_kiro/mcp/status``.
+        # ``mcpServers`` keeps (a third-party server is in one or the other),
+        # and reports each in ``_kiro/mcp/status``.
         # So it waits only for the spec servers one of the two delivered: one
         # Crew held back from both would never report, and every run would wait
         # out the bound. Other hosts declare nothing.

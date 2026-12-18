@@ -685,6 +685,9 @@ class TestTransientCompactionRetry:
             {"role": "user", "content": "earlier question"},
             {"role": "assistant", "content": "earlier partial answer"},
         ]
+        log.read_newest_first.side_effect = lambda _key, consume, **_kw: consume(
+            reversed(log.read_messages.return_value)
+        )
         ctx = ContextBuilder(conversation_log=log)
         slack = MockSlackClient()
         provider = _SequencedProvider([_abandoned(), _answered()], transient=True)

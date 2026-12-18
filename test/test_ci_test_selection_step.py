@@ -7,8 +7,11 @@ Pinned:
   names that run's commit, holds every table and is fresh.
 * FAIL CLOSED -- every other answer is verdict `full` with the reason, in at
   most three requests, none repeated, and the token goes to the API alone.
-* SHADOW -- the steps run on pull requests only, come last, set no output,
-  cannot fail the job, and write a verdict the miss ledger reads.
+* SHADOW -- the steps run on pull requests only, come after every step that
+  sets an output but the test-selection one, set no output, cannot fail the
+  job, and write a verdict the miss ledger reads. Only that step reads the
+  upload's outcome, and only Backend Tests reads the verdict, both while the
+  TEST_SELECTION variable is `enforce` (test/test_ci_test_selection_enforce.py).
 """
 
 from __future__ import annotations
@@ -451,6 +454,26 @@ def test_the_archive_redirect_is_followed_without_the_token() -> None:
         step.http_get(f"http://127.0.0.1:{front.server_port}/zip", TOKEN)
 
 
+def test_an_archive_damaged_anywhere_is_its_member_or_no_bundle() -> None:
+    body = b"bundle " * 200
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(step.MEMBER, body)
+    sound = held.getvalue()
+    damaged = [sound[:at] + bytes([sound[at] ^ 0xFF]) + sound[at + 1 :] for at in range(len(sound))]
+    damaged += [sound[:size] for size in range(len(sound))]
+    said = set()
+    for archive in damaged:
+        # One changed byte or a cut-short archive gives the member as uploaded or
+        # `NoBundle`; nothing else escapes to the caller.
+        try:
+            assert step.member(archive) == body
+        except step.NoBundle as error:
+            said.add(str(error))
+    # Among them, compressed data that does not inflate (`zlib.error`).
+    assert "unreadable archive: error" in said
+
+
 # -- the workflow wiring ----------------------------------------------------
 
 
@@ -474,19 +497,31 @@ def test_the_shadow_steps_cannot_change_the_job_or_any_other() -> None:
     # and unable to fail the job. A job's outputs are published when it ends, so
     # the time these steps take is added to every job that waits on this one:
     # the bounds below are that cost.
-    last_with_an_id = max(i for i, s in enumerate(steps) if "id" in s)
-    assert last_with_an_id < steps.index(score) < steps.index(upload)
+    (enforce,) = [s for s in steps if s.get("id") == "selection"]
+    last_with_an_id = max(
+        i for i, s in enumerate(steps) if "id" in s and s not in (upload, enforce)
+    )
+    assert last_with_an_id < steps.index(score) < steps.index(upload) < steps.index(enforce)
     for shadow in (score, upload):
         assert shadow["if"] == "github.event_name == 'pull_request'"
         assert shadow["continue-on-error"] is True
-        # No id: no output expression, here or in another job, can name the step.
-        assert "id" not in shadow
         assert "secrets." not in json.dumps(shadow)
+    # The scorer has no id: no output expression, here or in another job, can
+    # name it. The upload's id is read by the test-selection step alone.
+    assert "id" not in score
+    assert [s for s in steps if "steps.verdict-upload" in json.dumps(s)] == [enforce]
+    assert "verdict-upload" not in json.dumps(changes["outputs"])
     ids = {s["id"] for s in steps if "id" in s}
     for name, value in changes["outputs"].items():
         assert value.split(".")[1] in ids, name
+    readers = {"Download the test-selection verdict", "Select test scope"}
     for name, job in ci["jobs"].items():
-        if name != "changes":
+        if name == "backend-test":
+            named = {s.get("name") for s in job["steps"] if "test-selection" in json.dumps(s)}
+            assert named == readers
+            outside = {key: value for key, value in job.items() if key != "steps"}
+            assert "test-selection" not in json.dumps(outside)
+        elif name != "changes":
             assert "test-selection" not in json.dumps(job), name
     # The script bounds itself well inside the step's timeout, which is seconds of the job's.
     assert step.BUDGET_SECS + step.REQUEST_TIMEOUT <= score["timeout-minutes"] * 60

@@ -13,6 +13,7 @@ the dashboard's import path stays free of it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 #: Rows scoring below this are counted, not listed, until the page asks for them
@@ -45,17 +46,37 @@ def embed_query(store: Any, text: str) -> list[float]:
     return vector
 
 
-def score_rows(store: Any, vector: list[float]) -> dict[tuple[str, str], float]:
+def score_rows(
+    store: Any,
+    vector: list[float],
+    *,
+    check: Callable[[], None] | None = None,
+    db: Any = None,
+) -> dict[tuple[str, str], float]:
     """Cosine per row, keyed ``("semantic"|"episode", id)``, rounded to 2 places.
 
     A row with no vector, or one from another model's width, is absent; the
-    caller scores it 0. Reads under the caller's lock and snapshot.
+    caller scores it 0. Reads *db*, or the store's own connection under the
+    caller's lock, inside the caller's snapshot. *check*, when given, is called
+    before the read and before each row is read; raising from it ends the read,
+    which is how a caller with a deadline bounds this pass.
     """
     scorer = store._stored_similarity_scorer(vector)
+    width = len(vector) * 4
     scores: dict[tuple[str, str], float] = {}
-    cursor = store.db.execute(_VECTORS_SQL)
+    if check is not None:
+        check()
+    cursor = (store.db if db is None else db).execute(_VECTORS_SQL)
     try:
-        for row in cursor:
+        while True:
+            if check is not None:
+                check()
+            row = next(cursor, None)
+            if row is None:
+                break
+            blob = row["embedding"]
+            if not isinstance(blob, bytes) or len(blob) != width:
+                continue
             # Opposite direction ranks like no match: a page score is 0 to 1.
             scores[(row["grp"], row["id"] or "")] = round(
                 max(0.0, scorer({"embedding": row["embedding"]})), 2

@@ -29,8 +29,9 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.agent_sdk import backends as _backends
 
@@ -266,22 +267,39 @@ def kas_runs_here(config: Any) -> bool:
     agent = getattr(config, "agent", None)
     if getattr(agent, "acp_backend", "") == kas:
         return True
+    return any(True for _ in _kas_bot_route_pins(config))
+
+
+def kas_bot_route_pins(config: Any) -> set[str]:
+    """The pins KAS's route rule 2 judges the Bots on KAS by (:func:`route_pin`).
+
+    One per Bot that :func:`kas_runs_here` counts beside the main harness: its pin
+    as stored, ``""`` for none. On the event loop it reads the held worker-spec
+    answer; off it, the Bot's file (:func:`worker_spec_kas_detail`), so it blocks.
+    """
+    return set(_kas_bot_route_pins(config))
+
+
+def _kas_bot_route_pins(config: Any) -> Iterator[str]:
+    kas = _backends.ACP_BACKEND_KAS
+    if kas not in _backends.selectable_backends():
+        return
     # The Bot harness is only a harness something runs on once a Bot inherits it:
     # it loads as KAS on a Kiro CLI gateway with no Bots at all.
+    agent = getattr(config, "agent", None)
     bots_inherit_kas = getattr(agent, "member_acp_backend", "") == kas
     for crew in list(getattr(config, "agents", {}) or {}):
         pin = crewmate_pin_for(config, str(crew))
         if pin is None:
             if bots_inherit_kas or worker_spec_forces_kas(config, str(crew)):
-                return True
+                yield ""
             continue
         try:
             runtime = pin.resolve()
         except CrewmateHarnessUnavailable:
             continue
         if runtime == kas or bots_cannot_run_on(runtime):
-            return True
-    return False
+            yield pin.stored
 
 
 def kiro_cli_runs_anywhere(config: Any) -> bool:
@@ -317,6 +335,62 @@ def kiro_cli_runs_anywhere(config: Any) -> bool:
     # A Bot that lands on KAS without choosing it (a worker spec KAS must carry, a pin
     # to a harness Bots cannot run on) still runs through kiro-cli's relay.
     return relay and kas_runs_here(config)
+
+
+#: Set once this process starts a session process on an installed kiro-cli (the
+#: Kiro CLI harness, the KAS relay, a direct ACP client spawn). Never cleared: a
+#: chat that inherited a Kiro CLI default keeps that process, and records no pick,
+#: after the default moves to KAS.
+_KIRO_CLI_SESSION_STARTED = threading.Event()
+
+
+def note_kiro_cli_session_started() -> None:
+    """Record that this process started a session process on kiro-cli."""
+    _KIRO_CLI_SESSION_STARTED.set()
+
+
+def kiro_cli_session_started() -> bool:
+    """Whether this process started a session process on kiro-cli. In memory only."""
+    return _KIRO_CLI_SESSION_STARTED.is_set()
+
+
+def kiro_cli_outside_installation(config: Any = None) -> bool:
+    """Whether nothing this installation runs spawns kiro-cli, so no probe may run it.
+
+    The default harness is KAS on Crew's own engine (``agent.kas_bundle`` on), no
+    configured choice runs kiro-cli (:func:`kiro_cli_runs_anywhere`), no chat in
+    this process was created on the Kiro CLI harness, and this process started no
+    session process on kiro-cli (:func:`kiro_cli_session_started`, which covers a
+    live chat that inherited a Kiro CLI default before it moved). The readers that would
+    otherwise spawn kiro-cli to describe this installation (the readiness probe,
+    ``kirocrew doctor``, the diagnostics bundle, the sign-in card, the registry
+    marker) answer from Crew's own vault and engine instead. The automatic bundle
+    route (the switch off) answers False: kiro-cli's relay can come back there.
+    *config* defaults to a fresh load; an unreadable one answers False, which
+    keeps every kiro-cli reader as it was. Blocking only when it loads config.
+    """
+    from kiro_crew.members import _SESSION_BACKEND_PICKS
+
+    if kiro_cli_session_started():
+        return False
+    try:
+        if config is None:
+            from kiro_crew.config import KiroCrewConfig
+
+            config = KiroCrewConfig.load()
+        agent = getattr(config, "agent", None)
+        if getattr(agent, "acp_backend", "") != _backends.ACP_BACKEND_KAS:
+            return False
+        if not getattr(agent, "kas_bundle", False) or kiro_cli_runs_anywhere(config):
+            return False
+        picks = list(_SESSION_BACKEND_PICKS.values())
+    except Exception:  # noqa: BLE001 - an unreadable answer keeps the kiro-cli readers
+        return False
+    return not any(
+        _backends.backend_from_stored(pick) == _backends.ACP_BACKEND_KIRO
+        for pick in picks
+        if isinstance(pick, str)
+    )
 
 
 def _note_pin_fallback(crew: str, pinned: str, landed: str) -> None:
@@ -491,6 +565,19 @@ def inherited_falls_back(config: Any, crew: str | None) -> bool:
     return bool(fields)
 
 
+def bots_kept_on_kas(config: Any) -> list[str]:
+    """The Bots with no pin that their own settings keep on KAS, by name. Blocking.
+
+    :func:`inherited_falls_back` for each: the Bots the bell names one by one
+    (``crewmate_harness_notice``). Empty while the Bot harness is KAS anyway.
+    """
+    return [
+        str(crew)
+        for crew in sorted(getattr(config, "agents", {}) or {})
+        if inherited_falls_back(config, str(crew))
+    ]
+
+
 def worker_spec_forces_kas(config: Any, crew: str) -> bool:
     """Whether crew *crew*'s inherited harness cannot run its workers, so it runs on KAS.
 
@@ -558,11 +645,23 @@ def worker_spec_kas_detail(config: Any, crew: str) -> tuple[tuple[str, ...], Kas
     return _fresh_verdict(key)
 
 
-#: ``(crew, member_id, kiro_agent, inherited backend) -> (stamp, (fields, items))``; the stamp
-#: is ``(spec generation, Crew bot folder revision, agents folder revision)``.
+#: ``(crew, member_id, kiro_agent, inherited backend)``.
 _VerdictKey = tuple[str, str, str, str]
 _Verdict = tuple[tuple[str, ...], KasItems]
-_VERDICTS: dict[_VerdictKey, tuple[tuple[int, object, object], _Verdict]] = {}
+
+
+class _Stamp(NamedTuple):
+    spec_generation: int
+    bot_revision: object
+    agents_revision: object
+
+
+class _HeldVerdict(NamedTuple):
+    stamp: _Stamp
+    verdict: _Verdict
+
+
+_VERDICTS: dict[_VerdictKey, _HeldVerdict] = {}
 _VERDICT_LOCK = threading.Lock()
 _REFRESHING: set[_VerdictKey] = set()
 
@@ -583,7 +682,7 @@ def _held_verdict(key: _VerdictKey) -> _Verdict:
 
     with _VERDICT_LOCK:
         hit = _VERDICTS.get(key)
-        outdated = hit is None or hit[0][0] != spec_cache_generation()
+        outdated = hit is None or hit.stamp.spec_generation != spec_cache_generation()
         start = outdated and key not in _REFRESHING
         if start:
             _REFRESHING.add(key)
@@ -594,7 +693,7 @@ def _held_verdict(key: _VerdictKey) -> _Verdict:
             name="crewmate-worker-spec-verdict",
             daemon=True,
         ).start()
-    return hit[1] if hit is not None else ((), ())
+    return hit.verdict if hit is not None else ((), ())
 
 
 def _refresh_in_background(key: _VerdictKey) -> None:
@@ -609,20 +708,29 @@ def _refresh_in_background(key: _VerdictKey) -> None:
 
 def _fresh_verdict(key: _VerdictKey) -> _Verdict:
     """Blocking: the answer for *key*, read from the file when the memory is outdated."""
-    from kiro_crew.agent_discovery import agents_dir_revision, spec_cache_generation
+    from kiro_crew.agent_discovery import agents_dir_revision_scope
+
+    with agents_dir_revision_scope():
+        return _fresh_verdict_in_scope(key)
+
+
+def _fresh_verdict_in_scope(key: _VerdictKey) -> _Verdict:
+    """:func:`_fresh_verdict` inside one revision scope: the stamp's two folder
+    fingerprints serve the spec reads of the detail that follows."""
+    from kiro_crew.agent_discovery import shared_agents_dir_revision, spec_cache_generation
     from kiro_crew.config import paths as paths_mod
     from kiro_crew.mate_worker import kas_only_worker_detail
 
     crew, member_id, _agent, inherited = key
-    stamp = (
-        spec_cache_generation(),
-        agents_dir_revision(paths_mod.mate_agents_dir()),
-        agents_dir_revision(paths_mod.kiro_agents_dir()),
+    stamp = _Stamp(
+        spec_generation=spec_cache_generation(),
+        bot_revision=shared_agents_dir_revision(paths_mod.mate_agents_dir()),
+        agents_revision=shared_agents_dir_revision(paths_mod.kiro_agents_dir()),
     )
     with _VERDICT_LOCK:
         hit = _VERDICTS.get(key)
-    if None not in stamp and hit is not None and hit[0] == stamp:
-        return hit[1]
+    if None not in stamp and hit is not None and hit.stamp == stamp:
+        return hit.verdict
     fields, items = kas_only_worker_detail(member_id, inherited)
     chat = _chat_tool_limits(crew, inherited)
     if chat:
@@ -631,7 +739,7 @@ def _fresh_verdict(key: _VerdictKey) -> _Verdict:
     verdict = (fields, items)
     with _VERDICT_LOCK:
         # An unprovable revision is still held for the loop, never trusted off it.
-        _VERDICTS[key] = (stamp, verdict)
+        _VERDICTS[key] = _HeldVerdict(stamp, verdict)
     return verdict
 
 
@@ -717,9 +825,10 @@ async def refresh_session_verdict(session_key: str) -> None:
     if not crew:
         return
     from kiro_crew import crewmate_harness_notice
-    from kiro_crew.slack.handler import get_dashboard_state
 
-    state = get_dashboard_state()
+    # The bell the gateway bound at start (``crewmate_harness_notice.schedule``),
+    # Slack or no Slack; a gateway that never bound one (test mode) rings nothing.
+    state = crewmate_harness_notice.bound_state()
     if state is None:
         return
     if moved:
@@ -961,6 +1070,27 @@ def pinned_entitlement_backend(
 
         return crewmate_worker_backend(config)
     return None
+
+
+def crew_model_pin_backend(
+    config: Any, crew: str = "", acp_backend: str | None = None, *, for_workers: bool = False
+) -> str:
+    """The harness whose live catalog may judge a crew's model pin.
+
+    A Crew bot's own harness pin decides first and may raise
+    (:func:`pinned_entitlement_backend`). With no pin, the answer is always the
+    Bot's own route: the resolved ``agent.member_acp_backend``, which is what the
+    Bot's DM slot (``member-<slug>``) runs on and what the editor's Inherited
+    option shows (:func:`crewmate_inherited_source`). It is never
+    ``agent.acp_backend`` (a Kiro CLI install runs its Bots on KAS). Returning that
+    route (not ``None``) keeps the evidence on the Bot's own namespace: a provider
+    from an unrelated harness can neither admit nor reject the pin, and when no
+    provider for that route is live the catalog is unknown (fail-open) rather than
+    judged by another harness's ids. The crew save and the ``diagnose_settings``
+    model-pin probe both judge a Bot's pin here.
+    """
+    pinned = pinned_entitlement_backend(config, crew, acp_backend, for_workers=for_workers)
+    return _inherited_backend(config) if pinned is None else pinned
 
 
 def judges_a_model_pin(model: str) -> bool:

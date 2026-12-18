@@ -44,11 +44,11 @@ reads the name. New work goes to the owner of its responsibility:
 | `src/kiro_crew/session_pid_tracking.py` | `kiro_pids.txt` and `kiro_session_pids.txt`: paths, locks, reads, atomic rewrites, track and untrack; the start-token and age probes; the sweep-protected pid registry |
 | `src/kiro_crew/session_pid_harness.py` | whether a pid is a managed agent runtime, read from its command line (`_is_managed_agent_process` and the marker sets) |
 | `src/kiro_crew/session_pid_orphan_scan.py` | the untracked-orphan predicates, the environ markers they read, the tracked-pid snapshot, the untracked-runtime report, and the find phase (`find_orphan_mcp_candidates`) |
-| `src/kiro_crew/session_pid_provider_kill.py` | the synchronous teardown of a leaked provider (`_sync_kill_provider`: the gate, the commit, the identity-pinned group and descendant signals), the orphaned spawn-group signalling (`signal_orphaned_spawn_group`, `_signal_orphaned_runtime_group`), and `_tracked_child_has_runtime_identity`, the argv check that the vouched members of the ACP runtime's group signalling must pass, and so must a tracked `kiro_pids.txt` child reparented to a `systemd` subreaper in the facade's `_cleanup_orphaned_mcp_servers` |
+| `src/kiro_crew/session_pid_provider_kill.py` | the synchronous teardown of a leaked provider (`_sync_kill_provider`: the gate, the commit, the identity-pinned group and descendant signals, then on Linux the leftovers of the root's session), the orphaned spawn-group signalling (`signal_orphaned_spawn_group`, `_signal_orphaned_runtime_group`), and `_tracked_child_has_runtime_identity`, the argv check that the vouched members of the ACP runtime's group signalling must pass, and so must a tracked `kiro_pids.txt` child reparented to a `systemd` subreaper in the facade's `_cleanup_orphaned_mcp_servers` |
 | `src/kiro_crew/session_pid_orphan_kill.py` | the unreachable-gatewayd, browser-daemon and MCP-subtree orphan kills, and their security event log records |
 | `src/kiro_crew/session_pid_mappings.py` | pruning stale `session_pid_<pid>` and `session_token_*` identity mappings |
-| `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill` and `AcpClient.shutdown` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, ended once the root is gone) |
-| `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, never a runtime, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux only. It never ends a runtime, so no lease or tenancy is asked |
+| `src/kiro_crew/session_pid_rss.py` | a session tree's resident memory, and the leftovers of a runtime's session: processes in it that its live tree does not reach (`find_session_leftovers`), ended only through `platform_compat.terminate_pids_pinned` (`end_session_leftovers`). They are not runtimes, so no lease or tenancy covers them and the runtime gate is not asked; `session_cleanup_leftovers` decides when (after a recycle once the root is gone, or mid-turn behind `session.watchdog_end_leftovers_mid_turn`), and so do `AcpRuntime.kill`, `AcpClient.shutdown` and every other stop of a live `AcpClient` (`runtime_tree_kill.kill_ending_session_leftovers`: read before the kill, so the SIGTERM waits for it, and ended once the root is gone; on Linux a root with nothing outside its tree costs one `/proc` pass, which takes seconds on a gateway whose threads keep the GIL busy), and the synchronous teardown of an abandoned provider (`session_pid_provider_kill._sync_kill_provider`: read once its teardown is committed and its root verified, ended after the escalation) |
+| `src/kiro_crew/session_memory_guard.py` | the host memory guard's pass at critical memory (`rfc-host-memory-guard.md` §4): which tool tree under a session runtime it may stop (`scan`, `pick`: the largest topmost test-runner tree, else the largest shell-rooted tree, else the largest tree rooted at a marked tool command or an `rg` the engine runs (`TIER_ENGINE_CHILD`); on the `fall` trigger `pick_growing`: the tree that grew the most in 1 s, never a runtime, the engine below it, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway), and the stop itself (`stop`), only through `platform_compat.terminate_pids_pinned`, so Linux with `pidfd_open` only (`can_stop_trees`). It never ends a runtime, so no lease or tenancy is asked |
 
 ### What the model is made of
 
@@ -193,9 +193,13 @@ A **chat-shared** runtime is the other way round: each of its chat sessions hold
 its own lease, so `outstanding_leases` reads the number of chats resident on it,
 and a sub-agent mid-turn on that process adds a tenancy on top. Both are holders
 the gate refuses a kill for, which is why the reset path's "is this process still
-in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`, asked only
-for a shared chat session) reads both tables, and why the RSS watchdog scales its
-ceiling by the leases on a pid (`session_cleanup_spare.rss_limit_for`).
+in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`) reads both
+tables for a shared chat session, and why the RSS watchdog scales its ceiling by the
+leases on a pid (`session_cleanup_spare.rss_limit_for`). A reset of any other chat
+asks the same question of the tenancy table alone: a session-sharing sub-agent
+bound to or mid-turn on that chat's process keeps it, and its children, alive past the reset's
+survivor force-kill, and the debt the reset records hands the process back when
+that sub-agent's last tenancy is released.
 
 ### Shared chats never wait for each other
 
@@ -221,7 +225,9 @@ chats there would answer one at a time. `kas_chat_sharing_ready` therefore admit
 KAS start only when the engine its route will run is at or above
 `KAS_CHAT_SHARING_MIN_ENGINE` (0.66.104): on the bundle route the installed pinned
 bundle's install record, on the relay the `@kiro/agent` manifest in kiro-cli's
-own `kas/<version>-<sha256>` extract for the kiro-cli version Crew spawns. The
+own extract for the kiro-cli version Crew spawns (`kas/<version>-<sha256>/` through
+kiro-cli 3.9, `runtime/<version>-<sha256>/kas/` from 3.10; the oldest of several
+wins). The
 kiro-cli version alone does not count, and an engine version that cannot be read
 (no extract yet, no installed bundle) keeps one process per chat
 (`kas_engine_not_shareable`).
@@ -276,6 +282,19 @@ The scope of a sub-agent's tenancy is the **turn**, not the object's lifetime. A
 turn is the interval in which ending the process destroys work that is never
 retried; an idle sub-agent holding a claim for its whole life would pin a runtime
 nobody is using.
+
+A sharing `spawn_run` child on a **KAS** parent also holds one claim from its bind
+to its provider's shutdown (`AcpSessionProvider.hold_shared_session`, taken in
+`_bind_shared_handle`, released at the end of the shutdown through
+`_end_shared_turn`). Between its `session/new` and its first prompt (the MCP
+readiness wait) no turn defends it, and a parent recycle's kill there ended the
+run as a runtime death with no retry. A run is not idle, and every path that binds
+the child shuts its provider down, so the claim lasts as long as the run's session
+does. When that refused kill leaves the process alive, the parent's own KAS session
+is closed there with its record kept (`close_own_session_left_on_process`): KAS
+holds a loaded session's lease in the process that loaded it, and the successor
+that loads the parent session on a new process would otherwise have every turn
+refused (`SessionHeldElsewhereError`) until the children finish.
 
 A self-shield is not a tenancy. Every `AcpRuntime` shields its own pid as it spawns
 and drops the shield only once its kill has succeeded, so
@@ -440,6 +459,70 @@ the commit is refused with `RuntimeTeardownCommitted` rather than granted. The
 barrier is dropped on every exit from the signal path, including a raise — a pid
 left committed is one no tenant can claim for the life of the gateway.
 
+### Kill paths outside the runtime gate
+
+**A tree with one owner holds a claim the kernel releases.** A process tree outside the
+lease model whose whole lifetime belongs to the process that started it is owned through
+a descriptor or handle only that owner holds, so the owner's exit, SIGKILL included,
+releases the claim in the kernel and ends the tree; and every member that is signalled
+is pinned by a pidfd before its membership is re-read, never named by number. A host
+where a member cannot be pinned refuses the tree rather than start one it could only
+stop by pid. That is how "no orphan outlives its owner" is enforced there; the helper is
+[platform-compat](../common/platform-compat.md)'s row for such a tree.
+
+An app's long-lived sandboxed child (App Kit seam level 29,
+[app-kit-platform](app-kit-platform.md) section 40, "Sandboxed child") is not an
+agent runtime, so no lease or tenancy covers it and `authorize_runtime_kill` is not
+asked, as for the host memory guard's tool trees. It follows the same shape with one
+holder: the handle that started it owns it, the claim is a descriptor or a handle only
+that owner holds, and the claim's end is the kernel's. On POSIX the child's
+process-group supervisor holds the read end of a control pipe whose write end only the
+handle has; the handle closing it, or its process exiting, makes the supervisor end its
+own group, each member pinned by a pidfd (`_process_group_supervisor._wait_under_control`).
+On Windows the child is in a `KILL_ON_JOB_CLOSE` Job whose only handle the handle holds
+(`platform_compat.open_kill_on_close_job`). Neither side ever signals by pid, and the
+handle exposes none. A host where the supervisor cannot pin a member refuses the child
+rather than start one it could only stop by number. The in-process registry
+(`apps/sandboxed_child_host.py`) is for every teardown that unloads the app's code
+(`hooks_integration.on_app_disable`: the dashboard's, uninstall's and the hook reconciler's)
+and the gateway's shutdown, which stop the children with their grace; a start that races a stop is
+refused through the app's stop fence, read before the grant and again as it registers;
+it is not what keeps them from outliving their owner.
+
+Any other tree with one owner is started the POSIX way, through
+`supervised_tree.spawn_supervised`: the supervisor in control mode with
+`--reap-survivors`, run as `python -I -S -c` (no site module, so no `.pth` file of the
+interpreter's site folders runs in it; on Linux the `python` is `/proc/self/exe`, the
+program the starter runs, not `sys.executable`, the path it was started from), a
+session of its own, an environment the starter names in full, and the control pipe's
+write end handed back to the starter alone; a host
+where `can_stop_a_tree()` is False is refused, Windows and macOS included, so such a tree
+has no Job path. Two opt-in flags tie the command closer, and neither gives the starter a
+signal to send. With `--parent-death-signal` the kernel sends the command SIGKILL when
+its supervisor dies, so a supervisor that is itself killed does not leave the command
+running; the tie is set in the supervisor's forked child before it execs, and a child
+whose parent is no longer the supervisor once the tie is set exits 127 without running
+the command. It reaches the command alone, not what the command started, and the kernel
+drops it when the command's credentials change, as when it execs a set-user-ID,
+set-group-ID or file-capability program: such a command outlives a killed supervisor.
+With `--exec-path` the supervisor execs that absolute program while the command keeps its
+own `argv[0]`; the options then end with `--`, so a name that starts with `--` is still
+the command's. The starter still signals nothing, and these trees add no kill site to the
+ratchet below.
+
+Computer Use's private desktop on a Linux gateway is such a starter, beside the App Kit
+child: its owner thread (`computer_use/private_desktop.py`) starts Xvfb, the session bus,
+the accessibility launcher and each app it opens as separate trees, every one with
+`parent_death` and its own folder, and holds each control pipe's write end and a pidfd for
+each supervisor and each helper's main process. None of them is an agent runtime, so no
+lease or tenancy covers them. A stop closes the pipes and waits each supervisor out for its
+grace plus 3 s; one still there marks the desktop stuck, and so does a supervisor that
+exited while its group or session still has a process or cannot be read, since parent
+death reaches its command alone. No start runs while such a session has members, and its
+start folder is kept, and locked, until then, so a second gateway on the same data home
+leaves it as well. The owner signals no process and adds no kill site; an in-place restart stops
+it first through `pre_exec_stops`, and the gateway exiting closes every pipe in the kernel.
+
 ## A death is a process event
 
 `runtime_death.announce` is called ONCE, where the death is detected, and records
@@ -469,14 +552,26 @@ nothing to recover and re-acquires on its next turn, which drops a dead runtime 
 the way past. A sub-agent run parked on a wait cannot: nothing restarts an `AcpRuntime`
 under it, so the sub-agent reaper asks that run's own handle each sweep and ends the run
 ([subagent.md](subagent.md), *Transient Retry (mid-stream 5xx) and dependency waits*).
-There is deliberately no observer registry: a notification channel
-with no subscriber is a mechanism whose first real consumer would have to redesign
-it.
+
+One layer is pushed the death: `runtime_death.subscribe(listener)` calls the
+listener with `(runtime, death)` after each `announce`, once the record is stored.
+Its one consumer is the dashboard's Kiro Workflows reconnect
+(`dashboard/kas_workflow_triggers`), which acts on a crash (`expected` False)
+only, because a workflow run lives in its chat's process and can lose it while
+no turn is in flight on it, so no tenant's poisoned queue would report it. A
+listener runs inside the death path: it schedules its
+work and returns, and never awaits there. One that raises is logged and skipped,
+and the record stays readable. `subscribe` returns the unsubscribe.
 
 A shared death still has to bound recovery, so it is counted per session
 (`note_shared_death` / `clear_shared_deaths`) as the substitute ceiling for the
 per-session streak it is exempt from. A substitute ceiling must share the key and
-the clearing point of the counter it replaces, or it never trips. Its contract:
+the clearing point of the counter it replaces, or it never trips. A cron agent
+run splits that clearing point: the job's streak clears at the gate verdict of a
+clean run the engine did not stop early, before the result is delivered, and the
+job's own counter (`consecutive_failures`) clears only after the delivery returns
+([learn-cron-dashboard](learn-cron-dashboard.md#auto-pause-applies-to-agent-message-crons-too)).
+Its contract:
 
 - **Charge sites.** The typed recovery handlers (dashboard chat, task executor,
   cron, the Slack sub-agent path) and, for channel dispatchers that catch a failed
@@ -488,8 +583,15 @@ the clearing point of the counter it replaces, or it never trips. Its contract:
   already spent.
 - **Hand-over at the limit.** At the threshold the caller performs the actuator
   the counter stood in for (the same reset the breaker performs) rather than
-  charging the session; the streak is cleared after that hand-over returns, and on
-  any landed turn. Nothing refunds a charge.
+  charging the session; the streak is cleared after that hand-over returns. A
+  session key's streak is also cleared on any landed turn. A cron agent run's
+  streak is not: apart from the hand-over, it clears only at the gate verdict of
+  a clean run the engine did not stop early, before the delivery. A landed run
+  with a call security-blocked while another ran, with no call approved and
+  some refused another way, or with a call lost to a refused spec hook, moves
+  neither counter, so it leaves the streak as it is. A command or script job
+  clears its streak beside `record_success` on its own successful outcomes.
+  Nothing refunds a charge.
 - **Keys.** A session's own key; a cron job's streak is keyed `cron:<job.id>`.
 - **Table bounds.** At most `_SHARED_STREAK_MAX_KEYS` (512) keys, evicting the
   least recently touched; a key longer than 256 characters is stored as a
@@ -504,7 +606,10 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,
 `test_co_tenancy_is_read_before_the_dead_flag_flips`,
 `test_the_death_is_announced_exactly_once`,
-`test_a_tenant_asks_by_handle_never_by_pid`.
+`test_a_tenant_asks_by_handle_never_by_pid`; the subscriber by
+`test_runtime_death_subscribe.py` (`test_a_subscriber_hears_each_death_once`,
+`test_a_failing_subscriber_breaks_nothing`,
+`test_an_unsubscribed_listener_hears_nothing`).
 
 ## Reconciliation: the kernel against the registry
 
@@ -747,9 +852,10 @@ answering, and every caller that reaches it at all is warned. It never raises: a
 identity source that can raise turns a resolvable session into a crashed tool call.
 
 **The mapping** — `session_pid_sig` publishes `session_pid_<pid>.txt` with a
-`session_pid_<pid>.sig` MAC sidecar keyed by the agent-unreadable SEL trust root
-with the pid bound into the MAC. The `.txt` carries a `tenants=<n>` line and one
-`tenant=<key>` line per member.
+`session_pid_<pid>.sig` MAC sidecar keyed by a subkey of the SEL trust root
+with the pid bound into the MAC. The root key is refused to the agent's file
+tools and `VISIBLE` to a sandboxed shell, the residual `AGENTS.md` carries.
+The `.txt` carries a `tenants=<n>` line and one `tenant=<key>` line per member.
 
 Read it through the mapping readers, not the string ones. `read_session_pid_mapping`
 (lenient) and `verify_session_pid_mapping` (MAC-verified) return a
@@ -795,9 +901,11 @@ degrades to UNKNOWN, never to a kill.
 
 ### Two ratchets
 
-Both are counts of a pattern the refactor is removing. Each may fall in any change
-and may never rise, and a change that lowers one records the new number in the same
-commit.
+Both are counts of a pattern the refactor is removing. Each may fall in any change,
+and a change that lowers one records the new number in the same commit. Neither
+rises for a site a change adds, except for an exception a maintainer has accepted
+and recorded beside the entry: `BYPASS_SITES` records one, the stdlib-only guest
+script `remote_session/workspace_tools.py`, which cannot import the gate.
 
 - `test/test_kill_chokepoint_ratchet.py` — `BYPASS_SITES` counts, per module, src sites that
   call a kill primitive without going through the gate. It also pins what a falling
@@ -850,6 +958,12 @@ runtime root from outside and the registry must forget it and the lease holder m
 recover.
 
 ## Known gaps
+
+- **Some of a Windows tree whose root exited is kept, not ended.** The next gateway ends
+  the descendants an `AcpRuntime` recorded, by exact identity, but not an `AcpClient` tree,
+  a descendant created after the last recorded pass, a token-less row, or a process the
+  recorder's walk never reached: the sweeps end none of those ([session](session.md),
+  "Reclaim identity").
 
 - **A session token binds only where the tables can speak.** `X-Session-Token` is
   a bearer: a same-uid process that can read `/proc/<pid>/environ` can present a

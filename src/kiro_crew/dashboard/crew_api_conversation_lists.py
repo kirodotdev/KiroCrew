@@ -3,9 +3,9 @@ two paged reads of the conversations ``crew_api_conversations`` keeps.
 
 What these routes serve:
 
-* The machine owner alone, as the other conversation routes do. A Shared Crew
-  teammate, an app credential and an internal caller get ``403 owner_only`` before a
-  record is read.
+* The machine owner and an app credential, each its own conversations, as the other
+  conversation routes do (``crew_api_conversations``). A Shared Crew teammate and an
+  internal caller get ``403 owner_only`` before a record is read.
 * ``GET /v1/conversations``: every kept conversation of the caller, the ones a turn
   started for itself included, ordered by ``created_at`` and then by id.
 * ``GET /v1/conversations/{conversation_id}/items``: what was said in the
@@ -20,7 +20,7 @@ caller's own list, so an id that is not in it is ``400 invalid_request`` whether
 not it exists elsewhere.
 
 Every text is redacted again here before it is served, as a turn read back is
-(``crew_api_response_reads``). ``metadata`` goes back as the owner sent it.
+(``crew_api_response_reads``). ``metadata`` goes back as its caller sent it.
 """
 
 from __future__ import annotations
@@ -34,14 +34,15 @@ from aiohttp import web
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
-    OWNER,
+    Caller,
     ConversationStore,
     audit,
+    caller_of,
     missing,
+    refused,
     served,
     unavailable,
 )
-from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import (
     LIMIT_DEFAULT,
@@ -98,7 +99,7 @@ def _page(
 
 
 async def _list(request: web.Request) -> web.Response:
-    denied = await _host_owner_refusal(request, LIST_OPERATION)
+    denied = await refused(request, LIST_OPERATION)
     if denied is not None:
         return denied
     try:
@@ -107,7 +108,7 @@ async def _list(request: web.Request) -> web.Response:
         return _bad(request, str(invalid))
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     try:
-        records = await asyncio.to_thread(store.listed, OWNER)
+        records = await asyncio.to_thread(store.listed, caller_of(request))
     except OSError:
         return unavailable(request)
     await audit(request, LIST_OPERATION, f"conversations={len(records)}")
@@ -119,9 +120,12 @@ async def _list(request: web.Request) -> web.Response:
 
 
 def _items(
-    conversations: ConversationStore, responses: ResponseStore, conversation_id: str
+    conversations: ConversationStore,
+    responses: ResponseStore,
+    conversation_id: str,
+    caller: Caller,
 ) -> list[dict[str, Any]] | None:
-    """The items of the owner's conversation, oldest first; ``None`` when it names
+    """The items of *caller*'s conversation, oldest first; ``None`` when it names
     none. Blocks: it reads the conversation's record and each listed turn's.
 
     Only the turns the conversation's own record lists are read, and each one's
@@ -129,7 +133,7 @@ def _items(
     turn whose record is gone, or names another conversation, is left out and
     logged: what is kept of the others is still served.
     """
-    record = conversations.load(conversation_id, OWNER)
+    record = conversations.load(conversation_id, caller)
     if record is None:
         return None
     items: list[dict[str, Any]] = []
@@ -154,7 +158,7 @@ def _items(
 
 
 async def _list_items(request: web.Request) -> web.Response:
-    denied = await _host_owner_refusal(request, ITEMS_OPERATION)
+    denied = await refused(request, ITEMS_OPERATION)
     if denied is not None:
         return denied
     try:
@@ -166,7 +170,9 @@ async def _list_items(request: web.Request) -> web.Response:
     conversation_id = request.match_info["conversation_id"]
     try:
         # Off the loop: the disk reads and the redaction of every text.
-        items = await asyncio.to_thread(_items, conversations, responses, conversation_id)
+        items = await asyncio.to_thread(
+            _items, conversations, responses, conversation_id, caller_of(request)
+        )
     except OSError:
         return unavailable(request)
     named = conversation_id if is_conversation_id(conversation_id) else "invalid"
@@ -180,9 +186,9 @@ async def _list_items(request: web.Request) -> web.Response:
         return _bad(request, str(invalid))
 
 
-#: GET /v1/conversations. Served by the owner gate, then by the machine-owner check in
-#: the handler.
-api_conversation_list = owner_route(_list, LIST_OPERATION)
+#: GET /v1/conversations. An app credential is judged by its route's row, every other
+#: caller by the owner gate and then by the machine-owner check in the handler.
+api_conversation_list = owner_route(_list, LIST_OPERATION, app_route=("GET", LIST_PATH))
 
-#: GET /v1/conversations/{conversation_id}/items. The same two checks.
-api_conversation_items = owner_route(_list_items, ITEMS_OPERATION)
+#: GET /v1/conversations/{conversation_id}/items. The same checks.
+api_conversation_items = owner_route(_list_items, ITEMS_OPERATION, app_route=("GET", ITEMS_PATH))

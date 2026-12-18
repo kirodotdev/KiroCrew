@@ -408,8 +408,11 @@ async def test_headless_boot_refuses_dashboard_entries(
     async with startup._dashboard(tmp_path, monkeypatch, headless=True) as (runner, _, _):
         server = startup._RunningAppServer(runner, host="127.0.0.1", port=0)
         async with TestClient(server) as client:
-            for path in ("/", "/chat", "/manifest.json", "/settings/x"):
-                response = await client.get(path, allow_redirects=False)
+            for path in ("/", "/chat", "/manifest.json", "/settings/x", "/go/setting/x"):
+                # A guide link pressed by a person still gets no shell.
+                response = await client.get(
+                    path, allow_redirects=False, headers={"Sec-Fetch-User": "?1"}
+                )
                 assert response.status == 404, path
                 assert (await response.json())["code"] == "headless", path
                 assert "Location" not in response.headers

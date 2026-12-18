@@ -16,10 +16,12 @@ import asyncio
 import json
 import logging
 import sys
+import time
 
 from kiro_crew.config import KiroCrewConfig, config_dir
 from kiro_crew.config.loader import build_provider_factory
 from kiro_crew.history import ConversationLog, HistoryConsolidator
+from kiro_crew.history_consolidation import _lease_holder_is_live
 from kiro_crew.knowledge import store as knowledge_store
 from kiro_crew.knowledge.dedup import dedup_sweep
 from kiro_crew.knowledge.store import KnowledgeStore
@@ -32,14 +34,18 @@ from kiro_crew.skills import SkillsLoader
 # The facade's logger, by name: records from here carry ``kiro_crew.cli``.
 logger = logging.getLogger("kiro_crew.cli")
 
+# How often ``kirocrew consolidate`` re-reads a peer's consolidation lease while it
+# waits for that process to finish the session.
+_PEER_LEASE_POLL_SECS = 1.0
+
 
 def _knowledge_stats(args) -> int:
     """``kirocrew knowledge stats [--json]`` -- read-only counts, no repair verb.
 
     Returns a process exit code: 0 on success, 1 when the library is not
-    configured or its schema is behind this build -- both print an error, so a
-    bare 0 there would read as success to a script (`kirocrew knowledge stats &&
-    …`) that then acts on empty output.
+    configured, its schema is behind this build or SQLite reports the file
+    damaged -- each prints an error, so a bare 0 there would read as success to a
+    script (`kirocrew knowledge stats && …`) that then acts on empty output.
     """
 
     db_path = config_dir() / "workspace" / "knowledge" / "knowledge.db"
@@ -73,6 +79,22 @@ def _knowledge_stats(args) -> int:
                 f"Knowledge database is behind this schema ({exc}). Stats opens it "
                 "read-only and does not migrate; start the gateway or run "
                 "`kirocrew knowledge dedup --apply` once to migrate it, then retry."
+            )
+        return 1
+    except knowledge_store.sqlite3.DatabaseError as exc:
+        if not knowledge_store.is_damaged_database_error(exc):
+            raise
+        sel().log_tool_invocation(
+            session_key="cli", source="cli", tool_name="knowledge_stats", outcome="damaged"
+        )
+        if as_json:
+            print(json.dumps({"error": "damaged", "detail": str(exc)}))
+        else:
+            print(
+                f"Knowledge database {db_path} is damaged ({exc}). To start an empty library, "
+                "stop the gateway, copy that file and any -wal, -shm or -journal file beside it "
+                "somewhere safe, rename them (for example to knowledge.db.corrupt), restart, and "
+                "add your sources again."
             )
         return 1
     finally:
@@ -126,8 +148,9 @@ def _knowledge(args) -> int:
     """``kirocrew knowledge dedup|stats`` -- duplicate collapse and read-only counts.
 
     Returns a process exit code: 0 on success, 1 on an error the command printed
-    (a library that is not configured or whose schema is behind this build, or an
-    unknown sub-action), so a script can tell a failed read from an empty one.
+    (a library that is not configured, whose schema is behind this build or that
+    SQLite reports damaged), 2 for an unknown sub-action, so a script can tell a
+    failed read from an empty one.
     """
     action = getattr(args, "knowledge_action", None)
     if action == "stats":
@@ -143,16 +166,17 @@ def _knowledge(args) -> int:
         )
         print("Knowledge Library is not configured (no knowledge.db). Ingest documents first.")
         return 1
-    if apply:
-        store = KnowledgeStore(str(db_path))
-    else:
-        # The dry run promises "no changes", and an ordinary open breaks that
-        # promise before the sweep starts: the constructor runs the schema
-        # migration, whose orphan reap deletes itemless source rows. So the
-        # preview opens the file read-only (SQLite mode=ro) and only --apply
-        # takes the migrating, writing open.
-        store = KnowledgeStore.open_read_only(str(db_path))
+    store: KnowledgeStore | None = None
     try:
+        if apply:
+            store = KnowledgeStore(str(db_path))
+        else:
+            # The dry run promises "no changes", and an ordinary open breaks that
+            # promise before the sweep starts: the constructor runs the schema
+            # migration, whose orphan reap deletes itemless source rows. So the
+            # preview opens the file read-only (SQLite mode=ro) and only --apply
+            # takes the migrating, writing open.
+            store = KnowledgeStore.open_read_only(str(db_path))
         results = dedup_sweep(store, apply=apply)
     except knowledge_store.sqlite3.OperationalError as exc:
         if apply or "no such" not in str(exc):
@@ -166,8 +190,22 @@ def _knowledge(args) -> int:
             "`kirocrew knowledge dedup --apply` once to migrate it, then retry."
         )
         return 1
+    except knowledge_store.sqlite3.DatabaseError as exc:
+        if not knowledge_store.is_damaged_database_error(exc):
+            raise
+        sel().log_tool_invocation(
+            session_key="cli", source="cli", tool_name="knowledge_dedup", outcome="damaged"
+        )
+        print(
+            f"Knowledge database {db_path} is damaged ({exc}). To start an empty library, "
+            "stop the gateway, copy that file and any -wal, -shm or -journal file beside it "
+            "somewhere safe, rename them (for example to knowledge.db.corrupt), restart, and "
+            "add your sources again."
+        )
+        return 1
     finally:
-        store.db.close()
+        if store is not None:
+            store.close()
     sel().log_tool_invocation(
         session_key="cli",
         source="cli",
@@ -223,7 +261,7 @@ def _consolidate_cmd(args) -> None:
     # for a Kiro CLI pick) and reload, so the factory reads the pick as KAS. Only
     # on the consolidation path, so the list-only branch above spends no spawn.
     from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-    from kiro_crew.embeddings import make_sync_embed_fn, model_file_present
+    from kiro_crew.embeddings import make_sync_embed_fn, model_file_present, ollama_backend_selected
 
     # Local, like the import above: the one helper consolidate_now's own
     # sensitive-session skip uses, kept off the cli facade's served names.
@@ -241,7 +279,7 @@ def _consolidate_cmd(args) -> None:
     vector_memory = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
     vector_memory.init()
     vector_memory.embed_fn_factory = make_sync_embed_fn
-    if model_file_present():
+    if model_file_present() or ollama_backend_selected():
         vector_memory.embed_fn = make_sync_embed_fn()
     consolidator = HistoryConsolidator(
         log=conv_log,
@@ -261,6 +299,28 @@ def _consolidate_cmd(args) -> None:
         generate_scripts=cfg.skills.generate_scripts,
         judge_model=cfg.skills.judge_model,
     )
+
+    async def _await_peer_consolidation(key: str) -> bool:
+        """Wait while another process holds *key*'s consolidation lease.
+
+        True when one did. The lease's own liveness test bounds the wait: a holder
+        that dies or stops renewing reads as free.
+        """
+
+        def _held() -> bool:
+            meta = conv_log.get_metadata(key)
+            return isinstance(meta, dict) and _lease_holder_is_live(meta, now=time.monotonic())
+
+        if not await asyncio.to_thread(_held):
+            return False
+        print(
+            f"  {key}: another Kiro Crew process is consolidating this session, "
+            "waiting for it to finish...",
+            flush=True,
+        )
+        while await asyncio.to_thread(_held):
+            await asyncio.sleep(_PEER_LEASE_POLL_SECS)
+        return True
 
     async def _run(keys: list[str]) -> int:
         # Keys that did not finish. Each one gets a single stderr line naming
@@ -284,7 +344,26 @@ def _consolidate_cmd(args) -> None:
                     continue
                 # Flushed so a stderr outcome line lands after it in a combined log.
                 print(f"  {key}: consolidating {count} messages...", flush=True)
-                if not await consolidator.consolidate_now(key):
+                refused = not await consolidator.consolidate_now(key)
+                drained_by_peer = False
+                while refused:
+                    # A refused pass is often a peer (the dashboard, another
+                    # consolidate run) holding the session's lease. Wait it out
+                    # and read the transcript again: when the peer drained it,
+                    # there is nothing left to retry. Each retry follows a peer
+                    # that held the lease, so it can lose to the next one too.
+                    peer = await _await_peer_consolidation(key)
+                    left = await asyncio.to_thread(conv_log.unconsolidated_count, key)
+                    if left < 1:
+                        drained_by_peer = True
+                        break
+                    if not peer:
+                        break
+                    refused = not await consolidator.consolidate_now(key)
+                if drained_by_peer:
+                    print(f"  {key}: consolidated by another Kiro Crew process, nothing left to do")
+                    continue
+                if refused:
                     print(f"  {key}: no completed pass recorded", file=sys.stderr)
                     unfinished += 1
                     continue
@@ -340,4 +419,6 @@ def _consolidate_cmd(args) -> None:
     if unfinished:
         print(f"\n{unfinished} session(s) did not finish consolidating.", file=sys.stderr)
         sys.exit(1)
-    print("\nDone. Check ~/.kiro/crew/skills/auto/ for new skills.")
+    from kiro_crew.config.paths import data_home_display
+
+    print(f"\nDone. Check {data_home_display('skills', 'auto')}/ for new skills.")

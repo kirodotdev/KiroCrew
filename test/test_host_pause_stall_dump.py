@@ -24,8 +24,6 @@ from kiro_crew.dashboard.crash_dump_store import _is_header_only, open_dump_file
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
 from kiro_crew.stall_attribution import attribute_dump, describe
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "pwrite"), reason="the header field needs pwrite")
-
 #: An arbitrary wall-clock instant the tests place the alarm's deadline at.
 _DUE = 1_762_540_000
 
@@ -66,6 +64,43 @@ def test_the_header_records_the_alarm_deadline_in_place(tmp_path: Path) -> None:
 
     crash_dump_store.record_alarm_due(dump, None)
     assert dump.path.read_bytes() == before
+
+
+def test_without_pwrite_the_deadline_is_recorded_and_the_dump_offset_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no os.pwrite; faulthandler's timer thread still fires there."""
+    monkeypatch.delattr(os, "pwrite", raising=False)
+    dump = open_dump_file(tmp_path)
+    before = dump.path.read_bytes()
+    position = os.lseek(dump.fileno(), 0, os.SEEK_CUR)
+
+    crash_dump_store.record_alarm_due(dump, _DUE)
+    after = dump.path.read_bytes()
+    assert f"alarm-due={_DUE}\n".encode() in after
+    assert len(after) == len(before)
+    assert _is_header_only(dump.path)
+    # faulthandler writes at the dump fd's own position, which must not move.
+    assert os.lseek(dump.fileno(), 0, os.SEEK_CUR) == position
+
+    _fired(dump.path, at=_DUE + 30)
+    assert crash_dump_store.dump_host_pause_secs(dump.path) == pytest.approx(30.0)
+    assert "host-wide pause" in " ".join(describe(attribute_dump(dump.path, tmp_path / "cron")))
+
+    crash_dump_store.record_alarm_due(dump, None)
+    assert b"alarm-due=----------\n" in dump.path.read_bytes()
+
+
+def test_without_pwrite_a_removed_dump_is_not_recreated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(os, "pwrite", raising=False)
+    dump = open_dump_file(tmp_path)
+    os.close(dump.fileno())
+    dump.path.unlink()
+
+    crash_dump_store.record_alarm_due(dump, _DUE)  # never raises
+    assert not dump.path.exists()
 
 
 def test_an_alarm_that_fired_long_after_its_deadline_is_a_host_pause(tmp_path: Path) -> None:

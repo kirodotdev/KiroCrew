@@ -54,14 +54,24 @@ def _literal_ancestor_guards(paths: tuple[str, ...]) -> tuple[str, ...]:
 _MAX_LINK_HOPS = 40
 
 
-def _resolution_entries(path: str) -> list[str]:
+def _resolution_entries(
+    path: str, links: dict[str, str | bool] | None = None, reached: list[str] | None = None
+) -> list[str]:
     """Every entry resolving *path* steps on, short of the object it reaches.
 
     Walked one name at a time, as the kernel walks it, so a link inside another link's
     target and a directory a ``..`` climbs back out of are on it too: moving or
     retargeting any of them moves what *path* reaches. A link is listed as itself. The
     walk stops at the first name it cannot look up, listed only when names follow it.
+    *links* keeps what each entry read as for the walks that share it: its link target,
+    ``True`` for a name that is not a link, ``False`` for one that is not there. One plan
+    build hands the same one to each walk, so it reads an entry their paths share once; a
+    read that fails any other way is not kept, and the next walk reads it again.
+    *reached*, when given, gets the object the walk reached appended -- what
+    ``os.path.realpath`` answers for it -- only when every name on the way was there and
+    the walk did not give up on a link chain; otherwise it is left unchanged.
     """
+    links = {} if links is None else links
     entries: dict[str, None] = {}
     resolved, pending, hops = os.sep, os.path.abspath(path).split(os.sep), 0
     while pending:
@@ -72,22 +82,28 @@ def _resolution_entries(path: str) -> list[str]:
             resolved = os.path.dirname(resolved)
             continue
         resolved = os.path.join(resolved, name)
-        try:
-            target = os.readlink(resolved)
-        except OSError as exc:
-            if exc.errno == errno.EINVAL:  # a name that is not a link
-                entries[resolved] = None
-                continue
+        if resolved not in links:
+            try:
+                links[resolved] = os.readlink(resolved)
+            except OSError as exc:
+                if exc.errno in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
+                    links[resolved] = exc.errno == errno.EINVAL
+        target = links.get(resolved, False)
+        if target is False:
             # Nothing resolvable is there, so nothing below it is reached; with nothing
             # after it, the missing name is the object itself.
             return [*entries, resolved] if pending else list(entries)
         entries[resolved] = None
+        if target is True:  # a name that is not a link
+            continue
         if hops == _MAX_LINK_HOPS:  # the kernel has given up with ELOOP by here
             return list(entries)
         hops += 1
         pending[:0] = target.split(os.sep)
         resolved = os.sep if os.path.isabs(target) else os.path.dirname(resolved)
     entries.pop(resolved, None)
+    if reached is not None:
+        reached.append(resolved)
     return list(entries)
 
 

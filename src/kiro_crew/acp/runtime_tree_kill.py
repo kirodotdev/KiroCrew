@@ -9,8 +9,8 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant_rescan_task``,
-``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``, ``_scope_unit``,
-``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
+``_private_state_dir``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
+``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
 ``_exit_watch_task``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
@@ -25,7 +25,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from kiro_crew import platform_compat
+from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.executors import subprocess_executor
@@ -427,14 +427,24 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
     has only just answered ``initialize`` and may fork a moment later; every
     session start scans again, so one retry is enough.
 
-    A no-op where the walk cannot see a descendant
-    (``runtime_process_tree.walk_observes_descendants``): nothing would be
-    recorded, so nothing is read, and no retry is scheduled.
+    On Windows the walk is ``platform_compat.attributed_descendants`` from the
+    root's spawn identity, every parent-child edge attributed by creation
+    order, so the rows a gateway that exits uncleanly leaves name the exact
+    processes the next one's orphan sweep may end. No retry is scheduled
+    there: only the POSIX walk waits (``runtime_process_tree.wait_for_descendants``).
     """
     pid = self._pid
-    if pid is None or not runtime_process_tree.walk_observes_descendants():
+    observes = runtime_process_tree.walk_observes_descendants()
+    if pid is None or not (observes or platform_compat.IS_WINDOWS):
         return
     try:
+        walk = (
+            _get_child_pids
+            if observes
+            else functools.partial(
+                platform_compat.attributed_descendants, root_token=self._start_time or ""
+            )
+        )
         async with self._descendant_scan_lock:
             # The root's own number can be reused too, and a walk from a
             # recycled root enumerates a stranger's whole tree, so the pass
@@ -445,7 +455,7 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 pid,
                 self._child_pids,
                 probes=runtime_process_tree.TreeProbes(
-                    walk=_get_child_pids,
+                    walk=walk,
                     capture=_capture_child_records,
                     start_id=platform_compat.get_process_start_id,
                     write=_replace_child_pids,
@@ -455,7 +465,7 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 replace=True,
                 keep_unwalked=_escapee_is_still_ours,
             )
-            if result.outcome == "empty" and retry_when_empty:
+            if result.outcome == "empty" and retry_when_empty and observes:
                 pending = getattr(self, "_descendant_rescan_task", None)
                 if pending is None or pending.done():
                     self._descendant_rescan_task = asyncio.ensure_future(
@@ -711,6 +721,16 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
                     projection.release()
                 except Exception:
                     logger.debug("skill projection release failed", exc_info=True)
+        # A Codex runtime's private SQLite home is mounted by this process alone, so a
+        # kill that confirmed the tree dead reclaims it now: the sweep's own checks for
+        # that one directory, with no idle wait. Every other ending leaves it to the sweep.
+        private_state = getattr(self, "_private_state_dir", None)
+        if private_state is not None and self._process_tree_confirmed_dead:
+            try:
+                await asyncio.to_thread(agent_scratch.sweep_dead_scratch, only=private_state.name)
+            except Exception:
+                logger.debug("private-state reclaim at kill failed", exc_info=True)
+            self._private_state_dir = None
     finally:
         self._discard_sandbox_cleanup()
         await self._discard_bound_workspace()

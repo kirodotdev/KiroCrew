@@ -1,6 +1,7 @@
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react'
 import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 import { Glass } from '../../components/Glass'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
@@ -10,14 +11,14 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { mcpSessionLoading, type McpSessionLoadRow, type McpSessionLoadState } from '../../lib/mcpSessionReport'
 import { SESSION_DOT_CLASS } from './McpToolsPanel'
 
-/** Each state's mark. The four the session-options MCP view already draws keep
- *  its rings, so a server wears the same mark in both lists; the two states
- *  that view has no ring for take its filled "switched off" dot. */
+/** Each state's mark. The five the session-options MCP view already draws keep
+ *  its rings, so a server wears the same mark in both lists; the one state
+ *  that view has no ring for takes the tool view's filled muted dot. */
 const STATE_DOT_CLASS: Record<McpSessionLoadState, string> = {
   connecting: SESSION_DOT_CLASS.no_report,
   needs_sign_in: SESSION_DOT_CLASS.awaiting_auth,
   failed: SESSION_DOT_CLASS.failed,
-  disabled: 'bg-muted',
+  disabled: SESSION_DOT_CLASS.disabled,
   registry_dropped: 'bg-muted',
   connected: SESSION_DOT_CLASS.started,
 }
@@ -67,7 +68,7 @@ function ServerRow({ row }: { row: McpSessionLoadRow }) {
 const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | null }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const report = useAppSelector(s =>
-    (slot ? (s.dashboard.slots ?? []).find(x => x.key === slot)?.mcp_report : null) ?? null,
+    (slot ? slotRowByKey(s.dashboard.slots ?? [], slot)?.mcp_report : null) ?? null,
   )
   const { connecting, ready, counted, uncounted, partial } = useMemo(() => mcpSessionLoading(report), [report])
   // Keyed by the slot it was opened in, so another session's pill starts closed.

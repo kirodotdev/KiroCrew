@@ -21,7 +21,6 @@ with a message saying so.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -33,8 +32,6 @@ from kiro_crew.mcp_tools.catalog.code_channels import (  # noqa: F401
     advertised,
     schemas,
 )
-
-logger = logging.getLogger(__name__)
 
 _ROUTE = "/api/slack/code-channel/tool"
 

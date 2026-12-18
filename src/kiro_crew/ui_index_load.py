@@ -257,27 +257,40 @@ def _parse(raw: Any) -> _Index:
         conditions=conditions,
         reveal_states=reveal_states,
     )
+    shared: dict[object, Any] = {}
     for loc_id, loc in by_id.items():
-        idx.texts[loc_id] = _forms(idx.labels, loc)
+        idx.texts[loc_id] = _forms(idx.labels, loc, shared)
     return idx
 
 
-def _forms(labels: dict[str, dict[str, str]], loc: dict[str, Any]) -> dict[str, list[_Text]]:
-    """A location's searchable forms per locale: label, aliases, then search terms."""
+def _forms(
+    labels: dict[str, dict[str, str]], loc: dict[str, Any], shared: dict[object, Any]
+) -> dict[str, tuple[_Text, ...]]:
+    """A location's searchable forms per locale: label, aliases, then search terms.
+
+    *shared* makes equal tokens, token tuples and content sets one object
+    (:meth:`_Text.of`); one map serves a whole parse."""
     keys = [loc["label_key"], *[k for k in loc.get("alias_keys") or [] if isinstance(k, str)]]
     terms = loc.get("terms") or {}
     if not isinstance(terms, dict) or not all(
         isinstance(v, list) and all(isinstance(x, str) for x in v) for v in terms.values()
     ):
         raise IndexUnavailable("malformed search terms")
-    per_locale: dict[str, list[_Text]] = {}
+    per_locale: dict[str, tuple[_Text, ...]] = {}
     for locale in labels:
         forms = [
-            _Text.of(t, locale, key=k) for k, t in ((k, labels[locale].get(k)) for k in keys) if t
+            _Text.of(t, locale, key=k, shared=shared)
+            for k, t in ((k, labels[locale].get(k)) for k in keys)
+            if t
         ]
-        forms += [_Text.of(t, locale, term=True) for t in terms.get(locale, []) if t.strip()]
+        forms += [
+            _Text.of(t, locale, term=True, shared=shared)
+            for t in terms.get(locale, [])
+            if t.strip()
+        ]
         if forms:
-            per_locale[locale] = forms
+            # Equal forms (an untranslated label, a term two locales share) are one object.
+            per_locale[locale] = tuple(shared.setdefault(f, f) for f in forms)
     return per_locale
 
 
@@ -340,7 +353,8 @@ def _attach_auto(idx: _Index, raw: Any) -> None:
                 described,
                 idx.conditions,
             )
-        texts = {loc_id: _forms(merged, loc) for loc_id, loc in new.items()}
+        shared: dict[object, Any] = {}
+        texts = {loc_id: _forms(merged, loc, shared) for loc_id, loc in new.items()}
     except IndexUnavailable as exc:
         raise AutoTierUnavailable(str(exc)) from exc
     idx.labels = merged

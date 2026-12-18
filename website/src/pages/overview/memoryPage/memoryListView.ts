@@ -76,6 +76,7 @@ export const saveView = (store: string, view: ListView) => safeSetSessionItem(VI
 export function filtersForKind(filters: MemoryRecordFilters, kind: KindTab): MemoryRecordFilters {
   if (kind === 'all') return filters
   const out: MemoryRecordFilters = filters.ref?.length ? { ref: filters.ref } : {}
+  if (filters.box) Object.assign(out, { box: filters.box, box_layout: filters.box_layout, box_kinds: filters.box_kinds, box_count: filters.box_count })
   for (const group of FACET_GROUPS) if (filters[group]?.length && GROUP_KINDS[group].includes(kind)) out[group] = filters[group]
   if (kind !== 'episode') { out.conf_min = filters.conf_min; out.conf_max = filters.conf_max }
   if (out.conf_min === undefined) delete out.conf_min
@@ -83,7 +84,7 @@ export function filtersForKind(filters: MemoryRecordFilters, kind: KindTab): Mem
   return out
 }
 export const activeFilterCount = (filters: MemoryRecordFilters) =>
-  FACET_GROUPS.reduce((count, group) => count + (filters[group]?.length || 0), 0) + (filters.conf_min !== undefined || filters.conf_max !== undefined ? 1 : 0) + (filters.ref?.length ? 1 : 0)
+  FACET_GROUPS.reduce((count, group) => count + (filters[group]?.length || 0), 0) + (filters.conf_min !== undefined || filters.conf_max !== undefined ? 1 : 0) + (filters.ref?.length || filters.box ? 1 : 0)
 
 export function toggleFilter(filters: MemoryRecordFilters, group: MemoryRecordFacetGroup, value: string): MemoryRecordFilters {
   const current = filters[group] || []
@@ -95,6 +96,17 @@ export function toggleFilter(filters: MemoryRecordFilters, group: MemoryRecordFa
 }
 
 // The same value as memory_record_facets.SCOPE_UNUSABLE, which the facet counts carry.
+/** Set one bound of the confidence range, clamped to the other bound as it is
+ *  now, so two sliders settling in either order never leave min above max.
+ *  A bound at its end of the scale (0 or 1) is no filter and is removed. */
+export function setConfidenceBound(filters: MemoryRecordFilters, bound: 'conf_min' | 'conf_max', value: number | undefined): MemoryRecordFilters {
+  const out = { ...filters }
+  const next = value === undefined ? undefined : bound === 'conf_min' ? Math.min(value, filters.conf_max ?? 1) : Math.max(value, filters.conf_min ?? 0)
+  if (next === undefined || (bound === 'conf_min' ? next <= 0 : next >= 1)) delete out[bound]
+  else out[bound] = next
+  return out
+}
+
 export const SCOPE_UNUSABLE = ':unusable'
 const CATEGORY_KEYS: Record<string, string> = { knowledge: 'memoryPage.category_knowledge', tool: 'memoryPage.category_tool', preference: 'memoryPage.category_preference' }
 const APPLIES_KEYS: Record<string, string> = { always: 'memoryPage.applies_always', on_topic: 'memoryPage.applies_on_topic', unstated: 'memoryPage.applies_unstated' }
@@ -128,7 +140,9 @@ export function facetLabel(group: MemoryRecordFacetGroup, value: string): string
   if (group === 'scope') return value === '' ? i18nT('memoryPage.scope_all_repos') : value === SCOPE_UNUSABLE ? i18nT('pages.overview.memoryTab.scope_unusable') : value
   if (group === 'source') return SOURCE_KEYS[value] !== undefined ? i18nT(SOURCE_KEYS[value]) : value
   // The channel and the crew are stamped on a bot's memory; an empty one was never recorded.
-  if (group === 'surface' || group === 'crew') return value === '' ? i18nT('pages.overview.memoryCarveCard.not_recorded') : value
+  if (group === 'surface' || group === 'crew') return value === '' ? i18nT('pages.overview.memoryCarveCard.not_recorded')
+    // A copy from another memory (`seed_item_if_absent` stamps `owner_seed`), not a chat channel.
+    : group === 'surface' && value === 'owner_seed' ? i18nT('memoryPage.surface_copied') : value
   if (group === 'strength') return STRENGTH_KEYS[value] ? i18nT(STRENGTH_KEYS[value]) : value
   return `#${value}`
 }

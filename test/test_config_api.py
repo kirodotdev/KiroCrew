@@ -585,30 +585,26 @@ class TestAgentCrudEdgeCases:
                 assert response.status == 200, await response.text()
 
     @pytest.mark.asyncio
-    async def test_delete_default_agent_returns_409(self, tmp_path: Path) -> None:
-        """DELETE /api/agents/{name} targeting default_agent returns 409."""
+    @pytest.mark.parametrize(
+        "name, status, error",
+        [
+            pytest.param("default", 409, "Cannot delete default agent", id="default_agent_409"),
+            pytest.param("nonexistent", 404, "not found", id="nonexistent_404"),
+        ],
+    )
+    async def test_delete_is_refused(
+        self, tmp_path: Path, name: str, status: int, error: str
+    ) -> None:
+        """DELETE /api/agents/{name} on the default agent (409) or a missing one (404)."""
         tmp = tmp_path / "config.json"
         tmp.write_text(json.dumps(_seed_config()), encoding="utf-8")
 
         with unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=tmp):
             async with TestClient(TestServer(_make_crud_app())) as client:
-                resp = await client.delete("/api/agents/default")
-                assert resp.status == 409
+                resp = await client.delete(f"/api/agents/{name}")
+                assert resp.status == status
                 data = await resp.json()
-                assert "Cannot delete default agent" in data["error"]
-
-    @pytest.mark.asyncio
-    async def test_delete_nonexistent_returns_404(self, tmp_path: Path) -> None:
-        """DELETE /api/agents/{name} with non-existent name returns 404."""
-        tmp = tmp_path / "config.json"
-        tmp.write_text(json.dumps(_seed_config()), encoding="utf-8")
-
-        with unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=tmp):
-            async with TestClient(TestServer(_make_crud_app())) as client:
-                resp = await client.delete("/api/agents/nonexistent")
-                assert resp.status == 404
-                data = await resp.json()
-                assert "not found" in data["error"]
+                assert error in data["error"]
 
     @pytest.mark.asyncio
     async def test_create_empty_name_returns_400(self, tmp_path: Path) -> None:

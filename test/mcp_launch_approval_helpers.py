@@ -59,16 +59,16 @@ def _rewrite(tmp_path: Path, stub_servers: frozenset[str], approvals) -> dict[st
     return target_env
 
 
-def _approvals_for(mod, name: str, command: str, args: list[str]):
-    """An approval store holding exactly one approved launch for *name*."""
+def _approvals_for(mod, name: str, command: str, args: list[str], env: dict | None = None):
+    """An approval store holding exactly one approved launch for *name*, with *env* declared."""
     if mod is None:
         return None
     approvals = mod.LaunchApprovals()
     stem = mod.target_stem(name)
-    fingerprint = mod.launch_fingerprint(command, args, {})
+    fingerprint = mod.launch_fingerprint(command, args, env or {})
     approvals.approved[stem] = {fingerprint}
     approvals.approved_pairs[stem] = {
-        mod.launch_pair(rewriter.hash_command(command, args), mod.env_fingerprint({}))
+        mod.launch_pair(rewriter.hash_command(command, args), mod.env_fingerprint(env or {}))
     }
     return approvals
 

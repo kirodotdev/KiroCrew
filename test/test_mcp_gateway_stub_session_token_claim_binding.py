@@ -244,7 +244,7 @@ async def test_replacing_a_live_identity_on_a_shared_runtime_warns(
     caplog.clear()
     with caplog.at_level(logging.INFO):
         await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-2", TOKEN_A))
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == gw.__name__ and r.levelno >= logging.WARNING]
 
     # Two claimed sessions, then a tokenless claim that reaches both: each stub
     # loses a live identity to a session that is not its own.
@@ -800,6 +800,24 @@ async def test_a_matching_generation_still_resolves(
     )
     assert backend.callers[0] is not None
     assert backend.callers[0].session_key == SUB_KEY
+    await _close(reader, task)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_register_time_token_cannot_satisfy_a_tokened_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A register-time snapshot that could not be read cannot show the pid
+    still names the process the claim was made for: a process on a recycled pid
+    whose stat record was unreadable when its stub registered would otherwise
+    take the earlier generation's session. The guard above, with no snapshot."""
+    monkeypatch.setattr(gw, "_get_process_start_id", lambda _pid: None)
+    frame = _claim_with_token(9020, SUB_KEY, TOKEN_B)
+    frame["pid_start_id"] = "generation-1"
+    backend, _acks, reader, task = await _register_racing_a_claim(
+        monkeypatch, 9020, [9100, 9020], claim_frame=frame
+    )
+    assert backend.callers[0] is None
     await _close(reader, task)
 
 

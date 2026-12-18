@@ -193,9 +193,7 @@ def _fake_proc(returncode: int) -> MagicMock:
     return proc
 
 
-# ---------------------------------------------------------------------------
 # memory_embeddings.py -- the two pip spawns
-# ---------------------------------------------------------------------------
 def test_pip_bootstrap_spawn_env_is_scrubbed(monkeypatch):
     """``memory._ensure_pip_available`` runs ``python -m ensurepip``."""
     from kiro_crew.dashboard.handlers import memory
@@ -264,9 +262,7 @@ def test_faiss_install_spawn_env_is_scrubbed(monkeypatch):
     _assert_scrubbed_and_usable(excinfo.value.kwargs, "memory.api_memory_enable_embeddings")
 
 
-# ---------------------------------------------------------------------------
 # registry_pipeline/catalog.py + install.py -- the two /bin/sh -c detectInstalled probes
-# ---------------------------------------------------------------------------
 def _stub_registry_probe(monkeypatch, registry, returncode: int) -> tuple[list[dict], list[dict]]:
     """Stub the probe's sandbox chokepoint and spawn.
 

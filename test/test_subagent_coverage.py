@@ -28,6 +28,7 @@ from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_cost import _cost_log_path
 from kiro_crew.subagent_persistence_layout import _subagents_dir
 from kiro_crew.subagent_persistence_state import read_tombstone
+from kiro_crew.testing.clock import ManualClock
 
 # ── _safe_fire ────────────────────────────────────────────────────────────
 
@@ -442,6 +443,7 @@ class TestCpuJiffies:
     """
 
     def test_subtree_skips_already_seen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(sa.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(sa.platform_compat, "_proc_cpu_jiffies", lambda pid: 5)
         monkeypatch.setattr(
             sa.platform_compat, "_proc_children", lambda pid: [1] if pid == 1 else []
@@ -518,17 +520,63 @@ class TestPidHelpers:
             assert SubagentManager._is_pid_alive(4242) is True
         probe.assert_called_once_with(4242)
 
+    @staticmethod
+    @contextlib.contextmanager
+    def _started_at(started: float | None, *, ticks: int | None = 7):
+        """``/proc/<pid>/stat`` naming a process that started at the wall-clock *started*.
+
+        The check's wall clock is frozen at the instant the age is measured from,
+        so the start it reconstructs is exactly *started*.
+        """
+        stat = sa.platform_compat.ProcStat(start_ticks=ticks)
+        now = 1000.0
+        age = None if started is None else now - started
+        with (
+            pytest.MonkeyPatch.context() as monkeypatch,
+            patch.object(sa.platform_compat, "read_proc_stat", return_value=stat) as read,
+            patch.object(sa.platform_compat, "process_age_secs", return_value=age),
+        ):
+            ManualClock(start=now).install(monkeypatch, sa)
+            yield read
+
     def test_orphan_check_false_for_missing_proc(self) -> None:
-        with patch.object(os, "stat", side_effect=FileNotFoundError):
+        with patch.object(sa.platform_compat, "read_proc_stat", return_value=None):
             assert SubagentManager._is_orphan_process(4242, 100.0) is False
 
-    def test_orphan_check_true_when_created_before_spawn(self) -> None:
-        with patch.object(os, "stat", return_value=SimpleNamespace(st_ctime=99.0)):
+    def test_orphan_check_true_when_started_before_spawn(self) -> None:
+        with self._started_at(99.0) as read:
             assert SubagentManager._is_orphan_process(4242, 100.0) is True
+        read.assert_called_once_with(4242)
 
     def test_orphan_check_false_for_recycled_pid(self) -> None:
-        with patch.object(os, "stat", return_value=SimpleNamespace(st_ctime=500.0)):
+        with self._started_at(500.0):
             assert SubagentManager._is_orphan_process(4242, 100.0) is False
+
+    def test_orphan_check_allows_two_seconds_of_skew(self) -> None:
+        with self._started_at(102.0):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is True
+        with self._started_at(102.5):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is False
+
+    def test_orphan_check_ignores_a_proc_inode_built_after_the_spawn(self) -> None:
+        """procfs stamps ``/proc/<pid>`` at its first lookup, not at the process start."""
+        late_inode = SimpleNamespace(st_ctime=5000.0)
+        with self._started_at(99.0), patch.object(os, "stat", return_value=late_inode):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is True
+
+    def test_orphan_check_false_when_the_start_time_is_unreadable(self) -> None:
+        with self._started_at(99.0, ticks=None):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is False
+        with self._started_at(None):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is False
+
+    @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
+    def test_orphan_check_reads_a_real_process_start(self) -> None:
+        recorded_at = sa.time.time()
+        mine = os.getpid()
+        assert SubagentManager._is_orphan_process(mine, recorded_at) is True
+        # A record older than this process's start names an earlier process on its pid.
+        assert SubagentManager._is_orphan_process(mine, 0.0) is False
 
     @pytest.mark.asyncio
     async def test_kill_orphan_swallows_missing_process(self) -> None:

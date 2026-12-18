@@ -137,6 +137,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 function makeStore(activeSlot: string, slots: { key: string; project?: string; executor?: string }[]) {
   return configureStore({
@@ -186,7 +187,7 @@ async function stageFolder() {
   fireEvent.change(ta, { target: { value: '@wid' } })
   // 200ms debounce before the search fires; findByText waits it out.
   const row = await screen.findByText('widgets/', undefined, { timeout: 3000 })
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   // Chip render is the staging signal (remove control carries the aria-label).
   await screen.findByLabelText('Remove folder')
   return ta
@@ -319,7 +320,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
 
     // The pick inserted the token and staged the file chip.
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
@@ -338,7 +339,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -363,7 +364,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -382,7 +383,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -426,7 +427,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     // Clicked the moment a row shows, as a user would: the picker must never
     // offer slot-a's rows (relativized against slot-a's root) as slot-b's.
     const rowB = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(rowB)
+    pressMouse(rowB)
     // Under slot-b's project the SAME absolute file relativizes to a bare
     // `@main.ts`, overwriting pickedFileTokens' shared entry for this path.
     await waitFor(() => expect(taB.value).toContain('@main.ts'))
@@ -456,7 +457,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const taA = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(taA, { target: { value: '@mai' } })
     const rowA = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(rowA)
+    pressMouse(rowA)
     await waitFor(() => expect(taA.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -508,7 +509,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const taB = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(taB, { target: { value: '@mai' } })
     const rowB = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(rowB)
+    pressMouse(rowB)
     await waitFor(() => expect(taB.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -542,7 +543,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -593,7 +594,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -676,7 +677,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     await waitFor(() => {
       const opt = [...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('main.ts'))
       if (!opt) throw new Error('main.ts option row not found yet')
-      fireEvent.mouseDown(opt)
+      pressMouse(opt)
     }, { timeout: 3000 })
     await waitFor(() => expect(ta.value).toContain('@main.ts'))
     expect(ta.value).toContain('@src/main.ts')

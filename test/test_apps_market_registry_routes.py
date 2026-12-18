@@ -156,9 +156,7 @@ def _make(
     return app
 
 
-# ---------------------------------------------------------------------------
 # No provider: every surface is absent, nothing opens
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -195,9 +193,7 @@ async def test_startup_sets_the_factory_when_a_provider_arrives_after_the_routes
         assert callable(app["market_client_factory"])
 
 
-# ---------------------------------------------------------------------------
 # The owner gate
-# ---------------------------------------------------------------------------
 
 
 _ALL_ROUTES = [
@@ -228,9 +224,7 @@ async def test_every_route_refuses_anyone_but_the_owner(home: Path, who: str) ->
     assert provider.reader.list_calls == 0
 
 
-# ---------------------------------------------------------------------------
 # The one check: added AND offered
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -305,9 +299,7 @@ async def test_put_saves_the_ids_and_a_removed_one_lists_and_installs_nothing(
         assert (await install.json())["code"] == "market_registry_unavailable"
 
 
-# ---------------------------------------------------------------------------
 # Sign-in, sign-out
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -376,9 +368,7 @@ async def test_a_provider_failure_names_the_action_that_failed(
     assert "detail" not in json.dumps(body)
 
 
-# ---------------------------------------------------------------------------
 # The install factory
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -412,9 +402,7 @@ async def test_the_factory_returns_the_store_client(home: Path) -> None:
         assert app["market_client_factory"]() is provider.reader
 
 
-# ---------------------------------------------------------------------------
 # Listing rows
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -741,9 +729,7 @@ def test_detail_downloads_unavailable_is_not_zero() -> None:
     assert row is not None and row["downloads"] == {"status": "unavailable"}
 
 
-# ---------------------------------------------------------------------------
 # HttpMarketClient: ListListings and GetListing over CBOR
-# ---------------------------------------------------------------------------
 
 
 def _mock_client(monkeypatch: pytest.MonkeyPatch, handler: Any) -> HttpMarketClient:
@@ -789,9 +775,7 @@ def test_a_listing_answer_without_items_is_invalid(monkeypatch: pytest.MonkeyPat
         client.get_listing("acme/board")
 
 
-# ---------------------------------------------------------------------------
 # Catalog rows do not claim a Kiro Space install
-# ---------------------------------------------------------------------------
 
 
 def test_catalog_rows_give_no_update_over_a_market_install() -> None:
@@ -813,16 +797,21 @@ def test_update_notes_skip_a_market_install(tmp_path: Path, monkeypatch) -> None
     from kiro_crew.apps.update_notify import prepare_app_update_notes
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    installed = {"board": {"name": "board", "version": "1.0.0", "source": "market:acme/board@1"}}
+    installed = {
+        "board": {
+            "name": "board",
+            "version": "1.0.0",
+            "enabled": True,
+            "source": "market:acme/board@1",
+        }
+    }
     first = _enrich_with_install_status([{"name": "board", "version": "1.0.0"}], installed)
     prepare_app_update_notes(first)  # seeds the ledger
     later = _enrich_with_install_status([{"name": "board", "version": "2.0.0"}], installed)
     assert prepare_app_update_notes(later) == []
 
 
-# ---------------------------------------------------------------------------
 # The registry install routes refuse a Kiro Space install (no clone, no change)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -873,9 +862,7 @@ async def test_registry_install_routes_refuse_a_market_record(
     assert _read_installed(APP) == before
 
 
-# ---------------------------------------------------------------------------
 # The sign-in folder is masked in every sandbox mode
-# ---------------------------------------------------------------------------
 
 
 def test_the_sign_in_folder_is_in_all_three_mask_tables() -> None:

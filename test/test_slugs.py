@@ -4,9 +4,8 @@ The four backend slug builders fall back to ``slug_hash_fallback`` when a
 name filters to the empty string, so distinct non-ASCII names must derive
 distinct, stable, pattern-safe identifiers.
 
-The slug validators that refuse rather than derive (papyrus project names,
-code-review-sage namespaces) report the refused character through
-``refused_slug_char``, so the dashboard can name it in the user's language.
+A slug validator that refuses rather than derives reports the refused character
+through ``refused_slug_char``, so the dashboard can name it in the user's language.
 """
 
 from __future__ import annotations

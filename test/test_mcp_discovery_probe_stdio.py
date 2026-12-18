@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import os
+import shlex
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1230,7 +1232,8 @@ class TestProbeGroupReap:
             )
         finally:
             if not _gone(gc_pid):
-                platform_compat.kill_pid(gc_pid, platform_compat.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    platform_compat.kill_pid(gc_pid, platform_compat.SIGKILL)
         assert _gone(gc_pid)
 
     @pytest.mark.asyncio
@@ -1294,7 +1297,10 @@ class TestProbeGroupReap:
         # modeling a launcher shim wedged mid-cold-start.
         script = tmp_path / "fake_launcher.sh"
         script.write_text(
-            "#!/bin/sh\n" "sleep 300 &\n" f"echo $! > {grandchild_pid_file}\n" "sleep 300\n",
+            "#!/bin/sh\n"
+            "sleep 300 &\n"
+            f"echo $! > {shlex.quote(str(grandchild_pid_file))}\n"
+            "sleep 300\n",
             encoding="utf-8",
         )
         script.chmod(0o755)

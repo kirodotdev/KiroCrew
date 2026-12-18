@@ -61,7 +61,7 @@ def _fake_transport(
     session_resume=False,
     capabilities=None,
 ):
-    return SimpleNamespace(
+    transport = SimpleNamespace(
         channel_type=channel_type,
         capabilities=capabilities
         or SimpleNamespace(
@@ -83,6 +83,9 @@ def _fake_transport(
         # test_channel_transport_outbound_authz owns the refusal path.
         may_send_to=lambda conversation_id, thread_id=None, principal="": True,
     )
+    # The base transport's ``send_markdown`` is the plain send.
+    transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
+    return transport
 
 
 def _real_caps_transport(channel_type: str):

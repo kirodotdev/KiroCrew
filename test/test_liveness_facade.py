@@ -71,7 +71,7 @@ def _test_tree_files() -> Iterator[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             yield path
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")

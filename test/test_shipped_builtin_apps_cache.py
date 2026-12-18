@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pin_table_helpers import pin_nothing
 
 from kiro_crew.apps import execution
 
@@ -31,6 +32,7 @@ def edition_source(tmp_path, monkeypatch):
         (root / "app.json").write_text(json.dumps({"name": name}), encoding="utf-8")
     context = SimpleNamespace(apps_loader=SimpleNamespace(manifest_sources=lambda: [source]))
     monkeypatch.setattr(execution, "_BUILTINS_DIR", core)
+    pin_nothing(monkeypatch, tmp_path / "pins")
     monkeypatch.setattr(platform_mod, "current_context", lambda: context)
     # Restored after the test, so no scan of these temporary sources outlives it.
     monkeypatch.setattr(execution, "_shipped_cache", None, raising=False)

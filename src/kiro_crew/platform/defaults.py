@@ -12,6 +12,7 @@ The Amazon companion subclasses or replaces these in its composition root.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import (
         BrowserCredentialTarget,
         CredentialFreshness,
+        DecisionModelEntry,
         ImportSource,
         InboundToken,
         McpScope,
@@ -45,6 +47,8 @@ from kiro_crew.platform.interfaces import (
     MobileConnectMethod,
     OtlpDestination,
     RemoteProvisioner,
+    SessionMasks,
+    SpawnIdentity,
 )
 
 # ``agent``, ``sandbox``, ``embeddings``, ``apps.registry`` and ``slack.enterprise``
@@ -139,6 +143,15 @@ class DefaultGatewayLifecycleProvider:
     def restart_launcher(self) -> str | None:
         return None
 
+    def overnight_target(self) -> str:
+        return ""
+
+    def overnight_supported(self) -> bool:
+        return False
+
+    def overnight_busy(self) -> str:
+        return ""
+
 
 class DefaultAgentRuntime:
     """Today's managed MCP servers + first-run setup; no repository is worked in place."""
@@ -169,6 +182,18 @@ class DefaultAgentRuntime:
         # WIRED: ``crewmate_worktree.ensure``. Every repository gets a Bot worktree.
         return False
 
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        # WIRED: ``crewmate_worktree.ensure``. A Bot's workers share its one worktree.
+        return None
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree.ensure``, after ``git worktree add``.
+        return None
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree``, after each ``git worktree remove``.
+        return None
+
 
 class DefaultAgentExecutableResolver:
     """Use the executable selected by the public installation unchanged."""
@@ -189,6 +214,10 @@ class DefaultSandboxPolicy:
         from kiro_crew import sandbox  # circular import: sandbox imports platform
 
         return list(sandbox._CC_DIRS)
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        # Nothing per session: every spawn keeps exactly the harness's own mask.
+        return SessionMasks()
 
 
 class DefaultCredentialPolicy:
@@ -375,6 +404,12 @@ class DefaultMcpToolingProvider:
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        return ()
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
+
 
 class DefaultAgentCatalogProvider:
     """No edition agent-catalog rows — discovery is the on-disk scan only."""
@@ -479,13 +514,21 @@ class DefaultExternalAccessPolicy:
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
+
+    The one exception is cloud deployment on native Windows, where the deploy
+    scripts need bash. Deploy, pending confirm and verify already answered 400
+    there with a "use WSL" message, so admitting it would advertise a deploy page
+    and a Publish destination that always fail. Withholding it makes
+    ``_cloud_gated`` answer 403 ``cloud_deployment_denied`` on those routes and on
+    the deploy config save and profile add, edit and delete routes, which had no
+    Windows check. Recall, destroy and teardown stay ungated.
     """
 
     def admits_registry(self, kind: str, name: str, api_base: str) -> bool:
         return True
 
     def admits_cloud_deployment(self, target: str) -> bool:
-        return True
+        return os.name != "nt"
 
 
 class DefaultAppRegistryPolicy:
@@ -852,6 +895,13 @@ class DefaultSpeechProviderRegistry:
 
     def default_tts(self) -> Optional[str]:
         return None
+
+
+class DefaultDecisionModelRegistry:
+    """No edition decision models: the Decision model list holds the built-in ones."""
+
+    def entries(self) -> "Tuple[DecisionModelEntry, ...]":
+        return ()
 
 
 class DefaultCloudInstancePolicyProvider:

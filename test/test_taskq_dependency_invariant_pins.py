@@ -6,7 +6,9 @@ delete any one of them and every test that covers the coordinator and the lane
 scheduler stays green. This file pins the reachable ones, whose silent removal
 answers an outage as a wait, parks a row another owner holds, loses a give-up,
 resurrects a schedule nothing waits on, or hands a tie to the newer lane. Lines
-whose deletion an existing test already reds are left to that test, and a line
+whose deletion an existing test already reds are left to that test, unless that
+test misses the line's loosening, in which case a class here pins the loosening;
+and a line
 whose guard is redundant (no writer can reach the case it excludes) is left
 unpinned, because a pin on it freezes dead code instead of protecting behaviour.
 
@@ -36,6 +38,7 @@ from overload_fakes import Clock, FixedRng, backoff, open_task_store
 
 from kiro_crew.taskq import lanes, model
 from kiro_crew.taskq.dependency import (
+    EVENT_FAILED,
     EVENT_WAIT,
     KIND_AUTH_FAILED,
     KIND_PERMANENT_PARAM_ERROR,
@@ -45,7 +48,6 @@ from kiro_crew.taskq.dependency import (
     OUTCOME_UNPERSISTED,
     OUTCOME_WAIT,
     PARK_STATE,
-    PHASE_PROBE,
     PHASE_RAMP,
     WAIT_STATE,
     DependencyCoordinator,
@@ -196,6 +198,174 @@ class TestAParkOutageIsNeverAnsweredWithAPark:
         assert store.state_of("t1") == model.RETRY_WAIT
         assert [e["state"] for e in _wait_events(store, "t1")] == [PARK_STATE]
         assert coord.waiters(GH) == ["t1"]
+
+
+class TestAnOutageOnTheWaitWriteIsNeverAnsweredWithAPark:
+    """``_persist_wait``'s ``if entered == WRITE_UNAVAILABLE: return None``.
+
+    A live run's ``enter`` could not be written because the store is down. That
+    says nothing about the row, so the caller is told ``unpersisted`` and the row
+    is left alone: a live run parked in ``retry_wait`` would have its own terminal
+    write refused, as that state has an edge to neither ``running`` nor ``done``.
+
+    - deleted: held by ``test_dependency_coordinator.py``'s
+      ``test_a_wait_that_did_not_persist_is_not_reported_as_a_wait``, and by this
+      class (the outage is answered as an entered wait, with an event);
+    - loosened (the two lines gone and ``if entered == WRITE_REFUSED:`` widened to
+      ``!= WRITE_COMMITTED``): the outage tries the park, which commits, so a running
+      row is moved to ``retry_wait`` and answered as parked;
+    - healthy: with the store back, the same report enters ``waiting_dependency``.
+    """
+
+    @staticmethod
+    def _enter_down(store: TaskStore, monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+        real = store.enter_wait
+        outage = {"on": True}
+
+        def _enter_wait(*a: Any, **kw: Any) -> Any:
+            if outage["on"]:
+                raise TaskStoreUnavailable("store down")
+            return real(*a, **kw)
+
+        monkeypatch.setattr(store, "enter_wait", _enter_wait)
+        return outage
+
+    def test_a_live_run_whose_wait_write_is_down_stays_running(
+        self, store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        coord = _coord(store, clock)
+        gen = _running(store, "t1")
+        self._enter_down(store, monkeypatch)
+
+        verdict = coord.report("t1", _signal(), generation=gen, from_state=model.RUNNING)
+        assert verdict.outcome == OUTCOME_UNPERSISTED
+        row = store.get("t1")
+        assert row is not None and (row.state, row.generation) == (model.RUNNING, gen)
+        assert _wait_events(store, "t1") == []
+        assert coord.waiters(GH) == []
+
+    def test_the_healthy_side_enters_the_wait_once_the_store_is_back(
+        self, store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        coord = _coord(store, clock)
+        gen = _running(store, "t1")
+        outage = self._enter_down(store, monkeypatch)
+        assert coord.report("t1", _signal(), generation=gen).outcome == OUTCOME_UNPERSISTED
+
+        outage["on"] = False
+        verdict = coord.report("t1", _signal(), generation=gen, from_state=model.RUNNING)
+        assert (verdict.outcome, verdict.state) == (OUTCOME_WAIT, WAIT_STATE)
+        assert store.state_of("t1") == model.WAITING_DEPENDENCY
+        assert [e["state"] for e in _wait_events(store, "t1")] == [WAIT_STATE]
+        assert coord.waiters(GH) == ["t1"]
+
+
+class TestARefusedParkIsAWaitOnlyWhenTheRowIsAlreadyParked:
+    """``_persist_wait``'s ``if row_state != PARK_STATE: return None``, read after both
+    wait writes were refused.
+
+    Both writes carry the caller's generation, so a refusal with the row present
+    is a newer owner's claim, a terminal write that already landed, or a woken probe
+    reporting again from ``retry_wait``. Only the last is a wait.
+
+    - deleted: held by ``test_subagent_turn_resilience_retry.py``'s
+      ``test_a_throttle_on_a_row_that_already_ended_stops_the_run``;
+    - loosened (only a terminal row refused): a row a newer owner is running is
+      answered as parked, with a ``dependency_wait`` event ``rebuild`` would trust;
+    - healthy: a woken probe in ``retry_wait`` reporting again is a wait.
+    """
+
+    def test_a_row_a_newer_owner_runs_is_not_answered_as_parked(
+        self, store: TaskStore, clock: Clock
+    ) -> None:
+        coord = _coord(store, clock)
+        stale = _running(store, "t1")
+        assert store.transition("t1", model.RETRY_WAIT, generation=stale)
+        fresh = _claimed(store, "t1", run=True)
+        assert fresh != stale
+
+        verdict = coord.report("t1", _signal(), generation=stale, from_state=model.RUNNING)
+        assert verdict.outcome == OUTCOME_UNPERSISTED
+        row = store.get("t1")
+        assert row is not None and (row.state, row.generation) == (model.RUNNING, fresh)
+        assert _wait_events(store, "t1") == []
+        assert coord.waiters(GH) == []
+
+    def test_the_healthy_side_a_reporting_probe_in_retry_wait_is_a_wait(
+        self, store: TaskStore, clock: Clock
+    ) -> None:
+        coord = _coord(store, clock)
+        gen = _woken_probe(store, clock, coord)
+
+        verdict = coord.report("t1", _signal(), generation=gen, from_state=model.RETRY_WAIT)
+        assert (verdict.outcome, verdict.state) == (OUTCOME_WAIT, PARK_STATE)
+        assert store.state_of("t1") == model.RETRY_WAIT
+        assert _wait_events(store, "t1")[-1]["state"] == PARK_STATE
+        assert coord.waiters(GH) == ["t1"]
+
+
+class TestEveryGivenUpWaiterIsReleasedEvenWhenItsFailedWriteDoesNot:
+    """``_write_scope_failure``'s second loop, the give-up hook for every failed waiter.
+
+    The hook is each waiter's last releaser (the schedule that would have woken it
+    is gone), so it is emitted for every one of them, whether the row's own
+    ``failed`` write committed or not.
+
+    - deleted: held by ``test_dependency_coordinator.py``'s
+      ``test_a_report_driven_give_up_releases_a_parked_run_on_the_loop`` and others,
+      and by this class;
+    - loosened (each hook gated on its own ``_store_finish`` answering ``True``): a
+      waiter whose ``failed`` write was refused or hit an outage is never released;
+    - healthy: when every write commits, each row is ``failed`` and released once.
+    """
+
+    @staticmethod
+    def _waiting(store: TaskStore, clock: Clock, failed: list[str]) -> DependencyCoordinator:
+        coord = _coord(
+            store,
+            clock,
+            wait_deadline_secs=100.0,  # flake-ok: read on the injected Clock; no real time passes
+            on_fail=lambda t, _r: failed.append(t),
+        )
+        for tid in ("t1", "t2"):
+            gen = _running(store, tid)
+            verdict = coord.report(tid, _signal(retry_at=T0 + 150.0), generation=gen)
+            assert verdict.state == WAIT_STATE
+        clock.advance(150.0)
+        return coord
+
+    def test_a_waiter_whose_failed_write_did_not_commit_is_still_released(
+        self, store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        failed: list[str] = []
+        coord = self._waiting(store, clock, failed)
+        assert store.cancel("t2", reason="operator") == model.WAITING_DEPENDENCY
+        real_finish = store.finish
+
+        def _finish(task_id: str, *a: Any, **kw: Any) -> bool:
+            if task_id == "t1":
+                raise TaskStoreUnavailable("store down")
+            return real_finish(task_id, *a, **kw)
+
+        monkeypatch.setattr(store, "finish", _finish)
+
+        assert coord.tick() == []
+        assert sorted(failed) == ["t1", "t2"]
+        assert store.state_of("t1") == model.WAITING_DEPENDENCY
+        assert store.state_of("t2") == model.CANCELLED
+
+    def test_the_healthy_side_fails_and_releases_every_waiter(
+        self, store: TaskStore, clock: Clock
+    ) -> None:
+        failed: list[str] = []
+        coord = self._waiting(store, clock, failed)
+
+        assert coord.tick() == []
+        assert sorted(failed) == ["t1", "t2"]
+        for tid in ("t1", "t2"):
+            assert store.state_of(tid) == model.FAILED
+            assert [e.kind for e in store.events(tid)].count(EVENT_FAILED) == 1
+        assert coord.scopes() == []
 
 
 def _give_up_once(coord: DependencyCoordinator, clock: Clock) -> None:
@@ -440,24 +610,42 @@ class TestATerminalSignalTakesTheTaskOffEveryScope:
 
 
 class TestAnUncountedReportLeavesTheWakeWave:
-    """``report``'s unconditional ``sched.in_flight.discard(task_id)`` after joining.
+    """``report``'s unconditional ``sched.in_flight.pop(task_id, None)`` after joining.
 
     A woken task whose wave was already counted (another member reported first and
     set the scope back to ``waiting``) rejoins as a plain waiter. It must leave
-    ``in_flight`` too: a waiter still marked woken is read as the probe by
-    ``forget``, so cancelling it while the real probe is out moves the scope to
-    ``ramp`` and wakes the rest before the probe has answered.
+    ``in_flight`` too: a scope is kept while a task it woke is still out, so a
+    waiter still marked woken holds a schedule its give-up already ended, and the
+    next task to report on that scope joins the spent budget and fails at once.
 
-    - deleted: cancelling that waiter during the next probe ramps the scope at once;
-    - loosened: none weaker than the deletion; it is one unconditional discard, and
-      every condition a reader might put on it (the phase, the count) is the branch
-      above that already discarded;
-    - healthy: the probe's own success is what ramps the scope.
+    - deleted: after the give-up has failed every waiter the scope is kept, and a
+      new report is failed on arrival;
+    - loosened: a guard on the phase alone or on the wave alone leaves a rejoined
+      member marked woken: the first test (a counted wave's member rejoining while
+      the scope waits) reds a phase guard, the second (an earlier wave's member
+      joining during the next probe) reds a wave guard;
+    - healthy: the scope is dropped, and a new report starts a fresh schedule.
     """
 
-    def test_cancelling_a_rejoined_waiter_is_not_the_probe_succeeding(self, clock: Clock) -> None:
-        coord = _coord(None, clock, wake_per_tick=2)
-        for tid in ("t1", "t2", "t3", "t4"):
+    def test_a_rejoined_waiter_does_not_keep_a_given_up_scope(self, clock: Clock) -> None:
+        coord = _coord(None, clock, max_attempts=1, wake_per_tick=2)
+        for tid in ("t1", "t2", "t3"):
+            assert coord.report(tid, _signal()).outcome == OUTCOME_WAIT
+        clock.advance(2.0)
+        assert coord.tick() == ["t1"]
+        coord.forget("t1")
+        assert coord.tick() == ["t2", "t3"]
+
+        assert coord.report("t2", _signal()).outcome == OUTCOME_DEADLINE
+        assert coord.report("t3", _signal()).outcome == OUTCOME_DEADLINE
+        assert coord.scopes() == []
+
+        fresh = coord.report("t9", _signal())
+        assert (fresh.outcome, fresh.attempts) == (OUTCOME_WAIT, 1)
+
+    def test_an_earlier_waves_member_does_not_keep_a_given_up_scope(self, clock: Clock) -> None:
+        coord = _coord(None, clock, max_attempts=2, wake_per_tick=2)
+        for tid in ("t1", "t2", "t3"):
             assert coord.report(tid, _signal()).outcome == OUTCOME_WAIT
         clock.advance(2.0)
         assert coord.tick() == ["t1"]
@@ -465,17 +653,18 @@ class TestAnUncountedReportLeavesTheWakeWave:
         assert coord.tick() == ["t2", "t3"]
 
         assert coord.report("t2", _signal()).attempts == 2
-        assert coord.report("t3", _signal()).attempts == 2
-        clock.advance(4.0)
-        assert coord.tick() == ["t4"]
-
-        coord.forget("t3")
         sched = coord.schedule(GH)
-        assert sched is not None and sched.phase == PHASE_PROBE
-        assert coord.tick() == []
-
-        coord.forget("t4")
+        assert sched is not None
+        clock.t = sched.retry_at
         assert coord.tick() == ["t2"]
+
+        joined = coord.report("t3", _signal())
+        assert (joined.outcome, joined.attempts) == (OUTCOME_WAIT, 2)
+        assert coord.report("t2", _signal()).outcome == OUTCOME_DEADLINE
+        assert coord.scopes() == []
+
+        fresh = coord.report("t9", _signal())
+        assert (fresh.outcome, fresh.attempts) == (OUTCOME_WAIT, 1)
 
 
 class TestAProbingScopePastItsDeadlineFinishesItsWake:

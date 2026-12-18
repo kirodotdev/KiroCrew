@@ -18,12 +18,15 @@ command.
 python3 scripts/capture_acp_compaction.py --harness pi
 ```
 
-goose's capture (`test/fixtures/acp_frames/goose/compact-live.jsonl`) was driven with
-three settings worth copying. Its default extensions were turned off except
+goose's capture (`test/fixtures/acp_frames/goose/compact-live.jsonl`) was driven against
+a scripted OpenAI-compatible endpoint on the loopback interface, in a scratch `HOME`.
+The endpoint reports `prompt_tokens` as a quarter of the bytes of the messages it was
+sent, so `used` follows the conversation goose really sent. Three settings are worth
+copying when the model is a real local one. Turn goose's default extensions off except
 `developer`, in a scratch `XDG_CONFIG_HOME`, so the tool list fits a small local
-model's window. The local model's window was larger than the whole session, because a
+model's window. Give the model a window larger than the whole session, because a
 server that cuts the prompt at its window reports the same `used` on every turn. And
-`GOOSE_DISABLE_SESSION_NAMING=1` spared one model call per session.
+set `GOOSE_DISABLE_SESSION_NAMING=1`, which spares one model call per session.
 
 `scripts/capture_acp_compaction.py` spawns the harness the way Crew spawns it, drives
 four ordinary turns, sends `/compact`, drives one more ordinary turn, writes the frames
@@ -38,15 +41,16 @@ give you is a harness that can reach a model.
 
 **A locally served model is the cheapest way to satisfy that, and it needs no
 credential at all.** Both existing corpora were captured that way: the goose fixtures
-were driven against a model served locally with no provider key involved, and the pi
+were driven against a scripted OpenAI-compatible endpoint on the loopback interface with
+a placeholder key, and the pi
 fixtures against a scripted OpenAI-compatible endpoint on the loopback interface named in pi's own `models.json`. A local model also
 keeps a provider catalog out of the frames, which is one of the marker classes a
 fixture is refused for.
 
 | Harness | Install | What it needs to reach a model | Overrides |
 |---|---|---|---|
-| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| bash` | A provider. `goose configure` in a terminal names one and stores its key; the key lands in the OS keyring, or in `~/.config/goose/secrets.yaml` when `GOOSE_DISABLE_KEYRING` selects file storage. A locally served model is named as the provider instead and needs no key. `GOOSE_PROVIDER` / `GOOSE_MODEL` in the environment select one without touching the config. | `GOOSE_BIN` points at the binary. `XDG_CONFIG_HOME` relocates the whole config tree, secrets included — useful for a scratch capture. |
-| pi | `npm i -g pi-acp @earendil-works/pi-coding-agent` (both halves: the adapter Crew spawns and the agent it spawns) | A sign-in or a local model. `pi` in a terminal, then its `/login`, writes `~/.pi/agent/auth.json`; or name a locally served model in `~/.pi/agent/models.json` and skip sign-in entirely. | `PI_ACP_BIN` points at the adapter's entry script, `PI_ACP_PI_COMMAND` at the agent. `PI_CODING_AGENT_DIR` relocates pi's whole agent directory. |
+| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.62.0 bash` | A provider. `goose configure` in a terminal names one and stores its key; the key lands in the OS keyring, or in `~/.config/goose/secrets.yaml` when `GOOSE_DISABLE_KEYRING` selects file storage. A locally served model is named as the provider instead and needs no key. `GOOSE_PROVIDER` / `GOOSE_MODEL` in the environment select one without touching the config. | `GOOSE_BIN` points at the binary. `XDG_CONFIG_HOME` relocates the whole config tree, secrets included — useful for a scratch capture. |
+| pi | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` (both halves: the adapter Crew spawns and the agent it spawns) | A sign-in or a local model. `pi` in a terminal, then its `/login`, writes `~/.pi/agent/auth.json`; or name a locally served model in `~/.pi/agent/models.json` and skip sign-in entirely. | `PI_ACP_BIN` points at the adapter's entry script, `PI_ACP_PI_COMMAND` at the agent. `PI_CODING_AGENT_DIR` relocates pi's whole agent directory. |
 | opencode | `npm i -g opencode-ai@1` | `opencode auth login`, or a local model in the project's `opencode.json`. | `OPENCODE_BIN` points at the binary. The launch refuses a binary outside the tested major 1. |
 
 opencode is in that table on purpose: it is already a member, so driving it is the

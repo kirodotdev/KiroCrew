@@ -132,9 +132,7 @@ async def test_rejected_replacement_destroy_silent_timeout_registers_unconfirmed
     )
 
 
-# ---------------------------------------------------------------------------
 # F1: AcpSessionProvider.shutdown — process tree confirmation gate
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -249,9 +247,7 @@ async def test_shutdown_preserves_unconfirmed_when_process_tree_not_fully_dead(m
     ), "_kas_shutdown_unconfirmed must remain True when tree not confirmed"
 
 
-# ---------------------------------------------------------------------------
 # F2: Owned-runtime kill failure sets _kas_shutdown_unconfirmed
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -285,9 +281,7 @@ async def test_owned_runtime_kill_failure_sets_unconfirmed_flag():
     )
 
 
-# ---------------------------------------------------------------------------
 # B-3: note_unconfirmed_close only called when key is in _MOUNTED_SESSION_KEYS
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -337,9 +331,7 @@ async def test_discard_conversation_skips_note_unconfirmed_close_when_key_not_mo
     )
 
 
-# ---------------------------------------------------------------------------
 # Rule 2: owned-runtime kill failure retains unconfirmed handle for retry
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -379,9 +371,7 @@ async def test_owned_runtime_kill_failure_retains_unconfirmed_runtime_and_sessio
     )
 
 
-# ---------------------------------------------------------------------------
 # Rule 2: only a whole tree confirmed dead settles an owned-runtime kill
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -497,9 +487,7 @@ def test_an_unconfirmed_close_with_no_session_id_is_kept_under_a_token(monkeypat
     assert isinstance(handle, RuntimeTreeGone) and handle.runtime is rt
 
 
-# ---------------------------------------------------------------------------
 # Rule 2: every destroy branch is judged by teardown_confirmed
-# ---------------------------------------------------------------------------
 
 
 def _destroy_provider(backend: str, *, shared: bool, outcome: str):

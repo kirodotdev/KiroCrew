@@ -160,6 +160,23 @@ async def test_an_unchanged_world_is_answered_without_a_read(world: _World) -> N
 
 
 @pytest.mark.asyncio
+async def test_every_worker_row_carries_its_creation_time(world: _World) -> None:
+    world.tree.born.update({"w1": 300, "c1": 100, "c2": 200})
+    out = await world.read()
+    # A live and a closed worker alike, from the session tree's creation records.
+    assert {key: row["created_at"] for key, row in out.items()} == {"w1": 300, "c1": 100, "c2": 200}
+
+
+@pytest.mark.asyncio
+async def test_a_worker_with_no_creation_record_is_sent_created_at_zero(world: _World) -> None:
+    world.tree.born.update({"c1": 100})
+    out = await world.read()
+    assert out["c1"]["created_at"] == 100
+    assert out["w1"]["created_at"] == 0
+    assert out["c2"]["created_at"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_tree_change_reads_only_the_new_closed_worker(world: _World) -> None:
     await world.read()
     world.reset_counts()
@@ -264,6 +281,47 @@ async def test_an_aged_member_without_a_store_is_checked_by_one_stat_not_read(
     assert await world.read() == first
     assert world.ledger_reads == []
     assert sorted(stats) == ["c1", "c2", "root", "w1"]
+
+
+@pytest.mark.asyncio
+async def test_a_recap_reads_only_the_crew_boards_that_have_a_store(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recap's item lookup passes a member with no store on one stat; the item a
+    sub-conductor's store binds is still found, and an off-board session still has none."""
+    from kiro_crew.dashboard.handlers import crew_worker_recap, work_ledger_board
+
+    closed = [f"c{i}" for i in range(3, 53)]
+    world.tree.set(
+        {"root": None, "w1": "root", "c1": "root", "c2": "c1", **dict.fromkeys(closed, "root")}
+    )
+    wl.ensure_conductor("root")
+    _bind("c1", "it_0000c001", "Check the links", "c2")
+    stores = ["c1", "root"]
+    boards: list[str] = []
+    task_records = work_ledger_board.task_records
+
+    def counted(ledger: str, *a: Any, **k: Any) -> Any:
+        boards.append(ledger)
+        return task_records(ledger, *a, **k)
+
+    monkeypatch.setattr(work_ledger_board, "task_records", counted)
+
+    async def recap(worker: str) -> dict[str, Any]:
+        app = web.Application()
+        app["state"] = world._state()
+        req = make_mocked_request(
+            "GET", "/x", app=app, match_info={"slot": "root", "worker": worker}
+        )
+        resp = await crew_worker_recap.api_crew_worker_recap(req)
+        assert resp.status == 200, resp.text
+        return json.loads(resp.text)
+
+    assert (await recap(closed[-1]))["ledger_item"] == ""
+    assert sorted(boards) == stores
+    boards.clear()
+    assert (await recap("c2"))["ledger_item"] == "it_0000c001"
+    assert sorted(boards) == stores
 
 
 @pytest.mark.asyncio

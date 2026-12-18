@@ -25,7 +25,7 @@ import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 from kiro_crew.platform_compat_native import _ACCESS_HONOURS_EFFECTIVE_IDS, IS_POSIX, IS_WINDOWS
 
@@ -86,7 +86,10 @@ def _windows_system_dirs() -> tuple[str, ...]:
     and the conventional install path follow only as fallbacks for the
     unexpected case where the API call fails. PowerShell ships in a versioned
     directory beside the system binaries, not inside it, so it is appended per
-    root rather than assumed to sit alongside ``taskkill``.
+    root rather than assumed to sit alongside ``taskkill``. The inbox OpenSSH client
+    (``ssh``, ``scp``, ``sftp``, ``ssh-keygen``) ships in the ``OpenSSH``
+    subdirectory, owned by TrustedInstaller like the rest, and is appended the same
+    way: derived from the same root, never from the environment.
 
     **The early ``return`` below is what makes "fallback" mean fallback**, and it is
     load-bearing rather than tidy. Appending the environment-derived path alongside a
@@ -110,11 +113,19 @@ def _windows_system_dirs() -> tuple[str, ...]:
             dirs.append(buf.value)
     except Exception:
         pass
+
+    def with_subdirs(roots: list[str]) -> tuple[str, ...]:
+        return (
+            tuple(roots)
+            + tuple(os.path.join(d, "WindowsPowerShell", "v1.0") for d in roots)
+            + tuple(os.path.join(d, "OpenSSH") for d in roots)
+        )
+
     if dirs:
         # The API answered. Adding an environment-derived sibling here would buy
         # nothing (the real directory is already in hand) and would cost the
         # guarantee every caller of this function relies on.
-        return tuple(dirs) + tuple(os.path.join(d, "WindowsPowerShell", "v1.0") for d in dirs)
+        return with_subdirs(dirs)
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     # Case-insensitive dedupe: the conventionally-cased fallback can name the same
     # directory as the environment-derived one and must not be probed twice.
@@ -123,7 +134,7 @@ def _windows_system_dirs() -> tuple[str, ...]:
         if fallback.casefold() not in seen:
             seen.add(fallback.casefold())
             dirs.append(fallback)
-    return tuple(dirs) + tuple(os.path.join(d, "WindowsPowerShell", "v1.0") for d in dirs)
+    return with_subdirs(dirs)
 
 
 #: ``FOLDERID_Documents`` — the Known Folder PowerShell derives ``$PROFILE``
@@ -134,11 +145,10 @@ def _windows_system_dirs() -> tuple[str, ...]:
 _FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 
 #: ``(sub-directory, file)`` pairs under Documents that Windows PowerShell 5.1
-#: reads before running a ``-Command``. This is the shell kiro-cli spawns, so
-#: this is the profile set that matters here. The two files are the all-hosts
+#: reads before running a ``-Command``. The two files are the all-hosts
 #: ``profile.ps1`` and its host-specific companion. PowerShell 7 (``pwsh``) has
-#: its own profiles under ``Documents\PowerShell``; kiro-cli does not spawn it,
-#: so those files never run before the command and are deliberately not listed.
+#: its own profiles under ``Documents\PowerShell``; the engines measured to start
+#: ``pwsh`` start it with ``-NoProfile``, so those files are deliberately not listed.
 _POWERSHELL_USER_PROFILES = (
     ("WindowsPowerShell", "profile.ps1"),
     ("WindowsPowerShell", "Microsoft.PowerShell_profile.ps1"),
@@ -193,8 +203,9 @@ def windows_powershell_profile_paths() -> tuple[str, ...] | None:
     unless it was started with ``-NoProfile``. They live under the user's own
     Documents folder, so whatever can write as the user -- an agent included --
     can write them, and a function defined there shadows any program name. A
-    caller that vouches for a program by name has to know none of them exist.
-    Existence is the caller's question; this only names where to look.
+    caller that vouches for a program by name has to know none of them exist,
+    unless it knows the shell starts with ``-NoProfile``. Existence is the
+    caller's question; this only names where to look.
     """
 
     documents = windows_documents_dir()
@@ -203,6 +214,20 @@ def windows_powershell_profile_paths() -> tuple[str, ...] | None:
     return tuple(
         os.path.join(documents, subdir, filename) for subdir, filename in _POWERSHELL_USER_PROFILES
     )
+
+
+def windows_powershell_env(base: Mapping[str, str], **extra: str) -> dict[str, str]:
+    """*base* plus *extra*, without ``PSModulePath``, for a Windows PowerShell 5.1 child.
+
+    A gateway started from a PowerShell 7 window inherits 7's module path, and
+    5.1 reading it loads 7's copies of shared modules, which can fail
+    (``Microsoft.PowerShell.Security`` does). Without the variable 5.1 builds its
+    own path from the registry. Windows upper-cases ``os.environ`` keys, so the
+    match ignores case.
+    """
+    env = {key: value for key, value in base.items() if key.upper() != "PSMODULEPATH"}
+    env.update(extra)
+    return env
 
 
 # Names already probed for the diagnostic below, so the message costs one PATH
@@ -268,14 +293,21 @@ def trusted_git_bin() -> str | None:
     ``None`` means "do not spawn git at all". Callers MUST treat it as a refusal;
     falling back to a bare ``"git"`` reinstates the hazard.
     """
-    git = trusted_system_bin("git")
-    if git is None and IS_WINDOWS:
+    # The quiet probe first, so a miss is logged only once the Windows fallback
+    # has missed too: logging it up front reports "treated as unavailable" for a
+    # git this function then returns.
+    git = trusted_system_bin_quiet("git")
+    if git is not None:
+        return git
+    if IS_WINDOWS:
         for directory in _WINDOWS_GIT_DIRS:
             candidate = os.path.join(directory, "git.exe")
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
+        _log_tool_outside_trusted_dirs("git", _trusted_bin_search()[0] + _WINDOWS_GIT_DIRS)
         return None
-    return git
+    _log_tool_outside_trusted_dirs("git", _trusted_bin_search()[0])
+    return None
 
 
 def trusted_system_bin(name: str) -> str | None:
@@ -878,8 +910,11 @@ def desktop_launcher_available() -> bool:
     ``ssh -L`` tunnel lands while still counting as direct-local. The dashboard asks
     this first so it does not offer a "Show in file manager" that can only copy.
 
-    The launcher must be present, and off macOS and Windows it must also have a
-    desktop session to open into: ``xdg-open`` hands the folder to whatever the
+    The launcher must be present, and off macOS it must also have a desktop
+    session to open into. On Windows that is a session other than Session 0, where
+    a service or a task run while nobody is signed in has no desktop
+    (:func:`kiro_crew.computer_use.windows_desktop.refusal_reason` decides it, as it
+    does for computer use). ``xdg-open`` hands the folder to whatever the
     running session registered, which shows nothing unless the environment the
     spawn inherits (:func:`_reveal_env` builds it) names a display server. The
     gateway's own environment answers first. When it names no display server, as
@@ -904,7 +939,11 @@ def desktop_launcher_available() -> bool:
     if sys.platform == "darwin":
         return os.path.isfile("/usr/bin/open")
     if IS_WINDOWS:
-        return os.path.isfile(r"C:\Windows\explorer.exe")
+        from kiro_crew.computer_use import windows_desktop
+
+        return os.path.isfile(r"C:\Windows\explorer.exe") and (
+            windows_desktop.refusal_reason(windows_desktop.session_id()) is None
+        )
     if not os.path.isfile("/usr/bin/xdg-open"):
         return False
     # The display servers a launcher reaches a desktop session through, X11 and
@@ -1209,8 +1248,16 @@ def reveal_in_file_manager(target: str) -> bool:
         # execution sink this capability exists to avoid. Unconditional, so no
         # filesystem probe of a caller-supplied path is needed to decide, and so a
         # caller cannot reach the sink by handing over a file.
-        folder = os.path.dirname(target)
-        if not folder:
+        # A trailing separator or `.` segment names the target itself, and
+        # `dirname` would hand it back, so they are folded away first. A trailing
+        # `..` names a folder only `normpath` could find, and `normpath` rewrites
+        # the separators, so it is declined instead.
+        path = target
+        folder, last = os.path.split(path)
+        while last in ("", ".") and folder != path:
+            path = folder
+            folder, last = os.path.split(path)
+        if not folder or last == "..":
             return False
         if IS_WINDOWS:
             # A literal, so the command position stays constant. The conventional

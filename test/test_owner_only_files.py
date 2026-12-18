@@ -131,6 +131,18 @@ def test_mkdirs_owner_only_creates_every_missing_level_0700(tmp_path: Path) -> N
     oof.mkdirs_owner_only(tmp_path / "a" / "b")  # idempotent
 
 
+def test_mkdirs_owner_only_resolves_link_dotdot_like_the_kernel(tmp_path: Path) -> None:
+    """``link/..`` is the link target's parent, so a later open of the path finds it."""
+    (tmp_path / "disk" / "data").mkdir(parents=True)
+    (tmp_path / "backup").mkdir()
+    (tmp_path / "backup" / "current").symlink_to(tmp_path / "disk" / "data")
+    path = tmp_path / "backup" / "current" / ".." / "snapshots"
+    oof.mkdirs_owner_only(path)
+    assert (tmp_path / "disk" / "snapshots").is_dir()
+    assert _mode(tmp_path / "disk" / "snapshots") == 0o700
+    assert not (tmp_path / "backup" / "snapshots").exists()
+
+
 def test_mkdirs_owner_only_refuses_a_file_at_the_name(tmp_path: Path) -> None:
     (tmp_path / "f").write_text("x", encoding="utf-8")
     with pytest.raises(FileExistsError):
@@ -546,17 +558,6 @@ def test_the_session_search_index_is_owner_only(home: Path) -> None:
         index.close()
 
 
-def test_the_research_campaign_store_is_owner_only(home: Path) -> None:
-    from kiro_crew.apps.builtins.auto_research.campaign import storage
-
-    conn = storage._get_db()
-    try:
-        assert storage.db_path().is_file()
-        assert _readable_by_others(home) == []
-    finally:
-        conn.close()
-
-
 def test_notification_history_is_owner_only(home: Path) -> None:
     from kiro_crew.dashboard.state import _notifications_path, _persist_notification
 
@@ -653,20 +654,6 @@ def test_session_workspace_results_are_owner_only(home: Path) -> None:
 
     assert _readable_by_others(sw.workspace_dir("s1")) == []
     assert _mode(sw.workspace_dir("s1")) == 0o700
-
-
-def test_research_campaign_files_are_owner_only(home: Path) -> None:
-    from kiro_crew.apps.builtins.auto_research.campaign import storage
-
-    campaign = "abcd1234"
-    storage.write_status(campaign, "running")
-    storage.write_guidance(campaign, "focus on X")
-    directory = storage.research_dir() / campaign
-    storage._write_new_cycle_files([(directory / "findings" / "cycle_001.json", "{}")])
-
-    assert _mode(directory / "status.json") == 0o600
-    assert _mode(directory / "guidance.txt") == 0o600
-    assert _readable_by_others(storage.research_dir()) == []
 
 
 def test_heartbeat_queue_and_its_lock_are_owner_only(home: Path) -> None:
@@ -1045,7 +1032,11 @@ def test_a_refused_startup_sweep_logs_once_not_once_per_entry(
     with caplog.at_level(logging.DEBUG):
         oof.tighten_data_home(home)
 
-    assert [r.levelno for r in caplog.records if r.levelno >= logging.WARNING] == [logging.WARNING]
+    assert [
+        r.levelno
+        for r in caplog.records
+        if r.name == oof.logger.name and r.levelno >= logging.WARNING
+    ] == [logging.WARNING]
 
 
 def test_without_a_lock_safe_chmod_a_file_is_left_alone(
@@ -1501,4 +1492,6 @@ def test_a_sweep_ended_by_shutdown_logs_no_warning(
         report = oof.tighten_data_home(home, should_stop=lambda: True)
 
     assert report.stopped == oof.SWEEP_STOPPED_FOR_SHUTDOWN
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r for r in caplog.records if r.name == oof.logger.name and r.levelno >= logging.WARNING
+    ] == []

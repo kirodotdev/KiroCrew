@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.apps.builtins.auto_improvement.backend import deps, mcp_server, progress, store
+from kiro_crew.apps.builtins.auto_improvement.spine.proposer import _disambig
 from kiro_crew.testing.synthetic_credentials import synth
 
 #: A GitLab personal access token in its published form (``glpat-`` and 20 characters).
@@ -97,6 +98,7 @@ class TestProgressSeries:
         """The archive keys on a candidate id and the ledger on a content
         fingerprint — they share no id, so the join goes through the target slug.
         Joining on fingerprint alone silently produced an empty link every time."""
+        digest = _disambig("src/search.py::negamax_root")
         (data_home / "ledger.jsonl").write_text(
             json.dumps(
                 {
@@ -114,8 +116,8 @@ class TestProgressSeries:
             [
                 {
                     "cycle": 1,
-                    "cand_id": "c1_wide_search_py_negamax_root_deadbeef",
-                    "diff_ref": "c1_wide_search_py_negamax_root_deadbeef.diff",
+                    "cand_id": f"c1_wide_search_py_negamax_root_{digest}",
+                    "diff_ref": f"c1_wide_search_py_negamax_root_{digest}.diff",
                     "status": "kept",
                 }
             ],

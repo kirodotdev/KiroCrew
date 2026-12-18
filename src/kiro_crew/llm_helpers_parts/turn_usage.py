@@ -9,7 +9,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage, resolve_billing_stats
+from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
+    TurnUsage,
+    merge_request_ids,
+    resolve_billing_stats,
+)
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -32,17 +36,29 @@ _NO_PRIOR_STATS = object()
 # (stats object, TurnUsage) pair: the provider outlives the turn, and the stats
 # identity tells a later turn the sum is not its own.
 _TURN_BILLED_ATTR = "_kc_turn_billed"
+# Where stream_and_collect keeps the same pair for the attempts the turn in flight has
+# finished so far, rewritten as each one ends, retried and continued ones included. It is
+# never consumed: a reader during the turn (a pooled task's credit cap) tells it apart
+# from an earlier turn's by comparing it with what the provider held before the turn.
+_TURN_BILLED_SO_FAR_ATTR = "_kc_turn_billed_so_far"
 
 
-def record_interaction_event(client: object, session_key: str, surface: str) -> None:
+def record_interaction_event(
+    client: object, session_key: str, surface: str, *, usage: TurnUsage | None = None
+) -> None:
     """Record one per-interaction telemetry event via the PlatformContext seam.
 
     *client* is read by reflection only, so a channel engine may pass the
     provider slot it holds (``object | None`` until the session is claimed).
+    *usage* is the turn's usage when the caller already read it (a consuming
+    read leaves only the last attempt's stats behind); otherwise it is read
+    from *client* without consuming anything.
 
-    The payload is metadata only (session key, surface, model), never prompt,
-    response or file text. Best-effort: a telemetry failure never affects the
-    turn. Shared by every surface so the payload shape cannot drift.
+    The payload is metadata only (session key, surface, model, and on a KAS
+    turn the backend request ids and the turn's credits; see
+    :func:`_interaction_request_fields`), never prompt, response or file text.
+    Best-effort: a telemetry failure never affects the turn. Shared by every
+    surface so the payload shape cannot drift.
     """
     from kiro_crew.platform import current_context
 
@@ -55,12 +71,40 @@ def record_interaction_event(client: object, session_key: str, surface: str) -> 
             model = getattr(obj, "model", "") or getattr(obj, "_model", "") or ""
             if model:
                 break
-        current_context().telemetry.record_event(
-            "interaction",
-            {"session_key": session_key, "surface": surface, "model": model},
-        )
+        data: dict[str, Any] = {"session_key": session_key, "surface": surface, "model": model}
+        data.update(_interaction_request_fields(client, usage))
+        current_context().telemetry.record_event("interaction", data)
     except Exception:
         logger.debug("telemetry.record_event(interaction) failed", exc_info=True)
+
+
+def _interaction_request_fields(client: object, usage: TurnUsage | None) -> dict[str, Any]:
+    """``request_ids`` and ``credits`` for the interaction event, or ``{}``.
+
+    Read the way billing is read (:func:`provider_last_turn_usage`) but with
+    ``consume=False``, so the usage row that persists the turn still finds its
+    total. Only a turn whose usage names backend request ids (or dropped some)
+    gets the fields: only KAS lists them, so every other backend's event keeps
+    its old shape. ``request_ids_dropped`` appears only when ids were left out.
+    Never raises.
+    """
+    try:
+        if not isinstance(usage, TurnUsage):
+            usage = provider_last_turn_usage(client, consume=False)
+        request_ids, cut = merge_request_ids(getattr(usage, "request_ids", ()), ())
+        dropped = int(getattr(usage, "request_ids_dropped", 0) or 0) + cut
+        if not request_ids and not dropped:
+            return {}
+        fields: dict[str, Any] = {
+            "request_ids": list(request_ids),
+            "credits": float(usage.credits or 0.0),
+        }
+        if dropped:
+            fields["request_ids_dropped"] = dropped
+        return fields
+    except Exception:
+        logger.debug("interaction request ids read failed", exc_info=True)
+        return {}
 
 
 def _billing_stats(provider: Any) -> Any:
@@ -137,6 +181,9 @@ def usage_has_billing(usage: TurnUsage) -> bool:
 def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
     """Add two attempts' billing. Never raises; unknown fields stay at zero."""
     try:
+        request_ids, cut = merge_request_ids(
+            getattr(left, "request_ids", ()), getattr(right, "request_ids", ())
+        )
         return TurnUsage(
             credits=float(left.credits or 0.0) + float(right.credits or 0.0),
             input_tokens=int(getattr(left, "input_tokens", 0) or 0)
@@ -153,6 +200,10 @@ def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
             + int(getattr(right, "num_turns", 0) or 0),
             context_sum_tokens=int(getattr(left, "context_sum_tokens", 0) or 0)
             + int(getattr(right, "context_sum_tokens", 0) or 0),
+            request_ids=request_ids,
+            request_ids_dropped=int(getattr(left, "request_ids_dropped", 0) or 0)
+            + int(getattr(right, "request_ids_dropped", 0) or 0)
+            + cut,
         )
     except Exception:
         logger.debug("usage sum failed", exc_info=True)
@@ -195,6 +246,31 @@ def provider_last_turn_usage(
     except Exception:
         logger.debug("accumulated turn usage read failed", exc_info=True)
     return _attempt_usage(provider, since=since)
+
+
+def turn_usage_so_far(provider: Any, *, published_before: Any, stats_before: Any) -> TurnUsage:
+    """What the turn in flight on *provider* has been billed so far. Never raises.
+
+    The attempts it has finished, as ``stream_and_collect`` publishes them
+    (:data:`_TURN_BILLED_SO_FAR_ATTR`), plus the live attempt's billing unless its stats
+    object is still the one the last finished attempt left (a retry or continuation that
+    has not installed fresh stats yet), which is the reading the stream folds each
+    attempt with. *published_before* and *stats_before* are what the provider held before
+    the turn began, so neither an earlier turn's sum nor its stats count.
+    """
+    finished, counted = TurnUsage(), stats_before
+    try:
+        published = getattr(provider, _TURN_BILLED_SO_FAR_ATTR, None)
+        if (
+            published is not published_before
+            and isinstance(published, tuple)
+            and len(published) == 2
+            and isinstance(published[1], TurnUsage)
+        ):
+            counted, finished = published
+    except Exception:
+        logger.debug("the turn's running usage could not be read", exc_info=True)
+    return _sum_usage(finished, _attempt_usage(provider, since=counted))
 
 
 def _billing_stat_holders(provider: Any) -> "list[Any]":

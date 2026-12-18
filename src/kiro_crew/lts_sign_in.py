@@ -11,8 +11,8 @@ Two sources, picked by presence and never mixed:
 1. Crew's own vault (``kirocrew kas login``, the dashboard's Sign in). When the vault
    holds an entry, it is the sign-in and the only one. A lapsed entry (one that can no
    longer produce a token) or an unreadable vault is "not signed in", never a reason
-   to read kiro-cli; the message says how to sign in again, and that removing Crew's
-   sign-in hands over to kiro-cli's. A lapsed entry still names its account, so the
+   to read kiro-cli; the message says how to sign in again, and (``oss`` only) that
+   removing Crew's sign-in hands over to kiro-cli's. A lapsed entry still names its account, so the
    account lock never reads it as a change of account.
 2. kiro-cli's own sign-in (``kiro-cli login``), only when the vault holds no entry: the
    token row and the ``api.codewhisperer.profile`` row in kiro-cli's own store. Crew
@@ -46,10 +46,12 @@ import shlex
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -80,15 +82,20 @@ class Policy:
     ``refuse_mismatch``: a kiro-cli sign-in stored beside the vault's for another
     account is refused (lts, D4), instead of the vault being used with one
     warning (oss). ``require_profile``: a sign-in with no profile ARN is refused as
-    not an organisation account (lts); oss accepts a Builder ID sign-in.
+    not an organisation account (lts); oss accepts a Builder ID sign-in. A kiro-cli
+    sign-in with no profile under it is refused as "no sign-in", so the start offers
+    Kiro Crew's own. ``name_kiro_cli``: a refusal may name kiro-cli's sign-in as a way
+    to sign in (oss). An LTS refusal names only Kiro Crew's own sign-in (RFC D4);
+    kiro-cli's sign-in is still accepted, it is just never suggested.
     """
 
     refuse_mismatch: bool
     require_profile: bool
+    name_kiro_cli: bool
 
 
-LTS = Policy(refuse_mismatch=True, require_profile=True)
-OSS = Policy(refuse_mismatch=False, require_profile=False)
+LTS = Policy(refuse_mismatch=True, require_profile=True, name_kiro_cli=False)
+OSS = Policy(refuse_mismatch=False, require_profile=False, name_kiro_cli=True)
 
 #: The sign-in verb, with no start URL. ``kas login --provider idc`` refuses to run
 #: without one, so a screen that shows it must say where the start URL comes from.
@@ -155,7 +162,7 @@ def sign_in_hint() -> str:
     return f"`{vault_sign_in_command()}` followed by your organisation's start URL"
 
 
-_START_URL_RE = re.compile(r"^https://[^\s\"'`$\\<>|;&()]+$")
+_START_URL_RE = re.compile(r"^https://[^\s\"'`$\\<>|;&()]+\Z")
 #: The region grammar ``auth.service.begin_device`` accepts (its ``_REGION_RE``).
 _REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
 
@@ -186,11 +193,16 @@ _MAX_CHECK_AGE_SECS = 60.0
 class SignInError(RuntimeError):
     """No usable sign-in. ``str()`` is safe to print; ``cause`` is a ``CAUSE_*`` value."""
 
-    def __init__(self, message: str, cause: str, source: Optional[Source] = None) -> None:
+    def __init__(
+        self, message: str, cause: str, source: Optional[Source] = None, *, detail: str = ""
+    ) -> None:
         super().__init__(message)
         self.cause = cause
         #: The source the refusal is about, when it is about one stored sign-in.
         self.source = source
+        #: What was wrong with that stored sign-in, for a store read that raised before
+        #: the caller's :class:`Policy` was known (:func:`_read_for`).
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -251,17 +263,27 @@ def run_coroutine(coro: Any, *, timeout: float = _CREDENTIAL_TIMEOUT_SECS) -> An
 # ── messages ────────────────────────────────────────────────────────────────
 
 
-def _no_sign_in_message() -> str:
+def _no_sign_in_message(policy: Policy) -> str:
+    if not policy.name_kiro_cli:
+        return f"no Kiro sign-in was found; sign in with {sign_in_hint()}"
     return (
         f"no Kiro sign-in was found; sign in with `{KIRO_CLI_SIGN_IN_COMMAND}`, "
         f"or with {sign_in_hint()}"
     )
 
 
-def _no_profile_message(source: Source = Source.VAULT) -> str:
+def _no_profile_message() -> str:
     return (
-        f"{SOURCE_LABELS[source]} has no profile, so it is not an organisation "
+        f"{SOURCE_LABELS[Source.VAULT]} has no profile, so it is not an organisation "
         f"account; sign in with an organisation account: {sign_in_hint()}"
+    )
+
+
+def _kiro_cli_no_profile_message() -> str:
+    return (
+        f"no Kiro sign-in this build can use was found: {SOURCE_LABELS[Source.KIRO_CLI]} "
+        f"has no profile, so it is not an organisation account; sign in to Kiro Crew "
+        f"with {sign_in_hint()}"
     )
 
 
@@ -269,23 +291,52 @@ def _vault_logout_command() -> str:
     return render_command([_launcher(), "kas", "logout"])
 
 
-def _unusable(detail: str) -> SignInError:
-    return SignInError(
-        f"{SOURCE_LABELS[Source.VAULT]} {detail}; sign in again with {sign_in_hint()}. "
-        f"Removing it (`{_vault_logout_command()}`) makes Kiro Crew use kiro-cli's "
-        "sign-in instead",
-        CAUSE_SIGN_IN_UNUSABLE,
-        Source.VAULT,
+def _unusable(detail: str, policy: "Policy | None" = None) -> SignInError:
+    """The vault's sign-in cannot be used. With no *policy* (a store read that does not
+    know it), the ``oss`` text; :func:`_read_for` rewrites it for the caller's policy."""
+    policy = policy or OSS
+    message = f"{SOURCE_LABELS[Source.VAULT]} {detail}; sign in again with {sign_in_hint()}"
+    if policy.name_kiro_cli:
+        message += (
+            f". Removing it (`{_vault_logout_command()}`) makes Kiro Crew use kiro-cli's "
+            "sign-in instead"
+        )
+    return SignInError(message, CAUSE_SIGN_IN_UNUSABLE, Source.VAULT, detail=detail)
+
+
+def _kiro_cli_unusable(detail: str, policy: "Policy | None" = None) -> SignInError:
+    """kiro-cli's sign-in cannot be used; *policy* as for :func:`_unusable`."""
+    policy = policy or OSS
+    remedy = (
+        f"sign in again with `{KIRO_CLI_SIGN_IN_COMMAND}`"
+        if policy.name_kiro_cli
+        else f"sign in to Kiro Crew with {sign_in_hint()}"
     )
-
-
-def _kiro_cli_unusable(detail: str) -> SignInError:
     return SignInError(
-        f"{SOURCE_LABELS[Source.KIRO_CLI]} {detail}; sign in again with "
-        f"`{KIRO_CLI_SIGN_IN_COMMAND}`",
+        f"{SOURCE_LABELS[Source.KIRO_CLI]} {detail}; {remedy}",
         CAUSE_SIGN_IN_UNUSABLE,
         Source.KIRO_CLI,
+        detail=detail,
     )
+
+
+def _read_for(policy: Policy, read: Callable[[], Any]) -> Any:
+    """*read*'s answer, with an "unusable" refusal worded for *policy*.
+
+    The store readers are shared with callers that hold no policy, so they word a
+    refusal the ``oss`` way; an LTS caller gets the same cause with only Kiro Crew's
+    own sign-in named (D4).
+    """
+    try:
+        return read()
+    except SignInError as exc:
+        if policy.name_kiro_cli or not exc.detail:
+            raise
+        if exc.source is Source.VAULT:
+            raise _unusable(exc.detail, policy) from None
+        if exc.source is Source.KIRO_CLI:
+            raise _kiro_cli_unusable(exc.detail, policy) from None
+        raise
 
 
 def _disagree_message(vault_arn: str, cli_arn: str) -> str:
@@ -342,7 +393,7 @@ def _vault_rejected(token: Any) -> bool:
         return True
 
 
-def _vault_token(expected_arn: str) -> Selection:
+def _vault_token(expected_arn: str, policy: Policy) -> Selection:
     """The vault's sign-in with a live access token, refreshed if due, or raise."""
     from kiro_crew.auth.bridge import default_token_store
     from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
@@ -351,14 +402,14 @@ def _vault_token(expected_arn: str) -> Selection:
     try:
         token = run_coroutine(provider.current())
     except NotAuthenticated:
-        raise SignInError(_no_sign_in_message(), CAUSE_NO_SIGN_IN) from None
+        raise SignInError(_no_sign_in_message(policy), CAUSE_NO_SIGN_IN) from None
     except Exception as exc:
-        raise _unusable(f"could not be read or refreshed ({type(exc).__name__})") from None
+        raise _unusable(f"could not be read or refreshed ({type(exc).__name__})", policy) from None
     if not token.profile_arn:
         raise SignInError(_no_profile_message(), CAUSE_NOT_ELIGIBLE, Source.VAULT)
     if token.profile_arn != expected_arn:
         # The vault was rewritten between the selection and the refresh.
-        raise _unusable("changed while it was being read")
+        raise _unusable("changed while it was being read", policy)
     token_type = TOKEN_TYPE_EXTERNAL_IDP if token.auth_method == "external_idp" else ""
     return Selection(Source.VAULT, token.profile_arn, None, token.access_token, token_type)
 
@@ -459,7 +510,76 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
     return entries
 
 
+#: Inside :func:`one_kiro_cli_store_read`: the answer of the first read of kiro-cli's
+#: store that returned, once there is one. ``None`` outside every such block.
+_STORE_READ: ContextVar[Optional[list[Optional[_CliEntry]]]] = ContextVar(
+    "kiro_cli_store_read", default=None
+)
+
+
+#: Inside :func:`one_kiro_cli_store_read`: the relay check's definitive reads of
+#: kiro-cli's identity store (:func:`kiro_cli_identity_read`), by path. ``None``
+#: outside every such block.
+_IDENTITY_READ: ContextVar[Optional[Dict[str, Tuple[str, bool]]]] = ContextVar(
+    "kiro_cli_identity_read", default=None
+)
+
+
+@contextmanager
+def one_kiro_cli_store_read() -> Iterator[None]:
+    """Read kiro-cli's store at most once inside the block, for one answer built from it.
+
+    A reply that asks several sign-in questions (``GET /api/kas-bundle``, which the
+    dashboard polls) would otherwise read the store, and write its SEL audit row,
+    once per question. Inside the block the first read that returns is the answer for
+    every later one: that read is audited as every read is, and a later question reads
+    nothing. A read that raises is not kept, so the next question reads and audits
+    again. The relay check's identity read (:func:`kiro_cli_identity_read`) is shared
+    the same way. Nothing outlives the block. Only for one short answer: a sign-in that
+    changes inside the block is not seen.
+    """
+    token = _STORE_READ.set([])
+    identity_token = _IDENTITY_READ.set({})
+    try:
+        yield
+    finally:
+        _IDENTITY_READ.reset(identity_token)
+        _STORE_READ.reset(token)
+
+
+def kiro_cli_identity_read(path: Path, read: Callable[[], Tuple[str, bool]]) -> Tuple[str, bool]:
+    """*read*'s ``(fingerprint, definitive)`` for the store at *path*, once per block.
+
+    For ``acp.kas_route.kiro_cli_signed_out``, whose identity read
+    (``identity_fingerprint``) writes its own SEL audit rows and runs once per route
+    question. Inside :func:`one_kiro_cli_store_read` the first definitive answer for
+    *path* answers every later question, and a later question reads nothing. An
+    answer that is not definitive is not kept, so the next question reads and audits
+    again. Outside a block every call reads.
+    """
+    kept = _IDENTITY_READ.get()
+    key = str(path)
+    if kept is not None and key in kept:
+        return kept[key]
+    answer = read()
+    if kept is not None and answer[1]:
+        kept[key] = answer
+    return answer
+
+
 def _kiro_cli_entry() -> Optional[_CliEntry]:
+    """kiro-cli's stored sign-in (:func:`_read_kiro_cli_entry`), read once per
+    :func:`one_kiro_cli_store_read` block."""
+    kept = _STORE_READ.get()
+    if kept:
+        return kept[0]
+    entry = _read_kiro_cli_entry()
+    if kept is not None:
+        kept.append(entry)
+    return entry
+
+
+def _read_kiro_cli_entry() -> Optional[_CliEntry]:
     """kiro-cli's stored sign-in, ``None`` when it stores none, or raise (fail closed).
 
     ``None`` only for a store that is not there or holds no token row. A store that
@@ -704,8 +824,25 @@ def profile_eligible(profile_arn: str, policy: Policy = LTS) -> bool:
     return bool(profile_arn) or not policy.require_profile
 
 
+#: The one sign-in that yields an organisation profile the rules fetch accepts:
+#: company SSO (IAM Identity Center).
+ORGANISATION_PROVIDER = "idc"
+
+
+def provider_eligible(provider: str, policy: Policy = LTS) -> bool:
+    """May a sign-in with *provider* start under *policy*?
+
+    Under a policy that requires a profile, only :data:`ORGANISATION_PROVIDER`. A
+    Builder ID sign-in stores no profile, so once it is the vault's sign-in
+    :func:`select` refuses it as ``not_eligible`` and the LTS gate closes; a social
+    one is a personal account. For the surfaces that start a sign-in, so none
+    starts one the LTS checks would then refuse.
+    """
+    return provider == ORGANISATION_PROVIDER or not policy.require_profile
+
+
 def _select(policy: Policy) -> Tuple[Selection, Optional[_CliEntry]]:
-    vault = _vault_entry()
+    vault = _read_for(policy, _vault_entry)
     if vault is not None:
         vault_arn = vault.profile_arn or ""
         if not profile_eligible(vault_arn, policy):
@@ -713,16 +850,19 @@ def _select(policy: Policy) -> Tuple[Selection, Optional[_CliEntry]]:
         _mismatch(vault, policy)
         problem = None
         if not vault.is_usable() or _vault_rejected(vault):
-            problem = _unusable("has expired and cannot be renewed")
+            problem = _unusable("has expired and cannot be renewed", policy)
         return Selection(Source.VAULT, vault_arn, problem), None
-    cli = _kiro_cli_entry()
+    cli = _read_for(policy, _kiro_cli_entry)
     if cli is None:
-        raise SignInError(_no_sign_in_message(), CAUSE_NO_SIGN_IN)
+        raise SignInError(_no_sign_in_message(policy), CAUSE_NO_SIGN_IN)
     if not profile_eligible(cli.profile_arn, policy):
-        raise SignInError(_no_profile_message(Source.KIRO_CLI), CAUSE_NOT_ELIGIBLE, Source.KIRO_CLI)
+        # kiro-cli's sign-in is only a fallback for an empty vault. One that cannot
+        # serve this policy leaves nobody signed in, so the start offers Kiro Crew's
+        # own sign-in instead of exiting with a fix only kiro-cli could apply.
+        raise SignInError(_kiro_cli_no_profile_message(), CAUSE_NO_SIGN_IN, Source.KIRO_CLI)
     problem = None
     if not cli.live(datetime.now(timezone.utc)):
-        problem = _kiro_cli_unusable("has expired")
+        problem = _kiro_cli_unusable("has expired", policy)
     return Selection(Source.KIRO_CLI, cli.profile_arn, problem), cli
 
 
@@ -730,9 +870,10 @@ def select(*, policy: Policy = LTS) -> Selection:
     """The one sign-in, by presence, or raise :class:`SignInError`.
 
     A vault entry is the sign-in; with none, kiro-cli's. Raises for no sign-in, a store
-    that cannot be read, a sign-in with no profile (when *policy* requires one), and
-    two accounts (when *policy* refuses that). A lapsed sign-in is returned with
-    ``problem`` set. A plain store read: no refresh, no network, no spawn.
+    that cannot be read, a sign-in with no profile (when *policy* requires one; for
+    kiro-cli's, as no sign-in), and two accounts (when *policy* refuses that). A
+    lapsed sign-in is returned with ``problem`` set. A plain store read: no refresh,
+    no network, no spawn.
     """
     return _select(policy)[0]
 
@@ -750,9 +891,9 @@ def resolve(*, with_token: bool = False, policy: Policy = LTS) -> Selection:
     if not with_token:
         return chosen
     if chosen.source is Source.VAULT:
-        return _vault_token(chosen.profile_arn)
+        return _vault_token(chosen.profile_arn, policy)
     if cli is None:  # a kiro-cli selection always carries its entry
-        raise _kiro_cli_unusable("could not be read")
+        raise _kiro_cli_unusable("could not be read", policy)
     return replace(chosen, token=cli.token, token_type=cli.token_type)
 
 
@@ -785,7 +926,7 @@ def sign_in_command() -> tuple[str, bool]:
     except Exception:  # noqa: BLE001 - a status read never raises
         logger.debug("LTS sign-in command: vault unreadable", exc_info=True)
         start_url = region = ""
-    if not (start_url and _START_URL_RE.match(start_url)):
+    if not (start_url and _START_URL_RE.fullmatch(start_url)):
         return vault_sign_in_command(), False
     # Without the stored region, `kas login` starts the sign-in in the Builder ID
     # region, the wrong one for an Identity Center outside us-east-1.

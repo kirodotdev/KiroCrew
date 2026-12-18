@@ -693,6 +693,36 @@ class TestDataHomePointer:
         pointer = run_marker._DEFAULT_RUN_DIR / "gateway-5477.home"
         assert pointer.read_text(encoding="utf-8") == f"{config_dir()}\n\n"
 
+    @pytest.mark.parametrize("test_mode", [True, False], ids=["test-mode", "normal"])
+    def test_a_test_mode_gateway_leaves_no_pointer_in_the_default_run_dir(
+        self, run_marker, test_mode
+    ):
+        import threading
+        import types
+
+        from kiro_crew.slack.gateway_runtime import exit_path
+
+        gateway = types.SimpleNamespace(
+            _test_mode=test_mode, _marker_clear_pending=threading.Event()
+        )
+
+        exit_path._write_marker_worker(gateway, run_marker, 5477)
+
+        assert (run_marker._DEFAULT_RUN_DIR / "gateway-5477.home").exists() is not test_mode
+        assert run_marker.marker_ports() == [5477]
+
+    def test_a_default_home_gateway_without_a_pointer_keeps_the_ports_pointer(
+        self, run_marker, monkeypatch
+    ):
+        default_run = run_marker._DEFAULT_RUN_DIR
+        (default_run / "gateway-5476.home").write_text("/elsewhere\n", encoding="utf-8")
+        monkeypatch.setenv("KIROCREW_HOME", str(default_run.parent))
+
+        run_marker.write_marker(5476, publish_pointer=False)
+
+        assert (default_run / "gateway-5476.home").read_text(encoding="utf-8") == "/elsewhere\n"
+        assert run_marker.read_pid(5476) == os.getpid()
+
     def test_the_default_home_prune_leaves_another_homes_pointer(self, run_marker, monkeypatch):
         from kiro_crew import port_resolution
         from kiro_crew.config.paths import config_dir

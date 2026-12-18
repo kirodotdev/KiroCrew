@@ -35,7 +35,6 @@ function makeSpec(overrides: Partial<BotChannelSpec> = {}): BotChannelSpec {
     queryKey: `cov80-bot-${seq++}`,
     namespace: 'discord',
     logo: <span data-testid="brand-logo" />,
-    description: 'zz-description',
     host: 'zz.invalid',
     setupGuide: 'https://example.invalid/guide',
     guideBody: 'zz-guide-body',
@@ -424,5 +423,67 @@ describe('BotChannelPanel save', () => {
     await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
     await act(async () => { vi.advanceTimersByTime(6500) })
     expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+})
+
+describe('BotChannelPanel the notices follow the latest save', () => {
+  const press = async () => {
+    const btn = await saveBtn()
+    await act(async () => { fireEvent.click(btn) })
+  }
+  const THRESHOLD_NOTICE = /must be a number between 1 and 100/
+
+  it('drops the Saved line when the next save is rejected', async () => {
+    const saveConfig = vi.fn()
+      .mockResolvedValueOnce({ ok: true, restart_required: false, verify_warning: '' })
+      .mockRejectedValueOnce(new Error('zz-second-reason'))
+    renderPanel(makeSpec({ saveConfig }))
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    await press()
+    await waitFor(() => expect(screen.getByText('zz-second-reason')).toBeInTheDocument())
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it('drops the Saved line when the next save fails the threshold check', async () => {
+    renderPanel(makeSpec())
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '0' } })
+    await press()
+    expect(await screen.findByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second save's line for its own six seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPanel(makeSpec())
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    // Seven seconds after the first save, three after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second threshold notice for its own eight seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPanel(makeSpec())
+    await screen.findByText('Allowed user IDs')
+    fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '0' } })
+    await press()
+    expect(await screen.findByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    await press()
+    expect(await screen.findByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    // Nine seconds after the first notice, four after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    expect(screen.getByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500) })
+    expect(screen.queryByText(THRESHOLD_NOTICE)).not.toBeInTheDocument()
   })
 })

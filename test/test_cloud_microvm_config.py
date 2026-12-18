@@ -22,7 +22,7 @@ _COMPLETE = {
     "base_image_arn": "arn:aws:lambda:us-east-1:123456789012:microvm-image/al2023-base",
     "build_role_arn": "arn:aws:iam::123456789012:role/kirocrew-microvm-build",
     "recipe_bucket": "kirocrew-microvm-recipes-123456789012-us-east-1",
-    # The crew bundle ``packaging.build`` produced -- the same artifact the Fargate
+    # The crew bundle ``kirocrew crew-bundle`` produced -- the same artifact the Fargate
     # lane's crew layer is built from. Required on the build path, because a block
     # that can build and names no bundle would register a lane whose every launch
     # fails at preflight.

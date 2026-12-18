@@ -564,7 +564,7 @@ class TestSubagentChannelTransportDelivery:
             kind, _, value = target_id.partition(":")
             return (value, None) if kind == "user" and value else None
 
-        return SimpleNamespace(
+        transport = SimpleNamespace(
             channel_type=channel_type,
             capabilities=SimpleNamespace(
                 supports_proactive_send=proactive,
@@ -581,6 +581,9 @@ class TestSubagentChannelTransportDelivery:
             # test_channel_transport_outbound_authz owns the refusal path.
             may_send_to=lambda conversation_id, thread_id=None, principal="": True,
         )
+        # The base transport's ``send_markdown`` is the plain send.
+        transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
+        return transport
 
     def _make_info(self, parent_key):
         info = MagicMock()
@@ -631,6 +634,31 @@ class TestSubagentChannelTransportDelivery:
         )
         orch.slack.post_message.assert_not_awaited()
         orch.slack.open_dm.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_synthesized_reply_is_sent_as_markdown(self):
+        """The reply is the agent's markdown, so it takes the transport's markdown send."""
+        transport = self._fake_transport("telegram")
+        transport.send_markdown = AsyncMock(return_value="mid-1")
+        orch, mock_sm = self._setup(parent_channel="telegram:12345", transport=transport)
+        orch.sessions.get_thread = MagicMock(return_value="")
+        on_done = mock_sm.call_args[1]["on_done"]
+        info = self._make_info("telegram:kirocrew:direct:12345")
+
+        with (
+            patch(
+                "kiro_crew.slack.gateway.stream_and_collect",
+                new_callable=AsyncMock,
+                return_value="**synthesized** reply",
+            ),
+            self._permit_governance(),
+        ):
+            await on_done(info)
+
+        transport.send_markdown.assert_awaited_once_with(
+            "12345", "**synthesized** reply", thread_id=None
+        )
+        transport.send_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_origin_link_wins_over_stored_channel(self):

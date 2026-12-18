@@ -1,6 +1,6 @@
 /** The sidebar shell's interface: the props `ChatSidebar` takes, and the scope it
  *  hands the render owners it composes. */
-import type { useConnected } from '../../hooks/useConnected'
+import type { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import type { useDndSensors } from '../../hooks/useDndSensors'
 import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { CrewGroup } from '../../hooks/useInstanceSessions'
@@ -34,6 +34,7 @@ import type { useResumeAll } from './resumeAll'
 import type { useSidebarReveal } from './reveal'
 import type { SidebarRows } from './rows'
 import type { useSearchMatches } from './search'
+import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
 import type { useSessionSources } from './sessionSources'
@@ -197,7 +198,12 @@ export interface SidebarScope {
   newChatMenuOpen: boolean
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
+  /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
+   *  their chips so (the one trim; see `ChatSidebar`). */
+  slotSearchActive: boolean
   setSlotFilter: SetState<string>
+  /** "Search in this folder": the folder the session search keeps to (./searchScope). */
+  searchScope: SearchScope
   historyFilter: string
   setHistoryFilter: SetState<string>
   hasRemoteExecutedRow: boolean
@@ -223,6 +229,8 @@ export interface SidebarScope {
   setFolderCleanupOpen: SetState<boolean>
   /** Opens the folder cleanup on one folder's tree (folder ⋮ → "Close sessions and delete…"). */
   setFolderCleanupRoot: SetState<ChatFolder | null>
+  /** Opens the close-only panel on one folder's tree (folder ⋮ → "Close all sessions"); no folder is deleted. */
+  setFolderCloseAllRoot: SetState<ChatFolder | null>
   setManageTagsOpen: SetState<boolean>
   broadcastOpen: boolean
   setBroadcastOpen: SetState<boolean>
@@ -293,6 +301,7 @@ export interface SidebarScope {
   historySearchResults: ReturnType<typeof useSessionSources>['historySearchResults']
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
+  historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']
@@ -349,9 +358,14 @@ export interface SidebarScope {
   selectRecentPreset: ReturnType<typeof useSessionStatusFilters>['selectRecentPreset']
   commitRecentAmount: ReturnType<typeof useSessionStatusFilters>['commitRecentAmount']
   changeRecentUnit: ReturnType<typeof useSessionStatusFilters>['changeRecentUnit']
+  /** The key of a tab here that reads an Older Sessions hit's transcript and that the
+   *  chat page can show, or null when there is none. */
+  openHitSlot: (hitKey: string) => string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
+  // From `useGatewayConnecting`: the first socket is still opening, not an outage
+  gatewayConnecting: ReturnType<typeof useGatewayConnecting>
 
   // From `useHistoryPane`
   historyOpen: ReturnType<typeof useHistoryPane>['historyOpen']

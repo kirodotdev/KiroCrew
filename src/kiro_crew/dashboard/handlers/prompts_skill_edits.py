@@ -31,6 +31,8 @@ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.skills import SkillHasNestedSkills
+from kiro_crew.skills_uninstalled import UninstallNotRecorded
 
 from ._shared import (
     _capability_manager,
@@ -73,8 +75,11 @@ def _under_skill_write_lock(fn: Any, *args: Any) -> Any:
 # core-root copy. The literals must match the prefixes _resolve_skill_root and
 # _skill_key_roots use so read and write agree on territory. The ``package/``
 # prefix is intentionally NOT listed here — that territory is handled separately;
-# this guard covers the untracked kiro-user/ and kiro-workspace/ siblings.
-READONLY_SKILL_KEY_PREFIXES = ("kiro-user/", "kiro-workspace/")
+# this guard covers the untracked kiro-user/ and kiro-workspace/ siblings, and the
+# kiro-org/ and kiro-cloud/ skills Kiro cloud syncs (kiro_crew.kiro_cloud_skills).
+#: The last two are ``kiro_cloud_skills.REPLICA_KEY_PREFIXES`` (``test_kiro_cloud_skills``
+#: pins that), spelled out so this module binds no name from outside the facade family.
+READONLY_SKILL_KEY_PREFIXES = ("kiro-user/", "kiro-workspace/", "kiro-org/", "kiro-cloud/")
 
 
 async def api_skill_pin(request: web.Request) -> web.Response:
@@ -285,6 +290,66 @@ def _match_package_row(
     return None
 
 
+async def api_skills_uninstalled(request: web.Request) -> web.Response:
+    """GET /api/skills/-/uninstalled — shipped skills the user deleted.
+
+    A shipped skill deleted from the dashboard is recorded so the gateway's
+    builtin sync stops reinstalling it; this lists that record (filtered to
+    names the package still ships) so the dashboard can offer a restore.
+    """
+    state: DashboardState = request.app["state"]
+    skills = _get_skills(state)
+    names = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), skills.uninstalled_builtins
+    )
+    return web.json_response({"uninstalled": names})
+
+
+async def api_skill_restore_builtin(request: web.Request) -> web.Response:
+    """POST /api/skills/-/restore-builtin — body {name}. Reinstall a deleted shipped skill."""
+    denied = _deny_non_owner_skill_operation(request, "skill_restore_builtin")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    skills = _get_skills(state)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    name = str(body.get("name", "")).strip()
+    if not name:
+        return web.json_response({"error": "name required", "code": "name_required"}, status=400)
+    try:
+        ok = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _under_skill_write_lock, skills.restore_builtin, name
+        )
+    except Exception:
+        logger.exception("Restoring shipped skill %s failed", name)
+        ok = None
+    try:
+        _sel().log_tool_invocation(
+            session_key="",
+            agent="api",
+            source="dashboard",
+            tool_name="api_skill_restore_builtin",
+            tool_kind="skill",
+            outcome="ok" if ok else ("error" if ok is None else "rejected"),
+            metadata={"name": name},
+        )
+    except Exception:  # noqa: BLE001 — never 500 on an audit write
+        logger.debug("Could not audit skill restore outcome", exc_info=True)
+    if ok is None:
+        return web.json_response({"error": "internal error", "code": "internal_error"}, status=500)
+    if not ok:
+        return web.json_response(
+            {"error": f"'{name}' is not an uninstalled shipped skill", "code": "not_uninstalled"},
+            status=404,
+        )
+    return web.json_response({"ok": True})
+
+
 async def api_skill_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill.
 
@@ -344,7 +409,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"skill '{name}' is in a read-only territory "
-                    "(kiro-user/ and kiro-workspace/ skills are managed on disk, "
+                    f"({', '.join(READONLY_SKILL_KEY_PREFIXES)} skills are managed on disk, "
                     "not through this endpoint)"
                 ),
                 "code": "readonly_skill_prefix",
@@ -359,7 +424,25 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         # the ACL and renames it into place. On network-backed storage either can
         # stall long enough to matter to every other session sharing this loop, so
         # both go to a thread the way discover.py already routes the same two calls.
-        ok = await asyncio.to_thread(skills.delete_skill, name)
+        nested: list[str] = []
+        refusal = ""
+        not_recorded = ""
+        try:
+            # Under the write lock: deleting a built-in also records it as
+            # uninstalled, and restore re-runs the builtin sync under this same
+            # lock. Without it a restore's sync could read the record before this
+            # delete lands and then reinstall the skill this request just removed.
+            ok = await asyncio.to_thread(_under_skill_write_lock, skills.delete_skill, name)
+        except SkillHasNestedSkills as exc:
+            ok, nested, refusal = False, exc.nested, str(exc)
+        except UninstallNotRecorded as exc:
+            logger.warning("Skill delete was not recorded: %s", exc)
+            ok, not_recorded = False, str(exc)
+        metadata: dict[str, object] = {"name": name}
+        if nested:
+            metadata.update(reason="has_nested_skills", nested=nested)
+        if not_recorded:
+            metadata.update(reason="uninstall_not_recorded")
         try:
             _sel().log_tool_invocation(
                 session_key="",
@@ -367,11 +450,24 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
                 source="dashboard",
                 tool_name="api_skill_delete",
                 tool_kind="skill",
-                outcome="ok" if ok else "rejected",
-                metadata={"name": name},
+                outcome="ok" if ok else ("error" if not_recorded else "rejected"),
+                metadata=metadata,
             )
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill delete outcome", exc_info=True)
+        if not_recorded:
+            # The directory is gone but the record is not, so the next start
+            # reinstalls the skill: the delete did not finish.
+            return web.json_response(
+                {"error": not_recorded, "code": "skill_uninstall_not_recorded"}, status=500
+            )
+        if nested:
+            # A delete removes exactly the skill it names: the nested skills live
+            # inside this one's directory, so they go first, each by its own name.
+            return web.json_response(
+                {"error": refusal, "code": "skill_has_nested_skills", "nested": nested},
+                status=409,
+            )
         if not ok:
             return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
@@ -540,9 +636,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
                 )
     # A package key no listed row answers goes to the resolver, which still
     # refuses a bare key naming two distinct files.
-    if content is None and (
-        name.startswith("kiro-user/") or name.startswith("kiro-workspace/") or package_row_missed
-    ):
+    if content is None and (name.startswith(READONLY_SKILL_KEY_PREFIXES) or package_row_missed):
         # Open-standard kiro-cli skills are read-only here — load via the
         # same path-resolution logic used by the tree/file endpoints so the
         # detail modal can fetch SKILL.md regardless of which root the
@@ -631,7 +725,7 @@ async def api_skills_create(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"skill name '{safe_name}' is in a reserved read-only territory "
-                    "(kiro-user/ and kiro-workspace/ skills are managed on disk)"
+                    f"({', '.join(READONLY_SKILL_KEY_PREFIXES)} skills are managed on disk)"
                 ),
                 "code": "reserved_skill_prefix",
             },

@@ -68,10 +68,14 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_history_key,
     subagent_event_slot,
 )
+from kiro_crew.dashboard.crew_api_app_turn import message_target_refusal  # noqa: F401
 from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     clear_cron_item_recorded,
     cron_note_transition,
     recorded_cron_item,
+)
+from kiro_crew.dashboard.grep_lines import (  # noqa: F401 -- read by messaging_api.run_views
+    grep_line_indexes,
 )
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _pip_install_channel_available,
@@ -128,6 +132,7 @@ from kiro_crew.dashboard.messaging_api.channel_config_writes import (  # noqa: F
     _write_env_updates_locked,
 )
 from kiro_crew.dashboard.messaging_api.channel_delivery import (  # noqa: F401
+    _caller_agents,
     _channel_delivery_key,
     _channel_target_transport,
     _ChannelSendFailed,
@@ -139,8 +144,10 @@ from kiro_crew.dashboard.messaging_api.channel_delivery import (  # noqa: F401
     _owner_dm_target,
     _send_to_channel_target,
     _vet_app_messaging,
+    _vet_caller_messaging,
     _vet_channel_send,
     _vet_channel_target,
+    _vet_sender_messaging,
 )
 from kiro_crew.dashboard.messaging_api.channel_folder_backfill import (  # noqa: F401
     api_channel_folder_backfill,
@@ -150,6 +157,7 @@ from kiro_crew.dashboard.messaging_api.discord_settings import (  # noqa: F401
     _validate_discord_token,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
 )
 from kiro_crew.dashboard.messaging_api.feishu_settings import (  # noqa: F401
     _channel_sdk_status,
@@ -175,6 +183,8 @@ from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
+    api_notification_dnd_get,
+    api_notification_dnd_put,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -222,6 +232,7 @@ from kiro_crew.dashboard.messaging_api.run_control import (  # noqa: F401
     _retry_failed_run,
     _settle_collected_on_slot,
     _spawn_scope_refusal,
+    _stop_only_not_running,
     api_spawn_delete,
     api_spawn_lost,
     api_spawn_mark_collected,
@@ -231,13 +242,16 @@ from kiro_crew.dashboard.messaging_api.run_control import (  # noqa: F401
     api_spawn_stop_all,
 )
 from kiro_crew.dashboard.messaging_api.run_views import (  # noqa: F401
+    _answer_finished,
     _apply_result_view,
     _awaiting_spawn_approval,
+    _disk_tool_calls_field,
     _failover_fields,
     _parent_turn_holding,
     _redact,
     _session_turn_holding,
     _spawn_result_view,
+    _tool_calls_field,
     _worktree_field,
     api_spawn_list,
     api_spawn_status,
@@ -281,7 +295,6 @@ from kiro_crew.dashboard.messaging_api.spawn import (  # noqa: F401
     _inherited_backend_name,
     _kiro_cli_pick,
     _light_tier_pins,
-    _lts_kiro_successor,
     _parent_run_is_silent,
     _qualified_model_refusal,
     _requested_backend,
@@ -330,6 +343,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     PERSISTED_SUBAGENT_REPLAY_KEEP,
     PERSISTED_SUBAGENT_REPLAY_MAX_AGE_SECS,
     DashboardState,
+    _displaying_slot,
     _redact_note_value,
     load_window_off_loop,
 )
@@ -361,7 +375,7 @@ from kiro_crew.messaging.renderer import (  # noqa: F401
 from kiro_crew.messaging.transport import (  # noqa: F401
     DM_TARGET_PREFIX,
     delivery_confirmed,
-    sole_direct_target,
+    owner_direct_target,
 )
 from kiro_crew.milestones import record_when as record_milestone_when  # noqa: F401
 from kiro_crew.notifications.bus import (  # noqa: F401
@@ -404,6 +418,10 @@ from kiro_crew.subagent_manager.admission.types import (  # noqa: F401
     QueuedReadUnavailable,
     QueuedRun,
     QueuedRunListing,
+)
+from kiro_crew.subagent_manager.card_tool_results import (  # noqa: F401 -- read by run_views
+    TOOL_CALLS_FILE,
+    read_tool_calls,
 )
 from kiro_crew.subagent_persistence import (  # noqa: F401
     DISMISSAL_FAILED,
@@ -657,7 +675,8 @@ async def api_send_message(request: web.Request) -> web.Response:
     to that channel's configured owner. The Slack-only options are refused, not
     ignored, when combined with a channel session (see ``_SLACK_ONLY_BODY_FIELDS``).
 
-    ``_read_send_message`` reads and refuses the body (and delivers a configured
+    ``_read_send_message`` reads and refuses the body (including a local grant's
+    send to anywhere but the owner's notification, and delivers a configured
     ``channel_type`` + ``target_id`` itself), and the fallback legs, the audit row
     and the response are built in ``messaging_api.proactive_send``. The redaction and authorization of the
     Slack target and the origin-session injection stay here.

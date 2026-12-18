@@ -13,6 +13,7 @@ from kiro_crew.memory_recall import (
     MAX_RECALL_PAYLOAD_BYTES,
     _transport_size,
     bound_recall_payload,
+    context_line_head,
     recall_json,
     v2_operating_point,
 )
@@ -68,6 +69,54 @@ def test_large_cjk_mcp_payload_marks_actual_outer_envelope_truncation():
     assert selected["retrieval"]["episodes"][0]["text_truncated"] is True
     assert "[truncated]" in selected["episodic_context"]
     assert _transport_size(wire, mcp_envelope=True) <= MAX_RECALL_PAYLOAD_BYTES
+
+
+def test_context_lines_date_each_fact_and_episode_so_a_restated_rule_reads_apart():
+    payload = {
+        "semantic_context": "",
+        "episodic_context": "",
+        "lessons_context": "",
+        "retrieval": {
+            "facts": [
+                {
+                    "id": "key:rule.general",
+                    "snippet": "rule.general: three messages",
+                    "updated_at": "2026-12-01T15:53:44",
+                },
+                {
+                    "id": "key:rule.pr",
+                    "snippet": "rule.pr: four messages",
+                    "updated_at": "2026-11-26T17:49:58",
+                },
+                {"id": "key:undated", "snippet": "undated: value", "updated_at": "not a date"},
+            ],
+            "episodes": [
+                {"id": "episode-old", "text": "asked for four", "created_at": "2026-11-26T09:00:00"}
+            ],
+        },
+    }
+
+    bounded = bound_recall_payload(payload)
+
+    assert bounded["semantic_context"].splitlines()[1:4] == [
+        "[memory:key:rule.general] (recorded 2026-12-01) rule.general: three messages",
+        "[memory:key:rule.pr] (recorded 2026-11-26) rule.pr: four messages",
+        "[memory:key:undated] undated: value",
+    ]
+    assert (
+        "[memory:episode-old] (recorded 2026-11-26) asked for four\n" in bounded["episodic_context"]
+    )
+
+
+def test_recall_budget_counts_the_dated_line_it_renders(env):
+    tier = env.tiers[""]
+    for index in range(12):
+        tier.set_semantic(f"project.database_{index}", "PostgreSQL database", 1.0, "user_explicit")
+    for cap in (300, 600, 3000):
+        result = tier.recall("PostgreSQL database", cap=cap)
+        assert result["retrieval"]["facts"]
+        assert "(recorded " in result["semantic_context"]
+        assert result["total_chars"] <= cap
 
 
 @pytest.mark.parametrize(
@@ -250,7 +299,9 @@ def test_unicode_and_metadata_overhead_fit_whole_payload_with_matching_ids(env, 
     else:
         assert "operating_point" not in result["retrieval"]
     for row in result["retrieval"]["facts"]:
-        assert f"[memory:{row['id']}] {row['snippet']}" in result["semantic_context"]
+        head = context_line_head(row, episodic=False)
+        assert f"(recorded {row['updated_at'][:10]}) " in head
+        assert f"{head}{row['snippet']}" in result["semantic_context"]
         assert "embedding" not in row and "value_json" not in row
     assert len(tier.get_all_semantic()) == 18
 
@@ -339,9 +390,10 @@ async def test_actual_stdio_frame_counts_nested_json_escaping_and_content_wrappe
     )
     for row in selected["retrieval"]["facts"]:
         assert "snippet" not in row
-        assert f"[memory:{row['id']}] " in selected["semantic_context"]
+        head = context_line_head(row, episodic=False)
+        assert head in selected["semantic_context"]
         source = next(item for item in payload["retrieval"]["facts"] if item["id"] == row["id"])
-        line = selected["semantic_context"].split(f"[memory:{row['id']}] ", 1)[1].split("\n", 1)[0]
+        line = selected["semantic_context"].split(head, 1)[1].split("\n", 1)[0]
         body = line.removesuffix("… [truncated]")
         assert body and source["snippet"].startswith(body)
 
@@ -380,7 +432,10 @@ async def test_final_redaction_cannot_expand_context_past_requested_char_budget(
     assert payload["total_chars"] <= 3000
     assert len(response.body) <= MAX_RECALL_PAYLOAD_BYTES
     for row in payload["retrieval"]["facts"]:
-        assert f"[memory:{row['id']}] {row['snippet']}" in payload["semantic_context"]
+        assert (
+            f"{context_line_head(row, episodic=False)}{row['snippet']}"
+            in payload["semantic_context"]
+        )
     monkeypatch.setattr(learn.mcp_core, "require_strict_session_key", lambda *args: ("test", ""))
     monkeypatch.setattr(learn.mcp_core, "_get", lambda *args, **kwargs: payload)
     wire = learn.memory_recall("memory_recall", {"query": "PostgreSQL database"})

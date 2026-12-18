@@ -1,7 +1,8 @@
 """The built-in denied-command catalog, its linear matcher and the evaluator seam.
 
-The catalog is the configurable tier: every row is DEFAULT-ON, user-disableable
-from the security settings surface, and force-pinnable by a governance policy.
+The default catalog is configurable: its rows are DEFAULT-OFF, turned on by the
+owner from the security settings surface, and force-pinnable by a governance policy.
+Separate pin-only compatibility rows are enforced and displayed only when pinned.
 That makes it the opposite of the keystone in ``paths`` -- a row here can be
 turned off, so nothing that must always hold may live here alone.
 
@@ -43,12 +44,13 @@ import re
 import sys as _sys
 from typing import TYPE_CHECKING
 
-from .denied_rules_catalog import BUILTIN_DENIED_RULES, DeniedCommandRule
+from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES, DeniedCommandRule
 from .denied_rules_tables import (  # noqa: F401
     _GIT_PUBLISH_FLOOR_BY_ID,
     _GIT_PUBLISH_FLOOR_NOTES,
     _GIT_PUBLISH_RULE_PATTERNS,
     _GIT_PUBLISH_UNGATED,
+    _GRANTS_ARGV_PATTERN,
     _INTERPRETER_RULE_PATTERNS,
     _LITERAL_CONCAT_RE,
     _RULE_ID_BY_PATTERN,
@@ -57,6 +59,7 @@ from .denied_rules_tables import (  # noqa: F401
     _SELF_PROTECTION_FLOOR_NOTES,
     _SELF_PROTECTION_FLOOR_PATTERNS,
     BUILTIN_DENY_PATTERNS,
+    _grants_argv_hit,
 )
 from .diagnostics import RefusalDiagnostic, annotate_refusal, refusal_diagnostic
 from .shell_normalizer import _SHELL_ACTIVE_CHARS
@@ -94,6 +97,11 @@ _LEGACY_RULE_ID_BY_PATTERN: dict[str, str] = {
     # against an older catalog pins; the row itself is anchored to the command
     # token (``_NETCAT_EXEC_PATTERN``) and stays force-pinnable under that pin.
     "nc -e.*": "reverse-shell-nc",
+    # Prior spellings of the three ``pipe-to-shell`` rows, without the ``\b`` after the
+    # shell's name; a policy written against an older catalog pins them.
+    "curl .* \\| bash": "pipe-to-shell-curl-bash",
+    "curl .* \\| sh": "pipe-to-shell-curl-sh",
+    "wget .* \\| bash": "pipe-to-shell-wget-bash",
     # Prior spellings of the two interpreter-payload rows, with ``(?:\w+\.)?`` before
     # their call names; a policy written against an older catalog pins them.
     (
@@ -202,6 +210,22 @@ def pinned_builtin_command_ids() -> set[str]:
         return set()
 
 
+def unloadable_profile_pin_ids() -> set[str]:
+    """Every pin-only row id while a governance profile could not be loaded.
+
+    Such a profile may pin those rows, and a lost bind leaves no surface to
+    enforce them, so they are refused everywhere until it loads. Empty otherwise;
+    an error fails closed.
+    """
+    try:
+        from kiro_crew.platform.governance_profiles import profile_load_failed
+
+        failed = profile_load_failed()
+    except Exception:
+        failed = True
+    return {rule.id for rule in PIN_ONLY_DENIED_RULES} if failed else set()
+
+
 def pinned_builtin_command_ids_for_snapshot() -> set[str]:
     """Built-in rule ids pinned by the ceiling OR by ANY loaded profile.
 
@@ -233,7 +257,7 @@ def pinned_builtin_command_ids_for_snapshot() -> set[str]:
         ids |= _resolved_pin_ids(all_profile_pinned_commands(), "profile-pin")
     except Exception:
         pass
-    return ids
+    return ids | unloadable_profile_pin_ids()
 
 
 class EffectiveDenied(list[str]):
@@ -250,41 +274,116 @@ class EffectiveDenied(list[str]):
         self.shipped: frozenset[str] = frozenset(shipped)
 
 
+def owner_enabled_rule_ids(
+    enabled_ids: "Iterable[str]", disabled_ids: "Iterable[str]", disable_all: bool
+) -> frozenset[str]:
+    """The rule ids the owner turned on: in ``enabled_ids``, not in ``disabled_ids``.
+
+    Empty while ``disable_all`` is set. Governance pins and the floors are not part
+    of it; :func:`compute_effective_denied` adds the pins.
+    """
+    if disable_all:
+        return frozenset()
+    return frozenset(enabled_ids) - frozenset(disabled_ids)
+
+
 def compute_effective_denied(
     rules: "list[DeniedCommandRule]",
     disabled_ids: "Iterable[str]",
     disable_all: bool,
     user_added: "Iterable[str]",
     governance_pins: "Iterable[str]",
+    *,
+    enabled_ids: "Iterable[str] | None" = None,
 ) -> list[str]:
     """Resolve the effective regex-tier deny list (pure, deterministic).
 
     Returns the ordered, de-duplicated list of REGEX strings to enforce:
 
     1. For each rule in ``rules`` (input order), include ``rule.pattern`` if
-       ``(not disable_all and rule.id not in disabled_ids) or rule.id in
-       governance_pins``.  A governance pin re-adds a rule even when the user
-       individually disabled it OR set disable-all — tightest-wins: an
-       enterprise pin cannot be opted out.
-    2. Append every entry of ``user_added`` verbatim (the user's own regexes).
-    3. De-duplicate preserving first-seen order.
+       ``rule.id`` is on (:func:`owner_enabled_rule_ids`: in ``enabled_ids``, not
+       in ``disabled_ids``, and ``disable_all`` false) or ``rule.id in
+       governance_pins``. A governance pin adds a rule even when the owner left it
+       off, disabled it or set disable-all (tightest-wins): an enterprise pin
+       cannot be opted out.
+
+       ``enabled_ids`` is the owner's opt-in list. Every built-in rule ships off,
+       so a caller that resolves keystone state passes that list, empty when the
+       owner turned nothing on (``resolve_effective_denied_regexes``,
+       :func:`default_effective_denied`, computer-use typed text). ``None`` is the
+       arithmetic over the rule list the caller chose itself, every rule in
+       ``rules`` taken as turned on: what :func:`catalog_effective_denied` and a
+       test of one row use.
+    2. Include a pin-only compatibility row when its id is in ``governance_pins``
+       or the owner turned it on (in ``enabled_ids``, under the same
+       ``disabled_ids`` / ``disable_all`` rule as step 1). Settings lists such a
+       row while a governance profile pins it, so an owner's opt-in there must
+       hold in every session, not only in sessions bound to that profile. A
+       pin-only row nobody pinned or turned on stays off; with ``enabled_ids``
+       ``None`` only the ids in ``rules`` count as turned on, so none is added.
+    3. Append every entry of ``user_added`` verbatim (the user's own regexes).
+    4. De-duplicate preserving first-seen order.
 
     The result is an :class:`EffectiveDenied` recording which entries came only
-    from step 1, so a caller that passes it on passes their provenance too.
+    from steps 1 and 2, so a caller that passes it on passes their provenance too.
 
-    No I/O, no config reads, no globals mutated — callers (the hooks gate) own
-    where ``disabled_ids`` / ``disable_all`` / ``user_added`` / ``governance_pins``
-    come from.
+    No I/O, no config reads, no globals mutated: callers (the hooks gate) own
+    where ``enabled_ids`` / ``disabled_ids`` / ``disable_all`` / ``user_added`` /
+    ``governance_pins`` come from.
     """
-    disabled = set(disabled_ids)
+    on = owner_enabled_rule_ids(
+        [r.id for r in rules] if enabled_ids is None else enabled_ids, disabled_ids, disable_all
+    )
     pins = set(governance_pins)
     shipped: list[str] = []
     for rule in rules:
-        if (not disable_all and rule.id not in disabled) or rule.id in pins:
+        if rule.id in on or rule.id in pins:
             shipped.append(rule.pattern)
+    shipped.extend(
+        rule.pattern for rule in PIN_ONLY_DENIED_RULES if rule.id in pins or rule.id in on
+    )
     authored = list(user_added)
     own = set(authored)
     return EffectiveDenied(dict.fromkeys(shipped + authored), (p for p in shipped if p not in own))
+
+
+def _pins_in_force() -> set[str]:
+    """The active ceiling's pins plus every pin-only row while a profile failed to load.
+
+    A pin failure resolves to no ceiling pins, never to an error.
+    """
+    try:
+        pins = pinned_builtin_command_ids()
+    except Exception:
+        pins = set()
+    return pins | unloadable_profile_pin_ids()
+
+
+def default_effective_denied(*, enabled_ids: "Iterable[str]" = ()) -> list[str]:
+    """The set for a caller with no keystone state: the pinned rows only.
+
+    Every built-in row ships off, so the default is the rows the active ceiling pins
+    (an in-memory read) plus every pin-only row while a profile could not be loaded
+    (``unloadable_profile_pin_ids``, which re-stats the profiles dir only off the
+    event loop). *enabled_ids* adds rows an owner turned on when the caller has
+    read them. A pin failure keeps that set: it never drops a row the owner
+    turned on, and never turns a row on that the owner did not.
+    """
+    return compute_effective_denied(
+        BUILTIN_DENIED_RULES, (), False, (), _pins_in_force(), enabled_ids=enabled_ids
+    )
+
+
+def catalog_effective_denied() -> list[str]:
+    """Every default catalog row plus the pins in force.
+
+    What :func:`is_denied` judges against when its caller passes no set, which makes
+    it the catalog's own reading of a command: whether ANY shipped row matches it.
+    No gate that enforces a command passes no set; each passes the effective set
+    its keystone state resolves to (built-ins off unless turned on), or
+    :func:`default_effective_denied` when it has none.
+    """
+    return compute_effective_denied(BUILTIN_DENIED_RULES, (), False, (), _pins_in_force())
 
 
 def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | None":
@@ -295,8 +394,9 @@ def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | No
     holds the effective set as patterns. This is the one translation, done once
     per tool call.
 
-    ``None`` in, ``None`` out — and ``None`` means "all enabled" to every consumer,
-    so the fail-closed default survives the round trip. A pattern with no catalog
+    ``None`` in, ``None`` out — and ``None`` means "all enabled" to every consumer
+    (the catalog's own reading, as ``is_denied`` with no set). A gate that enforces
+    a command passes its resolved set, never ``None``. A pattern with no catalog
     id (a user-added regex) contributes nothing, which is correct: those rules have
     no always-on branch to gate.
     """
@@ -306,12 +406,16 @@ def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | No
     return frozenset(rid for rid in ids if rid is not None)
 
 
-def builtin_denied_rules() -> list[dict]:
-    """Return the built-in rule catalog as plain dicts for API serialization.
+def builtin_denied_rules(governance_pins: "Iterable[str]" = ()) -> list[dict]:
+    """Serialize default rows plus compatibility rows named by explicit pin ids.
 
-    Each entry has exactly ``{id, pattern, category, description}``.  Handlers
-    consume this so they never need to import the ``DeniedCommandRule`` dataclass.
+    Each entry has exactly ``{id, pattern, category, description}``. This is
+    pure: callers resolve ceiling/profile pins off the event loop and pass them
+    explicitly. Without pins, only the default rows are returned (each ships off;
+    the snapshot says which are on).
     """
+    pins = set(governance_pins)
+    visible = [*BUILTIN_DENIED_RULES, *(r for r in PIN_ONLY_DENIED_RULES if r.id in pins)]
     return [
         {
             "id": r.id,
@@ -319,7 +423,7 @@ def builtin_denied_rules() -> list[dict]:
             "category": r.category,
             "description": r.description,
         }
-        for r in BUILTIN_DENIED_RULES
+        for r in visible
     ]
 
 
@@ -328,16 +432,16 @@ def edition_denied_rules() -> list[DeniedCommandRule]:
 
     Reads ``current_context().denied_rules.denied_rules()`` (the
     ``DeniedRuleProvider`` seam) and returns only entries safe to union into the
-    DISABLEABLE regex tier.  Unlike the ``SecurityOverlay`` floor these rules ARE
-    user-disableable — the whole point of the seam — so they are resolved by
-    ``compute_effective_denied`` exactly like a built-in and honour
-    ``disabled_ids`` / ``disable_all``.
+    TOGGLEABLE regex tier.  Unlike the ``SecurityOverlay`` floor these rules are
+    the owner's to turn on and off — the whole point of the seam — so they are
+    resolved by ``compute_effective_denied`` exactly like a built-in: off until
+    ``enabled_ids`` names them, and ``disabled_ids`` / ``disable_all`` still win.
 
     Rejected (skipped with a warning, never raised):
 
     * a non-:class:`DeniedCommandRule` entry, or one with a blank ``id`` /
       ``pattern`` — there would be nothing to key an opt-out on;
-    * an ``id`` colliding with a BUILT-IN rule id — ``disabled_ids`` is one flat
+    * an ``id`` colliding with a BUILT-IN rule id — ``enabled_ids`` is one flat
       set, so a collision would make one rule's toggle silently move the other.
       The built-in wins, mirroring the ADD-only de-dupe the skill-discovery seam
       uses for provider names;
@@ -405,12 +509,11 @@ def edition_denied_rules() -> list[DeniedCommandRule]:
             # cap defeats it. Same reasoning as the check above: a rule that scans
             # only a prefix is bypassable, and publishing it as enforcing would
             # make the panel claim a guarantee the matcher does not give. An
-            # edition wanting this pattern rewrites it without a top-level ``.*``
-            # (a bounded gap such as ``[^;&|\n]*`` keeps it one fragment), or uses
+            # edition wanting this pattern writes fixed text before each top-level
+            # ``.*``, or a bounded gap such as ``[^;&|\n]*`` (one fragment), or uses
             # the un-weakenable overlay if it truly needs the loose form.
             logger.warning(
-                "edition denied rule %s would only scan the first %d chars "
-                "(top-level '.*' or an over-consuming gap); skipped",
+                "edition denied rule %s would only scan the first %d chars; skipped",
                 rid,
                 _DENY_FALLBACK_SCAN_MAX_CHARS,
             )
@@ -699,6 +802,8 @@ def _redos_prone(pattern: str) -> bool:
                 return None, idx + 1
             k += 1  # consume ``}``
             spec = "".join(body)
+            if not spec.isascii():  # ``re`` reads only ASCII digits: a literal brace
+                return None, idx + 1
             if "," in spec:
                 _, _, hi = spec.partition(",")
                 hi = hi.strip()
@@ -852,7 +957,7 @@ def _polynomial_backtracking_prone(pattern: str) -> bool:
             close = pattern.find("}", idx)
             if close != -1:
                 body = pattern[idx + 1 : close]
-                if body and all(c.isdigit() or c == "," for c in body):
+                if body and all(c in "0123456789," for c in body):
                     hi = body.split(",")[-1] or "inf"
                     if hi == "inf" or (hi.isdigit() and int(hi) > 1):
                         return close + 1
@@ -1058,14 +1163,95 @@ def _frags_can_underconsume(frags: list[str]) -> bool:
     return False
 
 
+def _one_line_fixed_width(frag: str) -> bool:
+    """True when every match of ``frag`` has the same length and holds no line break.
+
+    Syntactic and conservative: no quantifier, ``{``, alternation, group,
+    back-reference, ``$`` or ``\\Z``; an escape is punctuation or one of ``\\b \\A
+    \\d \\w \\S``; a character class must not match a line break. The leftmost
+    match of such a fragment is also its earliest-ending one, so a forward walk that
+    takes it can never strand a later fragment the whole regex would have matched.
+    """
+    i, n = 0, len(frag)
+    while i < n:
+        c = frag[i]
+        if c == "\\":
+            nxt = frag[i + 1 : i + 2]
+            if (nxt.isalnum() and nxt not in "bAdwS") or nxt == "\n":
+                return False
+            i += 2
+        elif c == "[":
+            j = i + (2 if frag[i + 1 : i + 2] == "^" else 1)
+            j += 1 if frag[j : j + 1] == "]" else 0
+            while j < n and frag[j] != "]":
+                j += 2 if frag[j] == "\\" else 1
+            try:
+                if re.fullmatch(frag[i : j + 1], "\n", re.IGNORECASE):
+                    return False
+            except re.error:
+                return False
+            i = j + 1
+        elif c in "*+?{}()|$\n":
+            return False
+        else:
+            i += 1
+    return True
+
+
+def _exact_split(linear: str, frags: list[str]) -> bool:
+    """True when the uncapped walk over ``frags`` gives ``re.search``'s answer.
+
+    Every fragment before the last must pass ``_one_line_fixed_width`` (one fragment
+    has none before it), and the pattern must be free of polynomial backtracking,
+    since the walk has no length cap. With several fragments a possessive ``.*+``
+    also keeps the capped engine: that gap never gives back what it took, and the
+    walk reads it as a plain ``.*``.
+    """
+    fixed = all(_one_line_fixed_width(f) for f in frags[:-1])
+    if len(frags) > 1 and ".*+" in linear:
+        return False
+    return fixed and not _polynomial_backtracking_prone(linear)
+
+
+def _line_walk(frag_res: "list[re.Pattern[str]]", text: str) -> bool:
+    """The fragment walk with every gap kept inside one line, as the whole regex's is.
+
+    Every fragment before the last holds no line break, so they sit on one line,
+    searched in order up to its end; the last one may start no later than that end.
+    Its leftmost match is reused while it starts at or after ``pos``, so the walk
+    stays linear in ``text``.
+    """
+    *heads, last = frag_res
+    hit: "re.Match[str] | None" = None
+    start = 0
+    while start <= len(text):
+        end = text.find("\n", start)
+        end = len(text) if end < 0 else end
+        pos = start
+        for frag_re in heads:
+            m = frag_re.search(text, pos, end)
+            if m is None:
+                break
+            pos = m.end()
+        else:
+            if hit is None or hit.start() < pos:
+                hit = last.search(text, pos)
+                if hit is None:
+                    return False
+            if hit.start() <= end:
+                return True
+        start = end + 1
+    return False
+
+
 def _matches_full_input(pattern: str) -> bool:
     """True when :class:`_DenyMatcher` scans the WHOLE input for ``pattern``.
 
     A pattern reaches the length-bounded window (``_DENY_FALLBACK_SCAN_MAX_CHARS``)
-    unless it is a parity-tested built-in OR splits into exactly one fragment. One
-    fragment means no top-level ``.*``, hence no gap the forward-only matcher could
-    fail to backtrack across, so its single ``re.search`` is full-input and exactly
-    equivalent to the bounded path's semantics without the cap.
+    unless it is a parity-tested built-in, splits into exactly one fragment, or
+    splits into several whose non-final ones have a fixed width and hold no line
+    break (``_exact_split``). In those cases the forward-only walk finds a match
+    exactly when the whole regex does, so it runs over the full input without the cap.
 
     This exists so a caller can ask the question BEFORE publishing a rule, rather
     than discovering after the fact that the row it advertised as enforcing is
@@ -1081,7 +1267,9 @@ def _matches_full_input(pattern: str) -> bool:
         frags = _split_deny_frags(linear)
     except re.error:
         return False
-    return len(frags) == 1 and not _frags_can_underconsume(frags)
+    if _frags_can_underconsume(frags):
+        return False
+    return len(frags) == 1 or _exact_split(linear, frags)
 
 
 class _DenyMatcher:
@@ -1090,23 +1278,22 @@ class _DenyMatcher:
     Built once per pattern (memoized in ``_DENY_MATCHER_CACHE``).  ``match``
     returns whether the ORIGINAL pattern would match anywhere in ``text``:
 
-    * Fragment path (BUILT-INS ONLY) — the pattern is split on its top-level
-      ``.*`` gaps and the fragments are searched in order with an advancing
-      ``re.search(text, pos)`` (equivalent to ``frag0.*frag1.*…`` but linear-time,
-      no length bound). The 137 built-ins were authored for kiro-cli's RE2-style
-      engine and are parity-tested to be fragment-safe (no backtracking-dependent
-      construct — no ``(a|b)`` before a ``.*``, no greedy variable-width tail on a
-      non-final fragment).
-    * Bounded path (USER CUSTOM REGEXES + any built-in with a top-level
-      alternation) — compiled whole and matched against a length-bounded prefix,
-      giving EXACT ``re.search`` semantics (backtracking preserved). A
-      user-supplied pattern is NEVER run through the forward-only fragment
-      matcher: that matcher commits to each fragment's first match and cannot
+    * Fragment path (built-ins, and any pattern ``_exact_split`` accepts) — the
+      pattern is split on its top-level ``.*`` gaps and the fragments are searched
+      in order with an advancing ``re.search(text, pos)`` (equivalent to
+      ``frag0.*frag1.*…`` but linear-time, no length bound). The 137 built-ins
+      were authored for kiro-cli's RE2-style engine and are parity-tested to be
+      fragment-safe. Any other pattern takes this path only when every fragment
+      before the last has a fixed width and holds no line break, and then each
+      gap stays inside one line (``_line_walk``), which makes the walk exact.
+    * Bounded path (every other user or edition pattern, and any built-in with a
+      top-level alternation) — compiled whole and matched against a
+      length-bounded prefix, giving EXACT ``re.search`` semantics (backtracking
+      preserved). The walk commits to each fragment's first match and cannot
       backtrack across a ``.*`` gap, so a pattern like ``(ab|a).*b`` (or a greedy
-      ``rm .+.*x``) would UNDER-match and let a denied command through. Routing
-      all user patterns to the exact bounded engine closes that fidelity class
-      entirely — and it is ReDoS-safe because ``is_safe_user_regex`` already
-      rejected catastrophic-backtracking patterns at add-time and here.
+      ``rm .+.*x``) would UNDER-match there and let a denied command through.
+      ReDoS-safe because ``is_safe_user_regex`` already rejected
+      catastrophic-backtracking patterns at add-time and here.
 
     Defense-in-depth: a pattern that fails ``is_safe_user_regex`` (a
     catastrophic-backtracking construct, only reachable via an already-stored
@@ -1117,12 +1304,16 @@ class _DenyMatcher:
     (``re.error``) is likewise disabled so one bad rule cannot wedge the gate.
     """
 
-    __slots__ = ("_frag_res", "_whole_re", "_bounded", "_disabled")
+    __slots__ = ("_frag_res", "_whole_re", "_bounded", "_by_line", "_disabled", "_grants_argv")
 
     def __init__(self, pattern: str) -> None:
+        # The grants row is matched in code, and its pattern never matches as a
+        # regex: see ``denied_rules_tables._grants_argv_hit``.
+        self._grants_argv = pattern == _GRANTS_ARGV_PATTERN
         self._frag_res: "list[re.Pattern[str]]" = []
         self._whole_re: "re.Pattern[str] | None" = None
         self._bounded = False
+        self._by_line = False
         self._disabled = False
         if not is_safe_user_regex(pattern):
             # Either malformed or ReDoS-prone — refuse to run it (built-ins never
@@ -1131,25 +1322,24 @@ class _DenyMatcher:
             self._disabled = True
             return
         linear = _linearize_deny_pattern(pattern)
-        # A USER custom pattern (not one of the built-ins) is matched by the exact
-        # bounded engine, never the forward-only fragment matcher — the latter
-        # cannot faithfully emulate ``re.search`` backtracking (``(ab|a).*b``,
-        # greedy ``.+`` before ``.*``, etc.), which would UNDER-match and let a
-        # denied command through.  Built-ins are RE2-authored + parity-tested, so
-        # they keep the fast fragment path.
+        # A pattern that is not a built-in takes the forward-only fragment walk
+        # only where the walk is exact (``_exact_split``); elsewhere the walk would
+        # UNDER-match (``(ab|a).*b``, greedy ``.+`` before ``.*``) and let a denied
+        # command through, so the exact bounded engine keeps it.
         is_builtin = pattern in _RULE_ID_BY_PATTERN
         try:
             frags = None if _has_top_level_alternation(linear) else _split_deny_frags(linear)
             # A pattern with NO top-level ``.*`` splits into exactly one fragment,
-            # and a one-fragment match IS ``re.search`` over the whole input: there
-            # is no gap to fail to backtrack across, and ``_frags_can_underconsume``
-            # inspects only ``frags[:-1]``, which is empty. So the under-match risk
-            # that restricts the fragment path to parity-tested built-ins cannot
-            # arise, and such a pattern gets FULL-INPUT matching whoever authored
-            # it. This is what keeps an edition-contributed or user-added rule from
-            # being silently capped at ``_DENY_FALLBACK_SCAN_MAX_CHARS`` — a rule
-            # that only scans a 2000-char prefix is bypassed by padding, which is
-            # not a control the Settings panel should show as enforcing.
+            # and a one-fragment match IS ``re.search`` over the whole input. With
+            # several fragments, a fixed-width fragment's leftmost match from
+            # ``pos`` is also its earliest-ending one, so when every fragment
+            # before the last is fixed-width and holds no line break, the walk
+            # with each gap kept inside one line (``_line_walk``, as the whole
+            # regex's ``.`` is) finds a match exactly when the whole regex does.
+            # Such a pattern gets FULL-INPUT matching
+            # whoever authored it: a rule that only scans a 2000-char prefix is
+            # bypassed by padding, which is not a control the Settings panel
+            # should show as enforcing.
             #
             # Gated on ``_polynomial_backtracking_prone``: removing the length cap
             # also removes what made POLYNOMIAL backtracking harmless. ``a+a+$``
@@ -1157,13 +1347,10 @@ class _DenyMatcher:
             # measures ~3.5s against 2,000 characters, which is a stall of the
             # synchronous gate. Such a pattern keeps the bounded engine it already had;
             # only patterns that are free to run unbounded get the full-input path.
-            single_fragment = (
-                frags is not None and len(frags) == 1 and not _polynomial_backtracking_prone(linear)
-            )
             if (
                 frags is None
                 or _frags_can_underconsume(frags)
-                or not (is_builtin or single_fragment)
+                or not (is_builtin or _exact_split(linear, frags))
             ):
                 # Bounded whole-regex: exact ``re.search`` semantics on a
                 # length-capped window.  ReDoS-safe because ``is_safe_user_regex``
@@ -1172,6 +1359,7 @@ class _DenyMatcher:
                 self._bounded = True
             else:
                 self._frag_res = [re.compile(f, re.IGNORECASE) for f in frags]
+                self._by_line = not is_builtin and len(frags) > 1
         except re.error:
             logger.warning("Skipping malformed denied-command regex %r", pattern)
             self._disabled = True
@@ -1179,6 +1367,8 @@ class _DenyMatcher:
     def match(self, text: str) -> bool:
         if self._disabled:
             return False
+        if self._grants_argv:
+            return _grants_argv_hit(text)
         if self._bounded:
             if self._whole_re is None:
                 return False
@@ -1191,14 +1381,15 @@ class _DenyMatcher:
             # cap (true full-input would need a linear RE2 engine — a dependency
             # the project deliberately avoids). Scope of the residual: this path
             # is reached only by a pattern that NEEDS the exact engine — one with
-            # a top-level alternation, or whose fragments can over-consume across
-            # a ``.*`` gap. A pattern that splits into ONE fragment takes the
-            # full-input path whoever authored it (built-in, edition-contributed
-            # or user-added), because with no gap the single ``re.search`` already
-            # has exact semantics; and an edition rule that WOULD land here is not
+            # a top-level alternation, or a fragment before a ``.*`` gap that is
+            # not fixed-width. A pattern the walk matches exactly (``_exact_split``)
+            # takes the full-input path whoever authored it (built-in, edition or
+            # user-added); and an edition rule that WOULD land here is not
             # published at all (``edition_denied_rules``), since a rule enforced
             # only over a prefix is bypassable by padding. See security.md.
             return self._whole_re.search(text[:_DENY_FALLBACK_SCAN_MAX_CHARS]) is not None
+        if self._by_line:
+            return _line_walk(self._frag_res, text)
         # An empty fragment list means the pattern reduced to ``.*`` (matches
         # everything).  No built-in does this, but stay fail-open-safe: only a
         # literal ``.*`` custom rule would, and it legitimately matches all.
@@ -1299,6 +1490,18 @@ SUSPICIOUS_BASH_PATTERNS: list[str] = [
     "curl -F file=@",
     "wget --post-file",
     "nc * < ",
+    # PowerShell and cmd forms of several actions above, checked on every platform.
+    "| iex",
+    "| invoke-expression",
+    "remove-item*-recurse",
+    "rd /s /q",
+    "certutil -decode",
+    "-encodedcommand",
+    "icacls*/grant*everyone",
+    "setx aws_secret",
+    "setx aws_access",
+    " -infile",
+    "vssadmin delete shadows",
 ]
 
 
@@ -1490,8 +1693,33 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GIT_PUBLISH_RULE_CATEGORY,
         _GIT_PUBLISH_RULES,
         _GIT_PUBLISH_UNGATED_RULE_IDS,
+        _GRANTS_EXEC_OWNER_RE,
+        _GRANTS_EXEC_RE,
+        _GRANTS_GAP_RE,
+        _GRANTS_LETTER_RE,
+        _GRANTS_NAME_CORE_RE,
+        _GRANTS_NAME_HEAD_RE,
+        _GRANTS_NAME_TAIL_RE,
+        _GRANTS_SINK_FIXED_MAX,
+        _GRANTS_SINK_FIXED_RE,
+        _GRANTS_SINK_NAME_RE,
+        _GRANTS_SINK_PAREN_RE,
+        _GRANTS_SINK_VERB_RE,
+        _GRANTS_SINK_WORD_RE,
+        _GRANTS_SPACE_RE,
+        _GRANTS_SPAWN_RE,
+        _GRANTS_SYNC_RE,
+        _GRANTS_VERB_RE,
+        _GRANTS_WORD_CHAR_RE,
+        _GRANTS_WORD_RE,
         _INTERPRETER_RULE_IDS,
+        _QUOTE_RE,
         _SELF_PROTECTION_FLOOR_RULE_IDS,
         _SELF_PROTECTION_UNGATED_FLOOR_IDS,
+        _grants_argv_literal_hit,
+        _grants_sink_string_hit,
+        _is_quoted_name,
+        _sink_ends_at,
+        _sink_opens,
         floor_enforced_builtin_command_ids,
     )

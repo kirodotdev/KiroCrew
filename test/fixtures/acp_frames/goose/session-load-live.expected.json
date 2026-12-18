@@ -12,51 +12,72 @@
     "session_update": "current_mode_update"
   },
   {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "current_mode_update"
+  },
+  {
     "config_options": [
       {
-        "currentValue": "local",
+        "currentValue": "openai",
         "id": "provider",
         "name": "Provider",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "name": "OpenAI",
+            "value": "openai"
           }
         ],
         "type": "select"
       },
       {
-        "currentValue": "local",
+        "category": "mode",
+        "currentValue": "smart_approve",
         "id": "mode",
         "name": "Mode",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "description": "Automatically approve tool calls",
+            "name": "auto",
+            "value": "auto"
+          },
+          {
+            "description": "Ask before every tool call",
+            "name": "approve",
+            "value": "approve"
+          },
+          {
+            "description": "Ask only for sensitive tool calls",
+            "name": "smart_approve",
+            "value": "smart_approve"
           }
         ],
         "type": "select"
       },
       {
-        "currentValue": "local",
+        "category": "model",
+        "currentValue": "stub-model",
         "id": "model",
         "name": "Model",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "name": "stub-model",
+            "value": "stub-model"
           }
         ],
         "type": "select"
       },
       {
-        "currentValue": "local",
+        "category": "thought_level",
+        "currentValue": "off",
+        "description": "Controls reasoning effort for models that support extended thinking.",
         "id": "thinking_effort",
         "name": "Thinking effort",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "name": "off",
+            "value": "off"
           }
         ],
         "type": "select"
@@ -66,12 +87,11 @@
     "id": 6,
     "modes": {
       "advertised": true,
-      "current": "chat",
+      "current": "smart_approve",
       "ids": [
         "auto",
         "approve",
-        "smart_approve",
-        "chat"
+        "smart_approve"
       ]
     }
   },

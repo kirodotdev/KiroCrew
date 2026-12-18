@@ -523,6 +523,8 @@ class TestAcpRuntimeLoadSession:
         )
         assert isinstance(outcome, AcpSessionHandle)
         assert outcome.session_id == "sid-r"
+        # It restored a conversation: its engine record is never deleted as unused.
+        assert outcome.holds_engine_state is True
         assert "sid-r" in rt._session_queues
         evict.assert_not_awaited()
         terminate.assert_not_awaited()
@@ -603,6 +605,8 @@ class TestAcpRuntimeLoadSession:
             monkeypatch, [], require_replay=False
         )
         assert isinstance(outcome, AcpSessionHandle)
+        # Nothing replayed: the handle holds only what it sends from here.
+        assert outcome.holds_engine_state is False
         evict.assert_not_awaited()
         terminate.assert_not_awaited()
         assert rt._load_replay_frames == {}
@@ -647,10 +651,16 @@ class TestAcpRuntimeLoadSession:
         # hand-built copies of this nesting would be free to drift, and a resumed
         # session that got a subtly different shape would fail the same way the
         # missing injection did: mode absent, load refused.
+        # Background jobs are stated on every KAS load, here off (no plain chat key).
+        kiro = {**load_params["_meta"]["kiro"]}
+        kiro["settings"] = {**kiro["settings"]}
+        assert kiro["settings"].pop("universalBackgroundTool") == {"enabled": False}
         assert (
-            load_params["_meta"]["kiro"]
+            kiro
             == build_session_new_params(
-                "/work", kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}]
+                "/work",
+                kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}],
+                kas_memory_mode="disabled",
             )["_meta"]["kiro"]
         )
 
@@ -832,7 +842,10 @@ class TestAcpRuntimeLoadSession:
 
         meta = sent[0][1]["_meta"]
         assert meta["_kiro.dev/session_file"] == "/t.json"
-        assert meta["kiro"]["settings"] == {"memory": {"mode": "read_only", "reflection": False}}
+        assert meta["kiro"]["settings"] == {
+            "memory": {"mode": "read_only", "reflection": False},
+            "universalBackgroundTool": {"enabled": False},
+        }
         assert meta["kiro"]["customAgents"] == [
             {"id": "kirocrew", "prompt": "p", "tools": ["memory"]}
         ]
@@ -1672,13 +1685,26 @@ def _recorded_evict_error(harness: str) -> dict:
 def test_session_absent_classifier_matches_each_hosts_recorded_reply(harness):
     """Each host words "unknown session" differently; all three must confirm closure.
 
-    KAS quotes the id ("Session '<sid>' not found") and codex nests it in a data dict,
-    so a plain "session not found" substring check misses both and the retry never
-    drains.
+    KAS quotes the id ("Session '<sid>' not found") and codex names it unquoted
+    ("Session <sid> not found"), so a plain "session not found" substring check
+    misses both and the retry never drains.
     """
     from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
 
     assert _rpc_error_is_session_absent(_recorded_evict_error(harness))
+
+
+def test_session_absent_classifier_matches_the_codex_wording_up_to_2_3_0():
+    """codex-acp up to 2.3.0 nested the text in a data dict; the tested range is 2.x."""
+    from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
+
+    assert _rpc_error_is_session_absent(
+        {
+            "code": -32603,
+            "message": "Internal error",
+            "data": {"details": "Session codex-evict-session-1 not found"},
+        }
+    )
 
 
 @pytest.mark.parametrize(

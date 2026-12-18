@@ -12,7 +12,11 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.system_notices import is_harness_advisory_row, is_system_notice
+from kiro_crew.dashboard.system_notices import (
+    is_harness_advisory_row,
+    is_system_notice,
+    newest_first_past_file_changes_row,
+)
 from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -35,6 +39,11 @@ def parse_cls_meta(cls_val: str) -> dict | None:
     (live WS push) so the frontend sees an identical ``meta`` structure.
     """
     if not cls_val:
+        return None
+    # Only a JSON object becomes meta, and its text opens with "{" after any
+    # whitespace. Most rows carry a CSS class ("msg msg-a"), answered here
+    # without a json.loads that can only fail.
+    if isinstance(cls_val, str) and not cls_val.lstrip().startswith("{"):
         return None
     try:
         meta = json.loads(cls_val)
@@ -60,7 +69,7 @@ def chat_message_frame(note: dict, *, include_metadata: bool) -> dict[str, Any]:
     """Serialise a broadcast note into the wire ``chat_message`` frame.
 
     ONE serialiser for both delivery doors — the WebSocket arm in
-    ``_broadcast_note`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
+    ``slots_push._broadcast`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
     They are fed the same note by ``_broadcast()``, so a field added here
     reaches both; building the frame twice is how the SSE door drifts into
     dropping ``meta`` while the WS one carries it.
@@ -513,6 +522,39 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
+    """True when *messages*, a slot's window, hold a real turn to continue FROM.
+
+    The conversation's floor qualifies: a user or assistant row with content
+    (a system notice such as a compaction notice is scaffolding), or a heartbeat
+    prompt's ``inject`` row, which delivered to an unused chat is the only
+    request there. Rows are walked with the same skip rules as
+    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+
+    With *older_rows* (rows older than the window are on disk), a ``tool`` row
+    qualifies too: a long turn pushes its own opener and reply out of the window
+    and leaves its tool rows here. An error row or notices alone are no turn of
+    their own and never qualify.
+    """
+    saw_tool = False
+    for m in messages:
+        role = m.get("role")
+        meta = m.get("meta")
+        if is_system_notice(role, meta):
+            continue
+        if role in ("user", "assistant") and m.get("content"):
+            return True
+        if (
+            role == "inject"
+            and m.get("content")
+            and isinstance(meta, dict)
+            and meta.get("injectKind") == "heartbeat"
+        ):
+            return True
+        saw_tool = saw_tool or role == "tool"
+    return older_rows and saw_tool
+
+
 #: How long an interrupted turn stays on offer to the bulk Resume: a week, the
 #: same window an ``[OPTIONS:]`` ending keeps its session in Waiting. A
 #: transcript is restored with its tail on every boot, so a turn cut short once
@@ -552,7 +594,7 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
     session's row names the sign-in first, as the composer's hint does.
     ``test/fixtures/sign_in_newest_rows.json`` holds both to the same answers.
     """
-    for m in reversed(messages):
+    for m in newest_first_past_file_changes_row(messages):
         role = m.get("role")
         meta = m.get("meta")
         if not isinstance(meta, dict):

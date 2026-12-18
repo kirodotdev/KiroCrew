@@ -50,6 +50,7 @@ from kiro_crew.dashboard.handlers.work_ledger import (
     _refuse_if_dirty,
 )
 from kiro_crew.dashboard.handlers.work_ledger_board import _redact_deep
+from kiro_crew.dashboard.slot_projection import turn_in_flight
 from kiro_crew.session_ledger import ledger_key
 
 logger = logging.getLogger(__name__)
@@ -106,10 +107,7 @@ def _slot_flags(state: Any, slot_key: str) -> dict[str, bool]:
     pending = any(not f.done() for f in futures.values()) or bool(
         coordinator(slot.key) if callable(coordinator) else []
     )
-    running = bool(getattr(slot, "turn_running", False)) or (
-        getattr(slot, "linked_turn_running", False) is True
-    )
-    return {"live": True, "running": running, "pending_approval": pending}
+    return {"live": True, "running": turn_in_flight(slot), "pending_approval": pending}
 
 
 def _flags(state: Any, hints: list[_Hint]) -> dict[str, dict[str, bool]]:

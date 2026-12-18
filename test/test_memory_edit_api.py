@@ -111,6 +111,25 @@ async def test_bad_store_and_invalid_filters_fail_explicitly(env):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("filters", [7, True, "box", None])
+async def test_bulk_preview_filters_of_the_wrong_type_answer_400(env, filters):
+    response = await memory_edit.api_memory_bulk_preview(
+        request(
+            env,
+            owner=True,
+            session="dashboard:ui",
+            body={
+                "store": "default",
+                "selection": {"query": {"q": "email", "meaning": True, "filters": filters}},
+                "operation": {"type": "replace_text", "find": "old", "replacement": "new"},
+            },
+        )
+    )
+    assert response.status == 400, response.text
+    assert json.loads(response.text)["error"] == "Invalid memory filter."
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["default", "member-alice"])
 async def test_http_query_refresh_counts_current_membership_and_inactive_exclusions(env, name):
     tier = env.tiers["" if name == "default" else name]

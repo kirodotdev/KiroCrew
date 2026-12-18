@@ -152,6 +152,44 @@ async def test_turn_ending_during_grace_never_cancels_and_requeues_once(env, clo
 
 
 @pytest.mark.asyncio
+async def test_a_steered_send_names_its_sender_on_the_frame_and_the_requeued_entry(env, clock):
+    """A teammate's send into a crewmate's running turn names its server-derived
+    sender on the steer frame and, once requeued, on the entry and its frame: an
+    open window draws a frame with no sender as its reader's own."""
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, ActorContext, Transport
+    from kiro_crew.shared_crew.identity import ssm_principal
+
+    state, slot, request, _cfg, _binding, claims = env
+    claims[ACTOR_REQUEST_KEY] = ActorContext(
+        principal=ssm_principal("b0ae764d1587", "Sam"), request_id="req", transport=Transport.HTTP
+    )
+    sam = author_meta(claims[ACTOR_REQUEST_KEY])
+    _steerable(slot)
+    state.broadcast_ws = MagicMock()
+    await _send(request, slot, "Also check the changelog", "send-sam")
+
+    def frames(kind):
+        return [
+            c.args[1] for c in state.broadcast_ws.call_args_list if c.args and c.args[0] == kind
+        ]
+
+    (steer,) = frames("steer_push")
+    assert steer["meta"]["author"] == sam
+    turn = rc.turn_state(slot)
+    grace = turn.grace
+    turn.owner = None
+    turn.cancel_grace()
+    await asyncio.wait_for(asyncio.gather(grace, return_exceptions=True), timeout=30)
+    chat_runner._requeue_unconsumed_steers(state, slot)
+    clock.release.set()
+    assert slot._queue[0]["meta"]["author"] == sam
+    (push,) = frames("queue_push")
+    assert push["meta"]["author"] == sam
+    slot.task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_burst_shares_one_grace_timer_and_one_cancel(env, clock):
     state, slot, request, *_ = env
     wires = _steerable(slot)
@@ -214,6 +252,7 @@ async def test_closing_slot_drops_its_grace_timer(env, clock):
         ("stop", "stopping"),
         ("compaction", "compacting"),
         ("compact_command", "compacting"),
+        ("harness_compaction", "compacting"),
         ("no_steer_backend", "cancel_requested"),
         ("idle", "queued"),
     ],
@@ -236,6 +275,8 @@ async def test_non_steerable_states_keep_queue_behaviour(
         state.sessions.is_compacting = lambda key: True
     elif condition == "compact_command":
         slot._compact_command_turn = True
+    elif condition == "harness_compaction":
+        rc.turn_state(slot).harness_compacting = True
     elif condition == "no_steer_backend":
         slot._acp_client.supports_steer = False
     else:
@@ -325,7 +366,7 @@ async def test_a_harness_without_steer_queues_and_cancels_at_once_with_no_grace(
     slot.task.cancel()
 
 
-def _real_runner(tmp_path, monkeypatch, stream_events):
+def _real_runner(tmp_path, monkeypatch, stream_events, *, harness=None, steers=True):
     from test_chat_runner_coverage import _runner_state, _slot
 
     state, client = _runner_state(tmp_path)
@@ -342,7 +383,7 @@ def _real_runner(tmp_path, monkeypatch, stream_events):
         awaiting_permission=False,
         last_prompt_stats=None,
         pending_steers=[],
-        supports_steer=True,
+        supports_steer=steers,
         steer=steer,
         has_active_turn=lambda: True,
     )
@@ -350,7 +391,8 @@ def _real_runner(tmp_path, monkeypatch, stream_events):
     client.billing_stats = MagicMock(return_value=None)
     client.has_active_turn = MagicMock(return_value=True)
     client.is_alive = MagicMock(return_value=True)
-    client.supports_steer = True
+    client.supports_steer = steers
+    client.harness_managed_compaction_backend = harness
     state.sessions.is_compacting = lambda key: False
     prompts: list[str] = []
 
@@ -467,6 +509,81 @@ async def test_real_turn_steer_first_delivers_exactly_once(tmp_path, monkeypatch
         assert grace.cancelled()
     assert slot._queue == [] and slot._pending_steers == []
     state.sessions.reset.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["steerable", "not_steerable", "grace_ends_in_summary"])
+async def test_a_send_during_the_harness_compaction_waits_and_cancels_nothing(
+    tmp_path, monkeypatch, clock, case
+):
+    """KAS summarizes inside the prompt, where a cancel aborts the summary."""
+    from test_chat_runner_coverage import _complete
+
+    from kiro_crew.acp.types import EVENT_COMPACTION_STATUS
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    ready, summarize, summarizing, proceed = (asyncio.Event() for _ in range(4))
+
+    async def events(n, wires):
+        if n == 1:
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Wake handled.")
+            ready.set()
+            await asyncio.wait_for(summarize.wait(), timeout=30)
+            yield LLMEvent(kind=EVENT_COMPACTION_STATUS, text="started")
+            summarizing.set()
+            await asyncio.wait_for(proceed.wait(), timeout=30)
+            yield LLMEvent(kind=EVENT_COMPACTION_STATUS, text="completed", title="Summary.")
+            yield _complete()
+        else:
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Here is the answer.")
+            yield _complete()
+
+    state, slot, prompts, wires = _real_runner(
+        tmp_path, monkeypatch, events, harness="kas", steers=case != "not_steerable"
+    )
+    state.sessions.cancel_owned_turn = AsyncMock(return_value="acked")
+    request = _OwnerRequest(state)
+    original = await _run_original(state, slot)
+
+    async def send():
+        response = await asyncio.wait_for(
+            rc.accept(request, slot, "What is the status?", {"sendId": "during"}), 30
+        )
+        return json.loads(response.text)
+
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=30)
+        if case == "grace_ends_in_summary":
+            assert (await send())["responsive"] == "steered"
+            grace = rc.turn_state(slot).grace
+        summarize.set()
+        await asyncio.wait_for(summarizing.wait(), timeout=30)
+        assert rc.turn_state(slot).harness_compacting
+        if case == "grace_ends_in_summary":
+            await _expire(clock, grace)
+        else:
+            receipt = await send()
+            assert receipt["responsive"] == "compacting" and receipt["queued"] is True
+        state.sessions.cancel_owned_turn.assert_not_called()
+        proceed.set()
+        await asyncio.wait_for(original, timeout=30)
+        successor = slot.task
+        if successor is not None and successor is not original:
+            await asyncio.wait_for(successor, timeout=30)
+    finally:
+        summarize.set()
+        proceed.set()
+        clock.release.set()
+        if not original.done():
+            original.cancel()
+        await asyncio.wait_for(asyncio.gather(original, return_exceptions=True), timeout=30)
+    state.sessions.cancel_owned_turn.assert_not_called()
+    contents = [str(r.get("content")) for r in slot.messages]
+    assert not any("Compaction failed" in c for c in contents)
+    assert any(c.startswith("Conversation compacted") for c in contents)
+    assert len(prompts) == 2 and prompts[1].endswith("What is the status?")
+    assert not rc.turn_state(slot).harness_compacting
+    assert slot._queue == [] and slot._pending_steers == []
 
 
 async def _until(predicate):

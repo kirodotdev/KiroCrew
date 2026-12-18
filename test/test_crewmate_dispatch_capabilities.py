@@ -155,6 +155,9 @@ def test_a_worker_server_its_session_could_not_sign_in_to_is_named_not_listed(
     # A session that still re-attempts it leaves it out of ``restart_to_load``.
     report.set_reattempting({"tracker"})
     state.get_slot(created["target"]).set_mcp_report(report.payload(), "s-1")
+    # The report describes the worker's live session, as it does when a turn publishes it.
+    live = SimpleNamespace(session_id="s-1")
+    monkeypatch.setattr(state.sessions, "get_provider", lambda _key: live)
 
     note = asyncio.run(own_worker_note({}, state, slot_history_key(caller), created["target"]))
     assert "Worker MCP servers: notes." in note

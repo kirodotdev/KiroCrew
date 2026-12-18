@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { useCommandPalette } from '../../hooks/useCommandPalette'
 import CommandBarOverlay from './CommandBarOverlay'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * Where focus goes when the Command Bar closes (#29716).
@@ -106,7 +107,7 @@ describe('CommandBarOverlay focus on close', () => {
     await screen.findByRole('combobox')
     // In a browser the press's default action runs after the close; prevented, it
     // cannot clear the focus the close gave back.
-    expect(fireEvent.mouseDown(screen.getByRole('dialog').parentElement as HTMLElement)).toBe(false)
+    expect(pressMouse(screen.getByRole('dialog').parentElement as HTMLElement)).toBe(false)
     await waitFor(() => expect(bar()).toBeNull())
     expect(button).toHaveFocus()
   })
@@ -139,7 +140,7 @@ describe('CommandBarOverlay focus on close', () => {
     opener.focus()
     fireEvent.keyDown(opener, { key: 'k', ctrlKey: true })
     await screen.findByRole('combobox')
-    fireEvent.mouseDown(screen.getByText('Pricing service').closest('[role="option"]') as HTMLElement)
+    pressMouse(screen.getByText('Pricing service').closest('[role="option"]') as HTMLElement)
     await waitFor(() => expect(bar()).toBeNull())
     expect(opener).not.toHaveFocus()
     land()

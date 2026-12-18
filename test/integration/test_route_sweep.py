@@ -81,6 +81,25 @@ UNGUARDED_GET: dict[str, tuple[int, str]] = {
         "a vendor's OAuth redirect back to a pod's DCR sign-in; admitted only by a pending "
         "sign-in's state, else a fixed 400 page",
     ),
+    "/embed": (
+        200,
+        "the embed page an app on this machine frames; static, reads nothing until it holds "
+        "an embed credential, served only to a direct local request",
+    ),
+    "/embed/embed.js": (200, "the embed page's script, static"),
+    "/embed/embed.css": (200, "the embed page's style, static"),
+    "/embed/sign-in.js": (200, "the embed sign-in window's script, static"),
+    "/embed/confirm": (
+        200,
+        "the window the embed page opens to confirm an Allow; static, reads nothing until "
+        "the page that opened it hands it the embed credential",
+    ),
+    "/embed/confirm.js": (200, "the embed confirm window's script, static"),
+    "/embed/sign-in": (
+        200,
+        "the window where the owner signs the embed page in; static, reads nothing; its "
+        "script's one POST needs the host owner's dashboard sign-in",
+    ),
 }
 
 #: Routes whose authenticated GET holds the connection open (SSE, long-poll):
@@ -174,6 +193,21 @@ UNGUARDED_OTHER: dict[tuple[str, str], tuple[int, str]] = {
     ("GET", "/artifact-app/{slug}/{token}/{path}"): (
         404,
         "authenticated by the token in the URL, not the cookie; an unknown token is 404",
+    ),
+    ("*", "/instance-pane/{tail}"): (
+        404,
+        "the remote-crew pane relay (RFC rfc-remote-crew-pane-relay): authenticated by the "
+        "capability in the URL path, not the hub cookie, so the hub auth gate exempts the "
+        "exact /instance-pane/ prefix. With the setting off (the fresh-home default) and for "
+        "any capability that does not validate, it answers the same plain 404 -- never a 401 "
+        "that would say the prefix is auth-exempt, nor a 403 that would be an oracle",
+    ),
+    ("GET", "/instance-doc/{tail}"): (
+        404,
+        "one model-written document of a relayed pane, authenticated by the per-document "
+        "capability in the URL path, not the hub cookie (the same exact-prefix exemption as "
+        "/instance-pane/). Off by default, and any capability that does not validate gets "
+        "the same plain 404",
     ),
     ("GET", "/app-frame/{name}/{point}/{point_id}/{frame_id}/{token}"): (
         404,

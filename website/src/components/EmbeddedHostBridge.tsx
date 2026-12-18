@@ -25,7 +25,10 @@ import { noteChatCompleteChanged, setChatCompleteHostReader } from '../hooks/cha
 import { noteClipboardRelayHost, PANE_CLIPBOARD_VERSION } from '../lib/paneClipboardRelay'
 import { noteHostCrewPopout, noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
 import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
+import { connectParentPort, isPortEvent } from '../lib/panePort'
 import { parsePaneRelayCrews } from '../lib/paneRelayCrews'
+import { openOffOriginLink } from '../lib/paneLinkOpen'
+import { isCrewIconKey } from './crewIcons'
 
 const MAC_INSET_CLASS = 'embedded-mac-inset'
 const WIN_INSET_CLASS = 'embedded-win-inset'
@@ -89,6 +92,9 @@ export function parseHostModel(data: unknown): HostModel | null {
       transport: t.transport === 'ssh' || t.transport === 'ssm' || t.transport === 'fargate'
         ? t.transport as 'ssh' | 'ssm' | 'fargate'
         : undefined,
+      // One of the known icon words or nothing, like `transport`: the bar looks the
+      // word up in its own table, so an unknown one must never reach it.
+      icon: isCrewIconKey(t.icon) ? t.icon : undefined,
     }))
     .filter(t => t.id)
   const rawSelf = d.self && typeof d.self === 'object' ? (d.self as Record<string, unknown>) : null
@@ -136,6 +142,8 @@ export function parseHostModel(data: unknown): HostModel | null {
     // Absence -> false, like `winInset`: an older host relays no opt-in, and
     // the pane's own storage then decides, as it always did.
     chatCompleteNotify: d.chatCompleteNotify === true,
+    // Absence -> false: an older host would drop the pane's request.
+    crewActions: d.crewActions === true,
   }
 }
 
@@ -205,6 +213,9 @@ export default function EmbeddedHostBridge() {
       // Where the tab bar's switch / pin / stable-order relays go: exactly the
       // origin this model came from, never '*'.
       noteHostOrigin(e.origin)
+      // A model that came by window `postMessage` is how a document (re)bootstraps: ask the
+      // host for this document's MessagePort (RFC rfc-remote-crew-pane-relay §6.4).
+      if (!isPortEvent(e)) connectParentPort(e.origin)
       // Whether this host performs image copies for us, and where to ask. Read
       // off the raw payload: it is a pane-side capability, not header state.
       noteClipboardRelayHost(
@@ -230,6 +241,8 @@ export default function EmbeddedHostBridge() {
       if (model.focusMode !== null) setFocusModeEnabled(model.focusMode, { echo: false })
     }
     window.addEventListener('message', onMessage)
+    // A link to another origin opens like a target=_blank one, never in this pane.
+    document.addEventListener('click', openOffOriginLink)
 
     // Announce readiness now, then re-announce on a bounded backoff until the
     // parent's `mc-embedded-ack` arrives — closes the mount/reload race where the
@@ -246,6 +259,7 @@ export default function EmbeddedHostBridge() {
 
     return () => {
       window.removeEventListener('message', onMessage)
+      document.removeEventListener('click', openOffOriginLink)
       for (const t of retryTimers) window.clearTimeout(t)
       document.documentElement.classList.remove(MAC_INSET_CLASS)
       document.documentElement.classList.remove(WIN_INSET_CLASS)

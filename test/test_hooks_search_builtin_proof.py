@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from denied_builtins_on import config_with_builtins_on
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig
@@ -22,7 +23,7 @@ def _judge(
     tool: str, raw: dict, *, trusted: bool = True, kind: str = "", title: str = "Searching", **extra
 ):
     """One kiro-cli permission request for built-in *tool*, as the gate receives it."""
-    return HookManager(extra.pop("config", None) or HooksConfig()).on_tool_call(
+    return HookManager(extra.pop("config", None) or config_with_builtins_on()).on_tool_call(
         title,
         tool_kind=kind,
         raw_params=raw,

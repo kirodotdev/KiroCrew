@@ -93,7 +93,7 @@ def _remote_refs_present(
     message (``"branches"``, ``"release tags"``).
     """
     try:
-        result = subprocess.run(
+        result = platform_compat.run_killing_tree_on_timeout(
             # `--upload-pack` for the same reason as the fetch in `_update`.
             ["git", "ls-remote", "--upload-pack=git-upload-pack", "origin", *refs],
             cwd=proj,
@@ -294,8 +294,11 @@ def _untracked_collisions(proj: str, target: str, env: dict[str, str]) -> list[s
     def _all_removed_below(directory: Path) -> bool:
         """Whether every file under *directory* is one the reset deletes."""
         for here, dirs, files in os.walk(directory):
-            # os.walk lists a symlink to a directory under dirs and never enters it.
-            links = [d for d in dirs if os.path.islink(os.path.join(here, d))]
+            # os.walk lists a link to a directory under dirs. Its own link test is
+            # os.path.islink, False for a Windows junction, so it would enter one and
+            # judge this directory by the target's files, which are not this checkout's.
+            links = [d for d in dirs if platform_compat.is_link_or_junction(os.path.join(here, d))]
+            dirs[:] = [d for d in dirs if d not in links]
             for file_name in [*files, *links]:
                 if not _removed(Path(here, file_name).relative_to(root).as_posix()):
                     return False
@@ -352,7 +355,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # A policy-defined provider OWNS the update on this host. Checked before any
     # layout dispatch so a manual `kirocrew update` cannot run the built-in
     # git/CDN mechanism the administrator excluded.
-    from kiro_crew.platform.update_provider import apply_policy_update, resolve_provider
+    from kiro_crew.platform.update_capability import UNAVAILABLE_COMMANDS_UNSUPPORTED
+    from kiro_crew.platform.update_provider import (
+        apply_policy_update,
+        commands_refused_here,
+        resolve_provider,
+    )
 
     # A provider that is not configured to apply -- check-only, or on Windows, where
     # every provider command refuses -- is not about to rewrite anything.
@@ -366,7 +374,10 @@ def _update(force: bool = False, release: str | None = None) -> None:
             print("\n  Restart the gateway to use the new version:")
             print("    kirocrew restart")
         else:
-            print("\n❌ The policy-defined update command failed — see the log above.")
+            if commands_refused_here():
+                print(f"\n❌ {EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED]}")
+            else:
+                print("\n❌ The policy-defined update command failed — see the log above.")
             print("  Not falling back to the built-in updater: this host's policy")
             print("  selects its own update mechanism.")
             sys.exit(1)
@@ -424,7 +435,6 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # transport setup (`_fetch_env`, below).
     _git_env = git_command_env()
 
-    # Detect current branch
     try:
         branch_result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -505,7 +515,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
         # name would then fill only FETCH_HEAD, leaving the pin below unresolved.
         fetch_ref = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     # What every message below names as the upstream, and the ref the pin reads.
-    upstream = release_tag or f"origin/{branch}"
+    upstream = release_tag or f"origin/{branch}"  # short-origin-ok: printed, never run
     upstream_ref = f"refs/tags/{release_tag}" if release_tag else f"refs/remotes/origin/{branch}"
     # Every printed retry repeats the release path's flag, or it would run the main path.
     release_opt = f" --release {release}" if release_tag else ""
@@ -513,7 +523,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # Fetch + reset --hard: no merge conflicts, untracked files preserved
     print("  ⬇️  git fetch…")
     try:
-        result = subprocess.run(
+        result = platform_compat.run_killing_tree_on_timeout(
             # `--upload-pack` beats every configured upload-pack (an env pin does
             # not: git takes the first value it reads, the repository's). The bare
             # name is what an ssh server accepts.
@@ -749,7 +759,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("      git stash")
         print(f"      {rerun}")
         print("      git stash pop")
-        resp = input("  Discard these changes and update anyway? [y/N] ").strip().lower()
+        try:
+            resp = input("  Discard these changes and update anyway? [y/N] ").strip().lower()
+        except EOFError:
+            # No terminal to answer on (piped or closed stdin) reads as N.
+            print()
+            resp = ""
         if resp != "y":
             print("  Aborted. Your changes were kept; nothing was updated.")
             sys.exit(0)
@@ -804,22 +819,22 @@ def _update(force: bool = False, release: str | None = None) -> None:
 
     _snapshot_memory_or_exit()
     print(f"  🔄 git reset --hard {upstream} ({target[:12]})…")
-    try:
-        result = subprocess.run(
-            ["git", "reset", "--hard", target],
-            cwd=proj,
-            env=_git_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=10,
-            **UTF8_TEXT,
-        )
-    except subprocess.TimeoutExpired as exc:
-        logging.getLogger("kiro_crew.cli_server").warning(
-            "git reset timed out after %ss during update", exc.timeout
-        )
-        print(f"  ❌ git reset timed out after {exc.timeout}s")
-        sys.exit(1)
+    # No timeout. A timeout's kill lands mid-checkout: git has removed the old
+    # revision's files but not yet written the new ones, so HEAD stays put,
+    # `.git/index.lock` stays behind, and the package fails to import, so
+    # this command cannot even start again to repair it. The env pins and the
+    # driver refusal above leave the reset none of the repository's programs
+    # to run, so it waits only on the disk; one that stalls there is the
+    # operator's to interrupt with Ctrl-C, which git handles by releasing its
+    # lock.
+    result = subprocess.run(
+        ["git", "reset", "--hard", target],
+        cwd=proj,
+        env=_git_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        **UTF8_TEXT,
+    )
     if result.returncode != 0:
         print(f"  ❌ git reset failed:\n{result.stderr.strip()}")
         sys.exit(1)
@@ -882,6 +897,14 @@ def _update(force: bool = False, release: str | None = None) -> None:
                 "kiro-cli update timed out after %ss; skipping (best-effort)", exc.timeout
             )
             print("  ⚠️  kiro-cli update timed out — run manually: kiro-cli update")
+        except OSError as exc:
+            # A kiro-cli file that cannot start (truncated, wrong architecture, a
+            # script whose interpreter is gone). The checkout has already moved,
+            # so the install and the dashboard build below must still run.
+            logging.getLogger("kiro_crew.cli_server").warning(
+                "kiro-cli update could not run (%s); skipping (best-effort)", exc
+            )
+            print(f"  ⚠️  kiro-cli update could not run ({exc}) — run manually: kiro-cli update")
 
     # Ensure a supported Node.js for frontend builds
     from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
@@ -1012,8 +1035,9 @@ def _refresh_agent_config(proj: str) -> None:
       so any prompt it asks is invisible — and with an inherited terminal it
       would block silently until the timeout. EOF on stdin makes a prompt
       return immediately instead of hanging (``_input_or_skip`` takes its
-      ``_SetupAborted`` path, which setup treats as a clean skip; a bare
-      ``input()`` gets ``EOFError``), structurally, without relying on every
+      ``_SetupAborted`` path, which exits 1 and lands on the failed-refresh
+      warning below; a bare ``input()`` gets ``EOFError``), structurally,
+      without relying on every
       prompt in setup to guard itself with an isatty check.
     * ``TimeoutExpired`` is caught. It is raised, not returned, so without a
       handler a slow refresh would traceback out of ``kirocrew update`` right

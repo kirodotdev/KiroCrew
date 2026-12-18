@@ -13,6 +13,7 @@ import io
 from pathlib import Path
 
 from chat_test_helpers import _make_state
+from image_destination_helpers import md_image_dest
 from PIL import Image
 from session_control_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _enabled_fixture,
@@ -48,13 +49,16 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     tmp_path, monkeypatch
 ):
     shot = _png(data_home() / "uploads" / "abc_screenshot.png")
+    destination = md_image_dest(shot)
     # The composer's line for a pasted picture, as the conductor's turn receives it.
-    conductor_blocks = build_prompt_blocks(f"![image]({shot})\n\nfix what this shows")
+    conductor_blocks = build_prompt_blocks(f"![image]({destination})\n\nfix what this shows")
     conductor_text = conductor_blocks[0]["text"]
     assert len(_images(conductor_blocks)) == 1
-    # Matched as one literal, so a data home whose path holds spaces still matches.
+    # Matched as one literal up to the destination's close, so a data home whose path
+    # holds spaces still matches: the composer wraps that path in <...>.
     forwarded = str(shot.resolve())
-    assert f"[image: abc_screenshot.png] {forwarded})" in conductor_text, conductor_text
+    close = ">)" if destination.startswith("<") else ")"
+    assert f"[image: abc_screenshot.png] {forwarded}{close}" in conductor_text, conductor_text
 
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -62,7 +66,7 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     ran: dict[str, str] = {}
     started = asyncio.Event()
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
         started.set()
 
@@ -83,7 +87,7 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     assert len(worker_images) == 1 and worker_images[0]["mimeType"] == "image/png"
 
 
-def test_an_uploads_folder_the_path_screen_refuses_adds_no_path(monkeypatch):
+def test_an_uploads_folder_the_path_screen_refuses_keeps_the_written_path(monkeypatch):
     """A refused uploads folder (a UNC share on Windows) is never canonicalized."""
     shot = _png(data_home() / "uploads" / "abc_screenshot.png")
     uploads = str(data_home() / "uploads")
@@ -96,12 +100,14 @@ def test_an_uploads_folder_the_path_screen_refuses_adds_no_path(monkeypatch):
 
     text = build_prompt_blocks(f"look {shot}")[0]["text"]
 
-    assert text == "look [image: abc_screenshot.png]"
+    assert text == f"look [image: abc_screenshot.png] {shot}"
 
 
-def test_a_picture_outside_the_uploads_folder_keeps_the_bare_marker(tmp_path):
+def test_a_picture_outside_the_uploads_folder_keeps_the_path_as_written(tmp_path):
     shot = _png(tmp_path / "elsewhere" / "shot.png")
+    written = str(tmp_path / "elsewhere" / ".." / "elsewhere" / "shot.png")
 
-    text = build_prompt_blocks(f"look {shot}")[0]["text"]
+    text = build_prompt_blocks(f"look {written}")[0]["text"]
 
-    assert text == "look [image: shot.png]"
+    assert text == f"look [image: shot.png] {written}"
+    assert str(shot.resolve()) not in text

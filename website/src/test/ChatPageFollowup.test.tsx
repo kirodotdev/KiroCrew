@@ -214,6 +214,9 @@ describe('ChatPage follow-up worktree orchestration', () => {
       .toBeLessThan((api.createChatSlot as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0])
     // The prompt is SENT to the new session, once, and lands in no composer.
     await waitFor(() => expect(sendCalls()).toEqual([[ITEM.prompt, 'chat-2']]))
+    // The person did not type the prompt, so it goes out as context: `launchOrigin`
+    // is `api.sendChat`'s last argument.
+    expect((api.sendChat as ReturnType<typeof vi.fn>).mock.calls[0][9]).toBe('software')
     await waitFor(() => expect(store.getState().chat.followups['chat-1']).toBeUndefined())
     expect(composer().value).toBe('')
     expect(sessionStorage.getItem('kirocrew_prefill')).toBeNull()

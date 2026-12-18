@@ -240,26 +240,19 @@ class TestMcpCoreUserActions:
 
     # -- task_run: user says "run this task spec" --
 
-    def test_task_run_from_file(self):
+    @pytest.mark.parametrize(
+        "task_id, spec",
+        [
+            pytest.param("my-task_123", "/path/to/TASK.md", id="from_file"),
+            pytest.param(
+                "inline_123", "__inline__:# Goal\nRefactor the session module", id="inline"
+            ),
+        ],
+    )
+    def test_task_run(self, task_id, spec):
         with patch("kiro_crew.mcp_core._post") as mock_post:
-            mock_post.return_value = {"task_id": "my-task_123"}
-            result = self._simulate_tool_call(
-                "task_run",
-                {
-                    "spec": "/path/to/TASK.md",
-                },
-            )
-        assert "Task runner started" in result
-
-    def test_task_run_inline(self):
-        with patch("kiro_crew.mcp_core._post") as mock_post:
-            mock_post.return_value = {"task_id": "inline_123"}
-            result = self._simulate_tool_call(
-                "task_run",
-                {
-                    "spec": "__inline__:# Goal\nRefactor the session module",
-                },
-            )
+            mock_post.return_value = {"task_id": task_id}
+            result = self._simulate_tool_call("task_run", {"spec": spec})
         assert "Task runner started" in result
 
     # -- unknown tool: should return clean error --
@@ -359,7 +352,12 @@ class TestMcpCronUserActions:
     # -- cron_add with agent: "use customer360 agent for this job" --
 
     def test_add_with_agent(self):
-        with patch("kiro_crew.mcp_cron.CronService") as mock_svc:
+        # The agent name here has no spec in the test home; the missing-agent refusal
+        # has its own tests (test_cron_agent_presence.py).
+        with (
+            patch("kiro_crew.mcp_cron.CronService") as mock_svc,
+            patch("kiro_crew.cron_service.agent_presence.cron_agent_missing", return_value=False),
+        ):
             svc = mock_svc.return_value
             job = MagicMock()
             job.id = "ghi789"

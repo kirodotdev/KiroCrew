@@ -25,6 +25,8 @@ from kiro_crew.config import windows_exec_adoption
 from kiro_crew.config.sections import DEFAULT_KIRO_TEMPLATE, KiroCrewAgentConfig, WorkspaceConfig
 from kiro_crew.config.superseded_defaults import (
     LEGACY_LAZY_LOAD_ADOPTION,
+    _section_of,
+    _split_dotted,
     adopted_superseded_if_readable,
     auto_adoptable,
     drift_summary,
@@ -57,8 +59,9 @@ MIGRATE_SUPERSEDED_DEFAULTS = "superseded_defaults"
 #: every config they saved (the key was the opt-in gate then, so a stored false
 #: was default noise, never a choice); post-launch the same bytes are the
 #: deliberate opt-out. The marker is the boundary between those two readings:
-#: a stored false found BEFORE it exists is stripped once, and any false found
-#: AFTER it exists is honoured forever. It lives beside ``config.json`` rather
+#: a stored false found BEFORE it exists is stripped once if a pre-launch build
+#: wrote it (:func:`connections_ui_strip_due`); any other false is honoured
+#: forever. It lives beside ``config.json`` rather
 #: than inside it for the same reason as the superseded-defaults ack file — a
 #: full ``to_dict()`` rewrite carries only schema fields and would drop it.
 CONNECTIONS_UI_MIGRATION_MARKER = "connections_ui_migrated.json"
@@ -97,7 +100,8 @@ MIGRATE_STAR_DEFAULT_TEMPLATE = "star_default_template"
 #: default. Decided on the base document, re-decided inside the write lock.
 MIGRATE_SHARED_ACCESS_VERIFY = "shared_access_verify"
 
-#: The newest release line whose writes are rewritten. ``CONNECTIONS_UI_MIGRATION_MARKER``
+#: The newest release line whose writes are rewritten (the legacy ``skills.lazy_load``
+#: and ``connections_ui`` values). ``CONNECTIONS_UI_MIGRATION_MARKER``
 #: first shipped in 0.7.0 (0.7.0-insider.1) and every clean load of a later build
 #: writes it, so "stamped by this line or older AND no marker" proves that no 0.7+
 #: build has ever loaded the document -- and therefore that nobody chose ``false``
@@ -126,6 +130,25 @@ def _legacy_writer_stamp(data: dict) -> str | None:
     if match is None or (int(match[1]), int(match[2])) > _LEGACY_LAZY_LOAD_LINE:
         return None
     return stamp
+
+
+def pre_launch_connections_ui_false(base_data: dict) -> bool:
+    """Whether *base_data* holds the ``connections_ui: false`` a pre-launch build wrote.
+
+    *base_data* is ``config.json`` alone: an exact ``false`` in a document whose
+    ``meta.lastTouchedVersion`` names 0.6.x or older. An absent, unparsable or newer
+    stamp is not that writer, so its ``false`` is a choice.
+    """
+    return base_data.get("connections_ui") is False and _legacy_writer_stamp(base_data) is not None
+
+
+def connections_ui_strip_due(base_data: dict, *, connections_marker: Path) -> bool:
+    """Whether a load should strip *base_data*'s pre-launch ``connections_ui: false``.
+
+    Due until *connections_marker* exists. ``refresh_config_meta_stamp`` holds its
+    refresh while this is due: a stamping write by this build would end the proof.
+    """
+    return not connections_marker.exists() and pre_launch_connections_ui_false(base_data)
 
 
 def _stores_lazy_load_false(data: dict) -> bool:
@@ -224,8 +247,12 @@ def base_shared_access_verify_due(path: Path) -> bool:
     to write. This reads the base file, and only when the merged view already looks
     due, so an ordinary load pays nothing. An unreadable file is never due.
     """
+    # Function-local: this module sits under the loader_* owners and imports none
+    # of them at module scope (test_config_module_boundaries pins the layering).
+    from kiro_crew.config.loader_locations import read_config_text
+
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_config_text(path))
     except (OSError, ValueError):
         return False
     return isinstance(raw, dict) and shared_access_verify_due(raw) is not None
@@ -309,13 +336,14 @@ def apply_document_migrations(
             changed = True
 
     # Strip the pre-launch materialized ``connections_ui: false``. Re-checked
-    # against *data*: only an exact stored ``false`` is touched, so a concurrent
-    # writer that already removed the key, or set it ``true``, is left alone.
+    # against *data*: only an exact stored ``false`` a pre-launch build wrote is
+    # touched, so a concurrent writer that removed the key, set it ``true``, or
+    # re-stamped the document (``kirocrew config set``, a settings save) is left alone.
     # The one-shot boundary (a deliberate post-launch ``false`` must survive
     # every later load) is enforced by the caller via the marker file — this
     # delta is only ever pending on a load that found no marker.
     if MIGRATE_CONNECTIONS_UI in pending:
-        if data.get("connections_ui") is False:
+        if pre_launch_connections_ui_false(data):
             del data["connections_ui"]
             changed = True
 
@@ -427,9 +455,9 @@ def _overlay_supplies(local_data: dict, dotted_key: str) -> bool:
     live overlay choice with a default -- the one thing an automatic adoption must
     never do.
     """
-    section, _, field = dotted_key.partition(".")
-    section_data = local_data.get(section)
-    return isinstance(section_data, dict) and field in section_data
+    sections, field = _split_dotted(dotted_key)
+    section = _section_of(local_data, sections)
+    return section is not None and field in section
 
 
 def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) -> None:
@@ -445,8 +473,10 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
     differs from *old_default* was clamped or coerced on the way in, and replacing
     that would discard the loader's own correction rather than a stale default.
     """
-    section, _, field = dotted_key.partition(".")
-    target = getattr(cfg, section, None)
+    sections, field = _split_dotted(dotted_key)
+    target: object = cfg
+    for name in sections:
+        target = getattr(target, name, None)
     if target is None:
         return
     fields_map = getattr(type(target), "__dataclass_fields__", {})
@@ -465,6 +495,10 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
         return
     setattr(target, field, live_default)
 
+
+#: LogRecord attribute that keeps a record off a short-lived command's terminal
+#: (``cli_logging._not_a_terminal_notice``); the gateway's own log still carries it.
+GATEWAY_LOG_ONLY = "kirocrew_gateway_log_only"
 
 # Keys already warned about in this process. The gateway loads config repeatedly
 # and a superseded default is per-install information, not per-load, so it is
@@ -486,10 +520,11 @@ def _report_superseded_defaults(base_data: dict, *, skip: set[str] | None = None
     the other. Telling the operator is the part that can be done without guessing.
 
     ONE line naming every drifted key, not one line per key. The registry is
-    append-only, so a per-key line means the terminal noise on a long-lived install
-    grows with every default the project ever changes -- and it lands on every
-    short-lived ``kirocrew`` invocation, where the once-per-process guard below
-    buys nothing because there the process IS the invocation. The per-key detail
+    append-only, so a per-key line means the log noise on a long-lived install
+    grows with every default the project ever changes. The line is marked
+    ``GATEWAY_LOG_ONLY``: on a short-lived ``kirocrew`` command the once-per-process
+    guard below buys nothing, because there the process IS the invocation, so the
+    terminal would print it on every command. The per-key detail
     belongs on the surface the operator asked for: ``kirocrew config defaults``,
     and ``doctor``. It is also emitted at debug here, so a gateway run with
     ``-vv`` still carries the full text in its own log. The one exception is the
@@ -529,4 +564,5 @@ def _report_superseded_defaults(base_data: dict, *, skip: set[str] | None = None
         len(drifted),
         ", ".join(e.dotted_key for e in drifted),
         notes,
+        extra={GATEWAY_LOG_ONLY: True},
     )

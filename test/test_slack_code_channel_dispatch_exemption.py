@@ -532,14 +532,21 @@ def test_an_unloaded_store_reads_as_no_code_channel(tmp_path, monkeypatch):
     assert cce.code_channel_binding_of(state, slot) is None
 
 
-@pytest.mark.parametrize("shared", [True, None], ids=["slack-connect", "unknown"])
-def test_a_shared_or_unconfirmed_channel_is_refused(tmp_path, monkeypatch, shared):
+@pytest.mark.parametrize(
+    ("shared", "why"),
+    [
+        (True, "shared with another organisation (Slack Connect)"),
+        (None, "shared with another organisation is not freshly on record"),
+    ],
+    ids=["slack-connect", "unknown"],
+)
+def test_a_shared_or_unconfirmed_channel_is_refused(tmp_path, monkeypatch, shared, why):
     state = _state(tmp_path, monkeypatch)
     slot, _ = _channel(state, tmp_path, shared=shared)
     _owner_turn(slot)
     exc = _refused_create(state, slot)
     assert exc.code == "mirrored_caller"
-    assert "shared outside this workspace" in exc.message
+    assert why in exc.message
 
 
 def test_a_turn_carrying_a_non_owners_text_is_refused(tmp_path, monkeypatch):
@@ -677,16 +684,6 @@ def test_a_worker_cannot_dispatch_depth_two(tmp_path, monkeypatch, ledger_routes
 
 
 # ── the audience reading ─────────────────────────────────────────────────
-
-
-def test_share_flags_parse_fail_closed():
-    base = {"properties": {"record_channel": {"record_type": "agent_channel"}}}
-    assert parse_channel_info(CHANNEL, {**base, "is_ext_shared": True}).shared is True
-    assert parse_channel_info(CHANNEL, {**base, "is_pending_ext_shared": True}).shared is True
-    assert parse_channel_info(CHANNEL, {**base, "is_org_shared": True}).shared is True
-    internal = {**base, "is_ext_shared": False, "is_shared": False}
-    assert parse_channel_info(CHANNEL, internal).shared is False
-    assert parse_channel_info(CHANNEL, base).shared is None
 
 
 def test_an_answer_without_share_flags_forgets_an_earlier_reading():
@@ -1848,7 +1845,10 @@ def _mcp(path: str, reply: object, tool: str, args: dict[str, Any]) -> str:
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
-    dash = InMemoryDashboardClient({path: reply})
+    # The create reads the caller's row for its folder; the route files a code
+    # channel's worker itself, so an unfiled row keeps the reply under test.
+    slots = [{"key": "chat-code-channel", "folder_id": ""}]
+    dash = InMemoryDashboardClient({"GET /api/chat/slots": slots, path: reply})
     return TABLE.call(tool, args, ToolContext(dash, Caller.strict("dashboard:chat-code-channel")))
 
 

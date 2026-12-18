@@ -551,6 +551,9 @@ class TestDepthCap:
             def status(self, _iid):
                 return _St()
 
+            def get_token(self, _iid):
+                return "TOK"
+
             def token_ttl_remaining(self, _iid):
                 return 3500
 

@@ -578,6 +578,10 @@ class TestTransientLockDoesNotLatch:
         assert index.sync([("k", str(path), first)], live_keys=["k"]).deferred == frozenset()
 
         path.write_text("bravo term", encoding="utf-8")
+        # Same size and inode, so only the times tell the bodies apart, and two
+        # writes inside one filesystem timestamp tick share them: set the mtime.
+        before = os.stat(path)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
         second = body_fingerprint(path)
         assert second is not None
         assert second != first

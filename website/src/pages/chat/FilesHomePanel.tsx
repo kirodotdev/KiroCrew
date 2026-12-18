@@ -19,6 +19,7 @@ import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 import { api } from '../../api/client'
 import { canOpenExternalTerminal, detectExternalTerminals, fallbackReason, openInExternalTerminal } from '../../lib/externalTerminal'
 import type { ExternalTerminalFallbackNote } from '../../lib/externalTerminal'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Which body the tab shows: the files this chat edited, or the project
  *  folder's tree. Module-level, not persisted: a remount (tab navigation) keeps
@@ -31,6 +32,7 @@ let sessionFilesView: FilesView = 'edited'
 export function __resetFilesViewForTests(): void {
   sessionFilesView = 'edited'
 }
+registerModuleStateReset(__resetFilesViewForTests)
 
 /** Last path segment, trailing slashes ignored. */
 function basename(p: string): string {

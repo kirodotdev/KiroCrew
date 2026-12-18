@@ -31,6 +31,7 @@ from kiro_crew import platform_compat, released_sessions, sandbox_launch_mark
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.claude_transcripts import (
+    claude_project_dir_name,
     delete_claude_session_files,
     is_claude_provider_label,
 )
@@ -88,6 +89,7 @@ from kiro_crew.subagent_persistence_layout import (
 from kiro_crew.subagent_persistence_state import (
     RetentionPromotionResult,
     _acquire_retention_locks,
+    _read_state_at,
     _read_tombstone_at,
     _release_retention_locks,
     bind_session_memory_mode,
@@ -233,12 +235,18 @@ def _record_app(state: dict) -> str:
     return ""
 
 
-def classify_persisted_ending(agent_dir: Path) -> tuple[str, str, bool]:
+def classify_persisted_ending(
+    agent_dir: Path,
+    tombstone_read: tuple[dict | None, bool] | None = None,
+) -> tuple[str, str, bool]:
     """How a run on disk ended, as ``(outcome, error, stopped)``.
 
     The ONE classification site, shared by the panel list and the single-card
     read, so one folder cannot read "completed" in a list and "Orphaned:
     delivered" when opened. Takes the resolved folder so callers resolve it once.
+    A caller that already read the tombstone passes that ``_read_tombstone_at``
+    pair as *tombstone_read*, so the file is opened once and every field the
+    caller uses comes from the same version of it.
 
     The tombstone's ``outcome`` wins over its ``cause``: a user stop is
     ``stopped`` there, while ``cause`` alone would report it as a failure.
@@ -249,7 +257,9 @@ def classify_persisted_ending(agent_dir: Path) -> tuple[str, str, bool]:
     ``completed`` would show a green card for a run the restart killed. A
     tombstone PRESENT but unreadable is reported as an unknown cause.
     """
-    tombstone, present = _read_tombstone_at(agent_dir / "tombstone.json")
+    if tombstone_read is None:
+        tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone, present = tombstone_read
     if tombstone is None:
         if present:
             return "failed", "Orphaned (unknown cause)", False
@@ -293,13 +303,32 @@ def _result_written_at(agent_dir: Path) -> float:
 
     Only the run writes ``result.txt`` (as output streams, and once more at its
     ending before ``result_complete``); delivery and retention only read or
-    remove it, so its mtime is when the run stopped producing. A run with no
-    output has no file, and the caller falls back to the tombstone.
+    remove it, so its mtime is when the run stopped producing. That is the run's
+    ending only for a completed run: the other endings leave a file under the cap
+    as it streamed. A run with no output has no file, and the caller falls back
+    to the tombstone.
     """
     try:
         return _finite_time((agent_dir / "result.txt").stat().st_mtime)
     except OSError:
         return 0.0
+
+
+def resumed_as_of(tombstone: dict | None) -> str:
+    """The run id a restart's resume continues this run under, or ``""``.
+
+    ``resume_and_settle`` writes ``recovery_action: "resumed"`` and ``resumed_as``
+    on the old run's tombstone. Only an id-shaped value is returned, so a read that
+    echoes it never carries a path or free text.
+    """
+    resumed_as = (tombstone or {}).get("resumed_as")
+    if (
+        (tombstone or {}).get("recovery_action") == "resumed"
+        and isinstance(resumed_as, str)
+        and resumed_as.isalnum()
+    ):
+        return resumed_as
+    return ""
 
 
 def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict | None:
@@ -324,18 +353,31 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         # it compare unequal while still reading as a value.
         return None
     started = _finite_time(state.get("started"))
-    tombstone, _present = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone = tombstone_read[0]
     ended = _finite_time((tombstone or {}).get("died")) or _finite_time(state.get("updated_at"))
-    # The end of the RUN, not of its bookkeeping. On the queued and digest-held
-    # paths the first tombstone is the delivery acknowledgement, so its ``died``
-    # includes the wait for the parent. The earlier of it and the result file's
-    # mtime is the one the run wrote. Only the duration uses it: the age cutoff
-    # stays on the latest timestamp, so a just-delivered run stays in the panel.
-    written = _result_written_at(agent_dir)
-    ran_until = min(ended, written) if (ended and written) else (ended or written)
+    # The runtime the run recorded on its tombstone (an ending of a run that
+    # started writes it, and later writes carry it), the value ``spawn_status``
+    # reports. A tombstone that records none (a refusal, a queued stop, a restart
+    # with no ending to carry) falls back to a derived span: the end of the
+    # RUN, not of its bookkeeping. On the queued and digest-held paths the first
+    # tombstone is the delivery acknowledgement, so its ``died`` includes the wait
+    # for the parent, and the earlier of it and the result file's mtime is taken.
+    # That mtime is the ending only for a completed run, which rewrites the file;
+    # any other ending leaves it at the last streamed chunk. Only the duration
+    # uses these: the age cutoff stays on the latest timestamp, so a
+    # just-delivered run stays in the panel.
+    elapsed = 0.0
+    if (tombstone or {}).get("started") == state.get("started"):
+        # A tombstone left by an earlier claim of the row is another run's.
+        elapsed = _finite_time((tombstone or {}).get("elapsed"))
+    if not elapsed:
+        written = _result_written_at(agent_dir)
+        ran_until = min(ended, written) if (ended and written) else (ended or written)
+        elapsed = ran_until - started if ran_until > started else 0.0
     if max(started, ended) < cutoff:
         return None
-    outcome, error, stopped = classify_persisted_ending(agent_dir)
+    outcome, error, stopped = classify_persisted_ending(agent_dir, tombstone_read)
     if not outcome:
         # No ending is recorded yet, so this run has no outcome to show. A card
         # now could only carry an invented one; the folder is picked up on a
@@ -348,11 +390,15 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "app": app,
         "parent_session": parent_session,
         "started": started,
-        "elapsed": ran_until - started if ran_until > started else 0.0,
+        "elapsed": elapsed,
         "outcome": outcome,
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,
     }
+    # The run a restart's resume carries this work on under, as the single-card
+    # read reports it, so a listing does not show resumed work as a failure.
+    if resumed_as := resumed_as_of(tombstone):
+        record["resumed_as"] = resumed_as
     if include_result:
         record["result"] = _panel_result_text(agent_dir)
     return record
@@ -600,6 +646,13 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 #: Not-yet-due runs: agent id -> (tombstone identity, death time, delivered).
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
 
+#: Sessions each run folder records: agent id -> (its evidence, ``_run_sessions``).
+_RUN_SESSIONS: dict[str, tuple[tuple[object, ...], list[tuple[str, object, bool | None]]]] = {}
+
+#: Runs whose folder a prune kept because their scratch binding's parent could not
+#: be recorded; each is warned about once.
+_BACKFILL_HELD: set[str] = set()
+
 
 def _file_identity(path: str) -> tuple[int, int, int] | None:
     """Inode, size and modification time of *path*, or None when absent.
@@ -686,6 +739,65 @@ def _identity_cleanup_has_route(provider: str, codex_home: str = "") -> bool:
     return _provider_cleanup_has_route(provider)
 
 
+def _session_store(provider: str, cwd: str, codex_home: str) -> object:
+    """Where *provider* keeps a session: Claude Code's per project, Codex's per home, else one.
+
+    Each is compared by the location it resolves to, not by how it was spelled. Blocking."""
+    if is_claude_provider_label(provider):
+        return provider, claude_project_dir_name(cwd)
+    if is_codex_provider_label(provider) and codex_home:
+        return provider, os.path.realpath(codex_home)
+    return provider, ""
+
+
+def _run_sessions(
+    run: Path, reader: _CleanupIdentitySweepReader
+) -> list[tuple[str, object, bool | None]]:
+    """(session id, store, trusted) for each session run folder *run* records. Blocking.
+
+    Trusted: one its protected record names; None: one only this process published, or any while
+    that record cannot be read (read again next sweep, a read one once its sample changes). An
+    ended run, which gains no session, is sampled once a sweep (``reader.ended``) and counts,
+    untrusted and with no store, by a session only its ``state.json`` names (a live run publishes
+    first): the run can write that file, even in place, so it only delays a cleanup."""
+    if (known := reader.ended.get(run.name)) is not None:
+        return known
+    evidence = _unreclaimable_evidence(run, reader)
+    ended = evidence[0] is not None  # its tombstone was there
+    by_state = (_read_state_at(run) or {}).get("session_id") if ended else None
+    state_sid = by_state if isinstance(by_state, str) else ""
+    sampled = (*evidence, state_sid)
+    if (memo := _RUN_SESSIONS.get(run.name)) is not None and memo[0] == sampled:
+        return reader.ended.setdefault(run.name, memo[1]) if ended else memo[1]
+    durable: list[dict[str, object]] | None
+    try:
+        durable = reader.read_once(run.name, evidence) if evidence[2] is not None else []
+    except (OSError, ValueError, RecursionError):
+        durable = None
+    named = _tombstone_cleanup_identities(run.name, durable or [])
+    recorded = dict.fromkeys((r.get("session_id") for r in durable or []), True)
+    found = [(s, _session_store(p, c, h), recorded.get(s)) for s, p, c, h in named]
+    if state_sid and all(s != state_sid for s, *_ in named):
+        found.append((state_sid, None, None if durable is None else False))
+    if durable is not None:
+        _RUN_SESSIONS[run.name] = (sampled, found)
+    return reader.ended.setdefault(run.name, found) if ended else found
+
+
+def _held_elsewhere(
+    identity: tuple[str, str, str, str], run_dir: Path, reader: _CleanupIdentitySweepReader
+) -> set[bool | None]:
+    """How the other run folders, listed afresh, hold *identity*'s session if still there once read.
+
+    *identity* is ``(session id, provider, cwd, codex home)``; a folder holds it by the same id in
+    the same store, or by the same id with no store. Blocking.
+    """
+    sid, store = identity[0], _session_store(*identity[1:])
+    others = (o for o in run_dir.parent.iterdir() if o != run_dir)
+    sessions = ((o, s, st, t) for o in others for s, st, t in _run_sessions(o, reader))
+    return {t for o, s, st, t in sessions if s == sid and st in (None, store) and o.is_dir()}
+
+
 def prune_stale_tombstones(
     max_age_days: int = 7,
     delivered_ttl_secs: int = 3600,
@@ -719,6 +831,7 @@ def prune_stale_tombstones(
         identity_reader = _CleanupIdentitySweepReader(subagents_root)
     except (FileNotFoundError, OSError):
         return 0
+
     seen: set[str] = set()
     for d in dirs:
         if not d.is_dir():
@@ -763,7 +876,7 @@ def prune_stale_tombstones(
                 retry_until = died + _UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS
                 tombstone_session_id = ts.get("session_id", "")
                 # One read serves every decision below; an invalid record raises.
-                durable = identity_reader.read(d.name)
+                durable = identity_reader.read_once(d.name, evidence)
                 state_hint = read_state(d.name)
                 claim_hint = d.name
                 hinted_key = ""
@@ -908,13 +1021,53 @@ def prune_stale_tombstones(
                             # as a record or a publication, which the evidence sees.
                             _UNRECLAIMABLE_MEMO[d.name] = (evidence, retry_until)
                         continue
+                    # Any folder recording a session can be continued: the last one cleans it.
+                    holders = {
+                        i: _held_elsewhere(i, d, identity_reader) for i in cleanup_identities
+                    }
+                    # It waits only if its record names all it has: a restart forgets the rest.
+                    own = {r.get("session_id") for r in durable}
+                    waits = [*holders.values()] if own >= {i[0] for i in cleanup_identities} else []
+                    if within_retry_window and any(None in h or h == {False} for h in waits):
+                        continue  # held by state alone, or by a record unread or unwritten
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before any session goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
+                    # The session a continue resumes goes last, and a failure inside the
+                    # window stops the rest: a folder kept for another try still has it.
                     cleanup_succeeded = True
-                    for (
-                        cleanup_sid,
-                        cleanup_provider,
-                        cleanup_cwd,
-                        cleanup_codex_home,
-                    ) in cleanup_identities:
+                    for identity in sorted(cleanup_identities, key=lambda i: i[0] == session_id):
+                        if not cleanup_succeeded and within_retry_window:
+                            break
+                        if True in holders[identity]:
+                            continue
+                        cleanup_sid, cleanup_provider, cleanup_cwd, cleanup_codex_home = identity
                         # Only a Codex generation records a store. Other calls keep their shape.
                         store = {"codex_home": cleanup_codex_home} if cleanup_codex_home else {}
                         try:
@@ -953,7 +1106,7 @@ def prune_stale_tombstones(
                     from kiro_crew.subagent_worktree import remove_recorded_worktree
 
                     remove_recorded_worktree(
-                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE, unmade=True)
                     )
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
@@ -971,6 +1124,8 @@ def prune_stale_tombstones(
         del _UNRECLAIMABLE_MEMO[gone]
     for gone in _NOT_DUE_MEMO.keys() - seen:
         del _NOT_DUE_MEMO[gone]
+    for gone in _RUN_SESSIONS.keys() - seen:
+        del _RUN_SESSIONS[gone]
     return pruned
 
 
@@ -1125,7 +1280,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lock_for_agent,
         _lock_for_registry,
         _on_event_loop,
-        _read_state_at,
         _replace_in_run_folder,
         _retention_lock_for_agent,
         _try_acquire_registry_lock,
@@ -1137,6 +1291,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OWED_TOMBSTONE_MAX_BYTES,
         _OWED_TOMBSTONES_MAX,
         _SLOW_LOG_MAX_BYTES,
+        _UNREADABLE_PRIOR_LOGGED,
         _check_result_available,
         _create_exclusive,
         _owe_tombstone,

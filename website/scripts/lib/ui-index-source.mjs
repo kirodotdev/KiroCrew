@@ -822,8 +822,43 @@ function inClosedContainer(node) {
   for (let p = node.parent; p; p = p.parent) {
     const opening = ts.isJsxElement(p) ? p.openingElement : null
     if (opening && CLOSED_CONTAINER_RE.test(tagName(opening))) return true
+    if (inKeyedPanelMap(p)) return true
   }
   return false
+}
+
+/**
+ * The spans of a file whose content shows only once something opens: the
+ * children of a closed container and each entry of a keyed panel map. A
+ * component used only inside them (`panels={{ graph: <MemoryGraphPanel /> }}`)
+ * is hidden on arrival too, with everything it draws; see `closedEdges`.
+ */
+export function collectClosedSpans(sf) {
+  const spans = []
+  const visit = (node) => {
+    if (ts.isJsxElement(node) && CLOSED_CONTAINER_RE.test(tagName(node.openingElement))) {
+      spans.push({ label: 'closed', start: node.openingElement.end, end: node.closingElement.pos })
+    } else if (inKeyedPanelMap(node)) {
+      spans.push({ label: 'closed', start: node.initializer.getStart(sf), end: node.initializer.end })
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return spans
+}
+
+/**
+ * Whether `node` is one entry of a keyed map of content handed to a component
+ * (`<MemoryPageShell panels={{ graph: …, settings: … }} />`): the component
+ * shows the entry its own state picks (a tab, a step), which the source here
+ * does not say, so the entry may be hidden when the page opens.
+ */
+function inKeyedPanelMap(node) {
+  const obj = node.parent
+  if (!obj || !ts.isPropertyAssignment(node) || !ts.isObjectLiteralExpression(obj)) return false
+  let up = obj.parent
+  while (up && ts.isParenthesizedExpression(up)) up = up.parent
+  return Boolean(up && ts.isJsxExpression(up) && up.parent && ts.isJsxAttribute(up.parent))
 }
 
 export function scanCandidates(text, absPath, relPath, sf = parseSource(text, absPath)) {

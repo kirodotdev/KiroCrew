@@ -4,13 +4,19 @@
 newest row back, one indexed page at a time (``read_messages_chained_page``), and
 lists the user and assistant messages that match the text query, the date range
 and the attachment kind. Each reply scans at most ``SCAN_BUDGET_ROWS`` rows and
-says where it stopped (``next_before``), so a long history is searched in steps
-and never read whole by one request.
+says where it stopped (``next_before``), so a long history is searched in steps;
+only a page that reaches a rotated chat's archived rows, or any page while the
+archived row count is not known, reads its corpus whole, as slot detail's full
+reader does.
 
 ``GET /api/chat/slots/{slot}/history/around`` reads one bounded range of the same
 rows, prepared for display the way the slot detail read prepares them, so the
 dashboard can preview a hit with the messages around it without touching the
 chat's own loaded window.
+
+The rows are the ones slot detail pages, at the same indexes: the routes page
+every chat through ``archived_prefix.page_reader``, which puts each member's
+archived rows (the oldest rows a size rotation moved) before its live rows.
 
 Both are per-slot routes: the slot-ownership checkpoint decides an app caller
 (owner app only), and the dashboard's own auth admits the person.
@@ -19,10 +25,14 @@ Both are per-slot routes: the slot-ownership checkpoint decides an app caller
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
 import json
 import logging
+import os
 import posixpath
 import re
+import stat
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, TypeVar
@@ -30,9 +40,10 @@ from typing import Any, TypeVar
 from aiohttp import web
 
 from kiro_crew import history_search
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard.chat_pins import slot_pins
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.chat_utils_display import _prepare_messages
+from kiro_crew.dashboard.chat_utils_display import _prepare_messages, _redact_meta_for_role
 from kiro_crew.dashboard.display_floor import _hidden_row_count, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.handlers.files import _ALLOWED_VIDEO_EXT
 from kiro_crew.dashboard.handlers.sessions import message_hits, message_query
@@ -46,13 +57,19 @@ from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.dashboard.transcript_snapshot import SNAPSHOT_ATTEMPTS
 from kiro_crew.history import SEARCH_MIN_CHARS
 from kiro_crew.history_projection import TranscriptRevisionChanged
+from kiro_crew.hooks import safe_read_prefix
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
     local_destination,
+    local_path,
+    strip_url_syntax,
 )
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
+from kiro_crew.span_rewrite import rewrite_spans
+from kiro_crew.url_token_end import url_runs
 from kiro_crew.validation import sanitize_string
 from kiro_crew.widget_parse import is_markdown_widget_body, parse_widgets
 
@@ -101,6 +118,24 @@ _ARTIFACT_LINK = "](/artifacts/"
 _ARTIFACT_SLUG_SCAN = 81
 _ATTACHED_FILE_RE = re.compile(r"\[attached_file \d+\] (\S+)")
 _IMAGE_EXT_RE = re.compile(r"\.(png|jpe?g|gif|webp|bmp|svg)$", re.IGNORECASE)
+#: Picture types that can move. The chat plays a moving one, so a person looks
+#: for it under Videos.
+_ANIMATABLE_EXTS = frozenset({".webp", ".gif"})
+#: Bytes read from the start of a picture to tell whether it moves.
+ANIMATION_READ_BYTES = 64 * 1024
+#: GIF application extensions that mark a looping animation.
+_LOOP_APPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
+#: A markdown link to an absolute local file (``[name](/abs/x.webm)``), which the
+#: chat draws as a link that opens the file. ``(?<!!)`` leaves pictures out. The
+#: destination is angle-wrapped (``</a b.pdf>``, spaces allowed) or bare with one
+#: level of balanced parentheses (``/notes(1).pdf``); each alternative starts on
+#: its own character, so the scan stays linear.
+_LOCAL_DEST_START = r"(?:/(?!/)|~/|[A-Za-z]:[\\/])"
+_LOCAL_LINK_RE = re.compile(
+    r"(?<!!)\[[^\[\]\n]*\]\("
+    rf"(?:<({_LOCAL_DEST_START}[^<>\n]*)>"
+    rf"|({_LOCAL_DEST_START}(?:[^\s<>()]|\([^\s<>()]*\))+))\)"
+)
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]|`]+")
 #: The label and the URL both stop at ``[``, the one character a match starts
 #: at, so a run of ``[`` or of ``[a](https://`` is scanned once, not once per ``[``.
@@ -131,6 +166,17 @@ def _read_settled(read: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         except TranscriptRevisionChanged:
             logger.debug("history read moved (attempt %d/%d); retrying", attempt, SNAPSHOT_ATTEMPTS)
     return read(*args, **kwargs)
+
+
+def row_layout(log: Any, key: str) -> str:
+    """An opaque token of the row layout *key*'s indexes address: its chain's
+    keys and their rotation generations, so a rotation or rewrite changes it,
+    and a rotated chat's archive segments, since a sweep that removes one moves
+    every row after it."""
+    pairs: list[Any] = [(k, log.rotation_generation(k)) for k in log.chained_keys(key) or [key]]
+    if isinstance(log, archived_prefix.CorpusPages):
+        pairs.append(log.archive_segments(key))
+    return hashlib.sha256(json.dumps(pairs).encode()).hexdigest()[:16]
 
 
 def _default_artifact_store() -> Any:
@@ -191,11 +237,13 @@ def row_images(msg: dict, files: list[str]) -> list[str]:
     """Local pictures *msg* shows: attached image files, then inline images."""
     # Absolute local paths only: a URL here would make the panel load a remote
     # picture with no consent, so a "file" that is a link is never a thumbnail.
+    # An attached file is a raw path, not a markdown destination: its `#` and
+    # `?` name the file, as the chat's own renderer reads them.
     images = [
         str(path)
         for f in files
         if _IMAGE_EXT_RE.search(f)
-        and (path := local_destination(f)) is not None
+        and (path := local_path(f)) is not None
         and not is_remote_destination(str(path))
     ]
     content = msg.get("content")
@@ -249,14 +297,160 @@ def row_videos(msg: dict, files: list[str]) -> list[str]:
     content = msg.get("content")
     if msg.get("role") in _ROLES and isinstance(content, str) and "![" in content:
         try:
-            videos.extend(
-                ref.dest
-                for ref in iter_local_refs(content)
-                if _ext(ref.dest) in _VIDEO_EXTS and ref.dest not in videos
-            )
+            # Compared by the path each reference names, not its text: `<a#b.mp4>`
+            # and a bare `a#b.mp4` are equal strings that name different files.
+            named = set(videos)
+            for ref in iter_local_refs(content):
+                path = strip_url_syntax(ref.dest)
+                if _ext(ref.dest) in _VIDEO_EXTS and path not in named:
+                    named.add(path)
+                    videos.append(ref.dest)
         except Exception:
             logger.debug("history search: video scan failed", exc_info=True)
     return videos
+
+
+def row_linked_files(prose: str) -> list[str]:
+    """Local files *prose* links to, the way the chat draws a link as a file
+    (``isFileLinkDest``): an absolute or ``~/`` path whose name has an extension,
+    not a gateway ``/api/`` route. A link to a picture is left out: the chat
+    shows it as a link, not a picture, and it is no thumbnail.
+
+    shortcut: a link written inside a code span or fence counts too; skip those
+    if such rows show up in the Files tab.
+    """
+    if "](" not in prose:
+        return []
+    linked: list[str] = []
+    for match in _LOCAL_LINK_RE.finditer(prose):
+        dest = match.group(1) or match.group(2)
+        if dest.startswith("/api/") or not _ext(dest) or _IMAGE_EXT_RE.search(dest):
+            continue
+        if dest not in linked:
+            linked.append(dest)
+    return linked
+
+
+def _skip_sub_blocks(head: bytes, at: int) -> int:
+    """The offset after the GIF data sub-blocks at *at*, or -1 when *head* ends first."""
+    while at < len(head):
+        size = head[at]
+        at += 1 + size
+        if size == 0:
+            return at
+    return -1
+
+
+def _gif_moves(head: bytes) -> bool:
+    """Whether the GIF start *head* holds a second frame."""
+    if head[:6] not in (b"GIF87a", b"GIF89a") or len(head) < 13:
+        return False
+    at = 13
+    if head[10] & 0x80:
+        at += 3 * (2 << (head[10] & 7))
+    frames = 0
+    while 0 <= at < len(head):
+        block = head[at]
+        if block == 0x21:  # extension: a label byte, then sub-blocks
+            # A looping animation says so before its first frame, so a first frame
+            # longer than the read still counts.
+            if head[at + 1 : at + 2] == b"\xff" and head[at + 3 : at + 14] in _LOOP_APPS:
+                return True
+            at = _skip_sub_blocks(head, at + 2)
+        elif block == 0x2C:  # image descriptor: one frame
+            frames += 1
+            if frames > 1:
+                return True
+            if at + 10 > len(head):
+                return False
+            packed = head[at + 9]
+            at += 10
+            if packed & 0x80:
+                at += 3 * (2 << (packed & 7))
+            at = _skip_sub_blocks(head, at + 1)  # past the LZW code size byte
+        else:  # the trailer, or bytes that are no GIF block
+            return False
+    return False
+
+
+def _picture_moves(head: bytes) -> bool:
+    """Whether the start *head* of a WebP or GIF file is a moving picture."""
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        # An animated WebP opens with a VP8X chunk whose flags carry 0x02.
+        return head[12:16] == b"VP8X" and len(head) > 20 and bool(head[20] & 0x02)
+    return _gif_moves(head)
+
+
+@functools.lru_cache(maxsize=1024)
+def _moves_at(path: str, mtime_ns: int, size: int) -> bool:
+    """``_picture_moves`` of *path*'s first bytes, once per version of the file.
+
+    shortcut: a GIF with no loop extension whose first frame passes
+    ``ANIMATION_READ_BYTES`` reads as still; read further if such clips are missed.
+    shortcut: the search cache keeps the answer from when it stored the row, so a
+    picture replaced later keeps its old tab until the cache is rebuilt; store the
+    file's size and time with the row if that shows up.
+    """
+    # The read goes through the sensitive-path gate, so a picture that links to a
+    # credential file is never read; a refused or failed read is a still picture.
+    try:
+        head = safe_read_prefix(path, ANIMATION_READ_BYTES, refuse=_not_a_regular_file)
+    except ValueError:
+        return False
+    return head is not None and _picture_moves(head)
+
+
+def _not_a_regular_file(opened: str) -> bool:
+    """Whether the opened picture at *opened* is no regular file.
+
+    Only a regular file is read: a FIFO or device at a picture's path never blocks the scan.
+    """
+    try:
+        return not stat.S_ISREG(os.stat(opened).st_mode)
+    except (OSError, ValueError):
+        return True
+
+
+def is_moving_picture(path: str) -> bool:
+    """Whether the local picture at *path* is an animated WebP or GIF.
+
+    Reads at most ``ANIMATION_READ_BYTES`` of a regular file, cached by path,
+    modification time and size; any error reads as a still picture.
+    """
+    if _ext(path) not in _ANIMATABLE_EXTS:
+        return False
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    return _moves_at(path, st.st_mtime_ns, st.st_size)
+
+
+def _ref_alts(content: str) -> list[str]:
+    """The alt texts of *content*'s local pictures and videos."""
+    if "![" not in content:
+        return []
+    try:
+        return [ref.alt for ref in iter_local_refs(content) if ref.alt]
+    except Exception:
+        logger.debug("history search: alt scan failed", exc_info=True)
+        return []
+
+
+def _media_names(alts: list[str], *paths: list[str]) -> list[str]:
+    """What a person may type to find a row's media: alt texts and file names.
+
+    Names only, never whole paths, so a query for a folder (``sessions``) does
+    not match every picture under it.
+    """
+    names: list[str] = []
+    for name in [*alts, *(_basename(p) for group in paths for p in group)]:
+        name = name.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def readable_text(content: str) -> str:
@@ -273,14 +467,12 @@ def readable_text(content: str) -> str:
     except Exception:
         logger.debug("history search: image scan failed", exc_info=True)
         return text
-    for ref in reversed(refs):
-        text = text[: ref.start] + text[ref.end :]
-    return text
+    return rewrite_spans(text, [(ref.start, ref.end, "") for ref in refs])
 
 
 def row_links(text: str) -> list[str]:
-    """The web links *text* carries, in order."""
-    return _URL_RE.findall(text)
+    """The web links *text* carries, in order; a fullwidth mark ends one."""
+    return [text[start:end] for start, end in url_runs(_URL_RE, text)]
 
 
 def artifact_links(text: str) -> list[tuple[str, str]]:
@@ -313,8 +505,7 @@ def artifact_links(text: str) -> list[tuple[str, str]]:
     return links
 
 
-def _short_url(match: re.Match) -> str:
-    url = match.group(0)
+def _short_url(url: str) -> str:
     if len(url) <= URL_SNIPPET_MAX:
         return url
     host = url.split("://", 1)[1].split("/", 1)[0]
@@ -325,13 +516,17 @@ def snippet_text(text: str) -> str:
     """*text* as a person reads it: link labels instead of markdown links, long
     URLs cut to their host, and table and emphasis markup dropped."""
     text = _MD_LINK_RE.sub(lambda m: m.group(1) or m.group(2), text)
-    text = _URL_RE.sub(_short_url, text)
+    links = [(start, end, _short_url(text[start:end])) for start, end in url_runs(_URL_RE, text)]
+    text = rewrite_spans(text, links)
     return _MD_NOISE_RE.sub(" ", text)
 
 
 def _plain_snippet(text: str) -> str:
     flat = " ".join(text.split())
-    return flat if len(flat) <= PLAIN_SNIPPET_MAX else flat[:PLAIN_SNIPPET_MAX] + "…"
+    if len(flat) <= PLAIN_SNIPPET_MAX:
+        return flat
+    cut = _grapheme_boundary(flat, PLAIN_SNIPPET_MAX) or PLAIN_SNIPPET_MAX
+    return flat[:cut] + "…"
 
 
 def _without_widgets(content: str, widgets: list) -> str:
@@ -421,13 +616,17 @@ def _read_row(
         widgets = parse_widgets(content) if role == "assistant" and "<mcwidget" in content else []
         # A widget's HTML body is not what the message says: its title is.
         prose = readable_text(_without_widgets(content, widgets) if widgets else content)
-        row = _Row(role, row_files(msg), prose, None)
+        attached = row_files(msg)
+        # A linked local file is a file the chat offers too, so it counts as one,
+        # and as a video, PDF or HTML file by its extension.
+        linked = [p for p in row_linked_files(prose) if p not in attached]
+        row = _Row(role, attached + linked, prose, None)
         row.widgets = [w.title for w in widgets]
         # An HTML widget's body is drawn in its frame, never as the reply's media;
         # a markdown one is drawn as markdown, its pictures and videos included.
         framed = [w for w in widgets if not is_markdown_widget_body(w.content)]
         media = {**msg, "content": _without_widgets(content, framed)} if framed else msg
-        row.images = row_images(media, row.files)
+        row.images = row_images(media, attached)
         row.links = row_links(prose)
         row.videos = row_videos(media, row.files)
         if _ARTIFACT_LINK in prose:
@@ -440,14 +639,23 @@ def _read_row(
         # The query matches the redacted text the result shows. Redacted FIRST:
         # shortening a URL drops the scheme a credential pattern keys on.
         shown_prose = shown_text(prose)
-        row.match = (
-            "\n".join([shown_prose, *(shown_text(t) for t in row.widgets)])
-            if widgets
-            else shown_prose
+        # The prose drops each picture, video and attachment marker whole, so their
+        # alt texts and file names are matched on lines of their own. The excerpt
+        # (``shown``) stays the prose: a name-only hit shows its name as a badge.
+        names = _media_names(
+            _ref_alts(str(media.get("content") or "")), row.files, row.images, row.videos
+        )
+        row.match = "\n".join(
+            [shown_prose, *(shown_text(t) for t in row.widgets), *(shown_text(n) for n in names)]
         )
         row.shown = (
             snippet_text(shown_prose) if prose.strip() else shown_text(", ".join(row.widgets))
         )
+    # A moving picture plays in the chat, so a person looks for it under Videos;
+    # it stays a picture too. Only the row's own first few pictures are read.
+    animatable = [p for p in row.images if _ext(p) in _ANIMATABLE_EXTS and p not in row.videos]
+    moving = [p for p in animatable[:MAX_NAMES] if is_moving_picture(p)]
+    row.videos.extend(moving)
     row.kinds = {
         k
         for k, has in (
@@ -470,7 +678,7 @@ def _row_matches(row: _Row, query: Any) -> bool:
     if query is not None:
         # The query matches what the message says, redacted, URLs whole.
         return history_search.needles_match_text(
-            query.needles, row.match.casefold(), query.adjacency_floor
+            query.needles, history_search.fold_text(row.match), query.adjacency_floor
         )
     return bool(row.match.strip()) or len(row.kinds) > 1
 
@@ -478,28 +686,35 @@ def _row_matches(row: _Row, query: Any) -> bool:
 def _label(text: str) -> str:
     """*text* redacted, then cut to ``MAX_LABEL_CHARS``, as a hit lists it."""
     shown = shown_text(text)
-    return shown if len(shown) <= MAX_LABEL_CHARS else shown[: MAX_LABEL_CHARS - 1] + "\u2026"
+    if len(shown) <= MAX_LABEL_CHARS:
+        return shown
+    cut = _grapheme_boundary(shown, MAX_LABEL_CHARS - 1) or MAX_LABEL_CHARS - 1
+    return shown[:cut] + "\u2026"
 
 
 def _names(paths: list[str]) -> list[str]:
     return [_label(_basename(p)) for p in paths[:MAX_NAMES]]
 
 
-def hit_snippet(shown: str, query: Any) -> str:
-    """The excerpt of a hit whose redacted excerpt source is *shown*."""
+def with_snippet(hit: dict[str, Any], shown: str, query: Any) -> dict[str, Any]:
+    """*hit* with the excerpt of its redacted excerpt source *shown*, and the ``marks``
+    (spans of the excerpt the query matched, as the message search names them) when it has any."""
     if query is not None:
         found, _count = message_hits(
             [{"role": "user", "content": shown}], query, _ROLES, max_hits=1
         )
         if found:
-            return found[0]["snippet"]
-    return _plain_snippet(shown)
+            hit["snippet"] = found[0]["snippet"]
+            if "marks" in found[0]:
+                hit["marks"] = found[0]["marks"]
+            return hit
+    hit["snippet"] = _plain_snippet(shown)
+    return hit
 
 
 def _hit_of(msg: dict, index: int, row: _Row, query: Any) -> dict:
     """The hit *row* makes at *index*: the excerpt, counts and preview names."""
-    hit = static_hit(msg, index, row)
-    hit["snippet"] = hit_snippet(row.shown, query)
+    hit = with_snippet(static_hit(msg, index, row), row.shown, query)
     return with_html_labels(hit, len(row.html), row.html_labels)
 
 
@@ -520,7 +735,7 @@ def static_hit(msg: dict, index: int, row: _Row) -> dict:
         else {}
     )
     if sender:
-        hit["meta"] = sender
+        hit["meta"] = _redact_meta_for_role("user", sender)
     other_files = [f for f in row.files if not _IMAGE_EXT_RE.search(f)]
     if other_files:
         hit["file_count"] = len(other_files)
@@ -641,6 +856,7 @@ def search_history(
     probe = log.read_messages_chained_page(key, limit=0)
     total = probe.total
     revision = probe.revision if pin_revision else None
+    layout = row_layout(log, key)
     budget = SCAN_BUDGET_ROWS if budget is None else budget
     cursor = total if before is None else min(before, total)
     scanned = 0
@@ -719,11 +935,18 @@ def search_history(
                     "next_before": index or None,
                     "total": total,
                     "counts": counts,
+                    "row_layout": layout,
                 }
         cursor = start
         if floor_reached or (since is not None and all_older) or not rows:
             cursor = 0
-    return {"hits": hits, "next_before": cursor or None, "total": total, "counts": counts}
+    return {
+        "hits": hits,
+        "next_before": cursor or None,
+        "total": total,
+        "counts": counts,
+        "row_layout": layout,
+    }
 
 
 class Pinned:
@@ -788,6 +1011,7 @@ def read_around(
     """
     probe = log.read_messages_chained_page(key, limit=0)
     total = probe.total
+    layout = row_layout(log, key)
     width = end - start
     end = min(end, total)
     start = min(start, end)
@@ -851,6 +1075,7 @@ def read_around(
         "end": last,
         "total": total,
         "has_earlier": first > 0 and not reached,
+        "row_layout": layout,
     }
 
 
@@ -928,10 +1153,11 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
       - ``before``: resume below this row index (a previous reply's ``next_before``)
       - ``limit``: hits per reply (default ``DEFAULT_HITS``, at most ``MAX_HITS``)
 
-    Returns ``{hits: [{index, role, ts?, mid?, snippet, file_count?, link_count?,
+    Returns ``{hits: [{index, role, ts?, mid?, snippet, marks?, file_count?, link_count?,
     image_count?, images?, video_count?, video_names?, pdf_count?, pdf_names?,
     html_count?, html_names?, widget_count?, widget_titles?}], next_before, total,
-    counts}``. Excerpts, names and titles are redacted.
+    counts, row_layout}``; ``row_layout`` (:func:`row_layout`) names the rows the
+    indexes address. Excerpts, names and titles are redacted.
     """
     found = _slot_or_refusal(request, "chat.slot_history_search")
     if isinstance(found, web.Response):
@@ -966,7 +1192,7 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
     }
     from kiro_crew.dashboard import chat_history_cached
 
-    log = state.conversation_log
+    log = archived_prefix.page_reader(state.conversation_log)
     # shortcut: a cron tab's display floor is read by the paged scan only; cache
     # it too if cron tabs grow long enough for their search to be slow.
     if not floor:
@@ -1026,7 +1252,7 @@ async def api_chat_slot_history_counts(request: web.Request) -> web.Response:
     artifact_kind, pinned = _caller_scope(request, state)
     from kiro_crew.dashboard import chat_history_cached
 
-    log = state.conversation_log
+    log = archived_prefix.page_reader(state.conversation_log)
     if not floor:
         cached = await chat_history_cached.cached_search(
             log,
@@ -1049,7 +1275,7 @@ async def api_chat_slot_history_counts(request: web.Request) -> web.Response:
             body = await asyncio.to_thread(
                 _read_settled,
                 search_history,
-                state.conversation_log,
+                log,
                 key,
                 query=query,
                 kind="",
@@ -1061,8 +1287,8 @@ async def api_chat_slot_history_counts(request: web.Request) -> web.Response:
                 budget=COUNT_BUDGET_ROWS,
                 # Rows are appended, so an index read stays the row it was while
                 # the chat writes; a pinned walk this long would rarely finish in
-                # a busy chat. shortcut: a rotation during the walk can skew one
-                # reply's counts; the next read is right again.
+                # a busy chat. shortcut: a retention sweep during the walk can skew
+                # one reply's counts; the next read is right again.
                 pin_revision=False,
                 artifact_kind=artifact_kind,
                 pinned=pinned,
@@ -1089,7 +1315,7 @@ async def api_chat_slot_history_around(request: web.Request) -> web.Response:
 
     Read only, for the search panel's preview. At most ``MAX_AROUND_ROWS`` rows;
     a wider range is cut from its start. Returns ``{messages, start, end, total,
-    has_earlier}``, the messages prepared and redacted as the slot detail read
+    has_earlier, row_layout}``, the messages prepared and redacted as the slot detail read
     sends them; in a bot chat only the messages its chat draws. Optional ``mid``
     re-centres the range on that message, or answers ``404 message_not_found``
     if it is absent from the bounded lookup or behind the display floor.
@@ -1108,11 +1334,12 @@ async def api_chat_slot_history_around(request: web.Request) -> web.Response:
     start = max(start, end - MAX_AROUND_ROWS)
     key = slot_history_key(slot)
     floor = await _floor(state, key)
+    log = archived_prefix.page_reader(state.conversation_log)
     try:
         read = await asyncio.to_thread(
             _read_settled,
             read_around,
-            state.conversation_log,
+            log,
             key,
             start=start,
             end=end,
@@ -1138,6 +1365,7 @@ async def api_chat_slot_history_around(request: web.Request) -> web.Response:
             "end": read["end"],
             "total": read["total"],
             "has_earlier": read["has_earlier"],
+            "row_layout": read["row_layout"],
         }
     )
 
@@ -1152,6 +1380,7 @@ __all__ = [
     "api_chat_slot_history_counts",
     "api_chat_slot_history_search",
     "read_around",
+    "row_layout",
     "file_record",
     "row_files",
     "row_images",

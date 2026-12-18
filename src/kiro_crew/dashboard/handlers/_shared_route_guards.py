@@ -14,7 +14,6 @@ import asyncio
 import functools
 import inspect
 import logging
-from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Mapping
 
 from aiohttp import web
@@ -120,6 +119,44 @@ async def cron_slot_creator(request: web.Request) -> str:
     return session
 
 
+def cron_creator_stamp(state: Any, cron_creator: str) -> str:
+    """The creator a slot the cron *cron_creator* opens records.
+
+    An app's job records its app and job name (``identity.app_cron_creator``), which
+    a restore onto another host keeps; every other job, and any job this cannot read,
+    records its ``cron:<job id>`` key as before. Only the plain ``cron:<job id>`` a
+    script presents is looked up: a run's longer key keeps its own spelling.
+    """
+    from kiro_crew.cron import cron_job_id_from_session_key
+    from kiro_crew.cron_service.identity import app_cron_creator
+
+    job_id = cron_job_id_from_session_key(cron_creator)
+    crons = getattr(state, "crons", None)
+    if not job_id or cron_creator != f"cron:{job_id}" or crons is None:
+        return cron_creator
+    try:
+        jobs = crons.list_jobs(include_disabled=True)
+    except Exception:
+        logger.debug("cron creator lookup failed for %s", cron_creator, exc_info=True)
+        return cron_creator
+    for job in jobs:
+        if getattr(job, "id", None) == job_id:
+            stamp = app_cron_creator(getattr(job, "created_by", ""), getattr(job, "name", ""))
+            return stamp or cron_creator
+    return cron_creator
+
+
+def is_cron_creator(created_by: str, state: Any, cron_creator: str) -> bool:
+    """Whether a slot recording *created_by* was opened by the cron *cron_creator*.
+
+    Its own key matches, so a chat stamped ``cron:<job id>`` before app jobs recorded
+    their app and job name stays its job's on the host that job runs on.
+    """
+    if not cron_creator or not created_by:
+        return False
+    return created_by in (cron_creator, cron_creator_stamp(state, cron_creator))
+
+
 async def cron_creator_admission(
     request: web.Request, state: Any, slot_name: str | None, cron_creator: str
 ) -> tuple[web.Response | None, bool, dict[str, Any]]:
@@ -127,7 +164,7 @@ async def cron_creator_admission(
 
     A script cron opens a slot with ``POST /api/chat/slots``, seeds it with
     ``POST /api/chat`` and sets its approval mode with ``POST /api/chat/mode``.
-    The first two mint a fresh slot under any key that is not live, and all three
+    The first two mint a fresh slot under a key that is not live, and all three
     act on whatever live slot a key names. This mirrors
     session-control's ``_created_by_other`` fence, so a cron reaches only slots
     it created: a live slot is judged on its ``_created_by``, and a key with no
@@ -137,6 +174,11 @@ async def cron_creator_admission(
     to mint, as it is for any caller, and the new slot carries the cron as its
     creator. A transcript that cannot be read refuses. Like the switch check,
     this keys on the session key the caller presents.
+
+    A key with no live slot is never minted under the names the gateway gives
+    its own tabs (``cron-`` for a job, ``workflow-`` for a run): the binder of
+    that job or run would find the cron's slot by name, and every reader that
+    tells a scheduled run's tab by its key would take it for one.
 
     The persisted read runs off the loop. The live slot is judged again after
     that read, so a slot opened while it ran is judged as live. The caller
@@ -152,12 +194,14 @@ async def cron_creator_admission(
     key = _normalize_slot_key(str(slot_name))
     if not key:
         return None, False, {}
-    from kiro_crew.dashboard.session_control import _created_by_other
+    from kiro_crew.dashboard.session_control import UNATTENDED_SLOT_PREFIXES
 
     persisted = False
     persisted_meta: dict[str, Any] = {}
     slot = state._slots.get(key)
-    if slot is None:
+    # Judged on the folded key, as the app rule is (``app_reserved_key_reason``).
+    reserved = key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
+    if slot is None and not reserved:
         log = getattr(state, "conversation_log", None)
         if log is None:
             return None, False, {}
@@ -176,14 +220,13 @@ async def cron_creator_admission(
             logger.debug("persisted creator of slot %s unreadable", key, exc_info=True)
             refused = True
         else:
-            refused = persisted and _created_by_other(
-                SimpleNamespace(_created_by=str(persisted_meta.get("created_by") or "")),
-                cron_creator,
+            refused = persisted and not is_cron_creator(
+                str(persisted_meta.get("created_by") or ""), state, cron_creator
             )
         slot = state._slots.get(key)
         if slot is None and not refused:
             return None, persisted, persisted_meta
-    if slot is not None and not _created_by_other(slot, cron_creator):
+    if slot is not None and is_cron_creator(getattr(slot, "_created_by", ""), state, cron_creator):
         return None, persisted, persisted_meta
     await _audit_cron_chat_denial(request, "not_creator", f"{request.path} slot={key}")
     return (
@@ -484,7 +527,7 @@ async def _member_admitted_to_chat_folder_tag_route(request: web.Request, scope:
     return True
 
 
-async def member_scope_denied_refusal(operation: str) -> web.Response:
+async def member_scope_denied_refusal(operation: str, resources: str = "") -> web.Response:
     """The ``member_scope_denied`` 403, audited under *operation*.
 
     Extracted so a caller that has ALREADY resolved a private scope (the
@@ -494,7 +537,7 @@ async def member_scope_denied_refusal(operation: str) -> web.Response:
     implementation, so the two paths cannot drift on the wording or the audit.
     """
     await _audit_private_memory_denial(
-        operation, "Agent tools cannot use the owner's aggregate controls."
+        operation, "Agent tools cannot use the owner's aggregate controls.", resources
     )
     return web.json_response(
         {

@@ -29,10 +29,12 @@ if TYPE_CHECKING:
         current_context,
         internal_path_matches,
         is_csrf_exempt,
+        is_pane_relay_bypass,
         is_proxied_request,
         logger,
         mark_audit_claimed,
         published_relay_caller,
+        redact_capability_in_path,
         safe_context_call,
         sel,
         sel_is_warm,
@@ -142,14 +144,21 @@ async def _audit_denied(caller: str, request: web.Request, error: str) -> None:
     """
     mark_audit_claimed(request)
     actor = audit_actor(request, caller)
+    # The pane-relay path carries a bearer capability; mask it before it reaches
+    # the SEL operation/resources fields, so a pre-handler denial (bad host, a
+    # failed origin check) cannot write the secret to the audit log. A non-relay
+    # path is returned unchanged. This writes to the SEL audit STORE, not a logging
+    # handler, so the log_redaction record factory never sees it -- the mask here is
+    # required, not a duplicate of that floor.
+    audit_path = redact_capability_in_path(request.path)
 
     def _write() -> None:
         sel().log_api_access(
             caller=actor,
             forwarded=is_proxied_request(request),
-            operation=f"{request.method} {request.path}",
+            operation=f"{request.method} {audit_path}",
             outcome="denied",
-            resources=request.path,
+            resources=audit_path,
             error=error,
         )
 
@@ -338,8 +347,17 @@ def _make_csrf_middleware(caller: str) -> Callable:
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        guarded = request.method not in _CSRF_SAFE_METHODS and not is_csrf_exempt(
-            request.path, request.method
+        guarded = (
+            request.method not in _CSRF_SAFE_METHODS
+            and not is_csrf_exempt(request.path, request.method)
+            # The pane relay is capability-authenticated and opaque-origin: an
+            # opaque pane's writes carry Origin: null, which the CSRF Origin check
+            # refuses. The relay's own capability validation and its Origin check
+            # (null-only, then rewritten to the forward's origin) are the CSRF
+            # control here, the same pattern /app-frame-fetch/ uses. Matched on the
+            # exact raw /instance-pane/ prefix (is_pane_relay_bypass), so an encoded
+            # slash cannot widen it.
+            and not is_pane_relay_bypass(request)
         )
         if guarded and not check_origin(request, require=True, fallback_header="Referer"):
             await _audit_denied(
@@ -355,6 +373,22 @@ def _make_csrf_middleware(caller: str) -> Callable:
         return await handler(request)  # type: ignore[operator]
 
     return csrf_middleware
+
+
+def _strict_internal_api_paths() -> frozenset[str]:
+    """``_STRICT_INTERNAL_API_PATHS`` with the built-in host grants' strict paths read now.
+
+    The module set is built at import, before ``start_dashboard``'s adoption pass
+    (``_apply_builtin_adoptions``). A former built-in that pass adopts under pin trust
+    brings the strict paths its pin row froze (``builtin_host_grants.strict_internal_paths``,
+    which reads the adoption on every call), and the import-time read could not see them.
+    Both middleware construction sites build their strict set through here, after that
+    pass, so the boot that adopts serves them. A union, so it drops nothing the module
+    set holds, a test's own rebinding of that set included.
+    """
+    from kiro_crew.apps.builtin_host_grants import strict_internal_paths
+
+    return _STRICT_INTERNAL_API_PATHS | strict_internal_paths()
 
 
 def _would_soften_a_strict_path(candidate: str) -> bool:
@@ -374,9 +408,10 @@ def _would_soften_a_strict_path(candidate: str) -> bool:
     The docstring's "never an app root, enumerate" is guidance; this is the
     enforcement, so the ancestor direction is not left to the contributor.
     """
-    if internal_path_matches(candidate, _STRICT_INTERNAL_API_PATHS):
+    strict_paths = _strict_internal_api_paths()
+    if internal_path_matches(candidate, strict_paths):
         return True
-    return any(internal_path_matches(strict, {candidate}) for strict in _STRICT_INTERNAL_API_PATHS)
+    return any(internal_path_matches(strict, {candidate}) for strict in strict_paths)
 
 
 def _mixed_internal_api_paths() -> frozenset[str]:
@@ -562,12 +597,26 @@ def build_host_canonical_redirect(
     gating — is unit-testable.
     """
 
+    from kiro_crew.dashboard.token_auth_paths import EMBED_OPEN_METHODS
+
+    # The sign-in document follows the host that holds the owner's session cookie.
+    embed_get_paths = frozenset(
+        path
+        for path, methods in EMBED_OPEN_METHODS.items()
+        if "GET" in methods and path != "/embed/sign-in"
+    )
+
     @web.middleware  # type: ignore[misc]
     async def host_canonical_redirect(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
         if published_relay_caller(request) is not None:
+            return await handler(request)  # type: ignore[operator]
+        # Keep the frame, its files, approval read and confirm window on the
+        # dialled origin. The sign-in window follows the owner's session host:
+        # without its cookie it canonicalizes; with the cookie it stays here.
+        if request.method in {"GET", "HEAD"} and request.path in embed_get_paths:
             return await handler(request)  # type: ignore[operator]
         # The SSM listener shares this chain, and this layer runs before its gate
         # has checked anyone. A redirect keeps the query, and an SSM request's query

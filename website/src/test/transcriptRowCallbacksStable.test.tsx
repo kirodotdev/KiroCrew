@@ -13,7 +13,7 @@
  * `messagesRef`. The ref here is a single object updated per render, the way
  * activeSlotState.ts keeps the page's.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -37,6 +37,7 @@ vi.mock('../hooks/useChatPins', () => ({
 }))
 
 import { store } from '../store'
+import { switchSlot } from '../store/chatSlice'
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { useRegenerate } from '../pages/chat/page/turnActions'
@@ -222,6 +223,10 @@ describe('row callbacks keep their identity across streamed frames', () => {
     const rollback = calls.rewindWithRollback.mock.calls[0][3] as (e: unknown) => void
     const dispatch = base.dispatch as unknown as ReturnType<typeof vi.fn>
     dispatch.mockClear()
+    // The rollback restores rows only while the store still shows the edited chat.
+    const shownBefore = store.getState().chat.activeSlot
+    store.dispatch(switchSlot.pending('req-edit', 'slot-a'))
+    onTestFinished(() => { store.dispatch(switchSlot.pending('req-leave', shownBefore as string)) })
     const refusal = new Error('slot is running')
     act(() => { rollback(refusal) })
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/replaceMessages', payload: next }))

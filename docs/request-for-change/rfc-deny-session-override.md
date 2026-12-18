@@ -6,7 +6,7 @@ created: 2026-11-01
 last-audited: 2026-11-20
 audited-at: cdb601611f
 doc-pr: null
-implementation-prs: [27574, 29427, 33626]
+implementation-prs: [27574, 29427, 33626, 49740]
 tracking-issues: [26984, 33406]
 supersedes: []
 superseded-by: []
@@ -26,8 +26,14 @@ behind a "Technical details" disclosure. The card offers three answers: **Allow 
 Every rule of the deny list can be overridden this way, floors included, except the
 rules that guard the agent's own controls (see *Rules that are never overridable*).
 A rule that an enterprise governance policy pins, or that the companion
-`SecurityOverlay` adds, can never be overridden either. The card is offered only on a backend whose sub-agent calls
-its transport is proven to tell apart. Nothing outside the deny list changes.
+`SecurityOverlay` adds, can never be overridden either. Nothing outside the deny list changes.
+
+Since the decision
+[2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md),
+a sub-agent's call and a call on the chat's background turns follow the chat's mode on
+every backend: the card (or, under YOLO, the pass) reaches them too. Where this RFC
+below keeps them out, or requires a proven child-call mark, it now decides only
+whether "Trust all tools" answers the card with no card.
 
 Owner rulings, by the security owner Bolin Chen (@bolichen97), are on the issue:
 [the first ruling](https://github.com/kirodotdev/KiroCrew/issues/26984#issuecomment-6563928608)
@@ -73,8 +79,8 @@ one call, or the one session, and nothing more.
 `deny_waiver.deny_key_is_self_guard` names them, and they keep today's flat refusal:
 
 - every ungated self-protection floor, which has no catalog row and no opt-out:
-  `restart`, `update`, `gateway restart`, destructive `cloud` operations and
-  `skills authority-retire`;
+  `restart`, `update`, `gateway restart`, destructive `cloud` operations,
+  `skills authority-retire` and `cron remove`;
 - every argv self-protection floor the security spec lists: credential minting,
   process termination, the dev-mode attestation flag and the ssh-to-self escape;
 - every catalog rule of the `self-protection` or `credential-exfil` category,
@@ -190,7 +196,7 @@ an unreadable backend value and any other event source get no card and no sessio
 waiver: today's refusal, byte for byte. Adding a backend means proving its mark on
 that transport first.
 
-Only the dashboard owner's own click answers the card. The slot approve route
+Only the dashboard owner's own click sends the two override decisions; the turn's own YOLO or "Trust all tools" grant allowing the call once with no card (below) is the one other way past the rule. The slot approve route
 (`_deny_override_answer_refusal`) refuses the two override decisions from an app
 token, a Crew Mode conductor, an invited person, a loopback caller, or for any card
 that is not an override card. Each override decision must also name the card row
@@ -199,11 +205,20 @@ checks against the slot's live instance: request ids recur when a session's
 connection is replaced, and a stale card must not approve a newer command under the
 same id. Every other approval route (approve by id, an app's session grant, the
 bulk resolver) goes through `ApprovalCoordinator.resolve_on_slot`, which settles
-nothing when asked to approve an override card, so the card stays open. A trust or YOLO grant never answers an override card:
-the sweep that approves pending cards skips it, and any answer other than the two
-override decisions is read as a rejection (`override_decision`). The card shows in
-trust and YOLO mode too, because the refusal returns from the decision before any
-auto-approve rung runs. An unanswered card times out and is refused. A refused or
+nothing when asked to approve an override card, so the card stays open. A later trust sweep of pending cards never answers an override card, and a YOLO
+sweep answers only one drawn with `yolo_answers`, by Allow once, while the turn is
+still the owner's: the sweep skips every other one, and any answer other than the two override decisions is read as
+a rejection (`override_decision`). The turn's own grant does: on a chat the owner
+drives, on a turn the owner sent, a live YOLO that reaches the chat or the chat's
+own "Trust all tools" allows the call once with no card
+(`dashboard/grant_answers.override_answered_by`,
+`dashboard/chat_turn/grant_override._answer_override_by_grant`), every time it is
+refused, with the same re-judge, transport floor and audit as a click. A wipe of the whole disk or home folder, a push the
+protected-branch rules refuse and a reverse shell keep their card for a person
+under "Trust all tools"; a live YOLO answers them too (maintainer rulings,
+`docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md`
+and `docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md`).
+An unanswered card times out and is refused. A refused or
 timed-out card is reported to the agent as the rule's refusal, not as "User denied".
 
 An approval card can be answered only from the dashboard, so the card is not mirrored
@@ -231,9 +246,10 @@ whether it was for one call or the session.
 
 ## Trust boundary and threat
 
-The trust boundary is the person at the dashboard. An agent cannot reach an override
-by itself: the card's two decisions are accepted only from the owner's dashboard
-session, the waiver set is written only from that answer, and no rule that guards
+The trust boundary is the person at the dashboard. Without the owner's YOLO or
+"Trust all tools" grant, an agent cannot reach an override by itself: the card's two decisions are accepted only from the owner's dashboard
+session or from the owner's own YOLO or "Trust all tools" grant on a turn the owner
+sent (Allow once only), the waiver set is written only from the owner's click, and no rule that guards
 that boundary (the credential-mint floor and the other self-guard rules above) can
 be waived, so no override can hand the agent the means to answer a card.
 
@@ -245,7 +261,7 @@ still apply to each call; each use writes an audit event or refuses; the scope e
 with the slot or a restart; subagents never inherit it; a turn the owner did not
 send from the dashboard (another dashboard user's turn, a cron delivery, an app message, a loop wake, a sub-agent's
 completion, or a turn a messaging-channel message was steered into) neither reuses
-the waiver nor is offered a card; and on a backend that cannot mark a sub-agent's call no override exists at all. Allow once has no such exposure. A session key is
+the waiver nor is offered a card; and on a backend that cannot mark a sub-agent's call no override exists at all. Allow once has no such exposure from a click. Under the owner's YOLO or "Trust all tools", a prompt-injected agent can get Allow once for any rule outside the held set on a turn the owner sent; the owner accepts that by turning the grant on, and each such call is still re-judged, floor-checked and audited with the grant named. A session key is
 rule-wide, not command-wide: a waiver granted for one recursive delete, or one push
 to a protected branch, covers every command that rule refuses for the rest of the
 session. The card's session row names the rule's family, and the person decides

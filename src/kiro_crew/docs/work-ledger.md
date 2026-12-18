@@ -17,14 +17,18 @@ that can run at the same time — "clear the flaky-test backlog", "push these si
 pull requests green". Each piece gets its own session, its own context, and its
 own tab you can open and steer.
 
-A piece qualifies as a work item only when all three hold:
+The conductor first counts the independent lines of work: two pieces are two
+lines when neither needs the other's result and they do not change the same
+file. Each line becomes one work item, with its own worker, when all three
+hold:
 
 1. **Independent** — it does not consume another item's output. Two pieces that
    hand off to each other are one item.
 2. **Assertable** — you can name its completion condition before it starts.
-3. **Long-running** — long enough that you would plausibly want to watch it.
+3. **Long-running** — judged for each line: long enough that you would
+   plausibly want to watch it.
 
-Fewer than two qualifying items means one long session is the better shape, and
+A goal of one line is one item, so one long session is the better shape, and
 a conductor would only add overhead.
 
 To start one, open a session on the **`kirocrew-conductor`** agent (see
@@ -45,6 +49,7 @@ An item is the unit of dispatch. It holds:
 | `decision` | conductor | what the conductor decided and why |
 | `verdict` | conductor | the acceptance evaluator's answer |
 | `fails` | conductor | how many acceptance attempts came back `fail` |
+| `pending_wake_at` | conductor | on a `pending` verdict, when to recheck the acceptance: an ISO-8601 time with a zone, at most 24 hours ahead |
 | `state` | conductor | `open`, or terminal: `accepted` / `rejected` / `abandoned` |
 | `status` | worker | `progress` / `done` / `blocked` / `question`, and `reply` while `work_ledger.remote_dispatch` is on |
 | `reason` | worker | on `blocked` / `question`, when only a person can move it: `approval` / `needs_human` |
@@ -59,7 +64,10 @@ The conductor writes its half with `work_ledger_record` (one action per call:
 ledger back with `work_ledger_read`. When it relays an item's question to the
 person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
-person's welcome shows that record, and `decide` or `close` clears it. A patrol
+person's welcome shows that record, and `decide` or `close` clears it. A
+person's hold ("wait for my next instruction") is not an answer: the conductor
+leaves the ask standing and the item open, records no `decide` and sends the
+worker nothing until the person gives that instruction. A patrol
 cycle reads it with `compact=true`
 (status columns and derived flags only); `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
@@ -146,6 +154,25 @@ With the crew log on, a write can still be refused. Each answer carries a `code`
 | `400 work_item_too_large` | The item predates the record and, written whole, does not fit one line; usually its acceptance is too large. | The conductor shrinks it with `work_ledger_record action=accept` and a smaller acceptance. |
 | `409 crew_log_incomplete` | `work_ledger_rebuild` refused: the crew log cannot rebuild this board completely (an unreadable unit, or a goal the log never recorded). | Follow the message: repair those units, or record the goal again, then rebuild. |
 
+**A write whose reply is lost lands once.** Each post waits 30 seconds for the
+gateway's reply. When a slower write ahead of it holds the board, the reply can
+miss that window while the gateway goes on and records the write. So every
+`work_report`, `work_ledger_record` and `work_ask_record` write carries one
+request id, and the tool sends it again under that id while the reply is lost.
+The gateway answers the repeat with the first post's reply instead of recording
+the write twice, and the tool answers `Recorded.` as usual. A close that carries a
+verdict is two writes, each with its own id. All the posts of one tool call share
+65 seconds, so the call ends well inside the harness's 120-second limit.
+
+When no reply comes back in that time, the tool answers `Error: no reply from the
+gateway after N tries (...)` and says the write may still be recorded, never that
+it failed. Before sending it again, a worker reads `work_brief` and a conductor
+reads `work_ledger_read item_id=<id>`. For a close with a verdict, the reply names
+the write whose answer was lost. The gateway keeps the first reply in memory, so a
+gateway restart between two posts runs the repeat as a new write. The tool then
+adds a warning that the write may be recorded twice. `work_ledger_rebuild` carries
+no id: running it again rebuilds the board from the same crew log.
+
 ## Dispatch order: create, bind, seed
 
 The conductor mints the item, attaches the session, and only then sends the seed
@@ -162,7 +189,11 @@ from the conductor beyond it.
 A dispatched worker calls `work_brief` first. It takes no arguments: which item
 you are bound to is resolved from your own session, never supplied. It returns
 the item's `title` and `acceptance` — together, the definition of done — plus
-the round, the conductor's latest `decision`, and your own last reported status.
+the round, the conductor's latest `decision`, your own last reported status, and
+your own `session_key`: the key your item is bound to, which session tools such
+as `session_rename` take as a target on an agent that mounts them. It is never
+another session's key. A dashboard conductor reads its own key as
+`conductor.slot_key` in `work_ledger_read`.
 
 **`decision` is the only field to read as an instruction.** Everything else it
 returns is state. It does not return the conductor's goal or any sibling item: a
@@ -202,7 +233,8 @@ any choice that fits none, so a worker with a recommendation reports
 `question` without it. A wait on a build, service or other item
 carries no reason. It is refused on `progress` and `done`, and every report
 replaces it. When every open item waits on a person (`approval` or
-`needs_human`), the conductor relayed each with a current `ask` record
+`needs_human`, or a `human_approval` bar whose worker is done or that has no
+worker), the conductor relayed each with a current `ask` record
 (`work_ask_record`), and nothing on the ledger changed since the conductor's
 last turn, the conductor's `work-ledger` watch holds: no turns, no extension,
 and the goal popover says it is waiting on you. A worker's new report releases
@@ -218,15 +250,34 @@ runs, because the wait it declared leans on a loop that wakes nobody. A `wake_at
 that does not parse with a zone, is in the past or is more than a day ahead is
 refused (`wake_at_invalid`, `wake_at_in_past`, `wake_at_too_far`), and so is one
 on any other status (`wake_at_requires_progress`): a longer wait is a `blocked`
-report. Every report replaces it. Nothing wakes the conductor at that time yet; a
+report. Every report replaces it, and binding the item to a new worker clears it. Nothing wakes the conductor at that time yet; a
 worker still idle one window after it is flagged `stale` like any other. A
 remote-dispatch report does not carry it to the hub's board yet.
 
 **`discussion` is where a discussion the worker hosts stands.** It is an object: `phase` (`talking`, `checking`, `asking` or `done`), `round`, `minutes`, `direction` (up to 200 chars), `agreed` (up to 8 lines), `disputed` (up to 5 `{point, sides}`), `checking` (up to 3 lines), `recent` (up to 6 `{who, text}`), `rounds` (up to 6 `{round, lines}`, `round` 1 to 99, `lines` up to 4 `{who, text}` with `who` up to 20 chars and `text` up to 120: the talk so far, one short line a participant each round) and `thread` (up to 512 chars), an http(s) URL or an `/artifacts`, `/chat`, `/schedule`, `/capabilities` or `/settings` path to the full back-and-forth. The worker sends the whole object every time; each report replaces it, and one without it clears it. A part over its cap, malformed or unknown is refused whole (`field_too_long` or `invalid_value`), and the refusal's `field` names the part, such as `discussion.agreed[3]`: nothing is cut. It rides the `work/recorded` entry and the work fold, so `work_ledger_read` and the goal board read it. The goal board shows an open item that carries one as "Discussing", with its counts on the row and the rest behind a toggle; the conductor mode Board draws `rounds` there as the talk, round by round, and marks the row live while `phase` is `talking` or `checking` and the host's turn runs. A question for the person still goes through `status: question` and the board's needs-you band.
 
+**`deliverables` hands a file over the moment it exists.** It is a list of up
+to 10 absolute paths or http(s) URLs (each up to 1024 chars) of files the person
+asked for: a screenshot, a video, a report. A report that names any wakes the
+conductor whatever its status, `progress` included, and the worker keeps
+working. Such a push always waits the 10-second batch window, so files saved back
+to back cost one wake. The wake names counts and numbers, never the paths:
+`[work-ledger wake] item=it_1a2b3c4d deliverable new=2 seq=4-5 status=progress`.
+The rows are on the item as `deliverables` (`{seq, ref, at}`, newest first, at most
+10) in `work_ledger_read` with `item_id=<id>` (not in `compact`); a row whose `seq`
+is in the wake's range is new, and a lower one was named by an earlier wake. A
+`not_held=<n>` on the line counts new numbers missing from the item's rows: a path
+reported again under a newer `seq`, or rows past the 10-row cap. A
+report adds rows and never clears them; a path reported again moves to the front
+under a new `seq`. More than 10 entries, an empty one, or one that is neither an
+absolute path nor a URL is refused whole (`field_too_long` or `invalid_value`),
+with `field` naming it. A remote-dispatch report does not carry it to the hub's
+board yet.
+
 **A report is the only thing that wakes a conductor.** `blocked`, `question`
 and `done` (and `reply`, while `work_ledger.remote_dispatch` is on) pull its
-`work-ledger` loop forward to within seconds. `progress`
+`work-ledger` loop forward to within seconds, and so does any report with
+`deliverables`. A plain `progress`
 does not, which is what makes a pause cheap: a worker that stops to wait reports
 `progress` and its conductor spends no turn hearing it. A worker turn that ends
 having reported nothing wakes nobody, and neither does a worker's session
@@ -254,11 +305,14 @@ of memory (`ample`, `tight`, `critical`, as `resource_status` reads it) and disk
 `critical`). When it changes, every conductor with an active `work-ledger`
 patrol is woken once, with the reading:
 `[work-ledger wake] host posture is tight (memory 3.1 GB free; /tmp LOW on space, 6% space free, 40% inodes free (90000 inodes))`.
+When the agents' own memory ceiling is the tighter figure, the reading says so, as
+`resource_status` does: `memory ~0.4 GB left under the 48 GB agent memory ceiling, ~16 GB free on the host`.
 A patrol held because every open item waits on a person is released by a
 posture change too, so the wake still reaches the conductor.
 The same posture again wakes nobody, and `ample` wakes nobody until a worse
 posture was seen. While it stays `tight`, one more wake comes each time free
-memory falls another 1 GB, or the worst temp root another 2 points of free space,
+memory falls another 1 GB, or the worst temp root another 2 points of free space
+(of free inodes, named "inodes free", when roots are short of inodes alone),
 below the reading at the last posture wake (under `critical`, 0.5 GB and 1 point);
 a recovery wakes nobody and leaves that reading where it is, so memory that
 recovers and falls back wakes it at most once while disk space holds, not on
@@ -270,7 +324,8 @@ first holds a quarter of host memory (again only after it drops below a fifth),
 or, while the host is `tight` or `critical`, grows 2 GB since the last wake about it:
 `[work-ledger wake] worker it_1a2b3c4d grew to 16.2 GB (27% of RAM; +3.1 GB since the last wake)`.
 That wake is charged to the item's own budget. It reads the sizes the session
-watchdog already measures, so it is off when `session.watchdog_rss_max_mb` is 0,
+watchdog already measures, and never names a worker the same watchdog pass has
+just recycled. It is off when `session.watchdog_rss_max_mb` is 0,
 and `resource_status` then says so. For a conductor, `resource_status` also lists each worker
 bound to an open item on its own board, by item id: its memory, process count,
 largest test run, whether a turn is running, and the free space of its working
@@ -315,7 +370,8 @@ evaluator against the item's own condition and records the answer with
 The evaluator is the `accept_eval` tool on `kirocrew-work`. Called with no
 arguments it reads the stored condition of every item whose worker reported
 `done` from the conductor's own ledger, so the conductor reads nothing first and
-copies no document; an item that is not `done` is never evaluated. Each answer
+copies no document; an item that is not `done` is never evaluated, nor is one whose
+`done` the conductor ruled `fail` until its worker's next `done`. Each answer
 carries what the worker reported (`reported`: its summary and claimed `pr`), the
 `fails` so far and the worker's session key; an item that has read `pending` past
 its budget also carries `pending_overdue`, the conductor's last `decision` and its
@@ -336,6 +392,13 @@ shell for an older spec. The verdicts are:
   the first time it keeps waiting, which starts a fresh 24 hours, and says so;
   the second time it drops the item and reports it. A `human_approval` bar is
   never overdue: it waits for your answer.
+  A `pending` verdict may carry `pending_wake_at`, when the conductor expects the
+  condition to have settled. Its `work-ledger` patrol then wakes it once, at the
+  first tick at or after that time, while the item is still `done` and `pending`,
+  rather than at the patrol's next floor turn. The wake names the
+  item with `reason=recheck_due`. Every verdict replaces the field and `accept`
+  clears it; it follows `wake_at`'s time rules and refusal codes, and on any other
+  action or verdict it is refused `invalid_value`.
 - `refused` — the evaluator will not answer the condition as written, and no
   amount of waiting changes that. A **draft** pull request whose checks have not
   finished lands here, because a draft is the author's own "not ready" and a
@@ -374,7 +437,8 @@ With none set it is 32, the store's own open bound, which refuses first with
 `item_cap_exceeded`. A `create` past a lower cap is refused
 `goal_concurrency_cap_reached`, and the board writes nothing. That is not a
 stop: the next item that lands frees a seat, and the conductor waits for it
-rather than asking to raise the cap. Closed items never count toward it.
+(or merges two lines that stopped being two) rather than asking to raise the
+cap; both refusals say so. Closed items never count toward it.
 
 The total has no cap. The read returns the goal's item count, closed items and
 every round's re-plans included, as `goal_items_used` on the `conductor` block,
@@ -411,7 +475,10 @@ is the failure that avoids.
 
 ## The `kirocrew-worker` agent
 
-A conductor names `kirocrew-worker` for a leaf item. That spec is a **superset**
+A conductor names `kirocrew-worker` for a leaf item, and for a line whose
+independent parts all land in one pull request (the worker runs those parts
+side by side with `spawn_run`). Independent read-only parts are lines of their
+own, one worker each. That spec is a **superset**
 of your default agent, not a narrowed one: everything your default agent grants,
 plus the two reporting tools. A worker writes files, runs builds and drives git,
 so anything a narrowed spec withheld would be something some item needs.

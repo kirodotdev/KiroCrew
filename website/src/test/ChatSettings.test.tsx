@@ -75,6 +75,20 @@ describe('loadChatConfig', () => {
     expect(cfg.showTimestamps).toBe(false)
   })
 
+  it('keeps session cards detailed by default', () => {
+    expect(loadChatConfig().compactSessionCards).toBe(false)
+  })
+
+  it('respects a stored compactSessionCards opt-in', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
+    expect(loadChatConfig().compactSessionCards).toBe(true)
+  })
+
+  it('repairs a non-boolean compactSessionCards value to the detailed default', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: 'yes' }))
+    expect(loadChatConfig().compactSessionCards).toBe(false)
+  })
+
   it('respects stored pinLastPrompt=false', () => {
     localStorage.setItem('mc-chat-config', JSON.stringify({ pinLastPrompt: false }))
     expect(loadChatConfig().pinLastPrompt).toBe(false)
@@ -131,6 +145,22 @@ describe('loadChatConfig', () => {
   it('repairs a non-boolean showFullPastes value to the collapsing default', () => {
     localStorage.setItem('mc-chat-config', JSON.stringify({ showFullPastes: 'yes' }))
     expect(loadChatConfig().showFullPastes).toBe(false)
+  })
+
+  it('fencePastedCode defaults to true', () => {
+    expect(loadChatConfig().fencePastedCode).toBe(true)
+    localStorage.setItem('mc-chat-config', JSON.stringify({ showTimestamps: false }))
+    expect(loadChatConfig().fencePastedCode).toBe(true)
+  })
+
+  it('respects stored fencePastedCode=false', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+    expect(loadChatConfig().fencePastedCode).toBe(false)
+  })
+
+  it('repairs a non-boolean fencePastedCode value to true', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: 'no' }))
+    expect(loadChatConfig().fencePastedCode).toBe(true)
   })
 
   it('keeps double-click-to-edit off until the user opts in', () => {

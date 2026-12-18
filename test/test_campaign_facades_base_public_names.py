@@ -108,13 +108,9 @@ _REBOUND: dict[str, dict[str, str]] = {
 _MOVE_DIGESTS: dict[str, str] = dict(row.split() for row in """
     kiro_crew.acp.client                                        e97dd3942cd81110
 
-    kiro_crew.apps.builtins.issue_radar.backend.routes          e42a59c7e96875b3
-
-    kiro_crew.apps.builtins.ops_mission_control.backend.routes  4676b23fcf6c0cce
-
     kiro_crew.autonudge                                         57a726a2ffc0bbaa
 
-    kiro_crew.crew_log.projection                               aa5a632cc0ca0c51
+    kiro_crew.crew_log.projection                               e907682a2d87203a
 
     kiro_crew.cron                                              b6a4481b56885fac
 

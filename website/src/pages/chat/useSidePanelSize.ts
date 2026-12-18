@@ -39,6 +39,27 @@ export const SIDE_PANEL_RESERVED_W = 560
 /** Usable minimum for the chat pane itself, beside the panel. */
 export const CHAT_PANE_MIN_W = 320
 
+/** The resting width's ceiling, and its share of the row (see `sidePanelDefaultWidth`). */
+export const SIDE_PANEL_DEFAULT_MAX_W = 460
+export const SIDE_PANEL_DEFAULT_SHARE = 0.4
+/** What the resting width leaves the chat before it starts yielding itself:
+ *  wider than `CHAT_PANE_MIN_W`, which is the floor a DRAG may fold it to. */
+export const CHAT_PANE_DEFAULT_MIN_W = 560
+
+/**
+ * The panel's resting width before the user has ever dragged the handle, from
+ * `rowW`, the width the row leaves for the chat and the panel together (the
+ * window minus the nav rail and any sibling column such as the session
+ * sidebar). A share of that row, capped at `SIDE_PANEL_DEFAULT_MAX_W`, and
+ * never so wide that the chat keeps less than `CHAT_PANE_DEFAULT_MIN_W`: on a
+ * laptop-sized window the panel gives way before the chat does. It never goes
+ * below `SIDE_PANEL_MIN_W`.
+ */
+export function sidePanelDefaultWidth(rowW: number): number {
+  const share = Math.round(rowW * SIDE_PANEL_DEFAULT_SHARE)
+  return Math.max(SIDE_PANEL_MIN_W, Math.min(SIDE_PANEL_DEFAULT_MAX_W, share, rowW - CHAT_PANE_DEFAULT_MIN_W))
+}
+
 /**
  * Decide the panel's mode from the width left for the CHAT, not from the
  * viewport: subtract the shell's hideable chrome (nav rail track, session
@@ -87,11 +108,12 @@ export function sidePanelEffectiveWidth(
 
 /** The panel's size state, for `SidePanel`. Each input is the `SidePanel` prop
  *  of the same name, with its default applied (see `SidePanelProps`). */
-export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth }: {
+export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth }: {
   slot: string
   slotOwner?: string
   persistSlot?: string
-  defaultWidth: number
+  widthKey?: string
+  defaultWidth?: number
   extraReserveW: number
   canDockBottom: boolean
   expanded?: boolean
@@ -142,16 +164,18 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, e
     const target = started || (owner && owner === ownerRef.current ? slotRef.current : '')
     return target && (persistRef.current === undefined || target === persistRef.current) ? target : ''
   }
+  // A host with a `widthKey` of its own (the Bots page) keeps ONE width under
+  // that key whatever the slot, so it is held in the map under '' and stored
+  // with an empty slot, which reads and writes that key alone: never a per-slot
+  // key, never the bare seed the chats share.
+  const widthKeyRef = useRef(widthKey); widthKeyRef.current = widthKey
+  const widthBase = widthKey || SIDE_PANEL_WIDTH_KEY
+  const widthSlot = widthKey ? '' : dimSlot
   const [widthBySlot, setWidthBySlot] = useState<Record<string, number>>({})
-  const width = useMemo(
-    () => ownDim(widthBySlot, dimSlot) ?? loadSidePanelDim({ base: SIDE_PANEL_WIDTH_KEY, slot: dimSlot, min: MIN_W, fallback: defaultWidth }),
-    [widthBySlot, dimSlot, MIN_W, defaultWidth],
-  )
   const setWidth = useCallback((w: number) => {
-    const target = dimSlotRef.current
+    const target = widthKeyRef.current ? '' : dimSlotRef.current
     setWidthBySlot(m => ({ ...m, [target]: w }))
   }, [])
-  const widthRef = useRef(width); widthRef.current = width
   // Dock position (right column vs bottom row). Bottom dock is height-
   // resizable instead of width-resizable, so it carries its own persisted
   // dimension. Kept separate from width so flipping back and forth restores
@@ -183,6 +207,14 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, e
   const railW = useRailWidth()
   const reserveW = railW + CHAT_PANE_MIN_W + extraReserveW
   const [maxW, setMaxW] = useState(() => window.innerWidth - reserveW)
+  // A host with no resting width of its own (the chat page) rests at a share of
+  // the row the chat and the panel split, so it follows the window.
+  const fallbackW = defaultWidth ?? sidePanelDefaultWidth(maxW + CHAT_PANE_MIN_W)
+  const width = useMemo(
+    () => ownDim(widthBySlot, widthSlot) ?? loadSidePanelDim({ base: widthBase, slot: widthSlot, min: MIN_W, fallback: fallbackW }),
+    [widthBySlot, widthSlot, widthBase, MIN_W, fallbackW],
+  )
+  const widthRef = useRef(width); widthRef.current = width
   // Bottom-dock height cap: leave the topbar row + a usable chat minimum
   // visible above the panel. Re-measured on resize.
   const [maxH, setMaxH] = useState(() => Math.max(MIN_H, Math.round(window.innerHeight * 0.85)))
@@ -316,9 +348,11 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, e
       // The chat's own key AND the bare key, so a new chat opens at this size.
       // The in-memory size is set too: a chat re-keyed onto mid-drag may hold
       // an older drag's size there, which would otherwise shadow the saved one.
-      const target = releaseSlot()
+      // A host's own `widthKey` takes the drag alone, whatever the slot.
+      const ownKey = widthKeyRef.current
+      const target = ownKey ? '' : releaseSlot()
       const w = dragWRef.current
-      saveSidePanelDim({ base: SIDE_PANEL_WIDTH_KEY, slot: target, value: w })
+      saveSidePanelDim({ base: ownKey || SIDE_PANEL_WIDTH_KEY, slot: target, value: w })
       setWidthBySlot(m => ({ ...m, [target]: w }))
       setDragSlot(null)
     },

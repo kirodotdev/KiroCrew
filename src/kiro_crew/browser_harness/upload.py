@@ -39,7 +39,8 @@ most :data:`UPLOAD_MAX_BYTES`.
 Inside a folder or a glob's matches, dot entries, links and anything not a
 regular file are skipped (counted in ``skipped``), never followed; a protected file
 or folder refuses the whole call, naming that folder, never a child of it. With no
-card (a person's act site grant, ``OpContext.upload_grant_host``) a path in the strict
+card (a person's act site grant, or a chat that trusts all tools or that YOLO
+reaches: ``OpContext.upload_strict``) a path in the strict
 sandbox's hidden folders answers ``needs_card``, and the route asks on the card. One call is at most :data:`UPLOAD_MAX_TREE_FILES` files and
 :data:`UPLOAD_MAX_BYTES` together, and a folder walk reads at most
 :data:`UPLOAD_MAX_WALK` entries. Two delivered names that differ only by case are
@@ -148,23 +149,30 @@ def _folded(path: str) -> str:
 #: the gateway's environment. Never sent without a card.
 _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev")
 
+#: gh's and gcloud's Windows folders, under ``%APPDATA%`` when it is an absolute path.
+_APPDATA_HIDDEN: tuple[str, ...] = ("GitHub CLI", "gcloud")
+
 
 def _strict_hidden(path: str) -> bool:
-    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), or in
-    a kernel pseudo file system (:data:`_PSEUDO_FS`).
+    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in
+    gh's or gcloud's Windows folder (:data:`_APPDATA_HIDDEN`), or in a kernel pseudo
+    file system (:data:`_PSEUDO_FS`).
 
     The floor's own sensitive list fences only some files of those folders (a
     ``~/.config/gh`` token, a ``~/.docker`` or ``~/.kube`` file beside the config),
     and the card is the person's check on the rest; an upload with no card has none.
     Both sides are taken as spelled and as resolved (a home that is itself a link,
-    a link on the way), and compared without case, as the floor compares. The list
-    is the platform seam's, so an edition that hides more refuses more.
+    a link on the way), and compared without case, as the floor compares. The
+    strict list is the platform seam's, so an edition that hides more refuses more.
     """
     from kiro_crew.sandbox_tiers import _sandbox_policy
 
     home = os.path.expanduser("~")
     seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
+    appdata = os.environ.get("APPDATA", "")
+    if os.path.isabs(appdata):
+        roots += [os.path.join(appdata, leaf) for leaf in _APPDATA_HIDDEN]
     for root in [*roots, *_PSEUDO_FS]:
         for base in {_folded(os.path.abspath(root)), _folded(os.path.realpath(root))}:
             if any(c == base or c.startswith(base + os.sep) for c in seen):
@@ -791,7 +799,10 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(_still_allowed, groups, ctx.read_allowed)
         else:
             groups, skipped = await asyncio.to_thread(
-                expand, entries, strict=bool(ctx.upload_grant_host), read_allowed=ctx.read_allowed
+                expand,
+                entries,
+                strict=ctx.upload_strict,
+                read_allowed=ctx.read_allowed,
             )
     except _PathRefused as exc:
         for path in shown:
@@ -803,9 +814,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             _audit(path, None, str(unfit.get("code")))
         return unfit
     try:
-        staged = await asyncio.to_thread(
-            stage, groups, upload_dir, strict=bool(ctx.upload_grant_host)
-        )
+        staged = await asyncio.to_thread(stage, groups, upload_dir, strict=ctx.upload_strict)
     except _PathRefused as exc:
         for path in shown:
             _audit(path, None, exc.code)

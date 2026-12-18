@@ -640,3 +640,42 @@ class TestApplySecurityHeaders:
         _apply_security_headers(resp, app)
         assert "Permissions-Policy" in resp.headers
         assert "Content-Security-Policy" in resp.headers
+
+
+class TestPaneRelayFraming:
+    """A relayed pane's own frames have the opaque pane as an ancestor, which
+    ``frame-ancestors 'self'`` can never match. The shared header middleware must
+    keep the relay's deliberate omission, and only the relay's."""
+
+    @staticmethod
+    def _relay_policy() -> str:
+        from kiro_crew.dashboard.instance_pane_relay_route import pane_csp
+
+        return pane_csp("http://hub.example/instance-pane/cap/")
+
+    def _headers_for(self, path: str, handler_csp: str | None) -> web.Response:
+        resp = _make_response()
+        if handler_csp is not None:
+            resp.headers["Content-Security-Policy"] = handler_csp
+        request = make_mocked_request("GET", path)
+        _apply_security_headers(resp, _make_app(), path=path, request=request)
+        return resp
+
+    def test_a_relay_response_keeps_its_policy_without_a_framing_rule(self) -> None:
+        for path in ("/instance-pane/cap/chat?look-preview=1", "/instance-doc/doc/x.html"):
+            resp = self._headers_for(path, self._relay_policy())
+            policies = resp.headers.getall("Content-Security-Policy")
+            assert policies == [self._relay_policy()], path
+            assert "X-Frame-Options" not in resp.headers, path
+
+    def test_a_relay_path_without_its_own_policy_keeps_the_default_framing_rule(self) -> None:
+        resp = self._headers_for("/instance-pane/cap/", None)
+        assert "frame-ancestors 'self'" in resp.headers["Content-Security-Policy"]
+        assert resp.headers["X-Frame-Options"] == "DENY"
+
+    def test_an_ordinary_handler_policy_still_gets_the_framing_rule(self) -> None:
+        for path in ("/api/files/view", "/instance-panex/cap/", "/instance-pane%2Fcap/"):
+            resp = self._headers_for(path, "sandbox; default-src 'none'")
+            policies = resp.headers.getall("Content-Security-Policy")
+            assert any(p.startswith("frame-ancestors 'self'") for p in policies), path
+            assert resp.headers["X-Frame-Options"] == "DENY", path

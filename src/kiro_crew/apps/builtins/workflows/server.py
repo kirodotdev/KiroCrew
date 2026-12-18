@@ -86,7 +86,7 @@ def handle_validate(body: dict) -> dict:
     if not isinstance(source, str):
         return {"ok": False, "errors": ["'source' must be a string"], "meta": None}
     result = validate(source)
-    return {"ok": result.ok, "errors": result.errors, "meta": result.meta}
+    return {"ok": result.ok, "errors": result.errors, "meta": json_plain(result.meta)}
 
 
 def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:

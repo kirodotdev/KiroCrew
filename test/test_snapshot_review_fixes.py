@@ -15,6 +15,7 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
 from conftest import make_dir_link
 from kiro_crew import snapshot as snap_mod
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.snapshot import restore_main, snapshot_main
 
 
@@ -267,17 +268,18 @@ class TestRollbackWillNotDeleteWhatItNeverSaved:
         backup = tmp_path / "pre-restore"
         backup.mkdir()
 
-        occupant = home / "crons.json"
+        occupant = home / _CRONS_FILE
+        occupant.parent.mkdir(parents=True, exist_ok=True)
         if occupant.exists() or occupant.is_symlink():
             occupant.unlink()
         occupant.mkdir()
         (occupant / "operator-data.txt").write_text("predates this run\n", encoding="utf-8")
 
         # Exactly the state the backup pass leaves: recorded as reached, nothing saved.
-        assert not (backup / "crons.json").exists()
+        assert not (backup / _CRONS_FILE).exists()
 
         failed = snap_mod._restore_everything_from_rollback(
-            backup, home, ["crons.json"], {"crons.json"}
+            backup, home, [_CRONS_FILE], {_CRONS_FILE}
         )
 
         assert (occupant / "operator-data.txt").read_text(
@@ -291,7 +293,7 @@ class TestRollbackWillNotDeleteWhatItNeverSaved:
         """A hand-kept copy would drift exactly when a component is added."""
         expected = {f for files in snap_mod.CORE_FILES.values() for f in files}
         assert set(snap_mod.CORE_FILES_FLAT) == expected
-        assert "crons.json" in snap_mod.CORE_FILES_FLAT
+        assert _CRONS_FILE in snap_mod.CORE_FILES_FLAT
 
 
 class TestMergeRefusesADestinationRootSwappedAfterPreflight:
@@ -447,11 +449,13 @@ class TestAnInterruptDuringReplaceStillRollsBack:
         mc = tmp_path / "home"
         mc.mkdir()
         (mc / "memory.db").write_bytes(b"LIVE-MEMORY")
-        (mc / "crons.json").write_text("[]")
+        (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (mc / _CRONS_FILE).write_text("[]")
         snap = tmp_path / "snap"
         snap.mkdir()
         (snap / "memory.db").write_bytes(b"ARCHIVE-MEMORY")
-        (snap / "crons.json").write_text('[{"from": "archive"}]')
+        (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (snap / _CRONS_FILE).write_text('[{"from": "archive"}]')
         return mc, snap
 
     def test_the_previous_state_is_restored_and_the_interrupt_propagates(

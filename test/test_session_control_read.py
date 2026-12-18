@@ -1,12 +1,13 @@
 """Reading another session's transcript through ``session_control.read_messages``.
 
 Covers the cursor contract (positions count the durable prefix; an unservable
-``since`` gets a 409 ``cursor_unavailable``), the ``limit`` tail read, and redaction
-before truncation at ``MAX_READ_CONTENT_CHARS``.
+``since`` gets a 409 ``cursor_unavailable``), the ``limit`` tail read, redaction
+before truncation at ``MAX_READ_CONTENT_CHARS``, and a reply that fits the tool cut.
 """
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,9 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 )
 
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.mcp_dashboard_session_runs import _run_session_read_message
 from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_response, sanitize_string
 
 # ── Reading: cursor semantics ────────────────────────────────────────────────
 
@@ -219,6 +222,108 @@ def test_read_rejects_an_out_of_range_limit(tmp_path):
             target="chat-2",
             limit=sc.MAX_READ_MESSAGES + 1,
         )
+
+
+# ── Reading: the reply fits the tool cut ─────────────────────────────────────
+
+
+_ROW_LINE = re.compile(r"\[(\d+)\] ")
+_CURSOR_LINE = re.compile(r"Pass since=(\d+) ")
+
+
+def _long_rows_target(tmp_path, rows: int, fill: str = "x"):
+    """A caller and a target holding *rows* replies, each past the per-row cap."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _peer_target(state, "chat-2", caller)
+    for n in range(rows):
+        target.append("assistant", f"r{n} " + fill * sc.MAX_READ_CONTENT_CHARS, "msg msg-a")
+    return state, caller
+
+
+def _tool_reply(resp: dict, **args) -> str:
+    """The text ``session_read_message`` renders for *resp*."""
+    ctx = SimpleNamespace(client=SimpleNamespace(get=lambda *_a, **_k: resp), caller_key="chat-1")
+    return _run_session_read_message({"target": "chat-2", **args}, ctx)
+
+
+def _as_sent(text: str) -> tuple[list[int], int]:
+    """The row positions and the cursor a caller gets once the reply is sanitized and cut."""
+    assert len(sanitize_string(text)) <= MAX_RESPONSE_LEN, "the tool-reply cut tore the read"
+    lines = sanitize_response(text).splitlines()
+    cursor = _CURSOR_LINE.match(lines[-1])
+    assert cursor, "the cursor line arrives"
+    rows = [int(m.group(1)) for line in lines[1:-1] if (m := _ROW_LINE.match(line))]
+    return rows, int(cursor.group(1))
+
+
+# U+0344 is one character in the transcript and two once the reply is NFC-normalized.
+@pytest.mark.parametrize("fill", ["x", "\u0344"], ids=["ascii", "nfc-lengthened"])
+def test_an_oversized_tail_read_keeps_the_newest_rows_and_the_cursor(tmp_path, fill):
+    """The tool cut keeps the head, so an oversized reply lost its newest rows and cursor."""
+    limit = sc.MAX_READ_MESSAGES
+    assert limit * sc.MAX_READ_CONTENT_CHARS > MAX_RESPONSE_LEN, "the read must overflow"
+    state, caller = _long_rows_target(tmp_path, limit, fill)
+
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+    rows, cursor = _as_sent(_tool_reply(resp, limit=limit))
+
+    assert 0 < len(rows) < limit
+    assert rows == list(range(resp["total"] - len(rows), resp["total"])), "the newest rows stay"
+    assert cursor == resp["next_since"] == resp["total"]
+
+
+def test_an_oversized_since_read_pages_on_through_every_row_once(tmp_path):
+    """A ``since`` read keeps its oldest rows, and its cursor resumes at the first left out."""
+    limit = sc.MAX_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit)
+
+    seen: list[int] = []
+    since = 0
+    pages = 0
+    while pages <= limit:
+        resp = sc.read_messages(
+            state, caller_session_key=_key(caller), target="chat-2", limit=limit, since=since
+        )
+        rows, since = _as_sent(_tool_reply(resp, limit=limit, since=since))
+        if not rows:
+            break
+        seen += rows
+        pages += 1
+
+    assert seen == list(range(resp["total"])), "every row read once, in order"
+    assert pages > 1, "the oversized read was split across pages"
+
+
+def test_a_default_read_of_full_rows_still_returns_every_row(tmp_path):
+    """Only a reply the tool cut would tear loses rows."""
+    limit = sc.DEFAULT_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit)
+
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+
+    assert _as_sent(_tool_reply(resp, limit=limit)) == (list(range(limit)), limit)
+
+
+def _edge_read(pad: int) -> dict:
+    """A read whose rows NFC shortens (``e`` + U+0301) and whose private-use pad does not."""
+    rows = [
+        {"index": n, "role": "assistant", "content": "e\u0301" * 1000 + "\ue000" * 1000}
+        for n in range(45)
+    ]
+    rows[-1]["content"] += "\ue000" * pad
+    return {"target": "chat-2", "title": "edge", "total": 45, "next_since": 45, "messages": rows}
+
+
+def test_the_fit_is_measured_on_the_sanitized_reply_at_the_cut_edge():
+    """Raw length overstates these rows, so only the sanitized size says what the cut keeps."""
+    pad = MAX_RESPONSE_LEN - len(sanitize_string(_tool_reply(_edge_read(0))))
+    at_edge = _tool_reply(_edge_read(pad))
+    assert len(at_edge) > MAX_RESPONSE_LEN, "the raw reply must pass the cap"
+
+    assert _as_sent(at_edge) == (list(range(45)), 45), "a reply the cut keeps whole is unchanged"
+    past, cursor = _as_sent(_tool_reply(_edge_read(pad + 1)))
+    assert 0 < len(past) < 45 and past[-1] == 44 and cursor == 45
 
 
 def test_the_read_cursor_is_absolute_across_a_trimmed_window(tmp_path):

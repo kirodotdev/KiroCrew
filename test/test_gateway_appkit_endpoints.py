@@ -34,9 +34,7 @@ from kiro_crew.dashboard.chat import api_chat_slot_context
 from kiro_crew.dashboard.handlers import api_mcp_server_detail
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture()
@@ -60,9 +58,7 @@ def mcp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return mcp_json
 
 
-# ---------------------------------------------------------------------------
 # MCP Server Registration Tests (7.1)
-# ---------------------------------------------------------------------------
 
 class TestMcpServerRegistration:
     """PUT/DELETE /api/mcp/servers/{name}."""
@@ -178,9 +174,7 @@ class TestMcpServerRegistration:
             assert resp.status == 400
 
 
-# ---------------------------------------------------------------------------
 # App Config Tests (7.2)
-# ---------------------------------------------------------------------------
 
 class TestAppConfig:
     """GET/PUT /api/apps/{name}/config."""
@@ -265,9 +259,7 @@ class TestAppConfig:
             assert await resp.json() == config
 
 
-# ---------------------------------------------------------------------------
 # Context Injection Tests (7.3)
-# ---------------------------------------------------------------------------
 
 class TestContextInjection:
     """POST /api/chat/slots/{slot}/context."""
@@ -439,9 +431,7 @@ class TestContextInjection:
         assert len(slot.messages) == 0
 
 
-# ---------------------------------------------------------------------------
 # Context Drain Tests (consumed on next user message)
-# ---------------------------------------------------------------------------
 
 class TestContextDrain:
     """Verify pending context is drained and formatted correctly."""
@@ -535,9 +525,7 @@ class TestContextDrain:
         assert ctx_parts[0] == "persistent"
 
 
-# ---------------------------------------------------------------------------
 # Reverse Proxy Tests (handle_app_api_proxy)
-# ---------------------------------------------------------------------------
 
 
 class TestReverseProxy:

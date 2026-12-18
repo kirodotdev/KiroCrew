@@ -113,7 +113,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class SandboxClient:
     """``credential()`` returns the current :class:`Credential` (raises or returns an
-    empty bearer when signed out). ``settings``, ``sleep`` and ``clock`` are for tests."""
+    empty bearer when signed out). ``settings`` and ``sleep`` are for tests."""
 
     def __init__(
         self,

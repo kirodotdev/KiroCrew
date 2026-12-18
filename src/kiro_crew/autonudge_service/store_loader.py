@@ -24,6 +24,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import autonudge_stop_log, validation
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.autonudge_service.gate import _MAX_QUIET_STREAK
 from kiro_crew.autonudge_service.model import (
     _MAX_IDLE_SECS,
@@ -32,17 +33,28 @@ from kiro_crew.autonudge_service.model import (
     LOOP_BOUND_FIELDS,
     SENTINEL_DROPPED_REASON,
     STRUCTURAL_TERMINAL_REASON,
+    UNVERIFIED_ROW_REASON,
     NudgeLoop,
     is_structured_monitor_loop,
     new_goal_token,
     stored_bound,
 )
-from kiro_crew.autonudge_service.store import _locked_file, _quarantine_row_key, _rows_or_empty
-from kiro_crew.autonudge_service.subject import _JUDGE_PR_SEEN_DIGEST_CHARS, _JUDGE_PR_SEEN_REMARKS
+from kiro_crew.autonudge_service.store import (
+    _locked_file,
+    _quarantine_row_key,
+    _rows_or_empty,
+    row_digest,
+)
+from kiro_crew.autonudge_service.subject import (
+    _JUDGE_PR_SEEN_DIGEST_CHARS,
+    _JUDGE_PR_SEEN_REMARKS,
+    _PR_FACTS_STILL_COMPUTING,
+)
 from kiro_crew.constants import MAX_BANNER_CHARS
 from kiro_crew.monitoring.models import (
     MONITOR_STATE_VERSION,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
+    MONITOR_STOP_INVALID_RECORD,
     MONITOR_STOP_SESSION_UNAVAILABLE,
     MONITOR_STOP_UNSUPPORTED_VERSION,
     MonitorDispatchResult,
@@ -148,11 +160,13 @@ def _bounded_judge_cursors(raw: object) -> dict:
 
 
 def _bounded_judge_pr_seen(raw: object) -> dict:
-    """The stored pull-request baseline, reduced to a fixed-width digest and capped ids.
+    """The stored pull-request baseline: a fixed-width digest, capped ids, settled values.
 
     The store is agent-writable, so the loader bounds whatever the file holds; unknown
-    keys are dropped. Keeping less costs at most a repeat delivery: an id missing from
-    the baseline reads as new and fires.
+    keys are dropped, and ``settled`` keeps only the facts GitHub computes in the
+    background, as bounded strings. Keeping less costs at most a repeat delivery: an id
+    missing from the baseline reads as new and fires, and a fact with no settled value
+    is compared as read, which fires too.
     """
     if not isinstance(raw, dict):
         return {}
@@ -168,6 +182,14 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str) and ident.strip():
             ids.append(ident.strip()[:_JUDGE_MAX_TARGET_CHARS])
     out["remarks"] = ids
+    stored_settled = raw.get("settled")
+    settled = {
+        name: value.strip()[:_JUDGE_MAX_TARGET_CHARS]
+        for name, value in (stored_settled.items() if isinstance(stored_settled, dict) else ())
+        if name in _PR_FACTS_STILL_COMPUTING and isinstance(value, str) and value.strip()
+    }
+    if settled:
+        out["settled"] = settled
     return out
 
 
@@ -337,6 +359,55 @@ def _is_torn_deactivation(loop: NudgeLoop) -> bool:
     )
 
 
+def _hold_unverified_row(loop: NudgeLoop) -> None:
+    """Load a row the gateway did not commit STOPPED, kept for the owner to review.
+
+    Never armed and never deleted: only a resume through the dashboard route revives
+    it (``update`` refuses every other revival), and that save records its digest. The
+    reason replaces whatever the row stored, since that is part of what was changed: a
+    stored pause or finish could otherwise hand the revival to an app reconciler. A
+    structured watch, which that route does not resume, is held terminal ``blocked``
+    the same way, replacing its stored outcome, so the owner's Restart re-arms it.
+    """
+    from kiro_crew.sel import sel  # local: keeps the audit graph off MCP server imports
+
+    logger.warning(
+        "AutoNudge: loop %s was changed outside the gateway since its last save; loading "
+        "it stopped -- review it and resume it from the dashboard",
+        redact_store_value(loop.id),
+    )
+    loop.stopped_reason = UNVERIFIED_ROW_REASON
+    loop.active = False
+    loop.next_due_ts = 0.0
+    state = loop.monitor
+    if state is not None:
+        state.next_probe_at = 0.0
+        # A record this build cannot read is already held ``blocked`` by the loader,
+        # re-derived on every load from the raw payload it keeps; that verdict stands.
+        unreadable = state.version != MONITOR_STATE_VERSION or (
+            state.outcome is MonitorOutcome.BLOCKED
+            and state.stopped_reason == MONITOR_STOP_INVALID_RECORD
+        )
+        if is_structured_monitor_loop(loop) and not unreadable:
+            state.outcome = MonitorOutcome.BLOCKED
+            state.stopped_reason = UNVERIFIED_ROW_REASON
+            state.stopped_at = time.time()
+            # As for any terminal record at load: a claim left over would refuse Restart.
+            state.wake_in_flight = False
+            state.completion_evidence_deadline = 0.0
+    try:
+        sel().log_tool_invocation(
+            session_key=loop.slot_key,
+            source="autonudge",
+            tool_name="monitor_load",
+            outcome="denied",
+            error="the stored loop was changed outside the gateway; loaded stopped",
+            metadata={"loop_id": loop.id},
+        )
+    except Exception:  # noqa: BLE001 - the stop stands whether or not the audit lands
+        logger.warning("AutoNudge: could not audit a loop loaded stopped", exc_info=True)
+
+
 def _repair_number(
     value: Any, *, lo: float, fallback: float, hi: float | None = None
 ) -> tuple[float, bool]:
@@ -371,8 +442,18 @@ def _load(self: AutoNudgeService) -> None:
     """
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-    with _locked_file(self._path, "r") as fh:
-        data = json.load(fh)
+    def read_once() -> tuple[Any, ValueError | RecursionError | None]:
+        with _locked_file(self._path, "r") as fh:
+            try:
+                return json.load(fh), None
+            except (ValueError, RecursionError) as exc:
+                # ValueError is the JSONDecodeError of an empty or cut-short store and the
+                # UnicodeDecodeError of an invalid byte; RecursionError is nesting too deep.
+                return None, exc
+
+    # A Windows program that holds the store without sharing writes (a backup or sync
+    # tool) refuses the open for a moment; the read waits that out like other stores.
+    data, parse_error = retry_read_sharing_window(read_once, self._path)
     # Reset per load: a re-read must not inherit a refusal from a prior one.
     self._store.load_refused = False
     # Prior quarantine is re-read and kept HELD: repairing the offending field is
@@ -414,6 +495,19 @@ def _load(self: AutoNudgeService) -> None:
             exc_info=True,
         )
         return
+    # A store that does not parse is refused like a wrong-shape root below: raising
+    # here stops every gateway start, and reading it as empty lets the next write
+    # replace the file and delete every row it held.
+    if parse_error is not None:
+        self._store.load_refused = True
+        logger.error(
+            "AutoNudge: refusing to arm any loop — the store at %s cannot be parsed (%s), "
+            "so no row can be read. Writes are refused (a write would delete them); fix "
+            "the file and restart.",
+            self._path,
+            parse_error,
+        )
+        return
     # The list guard below cannot see a NON-DICT root: ``"loops" in []`` is False, so
     # a hand-edited ``[]`` or bare number reached the row loop and aborted boot.
     if not isinstance(data, dict):
@@ -439,6 +533,11 @@ def _load(self: AutoNudgeService) -> None:
         )
         return
     store_rows = _rows_or_empty(data.get("loops"))
+    # The store is agent-writable, so only a row whose digest the gateway recorded at
+    # its commit may arm. No record yet is the first start on this build: adopt, once.
+    recorded = self._store.read_row_digests()
+    if recorded is None:
+        recorded = self._store.adopt_row_digests(store_rows)
     # HELD, NEVER ARMED: arming a held-aside row made the sidecar the only durable
     # copy of a live row, so a failed compaction plus a delete left it to re-arm.
     for raw in prior_quarantined:
@@ -448,7 +547,8 @@ def _load(self: AutoNudgeService) -> None:
         self._store.sidecar_seen.add(_quarantine_row_key(raw))
         logger.warning(
             "autonudge: not arming held-aside loop %s -- held rows are kept for "
-            "repair, never armed; move the repaired row into %s to arm it",
+            "repair, never armed; move the repaired row into %s, then resume it from "
+            "the dashboard",
             redact_store_value(raw.get("id") if isinstance(raw, dict) else None),
             self._path,
         )
@@ -849,6 +949,10 @@ def _load(self: AutoNudgeService) -> None:
                 if scrubbed_msg != loop.message:
                     loop.message = scrubbed_msg
                     self._store_dirty = True
+            # Before the torn-write resume, which would otherwise re-activate the row.
+            if row_digest(raw) not in recorded:
+                _hold_unverified_row(loop)
+                self._store_dirty = True
             if _is_torn_deactivation(loop):
                 # INACTIVE, NO stop reason, deadline still LIVE: no stop path makes
                 # this shape, so a write outside them flipped it. Left alone, nothing

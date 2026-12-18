@@ -189,6 +189,9 @@ def find_brew() -> str | None:
     if found:
         return found
     for p in _BREW_CANDIDATE_PATHS:
+        # macOS automounts /home: a probe there is a directory-service lookup.
+        if platform_compat.IS_MACOS and p.startswith("/home/"):
+            continue
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None
@@ -1244,7 +1247,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_aws_transcribe_components,
         _make_temp_ogg,
         _ProfileCredentialResolver,
+        _ProxiedConnection,
+        _proxy_target,
         _read_audio_bytes,
+        _streaming_endpoint,
+        _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
     )
@@ -1293,6 +1300,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.transcribe_local import (  # noqa: F401
         _LANGUAGE_RE,
+        _WAV_SLICE_BYTES,
         _WAV_SUFFIXES,
         _make_temp_wav,
         _pcm_from_wav,

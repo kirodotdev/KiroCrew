@@ -251,6 +251,13 @@ def _redact_tree(value: Any) -> Any:
     return value
 
 
+def _config_unreadable(exc: store.RecordUnreadable) -> web.Response:
+    return web.json_response(
+        {"code": "config_unreadable", "ok": False, "error": f"{exc}; nothing was written."},
+        status=500,
+    )
+
+
 async def _json_body(request: web.Request) -> dict[str, Any]:
     """Parse a JSON object body, tolerating an empty one.
 
@@ -311,12 +318,15 @@ async def _handle_put_config(request: web.Request) -> web.StreamResponse:
         with commit_mod.clone_lock():
             if _run_is_active():
                 return None
-            current = store.read_json(store.config_path(), {}) or {}
+            current = store.read_json_for_update(store.config_path(), {})
             current.update({k: v for k, v in patch.items() if k in _CONFIG_WRITABLE})
             store.write_json_atomic(store.config_path(), current)
             return current
 
-    config = await asyncio.to_thread(_apply)
+    try:
+        config = await asyncio.to_thread(_apply)
+    except store.RecordUnreadable as exc:
+        return _config_unreadable(exc)
     if config is None:
         return web.json_response(
             {
@@ -365,7 +375,7 @@ async def _handle_setup_clone(request: web.Request) -> web.StreamResponse:
     # written, so the app cannot be set up at all). Passing it explicitly makes the dependency
     # visible instead of scope-dependent.
     def _persist(result: dict) -> dict[str, Any]:
-        current = store.read_json(store.config_path(), {}) or {}
+        current = store.read_json_for_rewrite(store.config_path(), {})
         target_url = result["target_url"]
         # Compare the repository, not the URL text: an older config holds the URL as
         # pasted (a `.git` or `/tree/main` tail), which is still the same repository.
@@ -416,7 +426,10 @@ async def _handle_setup_clone(request: web.Request) -> web.StreamResponse:
                 return result, err, None
             return result, "", _persist(result)
 
-    result, err, config = await asyncio.to_thread(_clone_and_persist)
+    try:
+        result, err, config = await asyncio.to_thread(_clone_and_persist)
+    except store.RecordUnreadable as exc:
+        return _config_unreadable(exc)
     if err == _RUN_STARTED_WHILE_WAITING:
         # Same shape as the pre-lock guard: a run conflict is 409 `run_in_progress`, not a
         # 400 about the URL — the operator's url was fine, the timing was not.
@@ -536,6 +549,10 @@ async def _handle_save_session(request: web.Request) -> web.StreamResponse:
         record = await asyncio.to_thread(store.save_session, key, payload)
     except ValueError as exc:
         return web.json_response({"code": "invalid_request", "error": str(exc)}, status=400)
+    except store.RecordUnreadable as exc:
+        return web.json_response(
+            {"code": "session_unreadable", "error": f"{exc}; nothing was written."}, status=500
+        )
     return web.json_response(_redact_tree({"session": record}))
 
 
@@ -675,13 +692,17 @@ async def _handle_finding_detail(request: web.Request) -> web.StreamResponse:
         # substring test below could NEVER match for a nested file. Every deeply-nested
         # finding therefore rendered its diff with NO defect/hypothesis — the evidence was
         # on disk the whole time, just never joined (observed on the one committed finding).
-        slug = progress._target_slug(target)
+        # The slug alone also matches a neighbour (``parse`` inside ``parse_url``, or a
+        # second ``util.py``), so the join also checks the full target's digest. The
+        # fingerprint keys on the basename, so one finding's rows can name two paths:
+        # every target in its history is its own.
+        targets = {str(row.get("target") or "") for row in history} - {""}
         cand_dir = store.results_dir() / "candidates"
         best: dict[str, Any] | None = None
         diff_text = ""
         if cand_dir.is_dir():
             for meta_path in sorted(cand_dir.glob("*.json")):
-                if slug and slug not in meta_path.stem.lower():
+                if not any(progress.cand_matches_target(meta_path.stem, t) for t in targets):
                     continue
                 data = store.read_json(meta_path)
                 if not isinstance(data, dict):

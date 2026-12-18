@@ -24,8 +24,10 @@ from kiro_crew.work_vocab import (
     WorkBoardItem,
     WorkBoardView,
     coerce_ask,
+    coerce_deliverables,
     coerce_discussion,
     coerce_retired_bindings,
+    verdict_after_report,
 )
 
 # --------------------------------------------------------------------------- #
@@ -124,11 +126,13 @@ _WORK_BASELINE_FIELDS: Final[tuple[str, ...]] = (
     "status",
     "reason",
     "wake_at",
+    "pending_wake_at",
     "summary",
     "artifacts",
     "pr",
     "ask",
     "discussion",
+    "deliverables",
 )
 
 
@@ -398,7 +402,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         for name in _WORK_BASELINE_FIELDS:
             if name in data:
                 item[name] = _work_field(name, data[name])
-        for held in ("ask", "discussion"):
+        for held in ("ask", "discussion", "pending_wake_at", "deliverables"):
             if item.get(held) is None:
                 # Held only while set, as the store's record holds it.
                 item.pop(held, None)
@@ -514,7 +518,7 @@ def _work_apply_header(state: dict[str, Any], data: Mapping[str, Any]) -> None:
     regressed header is not a transient glitch: it re-derives identically on every later
     rebuild and the wrong goal is what a resume reads.
 
-    Hence ``_from_baseline``: a baseline supplies header fields only while the record holds
+    Hence ``baseline_may_set``: a baseline supplies header fields only while the record holds
     no goal write for this board at all (``goal_version`` still 0). That is what "no newer
     conductor goal has been folded" means here, and it keeps the baseline doing the one job
     it exists for -- describing a board whose header was never recorded -- without letting
@@ -583,12 +587,25 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
         # absent one is a cleared one rather than "unchanged". wake_at and discussion
         # are held only while set, as the store's record holds them.
         item["reason"] = _work_reason(data.get("reason"))
+        if data.get("board_copy") is True:
+            # Only the board's copy, which folds in the board's own order. A worker-log
+            # report the operator's rebuild joins may fold after a newer verdict, so it
+            # must not clear one. shortcut: a board with no unit of its own keeps a
+            # rebuilt ``fail`` after a retry; carry the store's clear on the entry if
+            # such boards need it.
+            item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
         for held in ("wake_at", "discussion"):
             value = _work_field(held, data.get(held))
             if value:
                 item[held] = value
             else:
                 item.pop(held, None)
+        # The entry carries the item's WHOLE list, and a report without one keeps it:
+        # a report adds deliverables, it never clears them.
+        if "deliverables" in data:
+            rows = _work_field("deliverables", data["deliverables"])
+            if rows:
+                item["deliverables"] = rows
         item["last_report_at"] = _work_stamp(data.get("last_report_at"), stamp_ms)
         # The hub's clock at filing, carried only by a report ingested from a peer;
         # every report replaces it, and it is held only while set.
@@ -622,16 +639,28 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             carried = data.get("pending_since")
             running = item["verdict"] == "pending" and isinstance(carried, str) and bool(carried)
             item["pending_since"] = _work_stamp(carried, stamp_ms) if running else None
+            # Every verdict replaces the recheck time too; held only while set.
+            recheck = _work_field("pending_wake_at", data.get("pending_wake_at"))
+            if recheck and item["verdict"] == "pending":
+                item["pending_wake_at"] = recheck
+            else:
+                item.pop("pending_wake_at", None)
         elif action == "accept":
             # A pending run and a verdict belong to the bar they measured; the new
             # bar starts with neither.
             item["pending_since"] = None
+            item.pop("pending_wake_at", None)
             item["verdict"] = None
-        elif action == "retire":
-            # A retire that left the item unbound logs the pair as "", which the
-            # cache holds as unset.
+        elif action in ("retire", "release"):
+            # A retire that left the item unbound, and every release (a deleted
+            # worker's local item), logs the pair as "", which the cache holds as
+            # unset. So a rebuild's ``_reconcile_bindings`` binds no one to it.
             for name in ("worker_session_key", "worker_instance_id"):
                 item[name] = item.get(name) or None
+        if action == "bind":
+            # The bound worker has not reported, so any wake_at held here was left by
+            # an earlier worker, as the store's bind drops it.
+            item.pop("wake_at", None)
         if action in ("bind", "retire"):
             # Where remote ingest stands belongs to one binding.
             for name in _WORK_PEER_KEYS:
@@ -686,7 +715,7 @@ def _work_apply_event(
     if not kind:
         return
     status = data.get("status") if action == "report" else None
-    text = _as_str(data.get("event"))[:WORK_EVENT_TEXT_LIMIT]
+    text = _work_text("event", data.get("event"))
     # The store's own stamp and id when the entry carries them (every entry the
     # routes write does); the append time and the content address otherwise.
     ts = _work_stamp(data.get("event_ts"), stamp_ms)
@@ -730,9 +759,11 @@ def _work_field(name: str, value: Any) -> Any:
         return coerce_ask(value)
     if name == "discussion":
         return coerce_discussion(value)
+    if name == "deliverables":
+        return coerce_deliverables(value) or None
     if name == "reason":
         return _work_reason(value)
-    if name == "wake_at":
+    if name in ("wake_at", "pending_wake_at"):
         return _work_text(name, value) or None
     if name in ("verdict", "worker_session_key", "worker_instance_id", "status"):
         return _work_text(name, value) if value is not None else None
@@ -745,6 +776,7 @@ def _work_field(name: str, value: Any) -> Any:
 _WORK_TEXT_LIMITS: Final[dict[str, int]] = {
     "goal": 2000,
     "decision": 2000,
+    "event": WORK_EVENT_TEXT_LIMIT,
     "summary": 500,
     "title": 200,
 }

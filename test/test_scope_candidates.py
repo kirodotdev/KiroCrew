@@ -1035,9 +1035,7 @@ class TestModelProseCannotForgeTheStateItIsJudgedBy:
                 assert forbidden not in lane, f"{name} still carries {forbidden}"
 
 
-# --------------------------------------------------------------------------- #
 # conclude -- the ONE conclusion table both lanes now share.
-# --------------------------------------------------------------------------- #
 
 _FOLDS = ("clean", "regression", "redacted", "unscrubbable", "error", "no-report")
 _MODELS = ("PASS", "BLOCK", "UNKNOWN")

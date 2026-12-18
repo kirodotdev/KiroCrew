@@ -15,6 +15,7 @@ pin would pass whether or not any tick was held.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from typing import Any
 
@@ -212,6 +213,24 @@ async def test_a_lane_that_turns_red_in_the_read_half_delivers_at_once(tmp_path,
         assert await harness.tick() is False, "a failing check in what WAS read delivers"
         assert await harness.tick() is True, "and a repeat of that new reading is held again"
         assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fact", ["merge_state", "mergeability"])
+async def test_a_repeat_that_differs_only_in_a_fact_github_is_computing_is_held(
+    tmp_path, monkeypatch, fact
+):
+    """GitHub recomputing mergeability after the base moves puts nothing new in a reading."""
+    short = dataclasses.replace(_reading(), mergeability="MERGEABLE", merge_state="BLOCKED")
+    computing = dataclasses.replace(short, **{fact: "UNKNOWN"})
+    harness = _Harness(tmp_path, monkeypatch, [short, computing, short])
+    try:
+        assert await harness.tick() is False, "the first short reading delivers"
+        assert await harness.tick() is True, "a recompute in progress does not make it new"
+        assert await harness.tick() is True, "and settling where it was does not either"
+        assert len(harness.delivered) == 1
     finally:
         harness.stop()
 

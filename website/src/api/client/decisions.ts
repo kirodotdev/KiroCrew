@@ -115,6 +115,8 @@ export interface DecisionsLocalModel {
   download_bytes: number
   /** Weights and environment are already on this machine. Absent on an older gateway. */
   installed?: boolean
+  /** Every weight file is verified on this machine, even when its environment never built. Absent on an older gateway. */
+  downloaded?: boolean
 }
 
 /** What the gateway is doing with the local model it runs (`decisions/local_runtime.py`). */
@@ -139,6 +141,8 @@ export interface DecisionsLocalRuntimeData {
 
 export interface DecisionsProviderData {
   presets: DecisionsLocalModel[]
+  /** This host's glibc and the one the presets' torch needs, when it is older; `null` otherwise. Absent on an older gateway. */
+  host_glibc?: { found: string; required: string } | null
   /** `jev`, `none` (no decision model), a preset id, or `custom` for an address set by hand in config.json. */
   active: string
   configured_endpoint: string
@@ -171,6 +175,37 @@ export interface DecisionsProviderData {
    * a surface with no profile of its own does. `null` otherwise. Absent on an older gateway.
    */
   still_sending?: { surfaces: string[]; unbound: boolean } | null
+  /**
+   * The decision models an edition added to the list, in its order. Only the ones the
+   * gateway lists: an entry whose check says "hidden" is absent unless it is the saved
+   * one. An entry the administrator's policy refuses is always listed, as not allowed
+   * (`provider_permitted`), and its check is not run, so its row carries no reason and
+   * no action. Absent on a gateway with no such entry, and on an older one.
+   */
+  entries?: DecisionsModelEntry[]
+  /**
+   * The id of the edition entry the config names. `active` is that id while the entry
+   * can answer, and `none` while it is not available or the policy refuses it.
+   */
+  saved_entry?: string
+}
+
+/** One decision model an edition added (`kiro_crew/decision_models.py`). Its text is the edition's own. */
+export interface DecisionsModelEntry {
+  /** What the provider write takes as `preset`, and the entry's id in `provider_permitted`. */
+  id: string
+  label: string
+  description: string
+  /** What is sent and where. */
+  consent_text: string
+  /** `first`: above the built-in models. `last`: after them, before "No model". */
+  position: string
+  /** Its check says it is offered, so it can be picked. The gateway refuses a pick otherwise. */
+  available: boolean
+  /** Why it cannot be picked now; `''` when it can, or when the entry gave no reason. */
+  reason: string
+  /** One step the owner can take about it. Taking it never picks the entry. */
+  action: { kind: string; label: string } | null
 }
 
 /** A SageMaker endpoint as the picker names it; the gateway builds the address. */

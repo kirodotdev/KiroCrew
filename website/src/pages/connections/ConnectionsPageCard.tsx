@@ -54,6 +54,7 @@ const CREW_SIGN_IN_SETTING_ID = 'developer.mcp-sign-in-by-kiro-crew'
 import { isValidLoopbackReturnAddress, normalizeLoopbackReturnAddress } from '../../utils/loopbackReturnAddress'
 import { isElectron } from '../../lib/electron'
 import { useDocumentImeLatch, useImeGuard } from '../../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import {
   errorIndicatesProviderRejection,
   type ConnectionAction,
@@ -97,6 +98,9 @@ interface ConnectionCardProps {
   /** True when a Connect on this page ended `mint_grant_unproven`: grant files
    *  are on disk but failed the check, so the card states that fact. */
   grantUnproven?: boolean
+  /** True while the status feed has not answered and the card shows
+   *  `not-verified` only for that reason: it does not hold the card open. */
+  grantPending?: boolean
   /** Other configured MCP entries backed by the SAME OAuth grant as this
    *  provider, from /api/connections/status. Non-empty only when the grant is
    *  present AND shared. Drives a proactive note so a user learns the connection
@@ -111,6 +115,8 @@ interface ConnectionCardProps {
    *  on the connected row; it never removes an action, because the sign-in runs
    *  on Kiro CLI and its grant is real for Kiro CLI chats. */
   backendLacksOauth?: boolean
+  /** Turning MCP sign-in by Kiro Crew on would serve this card. */
+  crewSignInOffered?: boolean
   /** The `needs-configuration` card is waiting for Crew's own sign-in, not for an
    *  OAuth app: its instruction and its link point at that setting. */
   needsCrewSignIn?: boolean
@@ -262,10 +268,20 @@ function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
     btnRef.current?.focus()
   }
 
+  // Escape dismisses the open bubble through the page-wide Escape stack
+  // (#25202), so one press closes the bubble and nothing under it. Gated on
+  // `open`, not `pinned`: a tip opened by keyboard focus alone must still
+  // dismiss on Escape (WCAG 1.4.13).
+  useEscapeLayer(open, () => {
+    if (tipRef.current?.contains(document.activeElement)) backToIcon()
+    setPinned(false)
+    setHovered(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
-    // Gated on `open`, not `pinned`: a tip opened by keyboard focus alone must
-    // still dismiss on Escape (WCAG 1.4.13), and an outside click may as well
-    // clear a merely-hovered tip too. A press INSIDE the bubble neither passes
+    // Gated on `open`, not `pinned`: an outside click may as well clear a
+    // merely-hovered tip too. A press INSIDE the bubble neither passes
     // through (the bubble is pointer-eventful, so a control hidden beneath it —
     // worst case a sibling Connect starting an unchosen OAuth flow — is never
     // the target) nor dismisses, so the steps stay drag-selectable; dismissal
@@ -274,12 +290,6 @@ function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
     const onDown = (e: MouseEvent) => {
       if (btnRef.current?.contains(e.target as Node)) return
       if (tipRef.current?.contains(e.target as Node)) return
-      setPinned(false)
-      setHovered(false)
-    }
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (tipRef.current?.contains(document.activeElement)) backToIcon()
       setPinned(false)
       setHovered(false)
     }
@@ -293,11 +303,9 @@ function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
       setHovered(false)
     }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     document.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
       document.removeEventListener('scroll', onScroll, true)
     }
   }, [open])
@@ -567,9 +575,11 @@ function ConnectionCard({
   connectedSince,
   grantPresent,
   grantUnproven = false,
+  grantPending = false,
   grantSharedWith,
   grantSharedUnconfirmed,
   backendLacksOauth = false,
+  crewSignInOffered = false,
   needsCrewSignIn = false,
   crewSignInNotOwned = false,
   crewMintRefused,
@@ -978,7 +988,8 @@ function ConnectionCard({
   // A card that needs the user stays open: a consent in flight (Re-open,
   // Cancel), a broken or unproven connection (its error and Reconnect). The
   // Google entry opens for the same states.
-  const forcedOpen = state === 'waiting-for-approval' || state === 'needs-attention' || state === 'not-verified'
+  const forcedOpen = state === 'waiting-for-approval' || state === 'needs-attention'
+    || (state === 'not-verified' && !grantPending)
   const open = expand === undefined || expand.expanded || forcedOpen
   // The name toggles only when toggling changes what the card shows. A forced
   // open card cannot close, and a card with no OAuth app part already shows
@@ -1405,16 +1416,23 @@ function ConnectionCard({
               const helpLabel = slot.value.help
                 ? t('pages.connectionsPage.documentation')
                 : ''
+              const settingLabel = slot.value.crewSignIn
+                ? t('pages.connectionsPage.open_crew_sign_in_setting')
+                : ''
               return (
                 <div
                   key={slot.slug}
                   aria-hidden="true"
-                  data-placeholder={[slot.value.text, slot.value.detail, revokeLabel, helpLabel].filter(Boolean).join(' ')}
+                  data-placeholder={[slot.value.crewSignIn?.text ?? slot.value.text, slot.value.detail, revokeLabel, helpLabel, settingLabel].filter(Boolean).join(' ')}
                   className="invisible col-start-1 row-start-1 before:content-[attr(data-placeholder)]"
                 />
               )
             }
             const isError = slot.value.kind === 'error'
+            // A card that MCP sign-in by Kiro Crew would serve once turned on: the
+            // line that names that switch, with its link.
+            const crewSignInText = crewSignInOffered ? slot.value.crewSignIn?.text : undefined
+            const shownText = crewSignInText ?? slot.value.text
             return (
               <div
                 key={slot.slug}
@@ -1442,8 +1460,8 @@ function ConnectionCard({
                      generic action failure; the single-flight refusal separately
                      has no diagnosis to hand over, being self-describing and
                      self-correcting (wait for the running test, click again). */
-                  <ErrorNotice variant="inline" message={slot.value.text} report={slot.value.report} />
-                ) : slot.value.text}
+                  <ErrorNotice variant="inline" message={shownText} report={slot.value.report} />
+                ) : shownText}
                 {slot.value.detail && (
                   <>
                     {' '}
@@ -1464,6 +1482,17 @@ function ConnectionCard({
                     <a href={slot.value.help.href} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:text-accent-hover">
                       {t('pages.connectionsPage.documentation')} <ExternalLink className="lucide-inline" aria-hidden="true" />
                     </a>
+                  </>
+                )}
+                {crewSignInText && (
+                  <>
+                    {' '}
+                    <Link
+                      to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: CREW_SIGN_IN_SETTING_ID })}
+                      className="font-medium text-accent hover:text-accent-hover"
+                    >
+                      {t('pages.connectionsPage.open_crew_sign_in_setting')}
+                    </Link>
                   </>
                 )}
               </div>

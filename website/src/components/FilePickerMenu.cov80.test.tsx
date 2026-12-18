@@ -3,6 +3,7 @@ import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '../test/helpers'
 import FilePickerMenu, { makeRelative, resultKind, selectionFor } from './FilePickerMenu'
 import { api } from '../api/client'
+import { pressMouse } from '../test/mousePress'
 
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
@@ -162,7 +163,7 @@ describe('FilePickerMenu', () => {
 
   it('mousedown on a row selects it with the relative path', async () => {
     const { onSelect } = mount()
-    fireEvent.mouseDown(await screen.findByRole('option'))
+    pressMouse(await screen.findByRole('option'))
     expect(onSelect).toHaveBeenCalledWith({
       path: '/root/zzq/a.ts',
       relativePath: 'zzq/a.ts',
@@ -195,7 +196,7 @@ describe('FilePickerMenu', () => {
   it('the eye button opens the viewer and closes the picker without inserting', async () => {
     const onFileOpen = vi.fn()
     const { onSelect, onClose } = mount({ onFileOpen })
-    fireEvent.mouseDown(await screen.findByLabelText('Open in viewer'))
+    pressMouse(await screen.findByLabelText('Open in viewer'))
     expect(onFileOpen).toHaveBeenCalledWith('/root/zzq/a.ts')
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onSelect).not.toHaveBeenCalled()

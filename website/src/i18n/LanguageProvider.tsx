@@ -67,7 +67,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api/client'
 import { safeSetItem } from '../utils/safeStorage'
-import { changeLanguage, i18next } from './index'
+import { changeLanguage, i18next, STRINGS_ADDED_EVENT } from './index'
 import { LANG_STORAGE_KEY, readStoredLanguage, resolveLanguage } from './detect'
 import { AUTO_LANGUAGE } from './languages'
 
@@ -218,6 +218,16 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     return () => { i18next.off('languageChanged', onChanged) }
   }, [active])
 
+  // Counts late strings for the current language (STRINGS_ADDED_EVENT): the
+  // language stays the same, so `active` cannot drive that repaint.
+  const [stringsAdded, setStringsAdded] = useState(0)
+
+  useEffect(() => {
+    const onAdded = () => setStringsAdded((n) => n + 1)
+    i18next.on(STRINGS_ADDED_EVENT, onAdded)
+    return () => { i18next.off(STRINGS_ADDED_EVENT, onAdded) }
+  }, [])
+
   const [catalogFailed, setCatalogFailed] = useState(false)
 
   // Apply to i18next + <html lang>. Runs on mount too, so a catalog that failed
@@ -299,10 +309,10 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   // this very panel, open modals, scroll position). Same repaint, no data loss.
   const refreshed = useMemo(
     () => (isValidElement(children) ? cloneElement(children) : children),
-    // `active` is the dependency that matters: recompute only when i18next has
-    // actually switched catalogs.
+    // `active` and `stringsAdded` are the dependencies that matter: recompute
+    // only when i18next has switched catalogs or added late strings.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [children, active],
+    [children, active, stringsAdded],
   )
 
   return (

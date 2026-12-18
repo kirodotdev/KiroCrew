@@ -20,6 +20,7 @@ carries the server's ``Retry-After`` so the caller can back off.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -29,6 +30,7 @@ from typing import Any, Awaitable, Callable, Optional
 import aiohttp
 
 from kiro_crew.dashboard.handlers._shared import read_capped_response
+from kiro_crew.http_proxy import resolve_proxy
 
 API_BASE = "https://api.tailscale.com/api/v2"
 REQUEST_TIMEOUT_SECS = 15.0
@@ -187,18 +189,22 @@ class TailscaleApi:
 
     async def _call(self, method: str, path: str, body: Any = None) -> Any:
         url = self._base + path
-        session = (
-            self._session_factory()
-            if self._session_factory is not None
-            else aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECS))
-        )
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            session = (
+                self._session_factory()
+                if self._session_factory is not None
+                else aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECS)
+                )
+            )
             async with session:
                 async with session.request(
                     method,
                     url,
                     json=body,
                     allow_redirects=False,
+                    proxy=proxy,
                     headers={"Accept": "application/json", "Authorization": basic_auth(self._key)},
                 ) as resp:
                     raw = await read_capped_response(resp, MAX_RESPONSE_BYTES)

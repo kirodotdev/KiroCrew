@@ -73,6 +73,19 @@ describe('useCrewModeSwitch pending switches', () => {
   })
 })
 
+describe('useCrewModeSwitch turning conductor mode on', () => {
+  beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
+  afterEach(() => setCrewModeCatalog(undefined, undefined))
+
+  it('a chip press on a fresh chat opens the panel on the Board and opens no Dashboard tab', () => {
+    const openView = vi.fn<(kind: ViewKind) => void>()
+    const { hook, store } = setup(openView)
+    act(() => { hook.result.current.turnOnCrewMode() })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(openView.mock.calls).toEqual([['workers']])
+  })
+})
+
 describe('useCrewModeSwitch turning conductor mode off', () => {
   beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); vi.mocked(dropPanelViews).mockClear() })
   afterEach(() => setCrewModeCatalog(undefined, undefined))
@@ -87,7 +100,7 @@ describe('useCrewModeSwitch turning conductor mode off', () => {
     return s
   }
 
-  it('keeps the Crew and Dashboard tabs and the panel when the switch back fails', async () => {
+  it('keeps the Board tab and the panel when the switch back fails', async () => {
     const { hook, pending, store } = await turnedOn()
     act(() => { hook.result.current.turnOffCrewMode?.() })
     await act(async () => { pending[1].resolve(false) })
@@ -96,14 +109,14 @@ describe('useCrewModeSwitch turning conductor mode off', () => {
     expect(hook.result.current.crewModeSwitching).toBeNull()
   })
 
-  it('drops both tabs and closes the panel once the switch back lands', async () => {
+  it('drops the Board tab, never a Dashboard tab, and closes the panel once the switch back lands', async () => {
     const { hook, pending, store } = await turnedOn()
     act(() => { hook.result.current.turnOffCrewMode?.() })
     // Not before the switch has landed.
     expect(dropPanelViews).not.toHaveBeenCalled()
     expect(store.getState().chat.activityOpen).toBe(true)
     await act(async () => { pending[1].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
@@ -112,7 +125,7 @@ describe('useCrewModeSwitch turning conductor mode off', () => {
     act(() => { hook.result.current.turnOffCrewMode?.() })
     hook.rerender({ slot: plain('b') })
     await act(async () => { pending[1].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
@@ -121,7 +134,7 @@ describe('useCrewModeSwitch turning conductor mode off', () => {
     act(() => { hook.result.current.turnOffCrewMode?.() })
     hook.unmount()
     await act(async () => { pending[1].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
@@ -145,13 +158,13 @@ describe('useCrewModeSwitch turning conductor mode on fails', () => {
   beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); vi.mocked(dropPanelViews).mockClear(); localStorage.clear(); __resetPanelTabs() })
   afterEach(() => setCrewModeCatalog(undefined, undefined))
 
-  it('closes the panel it opened and drops the Crew and Dashboard tabs', async () => {
+  it('closes the panel it opened and drops the Board tab it added', async () => {
     const { hook, pending, store } = setup()
     expect(store.getState().chat.activityOpen).toBe(false)
     act(() => { hook.result.current.turnOnCrewMode() })
     expect(store.getState().chat.activityOpen).toBe(true)
     await act(async () => { pending[0].resolve(false) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'], { focus: null, over: ['workers'] })
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'], { focus: null, over: ['workers'] })
     expect(store.getState().chat.activityOpen).toBe(false)
     expect(hook.result.current.crewModeSwitching).toBeNull()
   })
@@ -171,7 +184,7 @@ describe('useCrewModeSwitch turning conductor mode on fails', () => {
     act(() => { hook.result.current.turnOnCrewMode() })
     hook.rerender({ slot: plain('b') })
     await act(async () => { pending[0].resolve(false) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'], { focus: null, over: ['workers'] })
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'], { focus: null, over: ['workers'] })
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
@@ -269,7 +282,7 @@ describe('useCrewModeSwitch a new chat created in conductor mode', () => {
     expect(store.getState().chat.activityOpen).toBe(true)
     act(() => { hook.result.current.turnOffCrewMode?.() })
     await act(async () => { pending[0].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
@@ -334,7 +347,7 @@ describe('useCrewModeSwitch leaving a conductor that is the default agent', () =
     return { hook, pending, switchAgent, store }
   }
 
-  it('moves a new root onto the picked template, then drops its Crew and Dashboard tabs and the panel its entry opened', async () => {
+  it('moves a new root onto the picked template, then drops its Board tab and the panel its entry opened', async () => {
     const { hook, pending, switchAgent, store } = born(false)
     expect(hook.result.current.turnOffCrewMode).toBeUndefined()
     expect(store.getState().chat.activityOpen).toBe(true)
@@ -342,7 +355,7 @@ describe('useCrewModeSwitch leaving a conductor that is the default agent', () =
     expect(switchAgent).toHaveBeenCalledWith('other-template', 'template')
     expect(dropPanelViews).not.toHaveBeenCalled()
     await act(async () => { pending[0](true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 

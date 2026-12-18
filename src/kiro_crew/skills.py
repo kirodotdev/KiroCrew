@@ -37,6 +37,7 @@ from kiro_crew import pinned_fs  # noqa: F401
 from kiro_crew import skill_trust  # noqa: F401
 from kiro_crew import skill_live_loaders as _live_loaders
 from kiro_crew import skills_body_reads as _body_reads
+from kiro_crew import skills_builtin_restore as _restore
 from kiro_crew import skills_builtin_sync as _builtin_sync
 from kiro_crew import skills_candidate_tree as _candidate_tree
 from kiro_crew import skills_discovery as _discovery
@@ -86,6 +87,7 @@ from kiro_crew.sel import sel  # noqa: F401
 # The loader's rules live in these owners; the imports below them keep every public
 # name that moved, and every name a test patches here, importable from here as the
 # same object.
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 from kiro_crew.skill_runtime import auto_skills as _auto_skills
 from kiro_crew.skill_runtime import catalog as _catalog
@@ -94,6 +96,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import search as _search
 from kiro_crew.skill_runtime import versions as _versions
+from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
 from kiro_crew.skill_runtime.catalog import (  # noqa: F401
     _GLOB_CHARS,
     _builtin_dir_app_name,
@@ -148,7 +151,6 @@ from kiro_crew.skills_auto_model import (  # noqa: F401
 from kiro_crew.skills_body_reads import (  # noqa: F401
     _CONTENT_READ_TOOLS,
     _SHELL_READ_VERBS,
-    _SHELL_SEGMENT_RE,
     _SHELL_SKILL_PATH_RE,
     _TOOL_READ_PATH_KEYS,
     PINNED_SKILL_BODIES_CAP,
@@ -261,6 +263,7 @@ from kiro_crew.skills_selection import (  # noqa: F401
     _SHORT_DESC_CHARS,
     _packaged_skill_names,
 )
+from kiro_crew.skills_uninstalled import UninstallNotRecorded, mark_uninstalled
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -432,7 +435,8 @@ class SkillsLoader:
         # result is dropped rather than allowed to overwrite the newer state. The
         # index's own epoch covers the same race BETWEEN processes.
         self._catalog_generation = 0
-        # The newest generation a committed `drop_catalog` covers. The stored
+        # The newest generation a committed `drop_catalog` covers, carried forward
+        # by a root-set change, which stales no stored row. The stored
         # snapshot is served only while it equals `_catalog_generation`: an
         # invalidation moves the generation before it drops, so the tier is off
         # while that drop runs, and a drop that FAILS (a neighbour held the write
@@ -443,6 +447,9 @@ class SkillsLoader:
         # overtook, and a drop one of them landed is not repeated by the other.
         # Ordered before the index's own lock, never inside it.
         self._catalog_drop_lock = threading.Lock()
+        # Held across a root-set adoption and a caller's check before one, so no
+        # other adoption lands in between. Taken before `_catalog_lock`.
+        self._roots_lock = threading.RLock()
         self._closed = False
         self._disabled_apps_cache: tuple[float, frozenset[str]] | None = None
         self._released_apps_cache: tuple[float, frozenset[str]] | None = None
@@ -458,6 +465,9 @@ class SkillsLoader:
         #: ``(path, fingerprint) -> resolves into a shipped root``; see
         #: ``skills_selection._is_user_authored``.
         self._shipped_root_memo: dict[tuple[str, str], bool] = {}
+        #: ``(path, fingerprint) -> os.path.realpath(path)`` for the Context Budget
+        #: screen's apps test; see ``dashboard.handlers.skill_budget._origin``.
+        self._budget_realpath_memo: dict[tuple[str, str], str] = {}
         # (canonical key, allowed) pairs already audited, so the enforcement
         # record is written on first use rather than once per message.
         self._audited_projects: set[tuple[str, bool]] = set()
@@ -479,29 +489,13 @@ class SkillsLoader:
         # SKILL.md source roots via McpToolingProvider.extra_skills(); the public
         # Default returns [] so this is a no-op for the standalone edition.
         # Lowest precedence (appended last, after local + configured extra_paths),
-        # sensitivity- and
-        # existence-checked exactly like the configured extra_paths. Deferred
-        # context read via the sel.py pattern so skills.py never imports the
-        # platform package at module load; fails closed to no extra paths.
-        from kiro_crew.platform.context import current_context, safe_context_call
-
-        edition_skill_paths: list[Path] = safe_context_call(
-            lambda: list(current_context().mcp_tooling.extra_skills()),
-            fallback_factory=list,
-            log_message="extra_skills lookup failed; using none",
+        # sensitivity- and existence-checked exactly like the configured
+        # extra_paths; fails closed to no extra paths. Each catalog walk asks again
+        # (_refresh_edition_paths), so a root the edition replaces is followed.
+        self._edition_extra_paths: list[Path] = (
+            _discovery._read_edition_paths(self._extra_paths) or []
         )
-        self._edition_extra_paths: list[Path] = []
-        for edition_path in edition_skill_paths:
-            resolved = Path(edition_path).expanduser().resolve()
-            if resolved in self._extra_paths:
-                continue
-            if is_sensitive_path(str(resolved)):
-                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
-            elif resolved.is_dir():
-                self._extra_paths.append(resolved)
-                self._edition_extra_paths.append(resolved)
-            else:
-                logger.debug("Edition skill path does not exist: %s", edition_path)
+        self._extra_paths.extend(self._edition_extra_paths)
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -581,6 +575,7 @@ class SkillsLoader:
     reconfigure = _discovery.reconfigure
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
+    _refresh_edition_paths = _discovery._refresh_edition_paths
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
@@ -691,6 +686,10 @@ class SkillsLoader:
     def _iter_uncached(self, project_key: str | None = None) -> list[tuple[str, Path, str | None]]:
         """Walk the skills dir, extra paths, and an already-canonical project root."""
         return _catalog._iter_uncached(self, project_key)
+
+    def _project_catalog_rows(self, project_key: str) -> list[tuple[str, Path, str | None]]:
+        """The project's own rows of an uncached walk, named against the cached catalog."""
+        return _catalog._project_catalog_rows(self, project_key)
 
     def _invalidate_iter_cache(self) -> None:
         """Drop cached skill state so a just-written mutation is visible now."""
@@ -826,7 +825,12 @@ class SkillsLoader:
         return _authoring._write_skill_md(skill_file, content, dir_fd=dir_fd)
 
     def delete_skill(self, name: str) -> bool:
-        """Delete a skill directory.  Returns True if found and removed."""
+        """Delete a skill directory.  Returns True if found and removed.
+
+        Raises :class:`SkillHasNestedSkills` when other skills are installed
+        under it: a delete removes exactly the skill it names. A folder under it
+        that cannot be read raises its ``OSError`` before anything is removed.
+        """
         if not self._safe_name(name):
             return False
         skill_dir = self._dir / name
@@ -886,6 +890,7 @@ class SkillsLoader:
                         e.name
                     ) != os.path.normcase("SKILL.md"):
                         files.append(e.path)
+        SkillHasNestedSkills.refuse_if_any(name, skill_dir)
         stuck: list[str] = []
         gone = (
             all(rmtree_force(d, failures=stuck) for d in subdirs)
@@ -895,8 +900,20 @@ class SkillsLoader:
         self._invalidate_iter_cache()  # so the removal is reflected in list_skills() now
         if not gone:
             raise OSError(f"Cannot remove skill {name!r}: {(stuck or [str(skill_dir)])[0]} stays")
+        if name in _packaged_skill_names():
+            # Recorded only after the removal succeeded, so a failed delete never
+            # leaves a record that would hide a still-installed skill's future
+            # updates. Without it the next start reinstalls the skill, so a failed
+            # record write is raised, never reported as a finished delete.
+            try:
+                mark_uninstalled(self._dir, name)
+            except OSError as exc:
+                raise UninstallNotRecorded(name, exc) from exc
         logger.info("Deleted skill: %s", name)
         return True
+
+    uninstalled_builtins = _restore.uninstalled_builtins
+    restore_builtin = _restore.restore_builtin
 
     # ── Auto skill creation ──
 
@@ -919,6 +936,13 @@ class SkillsLoader:
         Contract and rationale: ``skill_runtime.auto_skills.find_similar``.
         """
         return _auto_skills.find_similar(self, description, threshold, exclude=exclude)
+
+    def audit(self) -> dict[str, object]:
+        """Report overlap between pending and live skills; writes nothing.
+
+        Contract and rationale: ``skill_runtime.audit.audit``.
+        """
+        return _audit.audit(self)
 
     def create_auto_skill(
         self,
@@ -1514,6 +1538,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.skills_builtin_sync",
     "kiro_crew.skills_body_reads",
     "kiro_crew.skills_selection",
+    "kiro_crew.skills_builtin_restore",
     "kiro_crew.skills_candidate_tree",
     "kiro_crew.skills_review",
 )

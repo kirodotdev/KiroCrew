@@ -48,3 +48,22 @@ def test_a_gateway_note_names_its_copy_and_meta_cannot(monkeypatch, tmp_path) ->
     state.notify("agent", "Build finished", "42 rows", meta={"i18n": {"id": "turn_limit"}})
     assert state._notification_log[-1]["title"] == "Build finished"
     assert "i18n" not in state._notification_log[-1]
+
+
+def test_the_knowledge_reset_note_names_its_copy(monkeypatch, tmp_path) -> None:
+    state = _make_state(monkeypatch, tmp_path)
+    db = tmp_path / "workspace" / "knowledge" / "knowledge.db"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"this is not a sqlite file " * 400)
+
+    store = state.knowledge_store
+    store._close_all_for_tests()
+
+    note = state._notification_log[-1]
+    assert store.kept_as.startswith("knowledge.db.corrupt-")
+    assert note["i18n"] == {"id": "knowledge_reset", "params": {"file": store.kept_as}}
+    copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
+    assert note["title"] == copy["systemNote"]["knowledge_reset_title"]
+    assert note["body"] == copy["systemNote"]["knowledge_reset_body"].replace(
+        "{{file}}", store.kept_as
+    )

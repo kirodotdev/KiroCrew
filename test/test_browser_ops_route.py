@@ -23,6 +23,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.browser_harness import live_hub as hub_mod
 from kiro_crew.browser_harness import ops as harness_ops
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_ops as mod
 from kiro_crew.testing.wait import await_until, until_parked
 
@@ -319,7 +320,8 @@ def test_build_context_binds_the_live_hub_and_relay() -> None:
     hub.bind_target("held", "T1")
     hub.bind_target("held", "T-gone")
     assert ctx.agent_targets() == ["T1"]
-    assert ctx.helper == sup.call
+    asyncio.run(ctx.helper("current_tab"))
+    assert sup.calls[-1] == ("current_tab", {})  # straight to the supervisor, unpinned
     assert mod.build_context("free", sup, hub).in_control() is False
 
 
@@ -456,7 +458,7 @@ async def test_an_op_while_the_person_has_the_browser_answers_hold_at_once(
     assert body["ok"] is False and body["code"] == "user_in_control" and body["hold"] is True
     assert "runs once they hand it back" in body["error"]
     assert streams == [] and sup.calls == [], "nothing touches the browser while held"
-    assert not mod._OP_LOCK.locked(), "the hold never sits on the cross-chat lock"
+    assert not windows.window_lock("k").locked(), "the hold never sits on the window lock"
     # After the hand-back the same op runs as normal.
     await hub.release("k")
     resp = await mod.api_browser_op(_request({"op": "snapshot", "session_key": "k"}))
@@ -1272,34 +1274,102 @@ def test_claim_popups_walks_popups_of_popups_in_ledger_order() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ops_from_different_chats_run_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The bind-then-op pair of one chat never interleaves with another's."""
-    sup = _TabbedSupervisor()
+class _WindowedSupervisor(_Supervisor):
+    """A daemon with one current tab per window owner, as Browser Harness keeps them.
+
+    ``owner_call(owner)`` is the window's own worker: ``switch_tab`` and ``new_tab``
+    move only that owner's current tab, and a page read of chat A's window can park
+    while chat B's window runs.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.current: dict[str, str] = {}
+        self.ledger: list[str] = []
+        self.relay.agent_targets.side_effect = lambda: list(self.ledger)
+        self.parked: dict[str, asyncio.Event] = {}
+        self.gate = asyncio.Event()
+        self.order: list[str] = []
+
+    def owner_call(self, owner: str) -> Any:
+        async def call(helper: str, **kwargs: Any) -> Any:
+            self.calls.append((helper, {"owner": owner, **kwargs}))
+            if helper == "current_tab":
+                tab = self.current.get(owner)
+                if tab is None:
+                    raise mod.HelperError("no current tab")
+                return {"targetId": tab, "url": f"https://{tab}", "title": "t"}
+            if helper == "new_tab":
+                tab = f"T{len(self.ledger) + 1}"
+                self.ledger.append(tab)
+                self.current[owner] = tab
+                return tab
+            if helper == "switch_tab":
+                self.current[owner] = kwargs["target"]
+                return "sid"
+            if helper in ("js", "js_isolated"):
+                if owner in self.parked:
+                    self.parked[owner].set()
+                    await await_until(self.gate, what="release the parked window")
+                self.order.append(owner)
+                tab = self.current[owner]
+                return {"url": f"https://{tab}", "title": "t", "nodes": []}
+            return {}
+
+        return call
+
+
+@pytest.mark.asyncio
+async def test_ops_from_different_chats_run_at_the_same_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chat B's whole op runs while chat A's op is parked inside its own window."""
+    sup = _WindowedSupervisor()
     _install(monkeypatch, sup)
     _no_stream(monkeypatch)
-    gate = asyncio.Event()
-    parked = asyncio.Event()
-    inner = sup.call
-
-    async def slow_call(helper: str, **kwargs: Any) -> Any:
-        if helper in ("js", "js_isolated"):
-            parked.set()
-            await await_until(gate, what="release serialized browser op")
-        return await inner(helper, **kwargs)
-
-    sup.call = slow_call  # type: ignore[method-assign]
+    owner_a = windows.owner_for("chat-a")
+    sup.parked[owner_a] = asyncio.Event()
     first = asyncio.ensure_future(_op("chat-a"))
-    second = asyncio.ensure_future(_op("chat-b"))
     try:
-        await await_until(parked, what="first browser op entered the page read")
-        await until_parked(mod._OP_LOCK, describe=lambda: "second chat awaits the browser lock")
-        # A is parked inside its op; B has not even asked for the current tab.
-        assert [c[0] for c in sup.calls] == ["current_tab"] * 3
+        await await_until(sup.parked[owner_a], what="chat A's op parks in its page read")
+        second = await await_until(
+            asyncio.ensure_future(_op("chat-b")), what="chat B's op runs beside it"
+        )
+        assert second["ok"] is True and not first.done()
     finally:
-        gate.set()
-        results = await await_until(asyncio.gather(first, second), what="serialized ops")
-    assert all(result["ok"] for result in results)
-    assert sup.current == "T-new1"
+        sup.gate.set()
+    assert (await await_until(first, what="chat A's op ends"))["ok"] is True
+    hub = hub_mod.get_live_hub()
+    # Each chat has its own tab in its own window, and each window's owner drove only it.
+    assert hub.target_of("chat-a") == "T1" and hub.target_of("chat-b") == "T2"
+    assert sup.current == {owner_a: "T1", windows.owner_for("chat-b"): "T2"}
+    assert sup.order[0] == windows.owner_for("chat-b")
+
+
+@pytest.mark.asyncio
+async def test_ops_of_one_chat_run_one_at_a_time_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chat's second op waits on its window's lock until the first one ends."""
+    sup = _WindowedSupervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    owner = windows.owner_for("chat-a")
+    sup.parked[owner] = asyncio.Event()
+    first = asyncio.ensure_future(_op("chat-a"))
+    await await_until(sup.parked[owner], what="the first op parks in its page read")
+    del sup.parked[owner]
+    second = asyncio.ensure_future(_op("chat-a"))
+    try:
+        await until_parked(
+            windows.window_lock("chat-a"), describe=lambda: "the second op awaits the window"
+        )
+        assert sup.order == []
+    finally:
+        sup.gate.set()
+    results = await await_until(asyncio.gather(first, second), what="both ops")
+    assert all(r["ok"] for r in results)
+    assert sup.order[:2] == [owner, owner]
 
 
 class _ParkingSupervisor(_Supervisor):
@@ -1359,14 +1429,16 @@ async def test_a_fast_op_behind_a_held_lock_answers_browser_busy(
     """Bounded lock wait: the route answers inside the shim's budget instead of
     landing the op after the tool has reported it failed."""
     _install(monkeypatch, _Supervisor())
-    monkeypatch.setattr(mod, "LOCK_WAIT_S", 0.01)
-    await mod._OP_LOCK.acquire()
+    monkeypatch.setattr(mod.browser_windows, "LOCK_WAIT_S", 0.01)  # flake-ok: lock held throughout
+    lock = windows.window_lock("k")
+    await lock.acquire()  # this chat's own earlier op still runs
     try:
         resp = await mod.api_browser_op(_request({"op": "snapshot", "session_key": "k"}))
     finally:
-        mod._OP_LOCK.release()
+        lock.release()
     body = json.loads(resp.body)
     assert body["ok"] is False and body["code"] == "browser_busy"
+    assert body["error"] == windows.BUSY_TEXT
 
 
 def test_the_shims_budget_outlasts_the_routes_worst_case() -> None:
@@ -1375,11 +1447,12 @@ def test_the_shims_budget_outlasts_the_routes_worst_case() -> None:
     from kiro_crew.browser_harness import budgets
     from kiro_crew.mcp_tools import browser as shim
 
-    worst_fast = mod.ENSURE_TIMEOUT_S + mod.LOCK_WAIT_S + mod.OP_TIMEOUT_S + mod.OP_TIMEOUT_S
-    worst_slow = mod.ENSURE_TIMEOUT_S + mod.LOCK_WAIT_S + mod.OP_TIMEOUT_S + mod.SLOW_OP_TIMEOUT_S
+    lock_wait = mod.browser_windows.LOCK_WAIT_S
+    worst_fast = mod.ENSURE_TIMEOUT_S + lock_wait + mod.OP_TIMEOUT_S + mod.OP_TIMEOUT_S
+    worst_slow = mod.ENSURE_TIMEOUT_S + lock_wait + mod.OP_TIMEOUT_S + mod.SLOW_OP_TIMEOUT_S
     # A navigate may go on to finish an edition sign-in inside its own budget.
     worst_slow += mod.SIGN_IN_WORST_S
-    assert mod.LOCK_WAIT_S >= mod.SLOW_OP_TIMEOUT_S + mod.SIGN_IN_WORST_S
+    assert lock_wait >= mod.SLOW_OP_TIMEOUT_S + mod.SIGN_IN_WORST_S
     # The hold is the shim's, in slices, never in one HTTP call: the gateway's
     # hand-back poll waits far less than the shim's step budget.
     assert mod.HOLD_TIMEOUT_S == 10 * 60
@@ -1518,3 +1591,73 @@ async def test_the_dashboard_under_a_name_the_gateway_trusts_is_never_requested(
     assert mod.committed_url_allowed("https://dash.example.org/settings", own) is True
     listed = frozenset({"localhost:3000"})
     assert url_gate.url_allowed("http://localhost:3000/", listed, 5476, own) is True
+
+
+@pytest.mark.asyncio
+async def test_a_host_name_that_resolves_inward_is_never_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route resolves a public host name before the browser or ``http_get`` asks
+    for it, and the op context it builds judges every landing the same way."""
+    from kiro_crew.browser_harness import host_vet
+
+    async def _resolve(host: str) -> list[str]:
+        return {"inward.example": ["127.0.0.1"]}.get(host, ["93.184.215.14"])
+
+    monkeypatch.setattr(host_vet, "resolve", _resolve)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+
+    async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
+        req = make_mocked_request("POST", "/api/browser/op", app=web.Application())
+        req["internal_auth"] = True
+        req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
+        return json.loads((await mod.api_browser_op(req)).body)
+
+    for op, args in [
+        ("navigate", {"url": "http://inward.example:8080/"}),
+        ("tabs", {"action": "new", "url": "http://inward.example/"}),
+        ("http_get", {"url": "http://inward.example/latest"}),
+    ]:
+        body = await _op(op, args)
+        assert body["ok"] is False and body["code"] == "url_blocked", (args, body)
+    assert sup.calls == [], "refused before the browser is touched"
+    sup.tab["url"] = "http://inward.example/"
+    body = await _op("tabs", {"action": "list"})
+    assert body["code"] == "redirect_refused", body
+    assert sup.calls[-1] == ("goto", {"url": "about:blank"})
+
+
+@pytest.mark.asyncio
+async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tab the op moved to (``tabs new``, a popup) is judged by its own document,
+    not by the tab the session was bound to before."""
+    from kiro_crew.browser_harness import host_vet
+
+    async def _unresolved(_host: str) -> list[str]:
+        raise OSError("NXDOMAIN")
+
+    monkeypatch.setattr(host_vet, "resolve", _unresolved)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    asked: list[tuple[str, str]] = []
+
+    class _Relay:
+        def document_remote(self, target: str, host: str) -> Any:
+            asked.append((target, host))
+            return ("127.0.0.1", 80) if target == "T-new" else None
+
+    class _Sup:
+        relay = _Relay()
+
+        async def call(self, helper: str, **_kw: Any) -> Any:
+            return {"targetId": "T-new", "url": "http://nowhere.example/"}
+
+    hub = hub_mod.get_live_hub()
+    hub.bind_target("k", "T-old")
+    ctx = mod.build_context("k", _Sup(), hub)
+    assert await ctx.landing_inward("http://nowhere.example/") is True
+    assert asked == [("T-new", "nowhere.example")]

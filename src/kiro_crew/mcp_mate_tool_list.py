@@ -14,7 +14,7 @@ from typing import Any
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import member_goals as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
-from kiro_crew.mcp_shared_listing import StdioServer
+from kiro_crew.mcp_shared_listing import ADVERTISED_MAX_LENGTH_CAP, StdioServer
 
 SERVER_NAME = "kirocrew-mate"
 
@@ -77,13 +77,23 @@ _STALE_CARD_NOTE = (
 )
 
 _CARD_NOTE = (
-    "Nothing changes when you call this: the user sees a card with a button in "
-    "this chat and decides. Write ONE reply that refers to the card and end your "
-    "turn; the outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
+    "It puts one card in this chat for the user to decide. Reply with one short "
+    "line saying what you proposed, then end your turn. The outcome is given to "
+    "you at the start of your next turn. " + _STALE_CARD_NOTE
 )
 
 
+#: The first sentence of every description here: each tool refuses outside the
+#: calling Bot's own dashboard chat (``mcp_mate._off_dashboard``), and an agent that
+#: learns that only from the refusal calls it again and again.
+OWN_CHAT_ONLY = "Only in a Bot's own dashboard chat. "
+
+
 def _tool_definitions() -> list[dict[str, Any]]:
+    return [{**t, "description": OWN_CHAT_ONLY + t["description"]} for t in _bare_definitions()]
+
+
+def _bare_definitions() -> list[dict[str, Any]]:
     vocab = "; ".join(f"{axis}: {', '.join(vals)}" for axis, vals in GHOST_TRAIT_VOCABULARY.items())
     return [
         {
@@ -159,7 +169,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Ask the user to change how your own chat approves tools: normal (look "
                 "things up on your own, ask before anything else), trust_reads (also "
                 "search your memory, past chats, skills and knowledge library on your "
-                "own) or trust (act without asking). " + _CARD_NOTE
+                "own) or trust (act without asking). On the Kiro CLI and KAS, a tool "
+                "your agent pre-approves runs without asking in every mode. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -181,9 +192,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "the MCP registry. Call it when a piece of work needs something your "
                 "worker reports it does not have. It changes nothing; when it names "
                 "the addition the work needs, call request_capabilities with it "
-                "straight away: the card is how the user is asked. While your Dynamic "
-                "capabilities (a Preview) is off it is refused; ask with "
-                "request_capabilities."
+                "straight away: the card is how the user is asked."
             ),
             "inputSchema": {
                 "type": "object",
@@ -202,10 +211,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "worker gets it: one already running is reloaded with it, conversation kept. "
                 "Any other change is draft "
                 "{operations: [{section, id, action, value?}], enroll?} in the shape "
-                "get_member_capabilities (kirocrew-guide) returns for you. While your "
-                "Dynamic capabilities (a Preview) is off, the first call shows the user "
-                "a card asking to turn it on instead, and your request follows once they "
-                "do; after a Not now it answers in words. " + _CARD_NOTE
+                "get_member_capabilities (kirocrew-guide) returns for you. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -321,11 +327,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "move your work forward on your own and "
                 "uses credits on each wake, so propose it only when the work suits "
                 "it. The card has no timing control: the user turns each check-in "
-                "off on its own, or changes its time, in your profile "
-                "under Goals, then Check-ins (to the user say: open my profile, "
-                "then Goals, then Check-ins); the Heartbeat's switch and interval "
-                "are the first row of your profile's Schedules tab (to the user "
-                "say: open my profile, then Schedules). Point there rather than at "
+                "off on its own, or changes its time, in your profile under "
+                "Schedules, then Proactive, where the Heartbeat's switch and "
+                "interval are too (to the user say: open my profile, then "
+                "Schedules). Point there rather than at "
                 "the card. Give only "
                 "what changes. Explain in one plain "
                 "sentence what each one you propose does for the user before you call "
@@ -353,9 +358,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Offer, once, to build a Dashboard page around your goal: this raises one "
                 "card and writes nothing. Call it only when a Kiro Crew note in your turn "
                 "says you can offer one. If the user says yes you are woken to write the "
-                "page; if they say no, or let the card expire, nothing changes and you do "
-                "not ask again. A page the user asks for in chat needs no card: write it. "
-                + _CARD_NOTE
+                "page; if they say no, or let the card expire, you do not ask again. A "
+                "page the user asks for in chat needs no card: write it. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -415,8 +419,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "html": {
                         "type": "string",
                         "minLength": 1,
-                        # The server holds the real cap, in bytes of UTF-8.
-                        "maxLength": _goals.REPORT_HTML_MAX_BYTES,
+                        # The server holds the real cap, in bytes of UTF-8; the hint
+                        # stays under what a provider accepts in a tool schema.
+                        "maxLength": min(_goals.REPORT_HTML_MAX_BYTES, ADVERTISED_MAX_LENGTH_CAP),
                     },
                 },
                 "required": ["kind", "title"],
@@ -445,15 +450,19 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "name": "memory_list",
             "description": (
                 "List your own memories, one kind at a time: kind fact (what you "
-                "learned) or episode (experiences). Each row has its id, its text as "
-                "the Memory page shows it, created_at, updated_at, confidence (facts) "
-                "or importance (experiences). An experience also has last_used, when "
-                "recall last returned it, only if your store records that; no "
+                "learned), episode (experiences) or directive (your lessons). Each row "
+                "has its id, its text as the Memory page shows it (a lesson's rule), "
+                "created_at, updated_at, confidence (facts, lessons) or importance "
+                "(experiences). A lesson also has negative (its NOT clause), "
+                "repo_scope and applies when it has them. A row also has "
+                "last_used, when recall last returned it, and uses, how many times, "
+                "only if your store recorded that; no "
                 "last_used means unknown, not unused. Pages of up to 50; pass next_offset as offset for the next page. "
-                "query keeps only rows containing those words. Lessons are not here; "
-                "learn_list lists them. Use it when the user asks you to review or "
+                "query keeps only rows containing those words. Use it when the user "
+                "asks you to review or "
                 "clean up your memory, then propose the cleanup with "
-                "propose_memory_changes."
+                "propose_memory_changes. To send some to another bot, pass their "
+                "kinds and ids to propose_change with kind memory.send."
             ),
             "inputSchema": {
                 "type": "object",
@@ -471,19 +480,23 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "propose_memory_changes",
             "description": (
-                "Ask the user to delete or edit some of your own facts and experiences, "
+                "Ask the user to delete or edit some of your own facts, experiences and "
+                "lessons, "
                 f"up to {_memory_kind.MAX_CHANGES} at once, on one card. Call it only "
                 "when the user has asked you to clean up or correct your memory, after "
                 "memory_list. Each change names the memory by kind and id from "
                 "memory_list, action delete (stale, wrong, duplicate) or edit, and a "
                 "one-line reason the user reads on the card. An edit of an episode "
-                "passes the whole new text; an edit of a fact passes the whole new "
-                "value. The user can untick rows before applying, and only ticked rows "
+                "passes the whole new text, of a lesson the whole new rule text (its "
+                "NOT clause, scope and tier stay); an edit of a fact passes the whole "
+                "new value. The user can untick rows before applying, and only ticked rows "
                 "change. The card shows the memory as it is when it is raised, and a "
                 "memory that changes before Apply is left as it is. It puts one card "
                 "in this chat. Reply with one short line saying how many changes you "
                 "put on the card for the user to review, then end your turn. The "
-                "outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
+                "outcome is given to you at the start of your next turn. To copy "
+                "memories to another bot instead, use propose_change with kind "
+                "memory.send. " + _STALE_CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -526,13 +539,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set.
-
-    Dynamic capabilities is per crewmate
-    (``kiro_crew.crewmate_dynamic_capabilities``) and read at each capability
-    tool's route, not here: a pooled server serves many crewmates and caches a
-    session's tool policy, so a cut in the list would outlive a Turn on.
-    """
+    """Unconditional: reaching this process means a spec granted the set."""
     return _tool_definitions()
 
 

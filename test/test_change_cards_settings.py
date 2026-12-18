@@ -258,7 +258,7 @@ def test_check_setting_value_holds_each_str_list_item_to_the_routes_item_pattern
 
     spec = _EDITABLE_CONFIG["dashboard.browser_local_origins"]
     cards.check_setting_value(spec, ["localhost:5173", "127.0.0.1:8080"])
-    for bad in (["https://example.com"], ["localhost:5173", "localhost"], ["10.0.0.1:80"]):
+    for bad in (["https://example.com"], ["localhost:5173", "localhost"], ["169.254.169.254:80"]):
         with pytest.raises(catalog.CardCatalogError) as exc:
             cards.check_setting_value(spec, bad)
         assert exc.value.code == "invalid_value", bad
@@ -313,8 +313,15 @@ def test_find_setting_reports_a_string_list_with_its_items(monkeypatch):
         ("how do I change the verbosity", "chat.response-verbosity"),
         ("when does auto compact kick in", "chat.auto-compact-threshold"),
         ("how do I restore my sessions on startup", "chat.restore-sessions"),
-        ("how do I turn off automatic updates", "about.update-the-gateway-automatically"),
+        # The About page's two update settings: the gateway's is named for
+        # when it updates, the apps' for what it updates.
+        ("how do I turn off the overnight update", "about.update-overnight"),
+        ("how do I turn off automatic app updates", "about.update-apps-automatically"),
         ("verbosity", "chat.response-verbosity"),
+        # Settings > Agent's Subagent Settings rows, which the dashboard draws from
+        # raw inputs and lists through hand-written registry entries.
+        ("how do I raise the subagent max turns", "agent.max-turns-per-subagent"),
+        ("max concurrent subagents", "agent.max-concurrent-subagents"),
     ],
 )
 def test_find_setting_ranks_the_setting_a_plain_question_is_about_first(monkeypatch, query, top):

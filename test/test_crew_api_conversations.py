@@ -77,7 +77,10 @@ def store(tmp_path, clock) -> ConversationStore:
 
 
 def _files(directory: Path | None) -> list[str]:
-    return sorted(p.name for p in directory.iterdir()) if directory and directory.exists() else []
+    """The record files; the event streams' directory beside them is not one."""
+    if not (directory and directory.exists()):
+        return []
+    return sorted(p.name for p in directory.iterdir() if p.is_file())
 
 
 # ── the record ───────────────────────────────────────────────────────────────
@@ -104,6 +107,30 @@ def test_a_conversation_of_another_caller_reads_as_absent(store) -> None:
     # And none of them can note a turn in it.
     assert store.turn_ended(grants["id"], OWNER, model="m", kept=None) is None
     assert store.load(grants["id"], Caller("grant_a")) == grants
+
+
+@pytest.mark.parametrize("grant", [None, "grant_a"])
+@pytest.mark.parametrize("conversation", ["none", "listed", "unlisted", "gone", "other_owner"])
+def test_kept_turn_checks_its_owner_before_every_return(
+    store, tmp_path, clock, grant, conversation
+):
+    from test_crew_api_response_records import ID, _record
+
+    responses = ResponseStore(directory=tmp_path / "responses", clock=clock)
+    record = _record(created_by_grant=grant)
+    caller = Caller(grant)
+    if conversation != "none":
+        conv = store.create({}, Caller("other") if conversation == "other_owner" else caller)
+        record["response"]["conversation"] = {"id": conv["id"]}
+        if conversation != "unlisted":
+            store.turn_ended(conv["id"], Caller(conv["created_by_grant"]), model="writer", kept=ID)
+        if conversation == "gone":
+            store.delete(conv["id"], caller, responses)
+    responses.save(record)
+    for reader in (OWNER, Caller("grant_a"), Caller("grant_b")):
+        expected = record if reader == caller and conversation in ("none", "listed") else None
+        assert store.kept_turn(responses, ID, reader) == expected
+    assert responses.load(ID) == record
 
 
 @pytest.mark.parametrize("name", [*NOT_IDS, "../conv_" + "0" * 32, "", "conv_" + "0" * 32 + "/x"])
@@ -283,19 +310,16 @@ async def test_the_owner_makes_a_conversation_and_reads_it(client, monkeypatch) 
 async def test_what_the_spec_marks_not_served_yet_is_not_served(client) -> None:
     paths = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
     quota = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]
-    assert paths[PATH]["post"]["x-crew-not-served-yet"] == {
-        "request-headers": ["Idempotency-Key"],
-        "response-headers": quota,
-    }
+    assert paths[PATH]["post"]["x-crew-not-served-yet"] == {"response-headers": quota}
     assert paths[PATH + "/{conversation_id}"]["get"]["x-crew-not-served-yet"] == {
         "response-headers": quota
     }
-    # The same key twice makes two conversations: the header is not read.
+    # The same key twice makes one conversation (crew_api_idempotency).
     again = {**AS_OWNER, "Idempotency-Key": "one-key"}
     first = await client.post(PATH, json={}, headers=again)
     second = await client.post(PATH, json={}, headers=again)
     made, other = await first.json(), await second.json()
-    assert made["id"] != other["id"]
+    assert made["id"] == other["id"]
     read = await client.get(f"{PATH}/{made['id']}", headers=AS_OWNER)
     for response in (first, second, read):
         assert response.status == 200

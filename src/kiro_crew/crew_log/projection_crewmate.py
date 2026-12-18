@@ -26,7 +26,6 @@ from kiro_crew.crew_log.projection_dashboard import _panel_iso
 from kiro_crew.crew_log.projection_values import _as_int, _rows_in
 from kiro_crew.crew_log.schema import Entry
 
-#: The keys one milestone row keeps, and one waiting row.
 _MILESTONE_TEXT_KEYS = ("text", "target", "current", "at")
 _WAITING_TEXT_KEYS = ("kind", "text", "asked_at")
 

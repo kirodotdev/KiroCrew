@@ -13,6 +13,8 @@ other eager starts).
 from __future__ import annotations
 
 import asyncio
+import gc
+import weakref
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -380,4 +382,160 @@ async def test_the_allocation_tells_the_provider_whether_the_owner_came_back(
     # One process: the send joined the prefetch's session.
     assert providers == [claimed]
     mgr.release(key)
+    await mgr.close_all()
+
+
+class _FirstStartNeverReturns:
+    """A start gate on which the first ``start`` waits forever and every later one passes."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self._never = asyncio.Event()
+
+    async def wait(self) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            await self._never.wait()
+
+
+async def _join_a_wedged_prefetch(cfg, tmp_path, monkeypatch, key: str):
+    """A manager whose resume prefetch of *key* is past its spawn door and never returns.
+
+    Returns ``(mgr, prefetch, send, providers, entered)``: the prefetch's task, a
+    person's FOREGROUND send of the same key, started once the prefetch is inside its
+    start, and the factory's two records of the providers it built and started.
+    """
+    sid = f"prior-sid-{key.rsplit(':', 1)[-1]}"
+    providers: list = []
+    entered: list = []
+    factory = _saved_session_factory(
+        tmp_path, monkeypatch, sid, _FirstStartNeverReturns(), providers, entered
+    )
+    mgr = SessionManager(cfg, provider_factory=factory)
+    mgr._session_map.set(key, sid)
+    prefetch = asyncio.create_task(
+        mgr.get_or_create(
+            key,
+            speculative=True,
+            speculative_resume=True,
+            start_priority=StartPriority.BACKGROUND,
+            focus_resume=True,
+        )
+    )
+    await async_wait_until(lambda: len(entered) == 1, describe=lambda: len(entered))
+    send = asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND))
+    await async_wait_until(
+        lambda: send.done() or _parked_on_the_prefetch(mgr, key), describe=lambda: len(providers)
+    )
+    return mgr, prefetch, send, providers, entered
+
+
+@pytest.mark.asyncio
+async def test_a_foreground_send_does_not_wait_forever_on_a_wedged_resume_prefetch(
+    cfg, tmp_path, monkeypatch
+):
+    """A resume prefetch past its spawn door whose start never returns must not hold a
+    person's send. The send waits at most ``agent.session_start_timeout_secs``, then
+    cancels the prefetch, whose start guard ends the provider it started, and loads the
+    saved session itself. Nothing of the prefetch stays behind: no announcement, no
+    reservation, no reference to its provider (which is what releases a per-process
+    resource keyed on that provider, such as an edition's credential broker). The next
+    message claims the live session instead of joining the same start again. Without the
+    bound, every message to the chat waits on that start until the turn time limit."""
+    # The prefetch never finishes, so the bound expires however long it is; 0 skips the wait.
+    monkeypatch.setattr(cfg.agent, "session_start_timeout_secs", 0)
+    key = "dashboard:wedged-resume-prefetch"
+    with patch.object(SessionManager, "_dispatch_hard_kill") as dispatch:
+        mgr, prefetch, send, providers, entered = await _join_a_wedged_prefetch(
+            cfg, tmp_path, monkeypatch, key
+        )
+        provider, is_new, resumed = await await_until(
+            send, what="the send joined to a wedged prefetch"
+        )
+        await asyncio.wait({prefetch}, timeout=10)
+
+    assert prefetch.cancelled(), "the wedged prefetch was not ended"
+    assert provider is providers[1], "the send did not start the session itself"
+    assert (is_new, resumed) == (True, True), "the send did not load the saved session"
+    dispatch.assert_called_once_with(providers[0])
+    state = mgr._allocation_state
+    assert state.speculative_starts == {}
+    assert state.superseded_speculative_starts == set()
+    assert state.spawning_reservations == set()
+    assert mgr._allocation_boundary()._allocation_reservations.get(key, set()) == set()
+    # Drop the test's own references: the allocation keeps none to the ended provider.
+    wedged = weakref.ref(providers.pop(0))
+    entered.clear()
+    dispatch.reset_mock()
+    del prefetch
+    gc.collect()
+    assert wedged() is None, "something still holds the cancelled prefetch's provider"
+
+    mgr.release(key)
+    again, _again_new, _again_resumed = await await_until(
+        asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND)),
+        what="the next send",
+    )
+    assert again is provider and providers == [provider]
+    mgr.release(key)
+    await mgr.close_all()
+
+
+class _EndsAsTheBoundExpires(asyncio.Event):
+    """A start event that is set at the moment the claim's bounded wait times out."""
+
+    async def wait(self) -> bool:
+        self.set()
+        raise TimeoutError
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_that_ends_as_the_bound_expires_is_left_alone(cfg):
+    """The prefetch can end between the bound's timeout and the claim handling it. Its
+    own cleanup has run by then, so the claim neither cancels it nor records its token
+    as superseded, which nothing would ever remove."""
+    started = _EndsAsTheBoundExpires()
+    mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+    prefetch = asyncio.create_task(asyncio.Event().wait())
+    token = object()
+    entry = (started, StartPriority.BACKGROUND, True, token, prefetch)
+    try:
+        await await_until(
+            asyncio.create_task(
+                mgr._allocation_boundary()._wait_for_joined_start(
+                    "dashboard:ends-at-the-bound", entry, StartPriority.FOREGROUND
+                )
+            ),
+            what="the bounded wait",
+        )
+        assert mgr._allocation_state.superseded_speculative_starts == set()
+        assert not prefetch.done(), "the claim cancelled a prefetch that had already ended"
+    finally:
+        prefetch.cancel()
+        await asyncio.wait({prefetch}, timeout=10)
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_bounded_wait_ends_only_the_waiting_send(
+    cfg, tmp_path, monkeypatch
+):
+    """A Stop of the person's turn while it waits on a prefetch cancels that wait, as it
+    did before the bound: the prefetch keeps starting and is not marked superseded."""
+    key = "dashboard:stopped-while-joined"
+    mgr, prefetch, send, providers, _entered = await _join_a_wedged_prefetch(
+        cfg, tmp_path, monkeypatch, key
+    )
+    assert _parked_on_the_prefetch(mgr, key)
+    send.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(send, what="the stopped send")
+
+    assert not prefetch.done(), "the Stop of the waiting send ended the prefetch"
+    assert mgr._allocation_state.superseded_speculative_starts == set()
+    assert len(providers) == 1
+    with patch.object(SessionManager, "_dispatch_hard_kill"):
+        prefetch.cancel()
+        await asyncio.wait({prefetch}, timeout=10)
+    assert mgr._allocation_state.speculative_starts == {}
     await mgr.close_all()

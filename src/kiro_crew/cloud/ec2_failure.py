@@ -2,7 +2,8 @@
 
 ``ec2.deploy`` hands the CLI's stderr and the stack's failed events here and
 raises the :class:`aws.AWSError` this module builds. The cause leads, ahead of
-the raw error, so the dashboard's 400-character cut keeps it.
+the raw error, and is carried alone as the error's ``summary`` with the raw
+text as its ``detail``, so the dashboard shows the cause and folds the rest.
 
 EC2 refusals are matched on EC2's own message, because CloudFormation's
 resource handler drops EC2's error code from the event reason.
@@ -117,15 +118,15 @@ def deploy_error(
     missing = aws.map_missing_action(err)
     # The whole stderr, so its describe-stack-events command keeps the full
     # stack name.
-    cause = err.strip()
+    raw = err.strip()
+    plain = ""
     if extra_managed_policy_arns and "iam:AttachRolePolicy" in (err + detail):
         # A denied attach of the edition's host policies means the second
         # launcher policy was never applied; the first already grants the one
         # attach it allows, so its grant line would not fix this.
-        cause = (
+        plain = (
             "this build attaches host policies to the instance role: apply the second "
             "launcher policy from `kirocrew cloud iam-policy --host-policies` and retry"
-            f" — {cause}"
         )
     else:
         # A denial CloudFormation meets creating a resource (iam:PassRole for the
@@ -135,16 +136,18 @@ def deploy_error(
             if not missing and f["resource"] != "WaitCondition":
                 missing = aws.map_missing_action(f["reason"])
         if missing:
-            cause = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry — {cause}"
+            plain = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
         elif refusal := account_refusal(failures, tier):
-            cause = f"{refusal} — {cause}"
+            plain = refusal
         elif capacity_zones:
-            refusal = capacity_refusal(tier, capacity_zones, explicit_subnet=explicit_subnet)
-            cause = f"{refusal} — {cause}"
+            plain = capacity_refusal(tier, capacity_zones, explicit_subnet=explicit_subnet)
+    cause = f"{plain} — {raw}" if plain else raw
     return aws.AWSError(
         f"cloudformation deploy failed: {cause}{detail}",
         action="cloudformation:CreateStack",
         missing_action=missing,
         returncode=rc,
         stderr=err,
+        summary=f"cloudformation deploy failed: {plain}" if plain else "",
+        detail=f"{raw}{detail}" if plain else "",
     )

@@ -587,3 +587,21 @@ def test_a_clone_made_before_identities_were_recorded_is_adopted(tmp_path: Path)
     assert clone_setup._local_config_values(clone, clone_setup._CLONE_IDENTITY_KEY) == [
         clone_setup._clone_identity(_spec(bare))
     ]
+
+
+def test_a_local_branch_named_origin_main_does_not_rename_the_offered_branches(
+    tmp_path: Path,
+) -> None:
+    """Beside a local `origin/main`, git shortens the remote's own refs to `remotes/origin/...`."""
+    bare = _seeded_bare(tmp_path)
+    root = tmp_path / "root"
+    _first, err = _setup(bare, root)
+    assert err == ""
+    clone = root / "o--r"
+    subprocess.run(
+        ["git", "-C", str(clone), "branch", "origin/main", "refs/remotes/origin/main"],
+        check=True,
+        cwd=tmp_path,
+    )
+
+    assert clone_setup.list_clone_branches(clone) == (["origin/main", "main"], "")

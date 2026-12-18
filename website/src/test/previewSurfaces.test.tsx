@@ -53,6 +53,7 @@ import {
   PREVIEW_REMOTE_CREW_CHAT,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_CREW_API_DATA,
   PREVIEW_WEBHOOKS,
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_DASHBOARD_STALE_WAKE,
@@ -357,6 +358,8 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ managed_env_available: true } as never)
     // The Shared Crew card draws only for the owner; a 404 leaves it out of the census.
     vi.spyOn(api, 'sharedCrewPreview').mockResolvedValue(null)
+    // The Slack v2 row reads the gateway status the same way (its restart baseline).
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
     })
@@ -447,7 +450,7 @@ describe('Settings > Developer > Feature Previews', () => {
    * unfinished feature, so a row that loses its hint, or a new row added without
    * one, fails. May only shrink.
    */
-  const ROWS_WITHOUT_HINT = new Set(['Shared Crew'])
+  const ROWS_WITHOUT_HINT = new Set<string>()
 
   it('explains every preview row except the recorded ones', () => {
     const declared = declaredToggles()
@@ -607,12 +610,13 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
   })
 
-  it('renders the section-wide caveat once, above the grouped cards', () => {
-    // The section carries the caveat itself — once, not per card — or the
-    // toggles read as released features that merely happen to be off.
-    renderTab()
-    expect(screen.getAllByText('Unfinished features. Turn one on to try it.')).toHaveLength(1)
-    expect(screen.getByRole('heading', { name: 'Crew and bots' })).toBeTruthy()
+  it('opens on the first group, with no intro sentence above it', () => {
+    // The Feature Previews page name already says the rows are unfinished, so
+    // the section starts with its first group rather than a caveat line.
+    const { container } = renderTab()
+    const anchor = container.querySelector(`[data-setting-key="${FEATURE_PREVIEWS_HIGHLIGHT_ANCHOR}"]`)
+    const first = anchor?.firstElementChild
+    expect(first?.contains(screen.getByRole('heading', { name: 'Crew and bots' }))).toBe(true)
   })
 
   it('carries the redirect anchor on ONE element that wraps the whole section', async () => {
@@ -625,7 +629,6 @@ describe('Settings > Developer > Feature Previews', () => {
     const anchors = container.querySelectorAll(`[data-setting-key="${FEATURE_PREVIEWS_HIGHLIGHT_ANCHOR}"]`)
     expect(anchors).toHaveLength(1)
     const anchor = anchors[0]
-    expect(anchor.contains(screen.getByText('Unfinished features. Turn one on to try it.'))).toBe(true)
     for (const h of screen.getAllByRole('heading')) expect(anchor.contains(h)).toBe(true)
     // Every row is awaited first so a card added outside the anchor fails rather
     // than silently escaping the ring. The last is Decisions, whose switch is
@@ -729,6 +732,18 @@ describe('Settings > Developer > Feature Previews', () => {
     const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
       .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
+  })
+
+  it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^artifacts via crew api$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_CREW_API_DATA])
   })
 
   it('reads the retired instance-sessions key as on, and clears it when turned off', async () => {

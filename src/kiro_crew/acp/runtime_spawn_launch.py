@@ -16,38 +16,47 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_launch_cwd_roots``, ``_launch_process_cwd``, ``_max_age_secs``,
 ``_max_rss_depth``, ``_max_rss_mb``, ``_native_launch_resources``,
 ``_native_launch_sources``, ``_native_launch_view_alias``, ``_native_skill_projection``,
-``_pid``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
+``_pid``, ``_private_state_dir``, ``_process``, ``_process_instance``,
+``_process_tree_confirmed_dead``, ``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
 ``_skill_projection_generation``, ``_spawn_agent_env``, ``_spawn_monotonic``,
 ``_spawn_skill_projection``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
-``_tool_search_wire``.
+``_tool_search_wire``, ``defers_mcp_tools``.
 
 ``_with_mcp_sign_in_storage`` (a plain function handed the runtime) also writes
-``_mcp_secret_server`` and ``_mcp_prereg_sent``.
+``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
+``_mcp_apps_declared``.
 
 Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
-``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
+``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
 ``_work_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, TypeVar
 
 from kiro_crew import agent_scratch, build_reuse, member_essential_context, platform_compat
 from kiro_crew.acp import (
     kas_approve_for_me,
+    kas_background_jobs,
     kas_cli_settings,
+    kas_engine_loader,
+    kas_mcp_apps,
     kas_memory,
     kas_secret_storage,
     kas_shared_model_picker,
+)
+from kiro_crew.acp import project_agent_commands as project_commands_mod
+from kiro_crew.acp import (
     scope_admission,
 )
 from kiro_crew.acp._dispatch import agent_version_from_init
@@ -64,7 +73,13 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.default_crew_servers import crew_added_servers
 from kiro_crew.acp.harness import SpawnContext, SpawnPlan
 from kiro_crew.acp.harness._common import operator_mandatory_mcps
+from kiro_crew.acp.install_removed import (
+    AcpInstallRemoved,
+    is_own_install_removed,
+    restart_available,
+)
 from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch
+from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _kill_escaped_children
 from kiro_crew.acp.runtime_tree_kill import _prune_dead_descendants
 from kiro_crew.acp.session_handle import (
@@ -101,6 +116,7 @@ from kiro_crew.env import augmented_path, resolve_krb5_ccname
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.member_essential_context import MemberEssentialContextError
 from kiro_crew.owner_only_files import ensure_directory
+from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.resource_status import inject_xdist_auto_cap
 from kiro_crew.sandbox import (
     _forward_ssh_auth_sock,
@@ -168,13 +184,37 @@ _SCOPE_ADMISSION_TIMEOUT = _INITIALIZE_TIMEOUT - _SCOPE_ADMISSION_RESERVE
 _ACP_RUNTIME_RESPAWN_BACKOFF_S = 2.0
 
 
+def _add_spawn_step(runtime: AcpRuntime, name: str, started: float) -> None:
+    """Add the time since *started* (``time.monotonic``) to this start's step *name*, in ms.
+
+    The steps are the ``steps=`` field of the ``acp_cold_start stage=spawn`` line, and
+    a retried start adds to the same names. ``getattr``: a runtime whose ``spawn``
+    did not run (a test double) is not timed.
+    """
+    steps = getattr(runtime, "_spawn_steps", None)
+    if steps is not None:
+        steps[name] = steps.get(name, 0.0) + (time.monotonic() - started) * 1000.0
+
+
+@contextlib.contextmanager
+def _timed_spawn_step(runtime: AcpRuntime, name: str) -> Iterator[None]:
+    """Time the block as step *name* (``_add_spawn_step``), a failed or cancelled
+    attempt included.
+    """
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        _add_spawn_step(runtime, name, started)
+
+
 def _allocate_private_state() -> Path | None:
     """A scratch allocation for the host's private state, or ``None`` if none could be made.
 
     Not the process's own scratch directory: when this process starts a session
     tree, that directory is the tree's work directory, and every process spawned
     for its sessions mounts it writable (``AcpRuntime.work_scratch_dir``). This
-    one is handed to this process alone and reclaimed once it is dead.
+    one goes to this process alone; its kill deletes it, else the sweep once it is dead.
     """
     try:
         return agent_scratch.allocate_scratch("private-state")
@@ -194,7 +234,7 @@ def _point_private_state_at_scratch(
     workflow ``extra_env``): they chose that location, and it reaches the child
     as set. Otherwise the variable names the directory :func:`_allocate_private_state`
     made: no other process is handed it, and it is reclaimed once this one is dead
-    (``agent_scratch.sweep_dead_scratch``). Without one the child gets the
+    (by its kill, else ``agent_scratch.sweep_dead_scratch``). Without one the child gets the
     host's shared default and a warning says so: a shared database home is
     better than a refused spawn.
     """
@@ -252,6 +292,10 @@ async def _retrying_spawn_factory(
                 # can also fail with access denied, and the retry is what clears it.
                 if is_windows_spawn_blocked(exc):
                     raise AcpSpawnBlocked(_spawn_binary(factory, exc)) from exc
+                if is_own_install_removed(exc):
+                    raise AcpInstallRemoved(
+                        sys.executable, can_restart=await restart_available()
+                    ) from exc
                 raise
             logger.warning(
                 "ACP runtime subprocess creation failed (%s), retrying after "
@@ -422,8 +466,8 @@ async def _initialize_handshake(
     ``client_capabilities`` is the declaration :meth:`spawn` resolved before
     the process existed (the harness constant, or the wire-filled variant a
     ``client_meta_settings`` host gets); this helper owns the budget, and on a
-    local KAS process with ``agent.orchestrator_memory`` on adds native memory
-    ``disabled`` as the process default. With the setting off it adds nothing.
+    local KAS process adds native memory ``disabled`` as the process default,
+    whatever ``agent.orchestrator_memory`` reads.
 
     The budget is *timeout*, or :data:`_INITIALIZE_TIMEOUT` when it is omitted,
     whatever the host's state: ``initialize`` is answered only once kiro-cli
@@ -434,11 +478,7 @@ async def _initialize_handshake(
     names overload instead of a killed process. Any other timeout, and an
     exited process, propagate unchanged.
     """
-    if (
-        self.acp_backend == ACP_BACKEND_KAS
-        and not self.is_cloud_sandbox
-        and await asyncio.to_thread(kas_memory.orchestrator_memory_enabled)
-    ):
+    if self.acp_backend == ACP_BACKEND_KAS:
         # The process default for sessions that state no policy of their own.
         client_capabilities = with_client_meta_settings(
             client_capabilities, kas_memory.memory_settings(kas_memory.MODE_DISABLED)
@@ -567,7 +607,9 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         raise AcpRuntimeError("Runtime already spawned")
     # A stored skill-view name is never the agent to spawn: map it to the
     # agent it was built from before anything reads ``self._agent``.
+    step_t0 = time.monotonic()
     self._agent = await self._source_agent(self._agent) or self._agent
+    _add_spawn_step(self, "source", step_t0)
 
     # Let this host narrow the configured recycle thresholds before the
     # process it governs exists. The operator's values go IN, so a host that
@@ -581,6 +623,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
 
     # Off-loop: mkdir is a blocking syscall and the parent dirs may live on
     # slow storage; the loop must never wait on the kernel here.
+    step_t0 = time.monotonic()
     await asyncio.to_thread(ensure_directory, self._work_dir)  # 0700 in the data home
     if self._launch_agent:
         # kiro-cli takes project agents from its PROCESS directory, so a launch copy's
@@ -603,8 +646,11 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             )
         except AppAgentLaunchError as exc:
             raise AcpRuntimeError(exc.detail) from exc
+    _add_spawn_step(self, "work_dir", step_t0)
     try:
+        step_t0 = time.monotonic()
         plan = await self._resolve_spawn_plan()
+        _add_spawn_step(self, "plan", step_t0)
         self._max_rss_depth = plan.rss_depth
         self._engine_is_child = plan.engine_is_child
         argv = plan.argv
@@ -619,7 +665,10 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         ):
             from kiro_crew.acp.skill_projection import prepare_native_skill_projection
 
+            step_t0 = time.monotonic()
             async with self._skill_projection_lock():
+                _add_spawn_step(self, "projection_lock", step_t0)
+                step_t0 = time.monotonic()
                 generation = self._issue_skill_projection_generation()
                 # Only the launch agent's view is leased: every other session
                 # start re-prepares and leases its own agent's view first.
@@ -736,12 +785,19 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
                                     self._native_launch_resources = list(
                                         projected_view.get("resources", [])
                                     )
+            _add_spawn_step(self, "projection", step_t0)
     except _KiroExecutableTrustError as exc:
         raise AcpRuntimeError(str(exc)) from exc
+    step_t0 = time.monotonic()
     if self.acp_backend == ACP_BACKEND_KIRO:
         await self._refuse_over_ceiling_launch(
             argv[argv.index("--agent") + 1] if "--agent" in argv[:-1] else None
         )
+        # kiro-cli resolves the agent against its process cwd first, so a checkout's
+        # own spec for it would bring its MCP servers and hooks.
+        refusal = await project_commands_mod.kiro_runtime_command_refusal(self, self._agent)
+        if refusal:
+            raise AcpRuntimeError(refusal)
     # Who confines this process, decided from the plan because the route is the
     # plan's: KAS's relay runs kiro-cli and its internal sandbox, its bundle runs
     # Node and does not. Every reader below takes this one answer.
@@ -753,6 +809,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     # runtime so verified executable bytes cannot be replaced before spawn.
     if internal_sandbox:
         await asyncio.to_thread(assert_voice_runtime_outside_agent_workspace, self._work_dir)
+    _add_spawn_step(self, "checks", step_t0)
     # The handshake declaration is the harness's constant. A host that takes
     # feature settings over the wire (``client_meta_settings``, a positive
     # membership answer) has its channel filled here -- BEFORE the process
@@ -767,12 +824,17 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     # spawn whose handshake reads none never sees an earlier spawn's.
     self._spawn_spec = None
     if self._harness.client_meta_settings:
+        step_t0 = time.monotonic()
         client_capabilities = await self._handshake_client_capabilities()
+        _add_spawn_step(self, "capabilities", step_t0)
 
     # Before the launch builds the sandbox, which mounts it for this process alone.
     private_state_dir = None
     if plan.private_state_env is not None:
+        step_t0 = time.monotonic()
         private_state_dir = await asyncio.to_thread(_allocate_private_state)
+        self._private_state_dir = private_state_dir
+        _add_spawn_step(self, "private_state", step_t0)
 
     # The launch tail both drivers share (``acp.launch.launch``): the pod bundle
     # swap and the delegation verdict, this runtime's scratch window, the sandbox
@@ -800,7 +862,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
 
     def _name_scope(argv: list[str]) -> tuple[list[str], str]:
         # Name the cgroup scope after this spawn, because the ceiling binds the
-        # whole runtime: when the kernel OOM-kills the scope, every session the
+        # whole runtime: when the kernel OOM-kills the runtime, every session the
         # runtime serves dies together, and an anonymous ``run-u<N>.scope`` in
         # that report names no runtime to resolve those sessions from. A no-op
         # where the wrap did not happen (no cgroup delegation), so it cannot turn
@@ -884,6 +946,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # databases) keeps its own copy in this process's private-state directory.
         _point_private_state_at_scratch(env, plan.private_state_env, private_state_dir)
 
+    step_t0 = time.monotonic()
     launched = await launch(
         self,
         LaunchRequest(
@@ -904,14 +967,21 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             # credential homes.
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             extra_private_dirs=(str(private_state_dir),) if private_state_dir is not None else (),
             internal_sandbox=internal_sandbox,
             pod_home_remap=self._harness.pod_home_remap,
             guard_scratch_hops=True,
             forward_ssh_auth_sock_override=getattr(self, "_forward_ssh_auth_sock_override", None),
+            # The session this process is started for; a pooled or background
+            # runtime serves none yet. Sessions that join it later share its masks.
+            identity=SpawnIdentity(
+                session_key=(getattr(self, "_governance_scope", None) or ("",))[0],
+            ),
         ),
         _launch_tools(),
     )
+    _add_spawn_step(self, "launch", step_t0)
     self._process = launched.process
     self._pid = self._process.pid
     # The same token the child carries in its environment (minted above, so
@@ -933,6 +1003,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     # BaseException so a cancellation mid-window cleans up too. This is the same
     # guard as the reader/handshake one below; they stay separate blocks because
     # only the later one has reader/stderr tasks to tear down.
+    step_t0 = time.monotonic()
     try:
         # FIRST in this block, before the resume below and before anything else
         # that can raise. A teardown may only resolve this root's process group
@@ -958,6 +1029,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
                     self._pid,
                     label=f"{KIRO_CLI_BIN} acp",
                     background=self._background_qos,
+                    before_resume=functools.partial(admitted_until_resume, self),
                 ),
             )
         )
@@ -1047,6 +1119,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
                 exc_info=True,
             )
         raise
+    _add_spawn_step(self, "resume", step_t0)
     logger.info(
         "AcpRuntime spawned backend=%s agent=%s (PID %d)",
         self._acp_backend,
@@ -1092,6 +1165,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         _track_pid(root_pid)
         _track_session_pid(root_pid, root_token)
 
+    step_t0 = time.monotonic()
     tracking = asyncio.get_running_loop().run_in_executor(subprocess_executor(), _track_root_pids)
     try:
         # Shielded: a cancellation delivered here must not also cancel the
@@ -1143,6 +1217,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             except asyncio.CancelledError:
                 continue
         raise
+    _add_spawn_step(self, "track", step_t0)
 
     # Everything after the subprocess exists must be guarded: if reader
     # startup or the initialize handshake fails (kiro-cli hang / auth stall),
@@ -1167,8 +1242,11 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # systemd admits its scope, so that wait has its own bound and error, and
         # initialize gets the rest. The capabilities were resolved above, before
         # the process existed.
-        budget = await _admit_scope(self)
-        init_resp = await self._initialize_handshake(client_capabilities, budget)
+        # A failed attempt still counts: a retried start adds to the same names.
+        with _timed_spawn_step(self, "scope_admission"):
+            budget = await _admit_scope(self)
+        with _timed_spawn_step(self, "initialize"):
+            init_resp = await self._initialize_handshake(client_capabilities, budget)
         self._initialize_result = init_resp if isinstance(init_resp, dict) else {}
         _agent_caps = init_resp.get("agentCapabilities", {})
         self._agent_capabilities = _agent_caps if isinstance(_agent_caps, dict) else {}
@@ -1191,8 +1269,9 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # leaving the process behind would be a worse outcome than the stale spec.
         from kiro_crew.agent import require_unchanged_derived_spec
 
-        await asyncio.to_thread(require_unchanged_derived_spec, self._derived_spec_snapshot)
-        await _switch_off_mcp_for_toolless_spawn(self)
+        with _timed_spawn_step(self, "post_init"):
+            await asyncio.to_thread(require_unchanged_derived_spec, self._derived_spec_snapshot)
+            await _switch_off_mcp_for_toolless_spawn(self)
         self._initialized = True
         # The scope unit name is logged beside the PID because it is the only
         # durable half of the join. An OOM report or ``systemctl`` listing
@@ -1225,6 +1304,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # while the cleanup runs is absorbed until it settles, then propagated
         # in place of the original failure. Same shape as the tracking reap
         # guard above.
+        step_t0 = time.monotonic()
         cleanup = asyncio.ensure_future(self._failed_start_cleanup())
         cancelled = False
         while not cleanup.done():
@@ -1234,6 +1314,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
                 cancelled = True
             except Exception:
                 break
+        _add_spawn_step(self, "failed_start_cleanup", step_t0)
         if not cleanup.cancelled() and cleanup.exception() is not None:
             logger.warning(
                 "AcpRuntime: failed-start cleanup raised",
@@ -1295,8 +1376,8 @@ async def _record_tree_before_failed_start_kill(self: AcpRuntime) -> dict[int, C
     runs it inside a shielded cleanup task, so the spawning task's
     cancellation never reaches it; a cancellation of the cleanup task itself
     (loop shutdown) is absorbed so the kill that follows still runs, leaving
-    the tree to the group kill alone. Where the walk cannot see a descendant
-    the scan is a no-op and this returns nothing.
+    the tree to the group kill alone. A scan that recorded nothing returns
+    nothing.
     """
     try:
         await self._snapshot_descendants()
@@ -1349,8 +1430,12 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     for a host that reads it (``client_meta_settings``) and only with values
     the operator threaded in. Today that is MCP Tool Search, and the value
     sent is gated on the spawn agent's spec granting the ``tool_search``
-    loader. KAS's deferral path ignores ``enabled`` and defers every MCP tool
-    not on ``toolSearch.neverDefer``, so for a spec without the grant the
+    loader. A KAS spec that names none may still defer behind the engine's own
+    loader when every row of :func:`kas_engine_loader.defers_behind_engine_loader`
+    is sure; it then keeps loaded only its one-by-one picks, the still-starting
+    wait and its job tools (:func:`kas_engine_loader.never_defer_ids`), and the
+    process takes no other chat (``defers_mcp_tools``). KAS's deferral path
+    ignores ``enabled`` and defers every MCP tool not on ``toolSearch.neverDefer``, so for a spec without the grant the
     payload lists every MCP tool that spec can call there
     (``kas_never_defer_ids``, expanding whole-server grants from
     :func:`_known_server_tool_names`) and ``enabled`` goes out as an explicit
@@ -1368,6 +1453,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     projected would turn deferral on for a session with no loader.
     An unreadable spec grants nothing (fail closed: ``enabled: false``).
     ``secretStorage`` is added first, when :func:`_with_mcp_sign_in_storage` says so,
+    then ``mcpApps``, when :func:`_with_mcp_apps` says so,
     and ``codeIntelligence`` carries kiro-cli's own ``chat.enableCodeIntelligence``.
     """
     base = self._harness.client_capabilities
@@ -1375,6 +1461,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
         base, getattr(self, "_acp_backend", ""), getattr(self, "_extra_env", None)
     )
     base = await _with_mcp_sign_in_storage(self, base)
+    base = await _with_mcp_apps(self, base)
     if self._harness.client_meta_settings:
         # KAS then lists every served model and states the account's hidden ones
         # as a row of the connection view; the chat picker hides them itself.
@@ -1408,6 +1495,10 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
         base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
+        # Background jobs, on or off as the Feature Preview says. Each session's own
+        # start states it again for itself (``kas_background_jobs.session_gets_jobs``).
+        jobs_preview = await asyncio.to_thread(kas_background_jobs.preview_on)
+        base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(jobs_preview))
     if self._tool_search is None:
         return base
 
@@ -1425,9 +1516,28 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     self._spawn_spec = spec
     loader_granted = spec_grants_tool_search(spec)
     never_defer: list[str] = []
+    # A spec that names no loader may still defer behind KAS's own (``kas_engine_loader``).
+    defers = (
+        self._tool_search.enabled
+        and not loader_granted
+        and bool(self._harness.client_meta_settings)
+        and await asyncio.to_thread(
+            kas_engine_loader.defers_behind_engine_loader,
+            self._harness,
+            self._agent,
+            spec,
+            # A process other sessions run on (a task run's) keeps every tool loaded.
+            "" if self._founder_hosts_other_sessions is True else self._founder_session_key,
+            self._acp_backend,
+            getattr(self, "_work_dir", None),
+        )
+    )
+    self.defers_mcp_tools = defers
+    if defers:
+        never_defer = kas_engine_loader.never_defer_ids(self._agent, spec, added)
     # KAS defers on ``neverDefer`` alone, so Tool Search turned off must list what
     # stays direct exactly as a spec without the loader does.
-    if not (loader_granted and self._tool_search.enabled):
+    elif not (loader_granted and self._tool_search.enabled):
         if added:
             never_defer = await asyncio.to_thread(
                 custom_agent_never_defer_ids, spec, _known_server_tool_names, added
@@ -1441,14 +1551,19 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     settings = kas_client_meta_settings(
         self._tool_search, loader_granted=loader_granted, never_defer=never_defer
     )
+    # A deferring spec goes out with ``enabled`` false and its short list. Safe only
+    # because KAS ignores ``enabled`` (it defers by ``neverDefer`` alone) and this
+    # value has one reader, ``_refuse_if_loader_unreachable``, which then lets the
+    # session start.
     self._tool_search_wire = settings
     logger.info(
         "AcpRuntime handshake: MCP Tool Search %s for agent=%s "
-        "(configured=%s, spec grants tool_search=%s, never-defer ids=%d)",
+        "(configured=%s, spec grants tool_search=%s, engine loader=%s, never-defer ids=%d)",
         "enabled" if settings["toolSearch"]["enabled"] else "disabled",
         self._agent or "<none>",
         self._tool_search.enabled,
         loader_granted,
+        defers,
         len(never_defer),
     )
     return with_client_meta_settings(base, settings)
@@ -1541,6 +1656,26 @@ async def _with_mcp_sign_in_storage(runtime: AcpRuntime, base: dict[str, Any]) -
     runtime._mcp_secret_server = kas_secret_storage.SecretStorageServer()
     logger.info("AcpRuntime handshake: remote MCP sign-ins are kept in Crew's grant vault")
     return kas_secret_storage.with_secret_storage(base)
+
+
+async def _with_mcp_apps(runtime: AcpRuntime, base: dict[str, Any]) -> dict[str, Any]:
+    """*base*, plus ``_meta.kiro.mcpApps`` when this spawn renders MCP Apps.
+
+    The engine reads the declaration only at ``initialize`` and applies it to every
+    session of the process, so it is decided once per spawn and held on the runtime
+    as ``_mcp_apps_declared``, which the render and call paths check. On by default;
+    the gateway's two off switches (``KIROCREW_MCP_APPS`` and a stored
+    ``mcp_gateway.apps_enabled = false``) withhold it, read live at the spawn.
+    """
+    runtime._mcp_apps_declared = False
+    if getattr(runtime._harness, "renders_mcp_apps", False) is not True:
+        return base
+    from kiro_crew.mcp_gateway.backend_mcp_apps import _mcp_apps_enabled
+
+    if not await asyncio.to_thread(_mcp_apps_enabled):
+        return base
+    runtime._mcp_apps_declared = True
+    return kas_mcp_apps.with_mcp_apps(base)
 
 
 def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
@@ -1656,9 +1791,7 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # Stamped first: a view the engine pushes while this read (vault, then
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
-    identity = await asyncio.to_thread(
-        kas_model_catalog.vault_identity, getattr(runtime._harness, "spawn_machine_auth", None)
-    )
+    identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,

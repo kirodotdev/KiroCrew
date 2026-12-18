@@ -65,6 +65,10 @@ class _State:
         question = ask["questions"][0]["question"]
         ask["future"].set_result({question: label} if label else None)
 
+    def get_slot(self, name: str) -> None:
+        """No open tab runs as an agent here, so no agent's own profile is asked."""
+        return None
+
 
 def _raw(sup: _Supervisor) -> list[str]:
     return [h for h, _kw in sup.calls if h == "cdp"]
@@ -152,6 +156,34 @@ async def test_where_nobody_can_answer_it_is_refused(
     _no_stream(monkeypatch)
     answer, _ = await mod.run_browser_op(session, "cdp", _CDP, state=_State(clients=clients))
     assert answer["code"] == "needs_person" and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_spawned_run_is_told_no_mode_lifts_it_and_where_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    answer, _ = await mod.run_browser_op("subagent:run-1", "cdp", _CDP, state=_State())
+    other, _ = await mod.run_browser_op("slack:123", "cdp", _CDP, state=_State())
+    assert answer["error"] != card.NOBODY_TEXT
+    assert answer == {"ok": False, "code": "needs_person", "error": card.RUN_TEXT}
+    assert other["error"] == card.NOBODY_TEXT and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_spawned_run_is_told_no_mode_lifts_it_before_it_is_told_to_shorten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    args = {"method": "Runtime.evaluate", "params": {"expression": "x" * card.SHOWN_MAX}}
+    answer, _ = await mod.run_browser_op("subagent:run-1", "cdp", args, state=_State())
+    assert answer["code"] == "needs_person"
+    assert answer == {"ok": False, "code": "needs_person", "error": card.RUN_TEXT}
+    assert _raw(sup) == []
 
 
 def test_the_card_shows_the_whole_call() -> None:
@@ -264,3 +296,62 @@ def test_a_card_that_ends_unanswered_posts_nothing_more(monkeypatch: pytest.Monk
     parked = tool.browser("browser", {"op": "cdp", "args": _CDP})
     assert "not_allowed" in _drive(parked)
     assert posts == [("cdp", _CDP, "")]
+
+
+@pytest.mark.parametrize(
+    ("ending", "where"),
+    [("composer", "follows as the next user message"), ("queued", "once this turn ends")],
+)
+def test_a_reply_in_chat_runs_nothing_and_points_the_agent_at_the_message(
+    monkeypatch: pytest.MonkeyPatch, ending: str, where: str
+) -> None:
+    from kiro_crew.mcp_tools import browser as tool
+
+    posts = _shim(monkeypatch, [{"status": ending}])
+    parked = tool.browser("browser", {"op": "upload", "args": {"path": "/x/a.png"}})
+    text = _drive(parked)
+    assert posts == [("upload", {"path": "/x/a.png"}, "")]
+    assert "replied in chat" in text and where in text and "not_allowed" not in text
+
+
+_WORDS = "yes, and don't ask me again for this site"
+
+
+@pytest.mark.asyncio
+async def test_words_typed_on_the_card_run_nothing_and_come_back_as_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    opened = await _run(state, _CDP)
+    state.answer(opened["ask_id"], _WORDS)
+    typed = await _run(state, _CDP, approval=opened["ask_id"])
+    assert typed["code"] == "typed_answer" and typed["answer"] == _WORDS and _raw(sup) == []
+    # The answer is spent like any other: a second post runs nothing either.
+    again = await _run(state, _CDP, approval=opened["ask_id"])
+    assert again["code"] == "approval_mismatch" and _raw(sup) == []
+
+
+def test_the_tool_hands_the_agent_the_typed_words_not_a_deny(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.mcp_tools import browser as tool
+
+    posts = _shim(monkeypatch, [{"status": "answered"}])
+    refusal = {"ok": False, "code": "typed_answer", "error": "typed, not run", "answer": _WORDS}
+
+    def _command(key: str, op: str, args: dict, header: str, timeout: float, approval: str = ""):
+        posts.append((op, args, approval))
+        if not approval:
+            return 200, {"ok": False, "code": "needs_approval", "ask_id": "a" * 32}
+        return 200, refusal
+
+    monkeypatch.setattr(tool, "_post_command", _command)
+    text = _drive(tool.browser("browser", {"op": "upload", "args": {"path": "/x/a.png"}}))
+    assert posts == [
+        ("upload", {"path": "/x/a.png"}, ""),
+        ("upload", {"path": "/x/a.png"}, "a" * 32),
+    ]
+    assert "was not run" in text and json.dumps(_WORDS) in text and "Error" not in text

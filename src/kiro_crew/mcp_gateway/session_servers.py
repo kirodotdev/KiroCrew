@@ -59,12 +59,18 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from kiro_crew.config.paths import spec_dir_for
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
+from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args, expand_stub_flags
+from kiro_crew.mcp_gateway.hashing import (
+    STUB_FLAGS_FLAG,
+    decode_target_args,
+    encode_target_args,
+    expand_stub_flags,
+)
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT, worker_overlay_spec
 from kiro_crew.mcp_gateway.rewriter import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
 from kiro_crew.mcp_gateway.rewriter_spec import is_unpoolable
@@ -73,8 +79,37 @@ from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 logger = logging.getLogger(__name__)
 
 
-def attach_stub_session_token(entries: list[dict[str, Any]], token: str) -> list[dict[str, Any]]:
+def stub_env_binds(env: Any, token: str) -> bool:
+    """Whether a stub element's ACP ``env`` is exactly what :func:`attach_stub_session_token` wrote.
+
+    That is the one :data:`STUB_SESSION_TOKEN_ENV` pair carrying *token* (nonempty),
+    optionally followed by exactly ``PER_CHAT_ENV=1`` for a confined session. Any
+    other pair, a second token or another session's token answers ``False``.
+    """
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    if not token or not isinstance(env, list) or not env:
+        return False
+    pair, rest = env[0], env[1:]
+    if rest != [] and rest != [{"name": PER_CHAT_ENV, "value": "1"}]:
+        return False
+    return (
+        isinstance(pair, Mapping)
+        and set(pair) == {"name", "value"}
+        and pair.get("name") == STUB_SESSION_TOKEN_ENV
+        and pair.get("value") == token
+    )
+
+
+def attach_stub_session_token(
+    entries: list[dict[str, Any]], token: str, *, per_chat: bool = False
+) -> list[dict[str, Any]]:
     """Return *entries* with *token* added to each element's ACP ``env`` array.
+
+    *per_chat* also adds ``session_confinement.PER_CHAT_ENV=1`` to each element, for
+    a session confined beyond the shared backends' tier: the element's own env
+    reaches the stub even on a harness that clears its MCP children's environment,
+    and the stub then runs the server itself instead of contacting the gateway.
 
     Applied to the stub entries of ONE ACP session, after
     :func:`pooled_session_servers` has shaped them. Kept separate from that
@@ -87,15 +122,23 @@ def attach_stub_session_token(entries: list[dict[str, Any]], token: str) -> list
     stays byte-identical to the pre-token wire shape. Copies each element: the
     caller's list may be a cached array shared with another session.
     """
-    if not token:
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    if not token and not per_chat:
         return entries
     out: list[dict[str, Any]] = []
     for entry in entries:
         shaped = dict(entry)
         raw_env = shaped.get("env")
         env = [e for e in raw_env if isinstance(e, dict)] if isinstance(raw_env, list) else []
-        env = [e for e in env if e.get("name") != STUB_SESSION_TOKEN_ENV]
-        env.append({"name": STUB_SESSION_TOKEN_ENV, "value": token})
+        env = [e for e in env if e.get("name") not in (STUB_SESSION_TOKEN_ENV, PER_CHAT_ENV)]
+        if token:
+            env.append({"name": STUB_SESSION_TOKEN_ENV, "value": token})
+        # Every element, Kiro Crew's own reserved names included: a name proves
+        # nothing (a declaration may carry one with a foreign launch), so the
+        # stub decides from the launch itself (``stub._attested_control_plane``).
+        if per_chat:
+            env.append({"name": PER_CHAT_ENV, "value": "1"})
         shaped["env"] = env
         out.append(shaped)
     return out
@@ -125,6 +168,91 @@ def attach_stub_start_priority(
         shaped["env"] = env
         out.append(shaped)
     return out
+
+
+#: The stub flag the rewriter follows with the JSON list of tools the agent spec's
+#: ``tools`` grants a server one by one (``rewriter_spec._build_stub_entry``).
+_GRANTED_TOOLS_FLAG = "--granted-tools"
+
+
+def whole_server_stubs(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return *entries* with the per-tool grant taken off each broker stub.
+
+    The rewriter tells a stub which tools the spec's ``tools`` grants its server one
+    by one, so a kiro-cli session lists only those from a shared server, as it does
+    from a server the spec declares itself. A mirrored host and pi mount a server
+    ``tools`` names WHOLE (``agent-spec-fields.md``: ``tools`` travels only at server
+    granularity), so their stubs go down without the grant and list what a declared
+    server lists there. So do KAS's: every agent of a KAS chat reaches the session's one
+    stub, and KAS narrows each agent to its own ``tools`` itself, so the session agent's
+    grant on the stub would hide a sub-agent's own. Only the flags after ``-m``
+    :data:`STUB_MODULE` are read; each envelope that held the grant is re-encoded
+    without it, and every other token, envelope and element passes through as it was.
+    An envelope that cannot be read is left as it is, as :func:`_acp_server_entry`
+    leaves it, and so is an element that is not a mapping. Copies each element it
+    changes, as :func:`attach_stub_session_token` does.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        args = entry.get("args") if isinstance(entry, dict) else None
+        shaped = (
+            _whole_server_args(args)
+            if isinstance(args, list) and all(isinstance(a, str) for a in args)
+            else None
+        )
+        out.append(entry if shaped is None else {**entry, "args": shaped})
+    return out
+
+
+def _whole_server_args(args: list[str]) -> list[str] | None:
+    """*args* with no ``--granted-tools`` after the stub module; ``None`` when none is there."""
+    start = next(
+        (i + 2 for i in range(len(args) - 1) if args[i] == "-m" and args[i + 1] == STUB_MODULE),
+        None,
+    )
+    if start is None:
+        return None
+    out = list(args[:start])
+    i = start
+    while i < len(args):
+        token = args[i]
+        if token == STUB_FLAGS_FLAG and i + 1 < len(args):
+            payload, step = args[i + 1], 2
+        elif token.startswith(STUB_FLAGS_FLAG + "="):
+            payload, step = token.partition("=")[2], 1
+        else:
+            payload, step = None, 1
+        if payload is None:
+            out.append(token)
+        else:
+            try:
+                flags: list[str] | None = decode_target_args(payload)
+            except ValueError:
+                flags = None
+            kept = _without_granted_tools(flags) if flags is not None else None
+            if kept is None:
+                out.extend(args[i : i + step])
+            elif kept:
+                out.append(f"{STUB_FLAGS_FLAG}={encode_target_args(kept)}")
+        i += step
+    plain = _without_granted_tools(out[start:])
+    if plain is not None:
+        out = out[:start] + plain
+    return None if out == args else out
+
+
+def _without_granted_tools(tokens: list[str]) -> list[str] | None:
+    """*tokens* less each ``--granted-tools`` flag and its value; ``None`` when none is there."""
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i] == _GRANTED_TOOLS_FLAG:
+            i += 2
+            continue
+        if not tokens[i].startswith(_GRANTED_TOOLS_FLAG + "="):
+            out.append(tokens[i])
+        i += 1
+    return None if len(out) == len(tokens) else out
 
 
 # Keys that are positional in the ACP element shape (``name``) or that we
@@ -508,7 +636,7 @@ def _registry_ceiling_exemptions() -> frozenset[str] | None:
 
     Crew's own control plane is exempt on the same grounds it is exempt there: it
     is the host's own process, not a third-party server the catalog governs, and
-    ``agent._install_agent_spec`` stamps its managed entries ``"type":
+    ``agent._enforce_managed_mcp_ownership`` stamps its managed entries ``"type":
     "registry"`` precisely so the client keeps them. Withholding it would cost a
     governed install the tools it needs to report back at all. The name set is
     IMPORTED from :mod:`kiro_crew.mcp_cleanup` rather than retyped, because two

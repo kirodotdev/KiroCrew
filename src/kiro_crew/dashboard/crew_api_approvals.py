@@ -14,7 +14,8 @@ chose, which can recur:
   the ``mid`` of the permission row the slot registered it with.
 
 :class:`ApprovalIndex` gives each such request one ``apr_`` id, the first time an Owner
-route sees it. An answer goes to the request the id was given to, through the
+route sees it, or a ``POST /v1/responses`` turn reads its own tool prompt
+(:func:`record_raised`). An answer goes to the request the id was given to, through the
 resolvers the dashboard uses, and never to a later request under the same caller id.
 
 The id, its state, its times, why it expired and its session are also kept on disk
@@ -35,7 +36,7 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -53,16 +54,27 @@ NAMESPACE = "default"
 # record keeps this many approvals; past it the oldest answered or expired ones are
 # dropped, never a pending one.
 MAX_RECORDS = 1000
-#: The longest tool name, reason and argument text a record keeps.
+#: The longest tool name and reason a record keeps.
 TOOL_MAX = 200
 REASON_MAX = 500
+#: The longest argument text a record keeps once its request has ended, so the
+#: ``MAX_RECORDS`` rows kept hold at most 2,000,000 characters of it.
 ARGUMENTS_MAX = 2000
+#: The longest argument text served for a pending request. The approval card itself
+#: takes the input whole, so this is a proposal: the 1 MB the dashboard already caps a
+#: stored tool input at (``chat_utils._MAX_TOOL_FIELD``), counted here in characters,
+#: so one call's argument cannot grow a list reply without bound. A longer input is
+#: served cut, with ``truncated`` true.
+PENDING_ARGUMENTS_MAX = 1_000_000
 LIMIT_DEFAULT = 20
 LIMIT_MAX = 100
 _STATES = ("pending", "allowed", "denied", "expired")
 _BODY_MAX = 1024
 #: Why a row still pending on disk reads ``expired`` after a gateway restart.
 RESTARTED = "gateway_restart"
+#: Why a request reads ``expired`` when ``POST /v1/responses/{response_id}/cancel``
+#: cancelled the turn that was waiting on it.
+TURN_CANCELLED = "turn_cancelled"
 _UNAVAILABLE = (503, "instance_unavailable", "the approval record is unavailable")
 
 #: Where a request lives: ``(origin, slot key, instance)``.
@@ -80,10 +92,22 @@ class LiveApproval:
     reason: str
     arguments: str
     client_id: str | None
+    #: The tool's name as the engine's trusted identity gave it, or ``""``. ``tool``
+    #: falls back to the call's title, which the model can write.
+    tool_name: str = ""
+    #: The whole input's length when ``arguments`` was cut to ``PENDING_ARGUMENTS_MAX``;
+    #: ``None`` reads as ``len(arguments)``.
+    arguments_length: int | None = None
 
 
 def _cut(value: object, limit: int) -> str:
     return str(value or "")[:limit]
+
+
+def _pending_arguments(value: object) -> dict[str, Any]:
+    """A pending request's input, cut to ``PENDING_ARGUMENTS_MAX``, with its whole length."""
+    text = str(value or "")
+    return {"arguments": text[:PENDING_ARGUMENTS_MAX], "arguments_length": len(text)}
 
 
 def _app_of(slot: Any) -> str | None:
@@ -118,7 +142,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                 future=future,
                 tool=_cut(record.get("tool"), TOOL_MAX),
                 reason=_cut(record.get("tool_purpose"), REASON_MAX),
-                arguments=_cut(record.get("tool_input"), ARGUMENTS_MAX),
+                **_pending_arguments(record.get("tool_input")),
                 client_id=_app_of(slots.get(slot_key)),
             )
         )
@@ -149,8 +173,9 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                     future=future,
                     tool=_cut(meta.get("tool_name") or meta.get("tool_title"), TOOL_MAX),
                     reason=_cut(meta.get("tool_purpose"), REASON_MAX),
-                    arguments=_cut(meta.get("tool_input"), ARGUMENTS_MAX),
+                    **_pending_arguments(meta.get("tool_input")),
                     client_id=_app_of(slot),
+                    tool_name=_cut(meta.get("tool_name"), TOOL_MAX),
                 )
             )
     return live
@@ -194,6 +219,16 @@ async def _to_thread_to_end(step: Callable[[], _T], what: str) -> _T:
     return work.result()
 
 
+def _end(record: dict[str, Any], **ending: Any) -> None:
+    """Record *ending* on *record* and keep only the first ``ARGUMENTS_MAX`` of its input.
+
+    Nobody decides an ended request, so the rest is not needed; ``arguments_length``
+    keeps the whole input's length, and the row says the input was cut.
+    """
+    record.update(ending)
+    record["arguments"] = record["arguments"][:ARGUMENTS_MAX]
+
+
 class ApprovalIndex:
     """The approvals Owner routes have seen: this gateway process's, and the rows an
     earlier process stored. Event-loop only."""
@@ -233,8 +268,10 @@ class ApprovalIndex:
                 "instance": "",
                 "request_id": "",
                 "tool": "",
+                "tool_name": "",
                 "reason": "",
                 "arguments": "",
+                "arguments_length": 0,
                 "client_id": None,
                 "decided_by": None,
             }
@@ -301,7 +338,7 @@ class ApprovalIndex:
             state, reason = _ending(future)
             if self._cut_by_closing(state):
                 return
-            record.update(state=state, expired_reason=reason, decided_at=int(self._clock()))
+            _end(record, state=state, expired_reason=reason, decided_at=int(self._clock()))
             task = asyncio.get_running_loop().create_task(self._store_ending(approval_id))
             self._writes.add(task)
             task.add_done_callback(self._writes.discard)
@@ -360,7 +397,7 @@ class ApprovalIndex:
             state, reason = ended.get(target, ("expired", "timeout"))
             if self._cut_by_closing(state):
                 continue
-            record.update(state=state, expired_reason=reason, decided_at=now)
+            _end(record, state=state, expired_reason=reason, decided_at=now)
         for target, item in waiting.items():
             if target in known:
                 continue
@@ -373,8 +410,12 @@ class ApprovalIndex:
                 "instance": target[2],
                 "request_id": item.request_id,
                 "tool": item.tool,
+                "tool_name": item.tool_name,
                 "reason": item.reason,
                 "arguments": item.arguments,
+                "arguments_length": (
+                    len(item.arguments) if item.arguments_length is None else item.arguments_length
+                ),
                 "client_id": item.client_id,
                 "state": "pending",
                 "created_at": now,
@@ -389,15 +430,30 @@ class ApprovalIndex:
             del records[key]
         return records
 
-    def settle(self, approval_id: str, state: str, principal: str) -> dict[str, Any]:
-        """Record the route's answer before yielding the event loop."""
+    def settle(
+        self, approval_id: str, state: str, principal: str, via: str = "api"
+    ) -> dict[str, Any]:
+        """Record the route's answer before yielding the event loop.
+
+        *via* is the route that carried it: ``api`` for the Owner route, ``embed``
+        for the embed page's (``crew_api_embed_decision``)."""
         record = self._records[approval_id]
-        record.update(
+        _end(
+            record,
             state=state,
             decided_at=int(self._clock()),
-            decided_by={"kind": "owner", "principal": principal, "via": "api"},
+            decided_by={"kind": "owner", "principal": principal, "via": via},
         )
         return record
+
+    def turn_cancelled(self, approval_id: str) -> None:
+        """Record that the cancel route ended the request, before yielding the event loop."""
+        _end(
+            self._records[approval_id],
+            state="expired",
+            expired_reason=TURN_CANCELLED,
+            decided_at=int(self._clock()),
+        )
 
 
 def gateway_approval_index(state: Any) -> ApprovalIndex:
@@ -466,8 +522,52 @@ async def finish_writes_before_exit(state: Any, wait_secs: float | None, occasio
         missed()
 
 
-def _approval(record: dict[str, Any]) -> dict[str, Any]:
-    """A stored record in the contract's ``OwnerApproval`` shape."""
+#: The fields of a background request in ``state._pending_approvals``
+#: (``interaction_coordinator.ApprovalCoordinator.request``) that ``background_request``
+#: serves: which job asked, the task run, the card marks, and the request's own id,
+#: instance and time. The tool, its input, its purpose and the session are left out:
+#: the approval row already carries them (``tool``, ``arguments``, ``reason``,
+#: ``conversation``). ``person_only`` is left out too: only a trust grant's sweep reads it.
+BACKGROUND_REQUEST_FIELDS = (
+    "id",
+    "instance",
+    "source",
+    "requester",
+    "ts",
+    "aws_first_use",
+    "soft_confirm",
+    "soft_confirm_why",
+    "deny_override_rule",
+    "deny_override_reason",
+    "deny_override_family",
+    "deny_override_detail",
+    "deny_override_command",
+    "run_task_id",
+    "task_index",
+)
+
+
+def _background_request(state: Any, record: dict[str, Any]) -> dict[str, Any] | None:
+    """The request a pending background approval names, as the gateway holds it.
+
+    Only for a ``coordinator`` record that is still pending and whose request is the
+    one waiting under its id now (the same ``instance``), so a request that recurs
+    under the same ``id`` never shows another request's fields. ``None`` for every
+    other record, and for every caller that passes no *state*.
+    """
+    if state is None or record["origin"] != "coordinator" or record["state"] != "pending":
+        return None
+    live = getattr(state, "_pending_approvals", {}).get(record.get("request_id"))
+    if not isinstance(live, dict) or live.get("instance") != record["instance"]:
+        return None
+    return {name: live[name] for name in BACKGROUND_REQUEST_FIELDS if name in live}
+
+
+def _approval(record: dict[str, Any], state: Any = None) -> dict[str, Any]:
+    """A stored record in the contract's ``OwnerApproval`` shape.
+
+    ``background_request`` is filled only when the read passes the gateway *state*.
+    """
     return {
         "id": record["id"],
         "object": "approval",
@@ -477,12 +577,17 @@ def _approval(record: dict[str, Any]) -> dict[str, Any]:
         "client_id": record["client_id"],
         "tool": record["tool"],
         "reason": record["reason"],
-        "arguments": {"input": record["arguments"]},
+        "arguments": {
+            "input": record["arguments"],
+            "length": record["arguments_length"],
+            "truncated": len(record["arguments"]) < record["arguments_length"],
+        },
         "state": record["state"],
         "created_at": record["created_at"],
         "decided_at": record["decided_at"],
         "expired_reason": record["expired_reason"],
         "decided_by": record["decided_by"],
+        "background_request": _background_request(state, record),
     }
 
 
@@ -495,6 +600,29 @@ def _records(state: Any) -> tuple[ApprovalIndex, dict[str, dict[str, Any]]]:
     index = gateway_approval_index(state)
     live = live_approvals(state)
     return index, index.sync(live, index.observe(live))
+
+
+async def record_raised(state: Any, slot_key: str) -> list[tuple[dict[str, Any], Any]]:
+    """Give the requests waiting now their records and write them, as a list does.
+
+    A ``POST /v1/responses`` turn calls this when it reads its own tool prompt, so the
+    prompt has its ``apr_`` id when it is raised and the turn can announce it
+    (``crew_api_responses``). Returns, once the records are written, each pending
+    record of a prompt waiting on *slot_key*, with that request's future. Raises when
+    the record file cannot be read or written.
+    """
+    index = gateway_approval_index(state)
+    await index.load()
+    live = live_approvals(state)
+    records = index.sync(live, index.observe(live))
+    by_target = {(r["origin"], r["slot"], r["instance"]): r for r in records.values()}
+    raised = [
+        (by_target[item.target], item.future)
+        for item in live
+        if item.target[:2] == ("native", slot_key)
+    ]
+    await index.store()
+    return raised
 
 
 async def _file_step(step: Callable[[], Any], what: str) -> bool:
@@ -540,7 +668,7 @@ async def list_approvals(request: web.Request) -> web.Response:
             return _error(400, "invalid_request", "after names no approval in this list")
         rows = rows[ids.index(query["after"]) + 1 :]
     limit = int(raw_limit)
-    data = [_approval(r) for r in rows[:limit]]
+    data = [_approval(r, request.app["state"]) for r in rows[:limit]]
     if not await _file_step(index.store, "write"):
         return _error(*_UNAVAILABLE)
     return web.json_response(
@@ -563,7 +691,7 @@ async def read_approval(request: web.Request) -> web.Response:
         return _error(*_UNAVAILABLE)
     _, records = _records(request.app["state"])
     record = records.get(request.match_info["approval_id"])
-    body = _approval(record) if record is not None else None
+    body = _approval(record, request.app["state"]) if record is not None else None
     if not await _file_step(index.store, "write"):
         return _error(*_UNAVAILABLE)
     if body is None:
@@ -571,7 +699,7 @@ async def read_approval(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
-def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: bool) -> bool:
+def _answer(state: Any, request: web.Request | None, record: dict[str, Any], allow: bool) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
     Run on the event loop with no await, so the request checked is the request
@@ -614,6 +742,56 @@ def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: boo
     return reply is not None and reply[0] == 200
 
 
+async def stop_turn_refusing_its_approvals(
+    state: Any,
+    request: web.Request | None,
+    slot_key: str,
+    stop: Callable[[], Awaitable[Any]],
+    refused: Callable[[ApprovalIndex, dict[str, Any]], None] | None = None,
+) -> None:
+    """Refuse every tool prompt the turn in the session *slot_key* waits on, then run
+    *stop*: how the cancel route stops a turn.
+
+    These are the requests a Stop ends too. A background request that names the
+    session (a subagent's) is left waiting, as a Stop leaves it. Each request it
+    refuses reads ``expired`` with reason ``turn_cancelled``. The
+    refusal, its record and the start of *stop* are one step on the event loop. So
+    no answer can allow a request this has recorded: the dashboard's answer finds
+    it settled, and the decision route finds its record not pending. And the turn
+    cannot ask again before *stop* reaches it. *refused* is called in that step
+    with the index and each record refused, and must not raise: the turn's event
+    stream is told through it. A request something else settled
+    first keeps the ending it was given. The records are written once *stop*
+    returns, or sooner by a turn that announces the ending on its conversation's
+    event stream; a process that ends before that write reads them
+    ``gateway_restart``.
+
+    When the record file cannot be read nothing is refused here, and *stop* ends
+    the requests as it does for any other caller.
+    """
+    index = gateway_approval_index(state)
+    ended = False
+    if await _file_step(index.load, "read"):
+        _, records = _records(state)
+        for record in list(records.values()):
+            if (
+                record["origin"] == "native"
+                and record["slot"] == slot_key
+                and record["state"] == "pending"
+                and _answer(state, request, record, False)
+            ):
+                index.turn_cancelled(record["id"])
+                ended = True
+                if refused is not None:
+                    refused(index, record)
+    try:
+        await stop()
+    finally:
+        if ended:
+            # The requests are refused already, so a failed write changes no answer.
+            await _file_step(index.store, "write for a cancelled turn")
+
+
 async def decide_approval(request: web.Request) -> web.Response:
     """Answer one pending approval with ``allow`` or ``deny``. The first answer wins."""
     if (denied := await _host_owner_refusal(request, "crew_api.approvals.decide")) is not None:
@@ -628,16 +806,44 @@ async def decide_approval(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", 'the body must be {"decision": ...}')
     if body["decision"] not in ("allow", "deny"):
         return _error(400, "invalid_request", "decision must be allow or deny")
-    allow = body["decision"] == "allow"
+    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
+    refusal, record = await answer(
+        request,
+        request.match_info["approval_id"],
+        body["decision"] == "allow",
+        principal=str(request["user"]),
+        operation="crew_api.approvals.decide",
+    )
+    return _error(*refusal) if refusal else web.json_response(_approval(record))
+
+
+async def answer(
+    request: web.Request,
+    approval_id: str,
+    allow: bool,
+    *,
+    principal: str,
+    operation: str,
+    via: str = "api",
+    still_allowed: Callable[[], bool] | None = None,
+) -> tuple[tuple[int, str, str] | None, dict[str, Any]]:
+    """Answer the approval *approval_id* for the owner *principal*; the first answer wins.
+
+    Returns the refusal as ``(status, code, message)``, or ``None`` with the settled
+    record. The caller has already proved who *principal* is. *via* and *operation*
+    name the route in the record's ``decided_by`` and in the audit row.
+    *still_allowed*, when given, is called with no await between it and the answer:
+    ``False`` refuses with 401 ``token_revoked``. The embed route passes its grant's
+    in-memory stop, so a pause or revoke that lands while the record is read is seen.
+    """
     state = request.app["state"]
-    approval_id = request.match_info["approval_id"]
     if not await _file_step(gateway_approval_index(state).load, "read"):
-        return _error(*_UNAVAILABLE)
+        return _UNAVAILABLE, {}
     index, records = _records(state)
     record = records.get(approval_id)
     if record is None:
-        return _error(404, "not_found", "no such approval")
-    refusal = None
+        return (404, "not_found", "no such approval"), {}
+    refusal: tuple[int, str, str] | None = None
     if record["state"] != "pending":
         # Answered, expired, or replaced under its caller id: an instance never waits
         # twice, so whatever waits under that caller id now is another request's.
@@ -660,14 +866,13 @@ async def decide_approval(request: web.Request) -> web.Response:
                 "approval_requires_dashboard",
                 "a security-rule override is allowed from the dashboard only; deny works here",
             )
+    if refusal is None and still_allowed is not None and not still_allowed():
+        refusal = (401, "token_revoked", "the app's grant no longer works.")
     if refusal is None and not _answer(state, request, record, allow):
         refusal = (409, "approval_already_resolved", "this approval is not pending")
-    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
-    principal = str(request["user"])
     outcome = "allowed" if allow and refusal is None else "denied"
     if refusal is None:
-        record = index.settle(approval_id, outcome, principal)
-    response = _error(*refusal) if refusal else web.json_response(_approval(record))
+        record = index.settle(approval_id, outcome, principal, via)
     # The answer already reached the request, so a failed write changes no response.
     await _file_step(index.store, f"write for {record['id']}")
 
@@ -677,7 +882,7 @@ async def decide_approval(request: web.Request) -> web.Response:
         # The resolver writes the decision's own audit row; this one names the route.
         sel().log_api_access(
             caller=principal,
-            operation="crew_api.approvals.decide",
+            operation=operation,
             outcome=outcome,
             source="crew-api",
             resources=f"approval={approval_id}",
@@ -688,4 +893,4 @@ async def decide_approval(request: web.Request) -> web.Response:
         await asyncio.to_thread(audit)
     except Exception:
         logger.warning("Owner approval API audit failed")
-    return response
+    return refusal, record

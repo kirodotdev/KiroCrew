@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, waitFor, fireEvent, within } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../store/chatSlice'
+import chatReducer, { setSlotStatusDetail, sseChatMessage, sseThinkingChunk, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../store/chatSlice'
 import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 
@@ -79,14 +79,14 @@ function makeStore(running = false) {
   })
 }
 
-function renderPane(opts: { onOpenCrewWorkLog?: () => void; crewmate?: boolean; running?: boolean } = { crewmate: true }) {
+function renderPane(opts: { onOpenCrewWorkLog?: () => void; crewmate?: boolean; running?: boolean; starters?: string[] } = { crewmate: true }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <Provider store={makeStore(opts.running)}>
       <QueryClientProvider client={qc}>
         <ThemeProvider>
           <MemoryRouter>
-            <ChatPane slotKey={SLOT} crewmate={opts.crewmate === false ? undefined : radar} onOpenCrewWorkLog={opts.onOpenCrewWorkLog} />
+            <ChatPane slotKey={SLOT} crewmate={opts.crewmate === false ? undefined : { ...radar, starters: opts.starters }} onOpenCrewWorkLog={opts.onOpenCrewWorkLog} />
           </MemoryRouter>
         </ThemeProvider>
       </QueryClientProvider>
@@ -96,6 +96,8 @@ function renderPane(opts: { onOpenCrewWorkLog?: () => void; crewmate?: boolean; 
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Each test starts from the default chat settings.
+  localStorage.removeItem('mc-chat-config')
   ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
     messages: MACHINERY, running: false, has_more: false, total: MACHINERY.length,
   })
@@ -157,7 +159,7 @@ describe("a mate's chat", () => {
     // The Members page rebinds ONE ChatPane to the newly picked crewmate
     // without remounting it. The status line holds each step briefly
     // (useHeldActivity), so without a per-slot key B's chat would open on A's
-    // held tool title for up to 1.5s while B's header pill said Thinking.
+    // held tool title for up to 2s while B's header pill said Thinking.
     const SLOT_B = 'member-sonar'
     const store = liveStore({ kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' })
     // Both crewmates busy in the slots frame (the pane's liveness for a
@@ -196,6 +198,57 @@ describe("a mate's chat", () => {
     await view.findByText('Thinking…', { selector: '[data-testid="crewmate-live-activity"] span' })
     expect(line.dataset.activity).toBe('thinking')
     expect(view.queryByText('Checking the triage queue')).toBeNull()
+  })
+
+  it('with Show Thinking Inline on, the line names the newest paragraph of the reasoning this chat does not draw', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ collapseAllSteps: false }))
+    const store = liveStore(
+      { kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' },
+      [{ tool: 'gh issue list', tool_call_id: 'tc-1' }],
+    )
+    const view = renderLive(store)
+    await view.findByText('Checking the triage queue')
+    // The call returns while the pane shows it: the done step keeps room for the reasoning.
+    act(() => { store.dispatch(sseToolResult({ slot: SLOT, output: 'no issues', tool_call_id: 'tc-1' })) })
+    expect(await view.findByTestId('crewmate-last-step')).toHaveClass('max-w-[45%]')
+    expect(view.queryByTestId('crewmate-thought')).toBeNull()
+    // The first words show as they arrive, and each chunk after them moves the line on.
+    act(() => {
+      store.dispatch(sseThinkingChunk({ slot: SLOT, content: 'The queue came back empty.' }))
+    })
+    expect(await view.findByTestId('crewmate-thought')).toHaveTextContent('The queue came back empty.')
+    act(() => {
+      store.dispatch(sseThinkingChunk({ slot: SLOT, content: '\n\nNow I should check whether the label filter is too narrow' }))
+    })
+    expect(view.getByTestId('crewmate-thought')).toHaveTextContent('Now I should check whether the label filter is too narrow')
+    expect(view.getByTestId('crewmate-live-activity')).toHaveTextContent('Thinking…')
+    // The reasoning is the caption's, never a transcript row in this chat.
+    expect(view.queryByText(/The queue came back empty/)).toBeNull()
+  })
+
+  it('with Show Thinking Inline off, the default, the line keeps the step and the count and shows no reasoning; turning it on shows the reasoning at once', async () => {
+    const store = liveStore(
+      { kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' },
+      [{ tool: 'gh issue list', tool_call_id: 'tc-1' }],
+    )
+    const view = renderLive(store)
+    const line = await view.findByTestId('crewmate-live-activity')
+    await view.findByText('Checking the triage queue')
+    // The call returns while the pane shows it: with no reasoning to make room for, the done step is not capped.
+    act(() => { store.dispatch(sseToolResult({ slot: SLOT, output: 'no issues', tool_call_id: 'tc-1' })) })
+    expect(await view.findByTestId('crewmate-last-step')).not.toHaveClass('max-w-[45%]')
+    act(() => {
+      store.dispatch(sseThinkingChunk({ slot: SLOT, content: 'Now I should check whether the label filter is too narrow' }))
+    })
+    expect(line).toHaveTextContent('Thinking…')
+    expect(view.queryByTestId('crewmate-thought')).toBeNull()
+    expect(view.queryByText(/label filter/)).toBeNull()
+    // The setting is read live, as every chat surface reads it.
+    act(() => {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ collapseAllSteps: false }))
+      window.dispatchEvent(new Event('mc-config-changed'))
+    })
+    expect(await view.findByTestId('crewmate-thought')).toHaveTextContent('Now I should check whether the label filter is too narrow')
   })
 
   it('a nothing_to_do call in flight never names itself: the line reads "Thinking…", same height', async () => {
@@ -337,4 +390,55 @@ describe("a mate's chat", () => {
     const view = renderPane({ crewmate: false })
     await waitFor(() => expect(view.getByPlaceholderText(/Message Kiro Crew/)).toBeInTheDocument())
   })
+})
+
+/* Its conversation starters: buttons in the empty chat, one per prompt, and a press
+ * sends that prompt. A chat that has anything in it, a Bot with none, and a chat that
+ * is not a Bot's draw none. */
+describe("a Bot's conversation starters", () => {
+  const STARTERS = ['Summarize my inbox', 'Plan my week']
+  beforeEach(() => {
+    ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 })
+  })
+
+  it('stand in its empty chat as one button per prompt', async () => {
+    const view = renderPane({ starters: STARTERS })
+    const group = await view.findByRole('group', { name: 'Conversation starters' })
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(STARTERS)
+  })
+
+  it('stand one per row, a stack rather than a row of peers, even when every prompt is short', async () => {
+    const view = renderPane({ starters: ['Help', 'Status', 'Plan', 'Summarize'] })
+    const group = await view.findByRole('group', { name: 'Conversation starters' })
+    expect(within(group).getAllByRole('button')).toHaveLength(4)
+    expect(group.className).toMatch(/\bflex-col\b/)
+    expect(group.className).not.toMatch(/\bflex-wrap\b/)
+  })
+
+  it('send the pressed prompt as the first message and leave the chat once it is said', async () => {
+    const view = renderPane({ starters: STARTERS })
+    fireEvent.click(await view.findByRole('button', { name: 'Plan my week' }))
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
+    expect((api.sendChat as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe('Plan my week')
+    await waitFor(() => expect(view.queryByTestId('crewmate-starters')).toBeNull())
+  })
+
+  it('stay out of a chat that has something in it', async () => {
+    ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
+      messages: [{ role: 'assistant', content: 'Hello, I am Radar.', cls: '', ts: '2026-09-22T06:00:09Z' }],
+      running: false, has_more: false, total: 1,
+    })
+    const view = renderPane({ starters: STARTERS })
+    await view.findByText('Hello, I am Radar.')
+    expect(view.queryByTestId('crewmate-starters')).toBeNull()
+  })
+
+  it.each([{ starters: undefined }, { starters: [] }, { crewmate: false, starters: STARTERS }])(
+    'draw nothing for a Bot with none or a chat that is not a Bot\'s (%o)',
+    async (opts) => {
+      const view = renderPane(opts)
+      await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalled())
+      expect(view.queryByTestId('crewmate-starters')).toBeNull()
+    },
+  )
 })

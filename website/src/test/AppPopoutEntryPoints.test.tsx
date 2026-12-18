@@ -2,8 +2,11 @@
 // (pop the app out, or focus it while it is out) and the pop-out window's
 // title bar (the app's name and Return).
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { renderWithProviders } from './helpers'
+import { installedAppsClient } from './installedAppsTestUtils'
 
 const popouts = vi.hoisted(() => {
   const listeners = new Set<() => void>()
@@ -32,6 +35,7 @@ vi.mock('../apps/builtinRegistry', () => ({
 
 import { AppRowPopoutAction } from '../shell/nav/appRowPopoutAction'
 import AppPopoutTitleBar from '../components/AppPopoutTitleBar'
+import { pressMouse } from './mousePress'
 
 /** The row's app name, as the rail passes it. */
 const LABEL: Record<string, string> = { '/dev-fleet': 'Dev Fleet', '/aws-control': 'AWS Control', '/apps/my-tool': 'My Tool' }
@@ -150,7 +154,7 @@ describe('AppRowPopoutAction', () => {
     expect(popouts.openPopout).toHaveBeenCalledTimes(1)
     // Control: the same events on the row do reach the wrapper, so the
     // assertions above are about the button and not a dead harness.
-    fireEvent.mouseDown(screen.getByTestId('row'))
+    pressMouse(screen.getByTestId('row'))
     expect(wrapper.onMouseDown).toHaveBeenCalledTimes(1)
   })
 
@@ -179,6 +183,50 @@ describe('AppRowPopoutAction', () => {
 
   it.each(['/chat', '/apps', '/apps/library', '/not-an-app'])('renders nothing for %s, which is not an app', (route) => {
     renderInRow(route, false)
+    expect(screen.queryByTestId('app-row-popout-action')).toBeNull()
+  })
+})
+
+describe('AppRowPopoutAction on an adopted former built-in’s row', () => {
+  // The legacy route the gateway's adoption row names; the registry mock above
+  // compiles no page for it.
+  const ADOPTED_ROUTE = '/former-app'
+  const ADOPTED = {
+    name: 'former-app',
+    enabled: true,
+    origin: 'registry',
+    adoption: { state: 'adopted', legacyNav: { route: ADOPTED_ROUTE, icon: '' } },
+    manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/former-app', label: 'Former App' }] } },
+  }
+
+  /** The row's action at the legacy route, under *client*'s `['apps']` cache, as the shell's read leaves it. */
+  function renderAdoptedRow(client: QueryClient) {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/chat']}>
+          <AppRowPopoutAction route={ADOPTED_ROUTE} label="Former App" active={false} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('is offered at the legacy route the list names, and opens the app there', () => {
+    renderAdoptedRow(installedAppsClient([ADOPTED]))
+    fireEvent.click(screen.getByRole('button', { name: POP_OUT('Former App') }))
+    expect(popouts.openPopout).toHaveBeenCalledWith(ADOPTED_ROUTE, ADOPTED_ROUTE)
+  })
+
+  it.each([
+    ['a builtin-owned record', { ...ADOPTED, origin: 'builtin' }],
+    ['a record still staged', { ...ADOPTED, adoption: { state: 'staged' } }],
+    ['an adopted record with no legacy route', { ...ADOPTED, adoption: { state: 'adopted' } }],
+  ])('renders nothing for %s, as for any route that is not an app', (_label, record) => {
+    renderAdoptedRow(installedAppsClient([record]))
+    expect(screen.queryByTestId('app-row-popout-action')).toBeNull()
+  })
+
+  it('renders nothing while no list is cached', () => {
+    renderAdoptedRow(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
     expect(screen.queryByTestId('app-row-popout-action')).toBeNull()
   })
 })

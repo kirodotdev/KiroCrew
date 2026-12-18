@@ -59,3 +59,12 @@ describe('it accents (style/it.md §7)', () => {
     expect(bad, report(bad)).toEqual([])
   })
 })
+
+describe('it terminology (style/it.md §9)', () => {
+  it("renders 'colour theme' as tema colori, never tema colore", () => {
+    // The onboarding appearance step shows its description beside its
+    // "Tema colori" label, so a second form reads as a second setting.
+    const bad = Object.keys(it_).filter(key => it_[key].toLowerCase().includes('tema colore'))
+    expect(bad, report(bad)).toEqual([])
+  })
+})

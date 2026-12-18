@@ -14,6 +14,12 @@ managed agent name the checkout claims. It matters only where kiro-cli resolves
 ``--agent`` itself, so it is pinned per ``--agent`` site rather than per admission
 site.
 
+A fourth, ``project_agent_command_refusal`` (``kiro_runtime_command_refusal`` on a
+runtime), refuses a kiro-cli session whose agent is
+a checkout's own spec declaring MCP servers or hooks. kiro-cli reads the spec off
+disk at the spawn, at each session start and at each ``session/set_mode``, so it is
+pinned at each of those sites (``COMMAND_SITES``).
+
 This module is that record, as pinned tables read off the source tree by AST:
 
 * ``ADMISSION_SITES`` -- every function that references either gate, and which
@@ -55,8 +61,10 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 FORK = "require_fork_governance"
 FRESH = "require_fresh_derived_spec"
 SHADOW = "managed_agent_shadow_refusal"
+COMMANDS = "project_agent_command_refusal"
+RUNTIME_COMMANDS = "kiro_runtime_command_refusal"
 GATES = frozenset({FORK, FRESH})
-SCANNED = GATES | {SHADOW}
+SCANNED = GATES | {SHADOW, COMMANDS, RUNTIME_COMMANDS}
 AGENT_FLAG = "--agent"
 
 Site = tuple[str, str]
@@ -181,7 +189,21 @@ SHADOW_SITES: frozenset[Site] = frozenset(
     }
 )
 
-_NEEDLES = (FORK, FRESH, SHADOW, AGENT_FLAG)
+# Functions that reference the project-agent command refusal: every place kiro-cli
+# reads the selected agent's spec off disk -- the two spawns (the runtime's after it
+# knows the process cwd, an app launch copy's own directory included), the session
+# start and the mode switch.
+COMMAND_SITES: frozenset[Site] = frozenset(
+    {
+        ("acp/client_start.py", "_spawn"),
+        ("acp/runtime_mode_activation.py", "_activate_mode_bracketed"),
+        ("acp/runtime_session_setup.py", "_refuse_over_ceiling_start"),
+        ("acp/project_agent_commands.py", "kiro_runtime_command_refusal"),
+        ("acp/runtime_spawn_launch.py", "_spawn_admitted"),
+    }
+)
+
+_NEEDLES = (FORK, FRESH, SHADOW, COMMANDS, RUNTIME_COMMANDS, AGENT_FLAG)
 
 
 def _is_agent_flag(value: object) -> bool:
@@ -384,4 +406,13 @@ def test_every_governed_argv_site_refuses_a_shadowed_managed_agent(site):
     assert SHADOW_SITES & set(governed_by), (
         f"{site} starts kiro-cli in a session's cwd, but none of the sites that "
         "govern it refuses a project copy of a managed agent name"
+    )
+
+
+def test_every_project_agent_command_site_is_listed(scanned):
+    gate_refs, _ = scanned
+    found = {key for key, names in gate_refs.items() if names & {COMMANDS, RUNTIME_COMMANDS}}
+    assert found == COMMAND_SITES, (
+        "the functions that refuse a project agent spec declaring commands changed; "
+        f"update COMMAND_SITES in the same change: {_diff(found, set(COMMAND_SITES))}"
     )

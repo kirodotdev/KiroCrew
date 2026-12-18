@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import importlib as _importlib
 import json
+import locale
 import os
 import secrets
 import shutil
@@ -31,6 +32,7 @@ import sys
 import sys as _sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -46,6 +48,7 @@ from kiro_crew.cron_script_child_env import (
     _publish_script_session_token,
     _record_cron_scratch_owner,
     _resolve_dial_port,
+    _secret_file_dir,
 )
 from kiro_crew.cron_script_grants import (
     GRANT_REAPPROVAL_ERRORS,
@@ -57,11 +60,15 @@ from kiro_crew.cron_script_grants import (
 )
 from kiro_crew.cron_script_paths import resolve_script_path
 from kiro_crew.cron_script_procs import (
+    _CONFIG_SAVE_REFUSED,
     _abandon_spawn,
     _begin_spawn,
     _drain_after_kill,
     _finish_spawn,
     _kill_proc_group,
+    _log_run_timings,
+    _once_more_after_a_config_save,
+    _run_sandboxed_once_more_after_a_config_save,
     _spawn_cancelled,
     _unregister_proc,
 )
@@ -69,6 +76,7 @@ from kiro_crew.cron_script_redaction import (
     _MAX_BAD_OUTPUT_HEAD,
     _MAX_SCRIPT_STDERR_TAIL,
     _REDACT_STRADDLE_MARGIN,
+    _output_tail,
     _safe_tail_redaction_window,
 )
 from kiro_crew.github_runner import prevalidated_gh_env
@@ -77,16 +85,64 @@ from kiro_crew.sandbox import (
     CRON_SCRIPT_CHILD_ENV,
     SandboxUnavailableError,
     cgroup_scope_argv,
+    launch_refused_pipe,
     popen_limited,
-    run_limited,
+    published_config_files,
+    refused_by_config_save,
     wrap_argv,
 )
 from kiro_crew.security import redact
+
+#: The most of a script's timeout a local MCP call leaves unused, and the share of
+#: the timeout that most may not pass. After a call is given up on, its server is
+#: stopped with no grace and the script's own ``except`` runs; both, and the child's
+#: start-up before its clock is read, must fit before the parent kills the run.
+_LOCAL_CALL_RESERVE_SECS = 10.0
+_LOCAL_CALL_RESERVE_SHARE = 0.25
+
+
+def _local_call_window(timeout: float) -> float:
+    """Seconds from the child's start in which a local MCP server must answer a call."""
+    return timeout - min(_LOCAL_CALL_RESERVE_SECS, timeout * _LOCAL_CALL_RESERVE_SHARE)
 
 
 def _new_envelope_tag() -> str:
     """A fresh per-run marker for the launcher's status line (see ``_envelope_line``)."""
     return f"__kirocrew_cron_status_{secrets.token_hex(16)}__:"
+
+
+def _script_text(raw: bytes | str | None) -> str:
+    """One pipe of a script run as text, each line read whole in one encoding.
+
+    A granted run is read in text mode and arrives as ``str``. An ungranted
+    launcher inherits the ``PYTHONUTF8=1`` that ``ensure_utf8_console`` publishes
+    and writes UTF-8, but a program the script starts, such as the az CLI, can
+    write to the same pipe in the locale's encoding, the ANSI code page on
+    Windows. So each line reads as UTF-8, else in that encoding
+    (``locale.getencoding``, which a text pipe reads with outside UTF-8 mode),
+    else as UTF-8 with U+FFFD in place of what UTF-8 cannot read. A line holding
+    both writers' bytes is not split but takes the first of those reads that
+    succeeds: reading its UTF-8 runs as UTF-8 would also misread a plain ANSI
+    line that holds one byte UTF-8 rejects, since GBK writes many Chinese
+    characters (系统) and cp1252 writes "ß“" as byte pairs that are valid
+    UTF-8. An ANSI line that happens to be valid UTF-8 still reads as UTF-8. The
+    launcher writes its status line on a line of its own in ASCII JSON, so that
+    line always reads as UTF-8. Newlines are translated as a text-mode pipe
+    translates them.
+    """
+    if not isinstance(raw, bytes):
+        return raw or ""
+    fallback = locale.getencoding()
+    lines = []
+    for line in raw.splitlines(keepends=True):
+        try:
+            lines.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            try:
+                lines.append(line.decode(fallback))
+            except UnicodeDecodeError:
+                lines.append(line.decode("utf-8", "replace"))
+    return "".join(lines).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _envelope_line(stdout: str, tag: str) -> str:
@@ -102,6 +158,19 @@ def _envelope_line(stdout: str, tag: str) -> str:
         if line.startswith(tag):
             return line[len(tag) :]
     raise LookupError("no launcher status line")
+
+
+def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -> str:
+    """The end of what the script printed, without the launcher's status line.
+
+    Granted values are scrubbed over the whole capture before it is split into
+    lines (a value may hold a line separator), then each stream keeps its
+    redacted tail (``_output_tail``); stderr follows under its own label.
+    """
+    lines = _scrub_grant_values(stdout, grants).splitlines()
+    out = _output_tail("\n".join(line for line in lines if not line.startswith(tag)))
+    err = _output_tail(_scrub_grant_values(stderr, grants))
+    return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
 _SCRIPT_EXIT_NEXT_STEP = "Next: fix what it reports, or run `kirocrew cron preview <script>:<function>` to see all of it."
@@ -130,6 +199,7 @@ def _script_exit_error(returncode: int, tail: str) -> str:
     return f"{head} The end of its error output:\n{kept}\n\n{_SCRIPT_EXIT_NEXT_STEP}"
 
 
+@_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
     job_id: str,
@@ -179,8 +249,8 @@ def run_script_sandboxed(
     script_body: bytes | None = None
     pinned_dir: str | None = None
     # Validated BEFORE the first temp file of this run: the pinned dir, the
-    # launcher and the secret file below all use ``dir=None``, which is the
-    # process-wide default -- a value cached at gateway start that can name a
+    # launcher and the secret file (on Windows its folder) below use ``dir=None``,
+    # the process-wide default -- a value cached at gateway start that can name a
     # directory reclaimed since. See ``_default_temp_dir``.
     _default_temp_dir()
     if secret_env:
@@ -241,6 +311,12 @@ def run_script_sandboxed(
     # JSON summary, say ``{"status": "done"}`` -- is never read as the status,
     # even when the body ends the process before the launcher reports.
     envelope_tag = _new_envelope_tag()
+    # The cc/strict sandbox scrubs policy markers after the parent builds the
+    # environment. Restore only the gateway-derived cache settings in the
+    # launcher, before platform boot; never pass the policy source or headers.
+    from kiro_crew.agent import policy_cache_only_env
+
+    policy_env = policy_cache_only_env()
     if stdin_payload is not None:
         assert pinned_dir is not None
         _launcher_dirs = (pinned_dir, os.path.realpath(pinned_dir))
@@ -262,6 +338,10 @@ def run_script_sandboxed(
             "import base64, json, os, types\n"
         )
     launcher = prelude + (
+        # The child's own clock, read before anything slow: a local MCP call must be
+        # answered within ``_local_call_window`` of here, inside the parent's kill.
+        "import time\n"
+        "_kc_started = time.monotonic()\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter
@@ -272,14 +352,21 @@ def run_script_sandboxed(
         f"_payload = json.loads(sys.stdin.readline()) if {bool(stdin_payload)!r} else None\n"
         "if _payload:\n"
         "    os.environ.update(_payload['secrets'])\n"
+        f"os.environ.update({policy_env!r})\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
+        # Seconds after ``_kc_started`` at each step, sent with the status (see
+        # ``_log_run_timings``).
+        "_kc_marks = {'imports': time.monotonic() - _kc_started}\n"
         "boot_platform(KiroCrewConfig.load())\n"
+        "_kc_marks['boot'] = time.monotonic() - _kc_started\n"
         # Before the script body, so a dead filesystem can never be reported as
         # a successful no-op run.
         "from kiro_crew.cron_script import child_persistence_preflight\n"
         "child_persistence_preflight()\n"
         "from kiro_crew.cron_script import ScriptContext, Skip, Done, Report\n"
+        # Before the script's own directory joins sys.path, which could shadow it.
+        "import inspect\n"
         # Record the granted key NAMES so _clean_cron_env strips them from
         # every descendant env (ctx.call_tool's MCP server subprocess): the
         # grant authorizes THIS approved body, not the binaries it calls.
@@ -313,8 +400,16 @@ def run_script_sandboxed(
         "if fn is None:\n"
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
         "    sys.exit(0)\n"
+        # Called unawaited, an async def only builds a coroutine: nothing in it
+        # would run, and the run would still read as ok.
+        "if inspect.iscoroutinefunction(fn):\n"
+        "    _kc_emit({'status': 'error', 'error': 'Function is async def; use a plain def'})\n"
+        "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
-        "ctx = ScriptContext(job=job)\n"
+        "ctx = ScriptContext(\n"
+        f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
+        ")\n"
+        "_kc_marks['ready'] = time.monotonic() - _kc_started\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
@@ -333,10 +428,12 @@ def run_script_sandboxed(
         "    )}\n"
         "finally:\n"
         "    ctx.close()\n"
+        "_kc_marks['body'] = time.monotonic() - _kc_started\n"
         # Probe again before any non-error envelope: a sandbox torn down WHILE
         # the body ran passed the preamble probe, and its run persisted nothing.
         "if _envelope['status'] != 'error':\n"
         "    child_persistence_preflight()\n"
+        "_envelope['timings'] = _kc_marks\n"
         "_kc_emit(_envelope)\n"
     )
 
@@ -360,8 +457,8 @@ def run_script_sandboxed(
     # inside a live gateway a stale KIROCREW_INTERNAL_SECRET or a stale per-port
     # .secret file would win the derivation and 403 every notify().
     internal_secret = _child_internal_secret(internal_secret_provider, dial_port)
-    # Write secret to temp file for ScriptContext (scrubbed from env)
-    secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_")
+    secret_dir = _secret_file_dir()  # secret file for ScriptContext (scrubbed from env)
+    secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_", dir=secret_dir)
     from kiro_crew.session_token_sig import retract_session_token
 
     script_session_token = ""
@@ -369,6 +466,10 @@ def run_script_sandboxed(
     # exists, after which the sweep -- not this function -- reclaims it.
     cron_scratch: Path | None = None
     cron_scratch_used = False
+    # What a timed-out child printed before it was killed.
+    timed_out_output: dict[str, str] = {}
+    # The read end of the launcher's stopped-before-exec pipe (``launch_refused_pipe``).
+    refused_mark: int | None = None
     try:
         try:
             # Tighten the DACL BEFORE writing the secret bytes so the file is
@@ -451,6 +552,7 @@ def run_script_sandboxed(
         # The scratch ROOT is masked for every sandboxed process, so this run's
         # own directory is carved back out as a private read-write window.
         cron_scratch = _allocate_cron_scratch(job_id)
+        seen = published_config_files()
         sandboxed_argv, sandbox_cleanup = wrap_argv(
             argv,
             mode=sandbox_mode,
@@ -544,19 +646,29 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        spawned_at = time.monotonic()
+        refused_fds: tuple[int, ...] = ()
         try:
+            # Inside the try, so a pipe that cannot be made (EMFILE) releases the claim.
+            refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
             proc = popen_limited(
                 sandboxed_argv,
                 stdin=subprocess.PIPE if stdin_payload is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
+                pass_fds=refused_fds,
                 start_new_session=True,
+                # Windows ignores start_new_session, so the child would share the
+                # gateway's console group and die on a Ctrl+C typed there. Its own
+                # group leaves the run's end to the cron stop path. 0 on POSIX.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 abort_retry=lambda: _spawn_cancelled(job_id),
-                # Locale decoding, on purpose: an arbitrary command writes in
-                # the host's encoding, and forcing UTF-8 with errors="replace"
-                # would turn every other byte into U+FFFD before delivery.
-                text=True,  # subprocess-encoding: locale
+                # A granted child runs under -I, which ignores PYTHONUTF8. Text
+                # mode reads it in the locale's encoding outside UTF-8 mode and
+                # as UTF-8 in it. Windows has no OS sandbox backend to hold a
+                # grant. An ungranted run is read as bytes, for _script_text.
+                text=stdin_payload is not None,  # subprocess-encoding: locale
             )
         except Exception:
             # No child exists, so a cancel recorded against this spawn can never
@@ -566,6 +678,9 @@ def run_script_sandboxed(
             if _abandon_spawn(job_id):
                 return {"status": "cancelled", "error": "Cancelled by user"}
             raise
+        finally:
+            for fd in refused_fds:
+                os.close(fd)
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # The cancel raced the successful spawn, so the child is live and was
@@ -587,20 +702,33 @@ def run_script_sandboxed(
                 cron_scratch_used = False
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
-                stdout, stderr = proc.communicate(
+                raw_stdout, raw_stderr = proc.communicate(
                     input=(stdin_payload + "\n") if stdin_payload is not None else None,
                     timeout=timeout,
                 )
+                exited_at = time.monotonic()
+                stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
             except subprocess.TimeoutExpired:
                 # Popen.communicate does not kill the child on timeout
                 # (unlike subprocess.run) — clean up before re-raising.
                 _kill_proc_group(proc)
-                _drain_after_kill(proc, job_id)
+                streams = _drain_after_kill(proc, job_id)
+                if isinstance(streams, tuple):
+                    printed = _script_output(
+                        _script_text(streams[0]),
+                        _script_text(streams[1]),
+                        envelope_tag,
+                        resolved_secret_env,
+                    )
+                    timed_out_output = {"output": printed} if printed else {}
                 raise
         finally:
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
+        # Kept on every outcome below, so the run's history shows what it printed.
+        printed = _script_output(stdout or "", stderr or "", envelope_tag, resolved_secret_env)
+        output = {"output": printed} if printed else {}
 
         # Any non-zero exit is a failure, even with stdout: the launcher's own
         # code exits 0 after its envelope, so a non-zero exit means the run
@@ -628,11 +756,15 @@ def run_script_sandboxed(
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
             scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
             tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
-            return {
+            failure = {
                 "status": "error",
                 "error": _script_exit_error(proc.returncode, tail),
                 "exit_code": proc.returncode,
+                **output,
             }
+            if refused_by_config_save(stderr, seen, refused_mark):
+                failure[_CONFIG_SAVE_REFUSED] = True
+            return failure
 
         try:
             parsed = json.loads(_envelope_line(stdout, envelope_tag))
@@ -650,6 +782,11 @@ def run_script_sandboxed(
                 for k, v in parsed.items():
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
+            if isinstance(parsed, dict):
+                # A started script cannot ask for the rerun.
+                parsed.pop(_CONFIG_SAVE_REFUSED, None)
+                _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
+                parsed.update(output)
             return parsed
         except (json.JSONDecodeError, LookupError):
             # Redact BEFORE truncating: slicing first could cut a credential at
@@ -665,20 +802,27 @@ def run_script_sandboxed(
                     "Bad output: "
                     f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN])[:_MAX_BAD_OUTPUT_HEAD]}"
                 ),
+                **output,
             }
     except subprocess.TimeoutExpired:
-        return {"status": "error", "error": f"Script timed out after {timeout}s"}
+        return {
+            "status": "error",
+            "error": f"Script timed out after {timeout}s",
+            **timed_out_output,
+        }
     except SandboxUnavailableError as exc:
         # Same reasoning as run_command_sandboxed: a host with no sandbox backend
         # must surface a failed job carrying the remedy, not an escaping
         # exception the scheduler cannot attribute to this job.
         return {"status": "error", "error": f"{_SANDBOX_UNAVAILABLE_PREFIX}{exc}"}
     finally:
+        if refused_mark is not None:
+            os.close(refused_mark)
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
-        if pinned_dir:
-            shutil.rmtree(pinned_dir, ignore_errors=True)
+        for private_dir in filter(None, (secret_dir, pinned_dir)):
+            shutil.rmtree(private_dir, ignore_errors=True)
         if not cron_scratch_used:
             _discard_unused_cron_scratch(cron_scratch)
         if sandbox_cleanup:
@@ -686,6 +830,22 @@ def run_script_sandboxed(
 
 
 _MAX_COMMAND_OUTPUT = 65536  # 64KB cap
+
+# How much of a failed command's stderr its run keeps, in characters, taken from
+# the END. Room for a long traceback in full, inside the history trace's 50KB cap
+# while the text takes one byte a character.
+_MAX_COMMAND_STDERR = 32 * 1024
+
+# How much of a failed command's stdout its run keeps, in characters, taken from
+# the START. The trace keeps its head and stdout comes first, so with the stderr
+# above this fits the 50KB cap, and the stderr end is not cut away behind stdout,
+# while the text takes one byte a character.
+_MAX_FAILED_COMMAND_STDOUT = 16 * 1024
+
+# A failed run's stdout cut moves back to a line break only when that loses at
+# most this many chars; past it the cut lands mid-line, so one over-long line
+# does not empty the kept text.
+_LINE_CUT_SLACK = 1024
 
 # Leads a cron failure caused by the fail-closed sandbox rather than by the job
 # itself. The distinction matters to the reader: the job is fine, the host cannot
@@ -741,13 +901,24 @@ def _resolve_command_shell() -> str | None:
     return None
 
 
-# Per-shell-path memoization for the POSIX-strict probe. The probe itself
-# spawns a child, so caching it means each candidate is fingerprinted at most
-# once per gateway process; a subsequent command cron with the same resolved
-# shell does no extra work.
-_POSIX_STRICT_CACHE: dict[str, bool] = {}
+# Per-shell-path memoization for the POSIX-strict probe: ``True`` for a shell
+# that passed, kept for the life of the gateway process, or the ``_now()`` at
+# which its last probe failed. The probe itself spawns a child, so a passing
+# candidate is fingerprinted at most once per process and a subsequent command
+# cron with the same resolved shell does no extra work. A failure is believed
+# only for ``_POSIX_STRICT_RETRY_SECS``: the probe fails for reasons that pass
+# on their own (its timeout on a busy host, a fork refused with EAGAIN, a sandbox
+# launch that fails once, an interpreter ENOENT outliving run_limited's retry
+# budget), and a failure kept for the process life refused every later command
+# cron until a restart, each refusal counting toward the job's auto-pause limit.
+_POSIX_STRICT_CACHE: dict[str, bool | float] = {}
+# How long a failed probe is believed before the shell is probed again. Each
+# round costs up to two sandboxed children per shell, so a host whose probe
+# always fails pays one round per shell per interval, not one per cron run.
+_POSIX_STRICT_RETRY_SECS = 300.0
+_now = time.monotonic
 # Shells that need `+B` to stop brace-expanding, recorded BY THE PROBE so the
-# executor runs the form the probe proved. Separate from the boolean cache above
+# executor runs the form the probe proved. Separate from the verdict cache above
 # because "is this shell usable" and "how must it be invoked" are two answers,
 # and collapsing them is what let the probe and the executor drift apart.
 _BRACE_OFF_SHELLS: dict[str, bool] = {}
@@ -762,8 +933,43 @@ _BRACE_OFF_FLAG = "+B"
 # cache and then failed transiently would pop the brace-off record a first probe
 # had just proved, and the first caller's executor would read the plain form and
 # run with brace expansion ON. A cache hit is the steady state, so the lock is
-# contended only on each shell's first probe.
+# contended only on each shell's first probe and, while a shell keeps failing,
+# on one re-probe round per ``_POSIX_STRICT_RETRY_SECS``; a round can hold it
+# for two children's timeouts and ENOENT backoffs, which concurrent command
+# crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
+# The failure stamps (``_POSIX_STRICT_CACHE`` values) the calling thread's last
+# shell resolution was refused on, one per refused candidate. Thread-local because
+# each command cron resolves its shell on its own pool thread;
+# ``run_command_sandboxed`` resets it before resolving and reads it after.
+_SHELL_PROBE_STATE = threading.local()
+# Per job id, the failure stamps that job was last charged a failure for. A probe
+# failure is shared by every command cron, so each job counts it once, on its
+# first refusal from it, whichever job's run happened to probe: a job firing
+# faster than the retry interval reaches the re-probe unpaused, and one that only
+# ever meets another job's fresh failure still counts each one. A refusal that
+# shares any stamp with the charged ones is the same round: with both candidate
+# shells failing, a run can re-probe one while the other's stamp is still
+# believed, and that is not a second failure for the job. Under
+# ``_SHELL_PROBE_LOCK``.
+_SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
+
+
+def _reset_shell_probe_state() -> None:
+    _SHELL_PROBE_STATE.refused_at = ()
+
+
+def _shell_refusal_already_charged(job_id: str | None) -> bool:
+    """Whether *job_id* was already charged for the failure the last refusal came from."""
+
+    stamps = getattr(_SHELL_PROBE_STATE, "refused_at", ())
+    if not stamps or job_id is None:
+        return False
+    with _SHELL_PROBE_LOCK:
+        if set(stamps) & set(_SHELL_REFUSAL_CHARGED.get(job_id, ())):
+            return True
+        _SHELL_REFUSAL_CHARGED[job_id] = stamps
+        return False
 
 
 def _argv_for_form(shell: str, command: str, brace_off: bool) -> list[str]:
@@ -816,12 +1022,23 @@ def _shell_is_posix_strict(shell: str) -> bool:
     trusted-path lookup in ``_resolve_command_shell``. If a future change ever
     widens that resolver to consult PATH again, the sandbox wrap here still
     denies an agent-planted shim the un-isolated execution it would need.
+
+    A pass is cached for the life of the process. A failure is cached for
+    ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
+    a failure that passes on its own does not refuse command crons until a
+    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
+    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
+    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
+    restart, which is why ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
         cached = _POSIX_STRICT_CACHE.get(shell)
-        if cached is not None:
-            return cached
+        if cached is True:
+            return True
+        if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
+            _note_refusal(cached)
+            return False
         for brace_off in (False, True):
             if _probe_one_form(shell, brace_off):
                 # Record the form only once it has PASSED, and record nothing on the
@@ -833,50 +1050,60 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        _POSIX_STRICT_CACHE[shell] = False
+        failed_at = _now()
+        _POSIX_STRICT_CACHE[shell] = failed_at
+        _note_refusal(failed_at)
         return False
 
 
-def _probe_one_form(shell: str, brace_off: bool) -> bool:
-    """Run the brace-expansion probe once, in the requested invocation form."""
+def _note_refusal(failed_at: float) -> None:
+    _SHELL_PROBE_STATE.refused_at = getattr(_SHELL_PROBE_STATE, "refused_at", ()) + (failed_at,)
 
-    sandbox_cleanup: str | None = None
+
+def _probe_one_form(shell: str, brace_off: bool) -> bool:
+    """Run the brace-expansion probe once, in the requested invocation form.
+
+    The child runs as a cron run does, so one whose launch a config save refused under
+    its pin runs once more: a failed probe is believed for ``_POSIX_STRICT_RETRY_SECS``
+    and refuses every command cron meanwhile.
+    """
+
     try:
-        argv, sandbox_cleanup = wrap_argv(
-            _argv_for_form(shell, "echo x.{a,a}", brace_off), mode="strict"
+        proc = _run_sandboxed_once_more_after_a_config_save(
+            _argv_for_form(shell, "echo x.{a,a}", brace_off), "strict", _clean_cron_env(), 5
         )
-        # Same discipline as every other sandbox-routed spawn in this module
-        # (test_every_routed_spawn_applies_resource_limits / _cgroup_scope): the
-        # probe is a child process, so it observes the same fork-bomb / RSS
-        # ceilings as a real command cron. run_limited applies them after exec,
-        # and is a no-op on Windows where there are no POSIX rlimits.
-        argv = cgroup_scope_argv(argv)
-        proc = run_limited(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=5,
-            env=_clean_cron_env(),
-        )
-        result = proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
     except (OSError, subprocess.SubprocessError, SandboxUnavailableError):
-        result = False
-    finally:
-        if sandbox_cleanup:
-            try:
-                os.unlink(sandbox_cleanup)
-            except OSError:
-                pass
-    return result
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
 
 
 def _trim_blank_edges(text: str) -> str:
     """*text* without its leading and trailing blank lines; inner lines are kept."""
     lines = text.rstrip().splitlines()
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    return "\n".join(lines)
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    return "\n".join(lines[start:])
+
+
+def _command_stderr_tail(text: str) -> str:
+    """The end of a failed command's redacted stderr, at most ``_MAX_COMMAND_STDERR`` chars.
+
+    A cut lands on a line break and a note leads the kept end, naming how many
+    lines it left out. A last line longer than the whole limit keeps its end,
+    under a note that says the start was cut.
+    """
+    text = _trim_blank_edges(text)
+    if len(text) <= _MAX_COMMAND_STDERR:
+        return text
+    tail = text[-_MAX_COMMAND_STDERR:]
+    if text[-len(tail) - 1] != "\n" and "\n" in tail:
+        tail = tail[tail.find("\n") + 1 :]
+    dropped = text[: len(text) - len(tail)]
+    if not dropped.endswith("\n"):
+        return f"[start cut: the error output exceeded {_MAX_COMMAND_STDERR // 1024}KB]\n{tail}"
+    count = dropped.count("\n")
+    return f"[first {count} line{'' if count == 1 else 's'} omitted]\n{tail}"
 
 
 # A one-line failure reason leads with "Error: ". A result an older build
@@ -919,12 +1146,17 @@ def _no_command_shell_message() -> str:
         "command past what the storage-time vet gate checked). Neither passed on "
         "this host: the shell is missing, expands braces even with `+B`, or the "
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
-        "`message` cron until that is fixed. The probe result is kept for the "
-        "life of the gateway process, so restart the gateway after fixing the "
-        "shell."
+        "`message` cron until that is fixed. A failed probe is believed for "
+        f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
+        "next command cron, so a fixed shell or a probe that failed once (a "
+        "timeout on a busy host, a refused fork) needs no gateway restart. A "
+        "sandbox backend that failed its own check is different: that result is "
+        "kept until the gateway restarts, so once the sandbox works, restart Kiro "
+        "Crew (`kirocrew restart`, or quit and reopen the app)."
     )
 
 
+@_once_more_after_a_config_save
 def run_command_sandboxed(
     command: str,
     timeout: int = 300,
@@ -995,15 +1227,26 @@ def run_command_sandboxed(
     # Per-run temp dir, as in run_script_sandboxed.
     cron_scratch: Path | None = None
     cron_scratch_used = False
+    # The read end of the launcher's stopped-before-exec pipe, as in run_script_sandboxed.
+    refused_mark: int | None = None
     try:
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            return {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            if _shell_refusal_already_charged(job_id):
+                # This job already counted the probe failure this refusal came
+                # from: the gateway leaves it out of the auto-pause count, so a
+                # job firing more often than the retry interval reaches the
+                # re-probe instead of pausing before it.
+                refused["shell_refusal_cached"] = True
+            return refused
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
+        seen = published_config_files()
         sandboxed_argv, sandbox_cleanup = wrap_argv(
             argv,
             mode="cc",
@@ -1028,6 +1271,7 @@ def run_command_sandboxed(
                 "output": "Cancelled by user",
                 "exit_code": -1,
             }
+        refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
         try:
             proc = popen_limited(
                 sandboxed_argv,
@@ -1035,6 +1279,7 @@ def run_command_sandboxed(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
+                pass_fds=refused_fds,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # Locale decoding, on purpose: an arbitrary command writes in
@@ -1053,6 +1298,9 @@ def run_command_sandboxed(
                     "exit_code": -1,
                 }
             raise
+        finally:
+            for fd in refused_fds:
+                os.close(fd)
         spawn_claimed = False
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
@@ -1098,29 +1346,38 @@ def run_command_sandboxed(
         if len(output) > _MAX_COMMAND_OUTPUT:
             output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
         if proc.returncode != 0:
-            stdout_text = _trim_blank_edges(output)
+            # Redacted before the cut below, for the reason given for stderr.
+            stdout_text = _trim_blank_edges(redact(output))
+            if len(stdout_text) > _MAX_FAILED_COMMAND_STDOUT:
+                head = stdout_text[:_MAX_FAILED_COMMAND_STDOUT]
+                if head.rfind("\n") >= len(head) - _LINE_CUT_SLACK:
+                    head = head[: head.rfind("\n")]
+                stdout_text = (
+                    head + f"\n[truncated — output exceeded {_MAX_FAILED_COMMAND_STDOUT // 1024}KB]"
+                )
             # A command that dies hard leaves its diagnosis last: report the
             # stderr tail, not the head, so a chatty startup warning can't
             # displace the terminal error. Redact the complete stderr BEFORE
             # truncating: slicing first could cut off a credential's
             # detectable prefix (e.g. the scheme of a token-bearing URL),
             # letting the raw secret tail through redaction.
-            stderr_text = (
-                _trim_blank_edges(redact(stderr_out.rstrip())[-1000:]) if stderr_out else ""
-            )
+            stderr_text = _command_stderr_tail(redact(stderr_out.rstrip())) if stderr_out else ""
             # An empty stream is left out, so a stderr-only failure does not
             # read as a run of empty lines.
             sections = [f"Warning: Exit code {proc.returncode}", stdout_text]
             if stderr_text:
                 sections.append(f"stderr:\n{stderr_text}")
             # The streams also travel apart, for the failure alert's layout.
-            return {
+            failed = {
                 "status": "error",
                 "output": "\n\n".join(s for s in sections if s),
                 "exit_code": proc.returncode,
                 "stdout": stdout_text,
                 "stderr": stderr_text,
             }
+            if refused_by_config_save(stderr_out, seen, refused_mark):
+                failed[_CONFIG_SAVE_REFUSED] = True
+            return failed
         return {"status": "ok", "output": output, "exit_code": 0}
     except SandboxUnavailableError as exc:
         return {
@@ -1131,6 +1388,8 @@ def run_command_sandboxed(
     except Exception as exc:
         return {"status": "error", "output": f"Error: Command failed: {exc}", "exit_code": -1}
     finally:
+        if refused_mark is not None:
+            os.close(refused_mark)
         if spawn_claimed:
             # Left this function without ever reaching _finish_spawn or
             # _abandon_spawn -- an early return or a raised error. Release the
@@ -1183,8 +1442,10 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _CFN_PHYSICAL_NAME_RE,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
+        _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,
         _REFUSAL_CODE,
         _RESOURCE_NAME_RE,
+        _RETURNED_KEPT_CHARS,
         Done,
         DoneError,
         Report,
@@ -1195,6 +1456,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _account_resource_apart,
         _changed_by_scan,
         _delivered_text,
+        _keep_returned,
         _redact_deep,
         _redact_pair,
         _refusal_code,
@@ -1207,6 +1469,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.cron_script_grants import (  # noqa: F401
         _GRANT_EPOCHS_LOCK,
         _MAX_GRANTED_SCRIPT_BYTES,
+        _MOUNTINFO_PATH,
         _SECRET_ENV_DENIED_EXACT,
         _SECRET_ENV_DENIED_PREFIXES,
         _SECRET_ENV_MAX_ENTRIES,
@@ -1214,6 +1477,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _SECRET_ENV_VAULT_NAME_RE,
         GRANT_PIN_MISSING_ERROR,
         GRANT_PIN_STALE_ERROR,
+        GrantEpochsMasked,
         _grant_epoch,
         _grant_epochs_guard,
         _grant_epochs_path,
@@ -1222,6 +1486,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pin_payload,
         _read_grant_epochs,
         _resolve_secret_env,
+        _vault_is_masked,
         _write_grant_epochs,
         bump_grant_epoch,
         commit_grant_epoch,
@@ -1235,6 +1500,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _HEADER_NAME_CHARS,
         _REMOTE_ANSWER_SECS,
         _STDERR_TAIL_READ_SPAN,
+        _STOP_GRACE_SECS,
         KeptMcpServers,
         McpToolClient,
         McpToolError,
@@ -1248,7 +1514,9 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _remote_headers,
         _RemoteMcpServer,
         _resolve_mcp_server,
+        _ScriptToolCall,
         _switched_off_tools,
+        _tool_gate_refusal,
         _tool_is_switched_off,
     )
     from kiro_crew.cron_script_paths import (  # noqa: F401
@@ -1260,13 +1528,16 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
         _KILL_ESCALATION_GRACE_SECS,
+        _P,
         _PROCS_LOCK,
+        _RUN_MARKS,
         _RUNNING_PROCS,
         _SPAWNING_JOBS,
         _resolve_safe_pgid,
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
+        _MAX_SCRIPT_OUTPUT_TAIL,
         _PEM_BEGIN_LITERAL,
         _PEM_KEY_MARKER_RE,
         _PEM_SCAN_CARRY,
@@ -1277,6 +1548,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pem_open_label,
         _pem_state_before,
     )
+    from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows  # noqa: F401
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
@@ -1288,6 +1560,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _AGENT_DENIED_ENV_KEYS,
         CANONICAL_TEMP_KEYS,
         refuse_unaudited_on_dead_fs,
+        run_limited,
     )
     from kiro_crew.secrets import SecretVault  # noqa: F401
     from kiro_crew.security import (  # noqa: F401

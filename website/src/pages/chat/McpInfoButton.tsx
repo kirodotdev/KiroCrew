@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useQuery } from '@tanstack/react-query'
 import { Plug, Zap } from 'lucide-react'
 import { api } from '../../api/client'
@@ -55,11 +56,16 @@ export default function McpInfoButton({ agent, slot }: { agent?: string; slot?: 
       if (btnRef.current?.contains(e.target as Node) || popoverRef.current?.contains(e.target as Node)) return
       setOpen(false)
     }
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('pointerdown', onPointerDown); document.removeEventListener('keydown', onKeyDown) }
+    return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [open])
+  // Escape closes the popover through the page-wide Escape stack (#25202), so
+  // one press closes only it.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    setOpen(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
 
   const handleEnter = () => {
     if (closeTimer.current) clearTimeout(closeTimer.current)

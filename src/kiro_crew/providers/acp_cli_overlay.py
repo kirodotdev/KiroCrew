@@ -9,7 +9,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_effort_overlay_clear_pending``, ``_effort_overlay_recovered``,
-``_effort_per_model``.
+``_effort_overlay_too_large``, ``_effort_per_model``.
 
 Instance fields read: ``_client``, ``_tool_search``, ``_tool_search_min_pct``,
 ``_tool_search_min_tokens``.
@@ -125,7 +125,7 @@ def _write_cli_overlay(
     is added, it needs to say that its write cannot reach the running process.
 
     The effort sub-key is family-specific (``effort_settings_key``): Claude
-    models use ``output_config``, GPT models use ``reasoning`` — kiro-cli
+    models use ``output_config``, GPT and Ergo models use ``reasoning`` — kiro-cli
     silently ignores the wrong key, so the shape must match the model.
 
     Format::
@@ -333,7 +333,7 @@ def _read_cli_overlay(work_dir: Path) -> dict[str, str]:
     for model, cfg in model_defaults.items():
         if not isinstance(cfg, dict):
             continue
-        # Effort lives under output_config (Claude) or reasoning (GPT); read
+        # Effort lives under output_config (Claude) or reasoning (GPT, Ergo); read
         # whichever is present so recovery works for both families.
         for key in ("output_config", "reasoning"):
             eff_cfg = cfg.get(key)
@@ -446,11 +446,16 @@ def _apply_effort_overlay(
         return True
     try:
         _write_cli_overlay(self._client._work_dir, model, level, timeout=timeout)
-    except Exception:
+    except Exception as exc:
         # The FILE is what a respawn reads, so a caller that reports a live
-        # change on a failed write promises a level the next reset undoes.
+        # change on a failed write promises a level the next reset undoes. A file
+        # past the ceiling is the exception: no write will ever land there. Any
+        # other failure, a lost lock say, leaves the last size answer standing.
+        if isinstance(exc, _OverlayTooLarge):
+            self._effort_overlay_too_large = True
         logger.warning("ACP effort overlay write failed", exc_info=True)
         return False
+    self._effort_overlay_too_large = False
     logger.debug("ACP effort overlay applied: model=%s effort=%s", model, level)
     return True
 

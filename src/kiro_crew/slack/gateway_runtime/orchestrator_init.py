@@ -7,8 +7,8 @@ for the type checker; this module assigns them.
 
 Orchestrator fields read: none.
 Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
-``_app_token``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
-``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``,
+``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
+``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``, ``_channel_host_task``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
 ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
 ``_cron_armed``, ``_cron_injecting``, ``_cron_reconciled``, ``_cron_runs_holding``,
@@ -18,8 +18,9 @@ Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_marker_clear_pending``, ``_marker_write_task``, ``_mcp_gateway_manager``,
 ``_mcp_launch_approval_ready``, ``_mcp_resolve_home``, ``_mcp_resolve_prefetch``,
 ``_mcp_resource_subscription_task``,
-``_mcp_target_env``, ``_memory_repair_cursor``, ``_memory_repair_fresh_cursor``,
-``_memory_repair_fresh_turn``, ``_memory_repair_stop``,
+``_mcp_target_env``, ``_memory_backlog_loaded_at``, ``_memory_backlog_model``,
+``_memory_repair_cursor``, ``_memory_repair_fresh_cursor``,
+``_memory_repair_fresh_turn``, ``_memory_repair_stop``, ``_memory_repair_timed``,
 ``_memory_repair_task``, ``_memory_startup``, ``_memory_startup_task``,
 ``_model_download_task``, ``_no_crons``, ``_no_dashboard``, ``_no_open``,
 ``_open_channels``, ``_owner_id``, ``_pending_queue``,
@@ -28,6 +29,7 @@ Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_running_script_ids``, ``_session_environments_ready``, ``_session_tasks``, ``_sign_in_refresher_task``,
 ``_slack_enabled``, ``_socket_client``, ``_subagent_coalescer_inst``, ``_test_mode``,
 ``_tracking_channels``, ``_update_apply_deferred``, ``_update_check_task``,
+``_update_refusal_logged``,
 ``_wecom_client``, ``_wheel_update_noticed``, ``autonudge_svc``, ``channel_history``,
 ``consolidator``, ``conv_log``, ``cron_svc``, ``ctx_builder``, ``dashboard_state``,
 ``heartbeat_svc``, ``secretary_svc``, ``sessions``, ``slack``, ``slack_command``,
@@ -108,7 +110,15 @@ def __init__(
         c["channel_id"] for c in cfg.slack.tracking_channels if c.get("channel_id")
     }
     self._open_channels = set(cfg.slack.open_channels)
-    self._slack_enabled = bool(self._app_token and self._bot_token)
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
+
+    # Boot value only: a change applies on restart (the field is restart=True).
+    self._slack_transport = cfg.slack.transport
+    # Relay mode needs no Slack token: the relay's shared app holds it. The owner
+    # check in prepare_slack still applies to both.
+    self._slack_enabled = self._slack_transport == SLACK_TRANSPORT_RELAY or bool(
+        self._app_token and self._bot_token
+    )
     # One hoist per channel, in roster order. Each reads the credential
     # store + that channel's config section into the ``_<channel>_*``
     # attributes its ``maybe_start_*`` factory consumes. Kept as methods so
@@ -171,6 +181,9 @@ def __init__(
     # session whose permit one of them holds to that run's finalizer
     # (_reset_cron_parent_when_idle).
     self._cron_runs_holding = set()
+    # The task of every cron fire, from the callback's start to its end, every
+    # job kind and a reminder's delivery included: what a restart would cut.
+    self._cron_fires_in_flight = set()
     # Completions whose inline-returned members' turn still held the parent's
     # permit, keyed by that holding; settled at its release (_settle_inline).
     self._inline_parked = {}
@@ -199,9 +212,12 @@ def __init__(
     self._memory_startup_task = None
     self._memory_repair_task = None
     self._memory_repair_stop = threading.Event()
+    self._memory_backlog_loaded_at = {}
+    self._memory_backlog_model = ""
     self._memory_repair_cursor = ""
     self._memory_repair_fresh_cursor = ""
     self._memory_repair_fresh_turn = True
+    self._memory_repair_timed = set()
     # Dedicated ownership for the repair's dep_sync/pip process tree. The
     # general set only prevents task GC; shutdown must cancel and await this
     # task so _check_console_script can kill and reap its child group.
@@ -222,6 +238,8 @@ def __init__(
     self._session_tasks = {}  # type: ignore[type-arg]
     self._pending_queue = {}
     self._socket_client = None
+    # Relay mode's Slack door (slack.relay_inbound), set by init_relay_mode.
+    self._slack_relay_door = None
     # Slack reconnect state (kiro_crew.slack.reconnect): the boot SeenCache a
     # rebuilt socket keeps using, the workspace published Slack clients belong
     # to, whether work may already be bound to that workspace, the one
@@ -251,10 +269,14 @@ def __init__(
     # installed. Cancelled on shutdown so stalled network or installer work
     # cannot hold the process open.
     self._update_check_task = None
+    self._app_update_task = None
     # Periodic governance-profile re-projection; cancelled at shutdown beside the
     # distribution refresher, so no rebuild starts into a closing gateway.
     self._profile_watch_task = None
     self._update_apply_deferred = False
+    # Set once the scheduled check has logged that this platform refuses the
+    # policy's update commands: one line per run, not one per check.
+    self._update_refusal_logged = False
     # Whose update pause admission is under: "dashboard_restart" or None.
     self._update_pause_holder = None
     # Managed-venv notices already sent in this process, so each reaches the
@@ -270,6 +292,8 @@ def __init__(
     # and so broker shutdown can cancel an install still in flight.
     self._mcp_resolve_prefetch = None
     self._mcp_resource_subscription_task = None
+    # The channel host (kiro_crew/channel_host/boot.py); None while it is off.
+    self._channel_host_task = None
     # The rewriter's ``KIROCREW_MCP_TARGET_*`` mapping from the last broker
     # start, kept so an explicit refresh resolves the same launches the
     # daemon is actually serving rather than a freshly re-derived guess.

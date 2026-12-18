@@ -86,7 +86,9 @@ def node_engine_floor(spec: object) -> tuple[int, int, int] | None:
     """The lowest Node an ``engines.node`` range admits, or ``None`` if unreadable.
 
     The minimum across ``||`` alternatives; a missing minor or patch, or a
-    ``x``/``*`` in it, reads as 0.
+    ``x``/``*`` in it, reads as 0. A number of more than nine digits in any
+    alternative makes the whole range unreadable (``None``, never 0, which would
+    lower the floor).
     """
     if not isinstance(spec, str) or not spec.strip():
         return None
@@ -95,6 +97,8 @@ def node_engine_floor(spec: object) -> tuple[int, int, int] | None:
         alternative = alternative.strip()
         match = _RANGE_LOWER_RE.match(alternative)
         if not match or not _RANGE_UPPER_RE.fullmatch(alternative[match.end() :]):
+            return None
+        if any(p and len(p) > 9 for p in match.groups()):
             return None
         major, minor, patch = (int(p) if p and p.isdigit() else 0 for p in match.groups())
         floors.append((major, minor, patch))

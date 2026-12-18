@@ -69,12 +69,11 @@ def kas_backend_offered() -> bool:
     refusal names ``kas`` as the remedy only then. Blocking (the install probe, cached).
     """
     from kiro_crew.acp_backends import ACP_BACKEND_KAS, selectable_backend_values
-    from kiro_crew.agent_sdk.backend_install import MISSING, probe_backend
+    from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
 
     if ACP_BACKEND_KAS not in selectable_backend_values():
         return False
-    state = probe_backend(ACP_BACKEND_KAS)
-    return state.installed != MISSING and not state.restart_required
+    return startable_now(probe_backend(ACP_BACKEND_KAS))
 
 
 def kiro_cli_runs_on_kas() -> bool:
@@ -136,7 +135,14 @@ async def deliver_when_floor_lands(state: Any, floor: "asyncio.Future[Any] | Non
     if note is None:
         return False
     try:
-        state.notify(NOTE_KIND, note["title"], note["body"], url=note["url"], channel=NOTE_CHANNEL)
+        state.notify(
+            NOTE_KIND,
+            note["title"],
+            note["body"],
+            url=note["url"],
+            channel=NOTE_CHANNEL,
+            i18n={"id": "kiro_cli_on_kas"},
+        )
     except Exception:  # noqa: BLE001 - the claim is spent; the panel still shows the offer
         logger.warning("could not deliver the Kiro CLI on KAS notice", exc_info=True)
         return False

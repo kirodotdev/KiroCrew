@@ -7,12 +7,14 @@ import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { fmtList } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { useAppDispatch, useAppSelector } from '../../../store'
-import { isAnsweredQuestionEnding, markQuestionSettled } from '../../../store/chatSlice'
+import { isAnsweredQuestionEnding, markQuestionSettled, selectSubagentsBySlot, type WorkflowRunProgress } from '../../../store/chatSlice'
 import { answersAsText, questionName } from '../../../utils/questionAnswers'
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { viewSubagentSlots } from '../../../lib/subagentReplayScope'
-import type { SubagentActivity } from '../../../types'
-import { buildCommandCenter, crewWaitingApprovals, effectiveApprovalMode, mateWaitingThreads, scopedSlots, slotKey, type PendingQuestion, type WorkItem } from './model'
+import {
+  buildCommandCenter, COMMAND_CENTER_AGENT_FIELDS, crewWaitingApprovals, effectiveApprovalMode, mateWaitingThreads, scopedSlots, slotKey,
+  type CommandCenterAgent, type PendingQuestion, type WorkItem,
+} from './model'
 
 /** The work board as its route serves it: the folded value plus its revision. */
 // `published_revision` is the read's delta base: the revision of the gateway's last
@@ -52,7 +54,29 @@ export function missingSourcesNotice(missing: readonly (keyof typeof MISSING_SOU
   if (!missing.length) return null
   return i18nT('commandCenter.partial_sources', { sources: fmtList(missing.map(name => i18nT(MISSING_SOURCE_KEYS[name]))) })
 }
-const EMPTY_AGENTS: Record<string, SubagentActivity> = {}
+const EMPTY_AGENTS: Record<string, CommandCenterAgent> = {}
+/** Every field of a live workflow run the model below reads. */
+const RUN_FIELDS = ['run_id', 'name', 'status', 'sessionKey', 'error'] as const
+type LiveRun = Pick<WorkflowRunProgress, typeof RUN_FIELDS[number]>
+
+/** Same keys in the same order (the model numbers its nodes in key order), and
+ * each value the same or `same` as its old one. */
+function sameMaps<T>(a: Record<string, T> | undefined, b: Record<string, T> | undefined, same: (x: T, y: T) => boolean): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keys = Object.keys(a)
+  const next = Object.keys(b)
+  return keys.length === next.length && keys.every((k, i) => k === next[i] && (a[k] === b[k] || same(a[k], b[k])))
+}
+const sameOn = <T>(fields: readonly (keyof T)[]) => (x: T, y: T) => fields.every(f => x[f] === y[f])
+const sameAgent = sameOn<CommandCenterAgent>(COMMAND_CENTER_AGENT_FIELDS)
+const sameAgents = (a: Record<string, CommandCenterAgent>, b: Record<string, CommandCenterAgent>) => sameMaps(a, b, sameAgent)
+// Every slot is compared, not only the ones in scope: a kept map must not be
+// older than what the model would read for a slot that joins the scope later.
+const sameAgentsBySlot = (a: Record<string, Record<string, CommandCenterAgent>>, b: Record<string, Record<string, CommandCenterAgent>>) =>
+  sameMaps(a, b, sameAgents)
+const sameRun = sameOn<LiveRun>(RUN_FIELDS)
+const sameRuns = (a: Record<string, LiveRun> | undefined, b: Record<string, LiveRun> | undefined) => sameMaps(a, b, sameRun)
 /** One identity per card: a blocking ask by its ask_id, a stateless card by slot and
  * card_id, a session's trailing `[OPTIONS:]` ask by its slot alone. */
 const questionId = (q: PendingQuestion) => q.ask_id ? JSON.stringify(['ask', q.ask_id])
@@ -69,9 +93,12 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   const slots = useAppSelector(s => s.dashboard.slots)
   const approvalMode = useAppSelector(s => s.dashboard.approvalMode)
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
-  const liveAgents = useAppSelector(s => s.chat.subagents)
-  const background = useAppSelector(s => s.chat.slotActivity)
-  const liveWorkflows = useAppSelector(s => s.chat.workflowRuns)
+  // Typed as the fields the model reads and kept while none of them move, so a
+  // sub-agent's streamed text, a background tool row (`selectSubagentsBySlot`
+  // leaves those out) or a workflow log line neither rebuilds nor re-renders.
+  const liveAgents = useAppSelector((s): Record<string, CommandCenterAgent> => s.chat.subagents, sameAgents)
+  const background = useAppSelector((s): Record<string, Record<string, CommandCenterAgent>> => selectSubagentsBySlot(s), sameAgentsBySlot)
+  const liveWorkflows = useAppSelector((s): Record<string, LiveRun> | undefined => s.chat.workflowRuns, sameRuns)
   const connected = useAppSelector(s => s.dashboard.connected)
   const fleet = scope === 'fleet'
   // The fleet page lists the person's sessions: a Crew Mode worker is its
@@ -217,7 +244,7 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   })
   const model = useMemo(() => {
     const subagents = Object.fromEntries(scoped.map(s => [s.key,
-      s.key === activeSlot ? liveAgents : background?.[s.key]?.subagents || EMPTY_AGENTS,
+      s.key === activeSlot ? liveAgents : background[s.key] || EMPTY_AGENTS,
     ]))
     // REST restores completed runs after a reload; live events win until the next
     // authoritative snapshot read. Neither an unavailable endpoint nor an idle slot is success.

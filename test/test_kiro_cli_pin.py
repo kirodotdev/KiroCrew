@@ -43,9 +43,7 @@ _SRC_ROOT = src_root()
 _REAL_RESOLVE = kiro_cli.resolve_kiro_cli
 
 
-# --------------------------------------------------------------------------- #
 # The shared sync pin                                                          #
-# --------------------------------------------------------------------------- #
 
 
 def _plant_shim(directory: Path) -> Path:
@@ -240,14 +238,8 @@ class TestPinKiroCli:
         assert shim.exists()
 
 
-# --------------------------------------------------------------------------- #
 # Shared fixtures: a PATH-shadowed shim in a fake home                         #
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # cli_server._update: the `kiro-cli update` step                               #
-# --------------------------------------------------------------------------- #
 
 
 class _UpdateRun(_GitStub):
@@ -346,9 +338,7 @@ class TestUpdateKiroCliPin:
         assert "KIROCREW_KIRO_BIN" in capsys.readouterr().out
 
 
-# --------------------------------------------------------------------------- #
 # diagnostics._kiro_cli_version: the support-bundle probe                      #
-# --------------------------------------------------------------------------- #
 
 
 class TestDiagnosticsKiroCliPin:
@@ -503,9 +493,7 @@ class TestDiagnosticsKiroCliPin:
         assert "KIROCREW_KIRO_BIN" in line
 
 
-# --------------------------------------------------------------------------- #
 # Structural guard: no bare-name kiro-cli spawn anywhere under src/kiro_crew   #
-# --------------------------------------------------------------------------- #
 
 _SPAWN_FUNCS = {
     "run",

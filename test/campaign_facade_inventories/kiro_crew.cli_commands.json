@@ -234,7 +234,7 @@
   "require_member_memory_creation": "kiro_crew.member_memory_auth",
   "require_memory_store": "kiro_crew.memory_stores",
   "reset_agent_model": "kiro_crew.agent",
-  "resolve_client_port": "kiro_crew.cli_server",
+  "resolve_client_port": "kiro_crew.port_resolution",
   "resolve_client_port_ex": "kiro_crew.port_resolution",
   "resolve_declared_store": "kiro_crew.memory_stores",
   "resolve_script_path": "kiro_crew.cron_script",

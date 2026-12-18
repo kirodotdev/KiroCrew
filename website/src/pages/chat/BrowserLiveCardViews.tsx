@@ -1,24 +1,27 @@
-import { useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
-  Check, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
+  Check, Copy, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
   Monitor, MoreHorizontal, MousePointer2, PanelRight, Play, ShieldCheck, Undo2, X,
 } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
+import ShownLink from '../../components/ShownLink'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
+import { isLoopbackHost } from '../../lib/loopbackHost'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import { browserLiveStore, type BrowserKind, type BrowserLiveStep, type BrowserLiveTurn } from '../../hooks/useBrowserLive'
+import { useCopyAck } from '../../components/FilePathMenu'
+import type { BrowserKind, BrowserLiveTurn } from '../../hooks/useBrowserLive'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { useRecordedThumb } from '../../hooks/useBrowserLive.replay'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { frameBoxStyle, useFrameMaxHeight } from './browserLiveFit'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
-import { BrowserLiveLoopLine, FoldedSteps, foldLoopRuns, useOpenRuns } from './BrowserLiveLoop'
+import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
 import { useQuickAsk } from './quickAsk/useQuickAsk'
 
@@ -53,8 +56,23 @@ export function browserLabel(kind: BrowserKind | null, headless: boolean): strin
   }
 }
 
-/** The window "Open in …" focuses; a headless browser has none. */
-function openTarget(turn: BrowserLiveTurn): string | null {
+/** Whether the screen this dashboard is read on is the one "Open in …" raises
+ *  the window on: the gateway host's. A dashboard served from a loopback origin
+ *  is taken to be on that host; one read by its tailnet or LAN name is not.
+ *  shortcut: the origin stands in for the machine, in both directions: a tunnel
+ *  (the desktop shell's remote gateways, `ssh -L`) reads as loopback and keeps
+ *  the button, and a person at the gateway host who reads the
+ *  dashboard by a non-loopback name (a reverse proxy, the tailnet name) loses
+ *  it; upgrade when the gateway tells the dashboard whether the request came
+ *  from its own machine. */
+function gatewayScreenIsHere(): boolean {
+  return isLoopbackHost(window.location.hostname)
+}
+
+/** The window "Open in …" focuses; a headless browser has none, and a dashboard
+ *  that cannot see the gateway's screen is offered none. */
+export function openTarget(turn: BrowserLiveTurn): string | null {
+  if (!gatewayScreenIsHere()) return null
   if (turn.browser === 'user_chrome') return i18nT('pages.chat.browserLiveCard.chrome')
   if (turn.browser === 'edge') return i18nT('pages.chat.browserLiveCard.edge')
   if (turn.browser === 'kiro_chromium' && !turn.headless) return i18nT('pages.chat.browserLiveCard.kiro_browser_short')
@@ -63,6 +81,29 @@ function openTarget(turn: BrowserLiveTurn): string | null {
 
 function title(turn: BrowserLiveTurn): string {
   return sanitizeLlmOutput(turn.title).slice(0, 120)
+}
+
+/** The address pill's own copy affordance (like an address bar's): copies the
+ *  page URL exactly as the gateway sent it. The gateway scrubs every outgoing
+ *  live event (`redact_wire`), so a secret in the URL is already a
+ *  `[REDACTED: ...]` marker here and is never copied in the clear. The
+ *  acknowledgement (and its reset when the page changes) is `useCopyAck`'s;
+ *  a failure is shown by the parent in a notice, not by this icon. */
+function CopyUrlButton({ copied, onCopy }: { copied: boolean, onCopy: () => void }) {
+  const label = copied ? i18nT('components.redaction.copied') : i18nT('components.redaction.link_copy_url')
+  return (
+    <button
+      type="button"
+      data-testid="browser-live-copy-url"
+      className="shrink-0 rounded p-0.5 text-muted hover:text-text-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      aria-label={label}
+      aria-live="polite"
+      title={label}
+      onClick={onCopy}
+    >
+      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+    </button>
+  )
 }
 
 // ---- Waiting for Allow -------------------------------------------------------
@@ -128,14 +169,60 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   const rootRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const [frameSize, setFrameSize] = useState<FrameSize | null>(null)
+  const url = turn.url ?? ''
+  const { copyStatus, copyPath } = useCopyAck(url)
+  // `copyStatus` flips back to idle after 1.5s; the failure notice stays until
+  // dismissed, retried or the page changes, so it can be read and acted on.
+  const [copyFailedUrl, setCopyFailedUrl] = useState<string | null>(null)
+  // `attempt` counts presses: `copyStatus` stays `failed` across a quick retry
+  // that fails again, so the press itself re-raises the notice.
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => { if (copyStatus === 'failed') setCopyFailedUrl(url) }, [copyStatus, url, attempt])
+  // A success ends the failure; a retry that fails again keeps the notice up.
+  useEffect(() => { if (copyStatus === 'copied') setCopyFailedUrl(null) }, [copyStatus])
+  // After the effect above on purpose: on the commit where the page changed,
+  // `copyStatus` still reads `failed` for one render, and this clears what that
+  // stale status just recorded.
+  useEffect(() => { setCopyFailedUrl(null) }, [url])
+  const copyFailed = copyFailedUrl !== null && copyFailedUrl === url
   const maxHeight = useFrameMaxHeight(rootRef, boxRef)
-  const [openRuns, toggleRun] = useOpenRuns()
   const quick = useQuickAsk(turn.sessionKey, turn.ask, 1)
+
+  // Two controls per row in either header: the primary (Take over or Hand back),
+  // then everything else behind this one menu. Expand lives here in control too,
+  // so a person driving from a phone can make the picture big: below `sm` a
+  // lone icon-only "Open in" button in this spot reads as the expand control.
+  const moreMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Btn className="!px-1.5" aria-label={i18nT('pages.chat.browserLiveCard.more_actions')} title={i18nT('pages.chat.browserLiveCard.more_actions')}>
+          <MoreHorizontal size={14} aria-hidden="true" />
+        </Btn>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[190px]">
+        <DropdownMenuItem onSelect={onExpand} data-testid="browser-live-expand">
+          <Maximize2 size={14} aria-hidden="true" />
+          {i18nT('pages.chat.browserLiveCard.expand')}
+        </DropdownMenuItem>
+        {target && (
+          <DropdownMenuItem onSelect={onOpenInBrowser}>
+            <ExternalLink size={14} aria-hidden="true" />
+            {i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}
+          </DropdownMenuItem>
+        )}
+        {turn.turnOver && onCloseLive && (
+          <DropdownMenuItem onSelect={onCloseLive} data-testid="browser-live-close-live">
+            <X size={14} aria-hidden="true" />
+            {i18nT('pages.chat.browserLiveCard.close_live')}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 
   // Narrow-first: one column at every width. The header's address pill is the
   // only flexible item (min-w-0 + truncate), the browser chip leaves below `sm`,
-  // the Take over label collapses to its icon below `sm`, and the step strip
-  // wraps. The frame box takes the frame's own ratio and fits the visible
+  // and the Take over label collapses to its icon below `sm`. The frame box takes the frame's own ratio and fits the visible
   // transcript height (`browserLiveFit`), so the whole page shows without scrolling.
   return (
     <div ref={rootRef} data-testid="browser-live-live">
@@ -147,17 +234,11 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             <span className="text-[13px] font-semibold text-text-strong whitespace-nowrap">{i18nT('pages.chat.browserLiveCard.you_are_in_control')}</span>
             <span className="hidden sm:inline text-[12px] text-muted truncate min-w-0">{i18nT('pages.chat.browserLiveCard.kiro_paused')}</span>
             <span className="flex-1" />
-            {target && (
-              <Btn onClick={onOpenInBrowser} className="whitespace-nowrap shrink-0">
-                <ExternalLink size={14} aria-hidden="true" />
-                <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}</span>
-                <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}</span>
-              </Btn>
-            )}
             <Btn primary onClick={() => onRelease()} className="whitespace-nowrap shrink-0">
               {i18nT('pages.chat.browserLiveCard.hand_back')}
               <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
             </Btn>
+            {moreMenu}
           </>
         ) : (
           <>
@@ -175,6 +256,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
                 ? <Lock size={13} aria-hidden="true" className="text-muted shrink-0" />
                 : <Globe size={13} aria-hidden="true" className="text-muted shrink-0" />}
               <span className="font-medium text-text-strong truncate">{hostOf(turn.url)}</span>
+              {url && <CopyUrlButton copied={copyStatus === 'copied'} onCopy={() => { setAttempt(n => n + 1); void copyPath() }} />}
               {pageTitle && <span className="text-muted truncate">· {pageTitle}</span>}
               <span className="flex-1" />
               <span className="hidden sm:flex items-center gap-1 text-[12px] text-muted whitespace-nowrap">
@@ -187,32 +269,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
               <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
               <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
             </Btn>
-            {/* Two controls per row: Take over, then everything else behind one menu. */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Btn className="!px-1.5" aria-label={i18nT('pages.chat.browserLiveCard.more_actions')} title={i18nT('pages.chat.browserLiveCard.more_actions')}>
-                  <MoreHorizontal size={14} aria-hidden="true" />
-                </Btn>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[190px]">
-                <DropdownMenuItem onSelect={onExpand} data-testid="browser-live-expand">
-                  <Maximize2 size={14} aria-hidden="true" />
-                  {i18nT('pages.chat.browserLiveCard.expand')}
-                </DropdownMenuItem>
-                {target && (
-                  <DropdownMenuItem onSelect={onOpenInBrowser}>
-                    <ExternalLink size={14} aria-hidden="true" />
-                    {i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}
-                  </DropdownMenuItem>
-                )}
-                {turn.turnOver && onCloseLive && (
-                  <DropdownMenuItem onSelect={onCloseLive} data-testid="browser-live-close-live">
-                    <X size={14} aria-hidden="true" />
-                    {i18nT('pages.chat.browserLiveCard.close_live')}
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {moreMenu}
           </>
         )}
       </div>
@@ -224,6 +281,21 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
       {turn.controlError && (
         <div className="px-3 py-1.5 border-b border-border">
           <ErrorNotice variant="inline" message={turn.controlError} askAgent testId="browser-live-control-error" />
+        </div>
+      )}
+
+      {/* The page address could not be copied. The pill shows only the host, so
+          the full (already scrubbed) address is shown here to select by hand.
+          The agent can run and nothing here is unsaved, so the hand-off is on. */}
+      {copyFailed && (
+        <div className="px-3 py-1.5 border-b border-border" data-testid="browser-live-copy-error">
+          <ErrorNotice
+            message={i18nT('pages.chat.browserLiveCard.copy_url_failed')}
+            askAgent
+            onDismiss={() => setCopyFailedUrl(null)}
+            footer={<ShownLink url={sanitizeLlmOutput(url)} plain wrap testId="browser-live-copy-url-text" />}
+            testId="browser-live-copy-error-notice"
+          />
         </div>
       )}
 
@@ -280,36 +352,15 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
 
       {(!inControl || quick.scoped) && quick.askSlot}
 
-      {inControl && !quick.scoped && <BrowserLiveHandbackBar offered={turn.handbackOptions} onHandBack={onRelease} draft={browserLiveStore.handBackDraft(turn.sessionKey, turn.turnId)} />}
+      {inControl && !quick.scoped && (
+        <BrowserLiveHandbackBar sessionKey={turn.sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={onRelease} />
+      )}
 
       {!inControl && turn.loop && <BrowserLiveLoopLine loop={turn.loop} className="px-3 py-2 border-t border-border" />}
 
-      {/* Step strip */}
-      {!inControl && turn.steps.length > 0 && (
-        <ol className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-t border-border" aria-label={i18nT('pages.chat.browserLiveCard.steps')}>
-          {foldLoopRuns(turn.steps, st => !!st.loop, openRuns).map(entry => entry.kind === 'folded'
-            ? <li key={`f${entry.run}`}><FoldedSteps count={entry.count} onOpen={() => toggleRun(entry.run)} /></li>
-            : <StepChip key={`${entry.index}-${entry.item.label}`} step={entry.item} />)}
-        </ol>
-      )}
+      {/* No step list here: the card shows only the current action on the
+          frame, and the side panel's big view lists every step. */}
     </div>
-  )
-}
-
-function StepChip({ step: s }: { step: BrowserLiveStep }) {
-  return (
-    <li
-      aria-current={s.status === 'active' ? 'step' : undefined}
-      className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-4 ${
-        s.status === 'done' ? 'border-border text-text'
-        : s.status === 'active' ? 'border-accent text-accent bg-accent-subtle'
-        : 'border-border text-muted'
-      }`}
-    >
-      {s.status === 'done' && <Check size={11} aria-hidden="true" className="text-ok" />}
-      {s.status === 'active' && <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-accent" />}
-      <span className="truncate max-w-[180px]">{sanitizeLlmOutput(s.label).slice(0, 60)}</span>
-    </li>
   )
 }
 

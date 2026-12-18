@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from kiro_crew import platform_compat
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.metrics.events import TASKQ_COMPLETIONS, emit_counter
 from kiro_crew.on_loop_db import OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
@@ -57,6 +58,7 @@ from . import migrate
 from . import store_events as _store_events
 from . import store_reads as _store_reads
 from . import store_waits as _store_waits
+from . import store_wal as _store_wal
 from . import store_work as _store_work
 from .model import ADOPTED_RESUME_EVENT  # noqa: F401
 from .model import RUNNING  # noqa: F401
@@ -91,6 +93,7 @@ from .store_vocab import (
     _typed_read,
 )
 from .store_waits import _SQL_WAITING  # noqa: F401
+from .store_wal import reopen_where_wal_was_deleted  # noqa: F401
 from .store_work import WorkRow  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -107,6 +110,7 @@ _STORE_OWNERS = (
     "kiro_crew.taskq.store_waits",
     "kiro_crew.taskq.store_reads",
     "kiro_crew.taskq.store_work",
+    "kiro_crew.taskq.store_wal",
 )
 
 #: Default bound on the in-memory dispatch window (``agent.task_dispatch_window``).
@@ -235,24 +239,24 @@ def _nearest_existing(path: Path) -> Path:
 
 
 def _linux_mount_type(path: Path) -> str | None:
+    from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
     try:
         target = os.path.realpath(_nearest_existing(path))
-        lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
+        table = Path("/proc/mounts").read_bytes()
     except OSError:
         return None
     best: tuple[int, str] | None = None
-    for line in lines:
-        parts = line.split()
+    # Fields end at one space and lines at LF: the kernel escapes both in a mount point.
+    for line in table.split(b"\n"):
+        parts = line.split(b" ")
         if len(parts) < 3:
             continue
-        mount = parts[1].replace("\\040", " ")
+        mount = os.fsdecode(_unescape_mount_point(parts[1]) if b"\\" in parts[1] else parts[1])
         if target == mount or target.startswith(mount.rstrip("/") + "/") or mount == "/":
-            # ``>=`` so that, among mounts sharing the longest matching point,
-            # the LAST wins: /proc/mounts lists an over-mount after the mount it
-            # covers, so the last same-length entry is the one visible at that
-            # path (a tmpfs over an ext4 /tmp reads as tmpfs).
+            # ``>=``: an over-mount is listed after the mount it covers, so the last one wins.
             if best is None or len(mount) >= best[0]:
-                best = (len(mount), parts[2])
+                best = (len(mount), os.fsdecode(parts[2]))
     return best[1] if best else None
 
 
@@ -312,9 +316,10 @@ def detect_network_filesystem(path: Path) -> bool | None:
     macOS asks ``statfs`` for the type name and the ``MNT_LOCAL`` flag. Windows
     has no mount table, so it asks the volume ROOT's drive type
     (``platform_compat.path_volume_is_remote``), which reports a UNC path and a
-    mapped network drive alike as remote. Any failure answers None: the caller
-    keeps WAL and records nothing, because a detector that cannot see the mount
-    table has no evidence either way.
+    mapped network drive alike as remote. Any failure answers None, because a
+    detector that cannot see the mount table has no evidence either way.
+
+    Each caller decides the journal mode for each answer.
     """
     try:
         if sys.platform.startswith("linux"):
@@ -372,6 +377,9 @@ class TaskStore:
         self._incarnation = uuid.uuid4().hex
         self._previous_incarnation: str | None = None
         self._journal_mode = "wal"
+        #: The path SQLite opened and (st_dev, st_ino) of the -wal and -shm beside it, or
+        #: None when the file is not in WAL or the store is closed (``store_wal``).
+        self._wal_files: tuple[str, tuple[tuple[int, int] | None, ...]] | None = None
         #: A diagnostic reader (``kirocrew doctor``) never records itself as the
         #: store's incarnation, so the gateway's own reconcile bookkeeping is
         #: untouched by someone merely looking.
@@ -383,16 +391,17 @@ class TaskStore:
         #: ``sqlite3`` shell, a network filesystem), and a wait taken on the
         #: gateway loop freezes every chat, stream and heartbeat with it; the
         #: async entry points (``/api/spawn`` -> ``spawn_async``, the tasks API)
-        #: await :meth:`run` instead. Lazily created; single-threaded so the
-        #: connection's RLock never contends between two executor workers.
+        #: await :meth:`run` instead. Built off the loop (``taskq.start_writer``),
+        #: else on first use; one enqueue-only worker, so writes stay serialized
+        #: and the loop's submit never waits on a worker start.
         self._executor: ThreadPoolExecutor | None = None
         #: Guards the executor SLOT above, and nothing else. Deliberately not
         #: ``_lock``: :meth:`run` is called FROM the event loop, the writer
         #: thread holds ``_lock`` across ``BEGIN IMMEDIATE``'s busy wait, and a
         #: ``run()`` that took ``_lock`` to reach its executor would hand the
         #: loop the very wait it exists to move off it -- invisibly, since that
-        #: take is not a :meth:`_c` and no counter would show it. Held only for
-        #: the microseconds of a ``ThreadPoolExecutor`` construction.
+        #: take is not a :meth:`_c` and no counter would show it. Held only
+        #: across the pool's construction, which starts its one worker.
         self._executor_lock = threading.Lock()
         #: How many store calls executed ON a thread with a running event loop
         #: -- the blocking shape ``check_sync_io_in_async`` hunts. Counted here
@@ -506,6 +515,7 @@ class TaskStore:
                     raise TaskStoreUnavailable(
                         f"task store {self._path} is corrupt after quarantine: {again}"
                     ) from again
+            self._note_wal_files(self._conn)
             self._load_unstarted_ids(self._conn)
             return self
 
@@ -707,6 +717,7 @@ class TaskStore:
 
     def close(self) -> None:
         with self._lock:
+            self._wal_files = None
             if self._conn is not None:
                 try:
                     self._conn.close()
@@ -722,9 +733,7 @@ class TaskStore:
     def _writer_executor(self) -> ThreadPoolExecutor:
         with self._executor_lock:
             if self._executor is None:
-                self._executor = ThreadPoolExecutor(
-                    max_workers=1, thread_name_prefix="taskq-writer"
-                )
+                self._executor = EnqueueOnlyThreadPoolExecutor(1, "taskq-writer")
             return self._executor
 
     async def run(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
@@ -773,8 +782,26 @@ class TaskStore:
         An operator whose disk IS local and whose mount table is unreadable is not
         stuck with the slow mode: ``agent.task_store_journal_mode=wal`` forces WAL
         and skips detection entirely, and the warning names that key.
+
+        A diagnostic reader (``kirocrew doctor``) with a forced mode never switches a file
+        in another mode: it keeps that mode, so a value saved since the gateway booted
+        cannot flip the file under it, and warns, naming the key. A file already in the
+        forced mode, or an empty one with no mode yet, goes the usual way below, without
+        the forced ``delete``'s note: a person chose that mode, and doctor lists every
+        warning as an issue to fix.
         """
         on_network = self._network_fs_override
+        if self._diagnostic and on_network is not None:
+            row = conn.execute("SELECT * FROM pragma_journal_mode, pragma_page_count").fetchone()
+            forced = "delete" if on_network else "wal"
+            if row[1] and str(row[0]).lower() != forced:
+                self._journal_mode = kept = str(row[0]).lower()
+                self.warnings.append(
+                    f"{self._path} is in journal_mode={kept}, not the configured {forced} "
+                    "(agent.task_store_journal_mode): the next gateway start that opens the "
+                    "store applies it"
+                )
+                return
         detected: bool | None = None
         if on_network is None:
             detected = detect_network_filesystem(self._path)
@@ -792,7 +819,7 @@ class TaskStore:
                     "the store. Throughput is lower; set agent.task_store_journal_mode=wal to "
                     "force WAL on a disk you know is local."
                 )
-        elif on_network:
+        elif on_network and not self._diagnostic:
             self.warnings.append(
                 f"{self._path} treated as a network filesystem by configuration "
                 "(agent.task_store_journal_mode=delete): task store journal_mode=DELETE; "
@@ -1214,9 +1241,9 @@ class TaskStore:
                 raise TaskStoreUnavailable(f"task transition failed: {exc}") from exc
         self._note_state(task_id, new_state)
         if new_state in TERMINAL:
-            # The completion-rate series: the one funnel every terminal write
-            # crosses (finish/cancel route here). ``outcome`` is a state name
-            # -- a closed set.
+            # The completion-rate series: every terminal write but ``cancel``
+            # crosses this funnel (``cancel`` emits its own after its write).
+            # ``outcome`` is a state name -- a closed set.
             emit_counter(TASKQ_COMPLETIONS, {"outcome": new_state})
         return True
 
@@ -1568,6 +1595,11 @@ class TaskStore:
     children_of: Callable[..., Any] = _store_waits.children_of
     waiting_rows: Callable[..., Any] = _store_waits.waiting_rows
     orphaned_children: Callable[..., Any] = _store_waits.orphaned_children
+
+    # The -wal and -shm check: ``kiro_crew.taskq.store_wal``.
+    _note_wal_files = _store_wal._note_wal_files
+    _drop_connection = _store_wal._drop_connection
+    _reopen_on_disk = _store_wal._reopen_on_disk
 
     # Accepted-work admission rows: ``kiro_crew.taskq.store_work``.
     work_insert_or_get = _store_work.work_insert_or_get

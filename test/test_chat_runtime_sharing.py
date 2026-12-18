@@ -10,6 +10,7 @@ places where a JOINING session must behave differently from a founding one.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -89,18 +90,16 @@ def a_key(**overrides) -> ChatRuntimeKey:
 class TestChatSharingEligibility:
     """Only a dashboard chat slot in persistent memory mode may share."""
 
-    def test_dashboard_chat_slot_is_eligible(self):
+    @pytest.mark.parametrize(
+        "session_key",
+        [
+            pytest.param("dashboard:chat-12-1790000000", id="dashboard_chat_slot"),
+            pytest.param("chat-12-1790000000", id="bare_chat_slot_key"),
+        ],
+    )
+    def test_chat_slot_is_eligible(self, session_key):
         assert eligible_for_chat_sharing(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode="persistent",
-            sharing_enabled=True,
-            **_SHAREABLE,
-            member_context=False,
-        )
-
-    def test_bare_chat_slot_key_is_eligible(self):
-        assert eligible_for_chat_sharing(
-            session_key="chat-12-1790000000",
+            session_key=session_key,
             memory_mode="persistent",
             sharing_enabled=True,
             **_SHAREABLE,
@@ -1397,7 +1396,7 @@ class TestAJoinerPassesForkGovernance:
     """A session that JOINS a live shared runtime must pass the same fork-governance
     admission gate the spawn path runs.
 
-    ``_spawn_chat_runtime`` runs ``require_fork_governance`` inside ``spawn()`` (the
+    The spawn path runs ``require_fork_governance`` inside ``spawn()`` (the
     harness spawn path), so a FOUNDER is already admitted. A JOINER lands on an
     existing runtime WITHOUT spawning, so without an explicit check it never passes
     the gate. The hole is reachable in ordinary operation: a fork whose governance
@@ -1885,7 +1884,8 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     between two chats that share a key.
 
     ``DISABLE_MCP_CONFIG_FILTERING`` and ``CODEX_ACP_EXTERNAL_SANDBOX`` are constants.
-    ``CODEX_CONFIG`` (every configured MCP server disabled) is set only for the
+    ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
+    ``mcp_servers`` table (every configured MCP server disabled) is added only for the
     background agent and for a spec that mounts nothing. ``agent`` and
     ``spec_generation`` are key fields on codex, so neither spawn can be one process
     with a chat. ``CODEX_HOME`` reaches the child from the
@@ -1901,7 +1901,7 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
         CodexHarness().apply_spawn_env(second)
         assert first == second
         assert first["DISABLE_MCP_CONFIG_FILTERING"] == "true"
-        assert "CODEX_CONFIG" not in first
+        assert json.loads(first["CODEX_CONFIG"]) == {"tools": {"update_plan": {"enabled": True}}}
 
     def test_the_background_override_cannot_reach_a_chat_key(self):
         from kiro_crew.session_parts.policy import BACKGROUND_AGENT

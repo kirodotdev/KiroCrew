@@ -177,21 +177,26 @@ def _migrate_entry(slug: str, retired: tuple[str, ...]) -> EndpointMigration | N
     return result
 
 
-def _run(step: str, results: list[EndpointMigration], run_slug: Any) -> list[EndpointMigration]:
+def migrate_retired_endpoints() -> list[EndpointMigration]:
+    """Move each slug's Kiro Crew-scope entry and owner record to the registry URL.
+
+    Blocking file IO under the MCP lock: call it from a worker thread. One slug's
+    failure is logged and does not stop the others.
+    """
+    results: list[EndpointMigration] = []
     for slug, retired in RETIRED_ENDPOINTS.items():
         try:
-            result = run_slug(slug, retired)
+            result = _migrate_entry(slug, retired)
         except Exception:  # noqa: BLE001 -- retried on the next start
-            logger.warning("Connections endpoint %s failed for %s", step, slug, exc_info=True)
+            logger.warning("Connections endpoint migration failed for %s", slug, exc_info=True)
             continue
         if result is None:
             continue
         results.append(result)
         if result.changed:
             logger.info(
-                "Connections endpoint %s for %s: entry=%s owner_record=%s "
+                "Connections endpoint migration for %s: entry=%s owner_record=%s "
                 "agent_spec_rewritten=%s",
-                step,
                 slug,
                 result.entry_migrated,
                 result.owner_record_migrated,
@@ -199,15 +204,6 @@ def _run(step: str, results: list[EndpointMigration], run_slug: Any) -> list[End
             )
             _audit(result)
     return results
-
-
-def migrate_retired_endpoints() -> list[EndpointMigration]:
-    """Move each slug's Kiro Crew-scope entry and owner record to the registry URL.
-
-    Blocking file IO under the MCP lock: call it from a worker thread. One slug's
-    failure is logged and does not stop the others.
-    """
-    return _run("migration", [], _migrate_entry)
 
 
 def _audit(result: EndpointMigration) -> None:

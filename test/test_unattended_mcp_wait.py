@@ -252,7 +252,7 @@ def test_the_runtime_waits_for_a_server_only_the_global_mcp_json_defines(tmp_pat
     _global_mcp_json(tmp_path, monkeypatch, {"slow": {"command": "npx"}})
     monkeypatch.setattr(runtime_mod, "agent_spec_snapshot", lambda _a, **_k: dict(_OPTED_IN))
     monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_a, **_k: [])
-    servers, spec, mcp_json = runtime_mod._pooled_session_servers_and_ref_spec(
+    servers, spec, mcp_json, _dropped = runtime_mod._pooled_session_servers_and_ref_spec(
         None, "kirocrew", ACP_BACKEND_KIRO, tmp_path / "work"
     )
     rt, _, _ = _make_runtime()
@@ -642,6 +642,28 @@ async def test_a_failed_declared_server_is_named_once_in_the_run_detail(wired):
     assert row["outcome"] == webhooks.OUTCOME_DEGRADED
     assert row["detail"].count("azure-devops") == 1
     assert "keytar missing" in row["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_registry_dropped_server_is_degraded_and_named_as_dropped(wired):
+    client = _FakeClient(slow_reports=False)
+    client._report.record_frame(
+        JsonRpcMessage(
+            method=METHOD_KAS_MCP_STATUS,
+            params={"servers": [], "accessModeFilteredServers": [{"name": "azure-devops"}]},
+        ),
+        owned=True,
+    )
+    client._report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "atlassian", "keytar missing")
+    row = await _run(_state(client))
+
+    assert row["outcome"] == webhooks.OUTCOME_DEGRADED
+    assert row["missing_servers"] == ["atlassian", "azure-devops"]
+    assert row["detail"] == (
+        "Declared MCP servers the organization's MCP registry dropped (they will not start): "
+        "azure-devops. MCP servers unusable in this run: failed to start: atlassian "
+        "(keytar missing) | Delivered to notifications"
+    )
 
 
 def test_degraded_is_a_recordable_outcome():

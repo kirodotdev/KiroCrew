@@ -8,6 +8,7 @@ created under the app's launch copy instead (``apps.agent_launch``).
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from app_bridges_helpers import app_env_fixture  # noqa: F401
 from app_bridges_helpers import _make_app_source
 from turn_harness import ScriptedProvider, SlotSpec, TurnScript, run_turn
 
+from conftest import requires_symlinks
 from kiro_crew.acp import managed_agent_shadow
 from kiro_crew.acp.session_handle import AcpRuntimeError
 from kiro_crew.acp.skill_projection import project_agent_view
@@ -280,6 +282,20 @@ class TestReportedPathsPointAtTheSession:
             }
         )
         assert update["content"][0]["path"] == os.path.join(os.sep, "w", "a", "cwd", "x")
+
+    def test_a_percent_variable_read_two_ways_is_unanchored(self, monkeypatch):
+        # A Windows host's ``expandvars`` expands ``%VAR%``; the tool does not, so it
+        # writes <session>/k while this host reads /srv/k: neither file is judged.
+        monkeypatch.setattr(os.path, "expandvars", ntpath.expandvars)
+        monkeypatch.setenv("KC_PROBE_DIR", os.path.join(os.sep, "srv", "x"))
+        update = self._map(
+            {
+                "content": [{"type": "diff", "path": os.path.join(self.L, "k")}],
+                "locations": [{"path": "%KC_PROBE_DIR%/../k"}],
+            }
+        )
+        assert update["content"][0]["path"] == os.path.join("unanchored", "k")
+        assert update["locations"][0]["path"] == os.path.join("unanchored", "k")
 
     def test_a_variable_spelling_is_expanded(self, monkeypatch):
         monkeypatch.setenv("KC_PROBE_DIR", os.path.join(os.sep, "srv", "x"))
@@ -546,7 +562,7 @@ class TestCrewJudgesTheCopyItWrote:
         )
         monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a: pytest.fail("read by name"))
         copy = {"name": "kirocrew-app-launch-x"}
-        servers, ref, mcp_json = setup._pooled_session_servers_and_ref_spec(
+        servers, ref, mcp_json, _dropped = setup._pooled_session_servers_and_ref_spec(
             tmp_path, f"{_APP}--deploy", ACP_BACKEND_KIRO, tmp_path / "checkout", copy
         )
         assert (servers, ref, mcp_json) == ([], copy, ())
@@ -578,7 +594,7 @@ def test_a_foreign_file_at_the_copy_path_is_left_alone(agents_dir):
     assert json.loads(target.read_text())["prompt"] == "someone else's"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_a_link_at_the_copy_path_is_not_written_through(agents_dir, tmp_path):
     _register(agents_dir)
     elsewhere = tmp_path / "elsewhere.json"
@@ -761,7 +777,7 @@ async def test_reselecting_the_agent_mid_session_names_the_copy(tmp_path, launch
     )
     sent = []
 
-    async def capture(data, request_id, method):
+    async def capture(data, request_id, method, **_kw):
         sent.append(json.loads(data))
 
     runtime._write_request_bounded = capture

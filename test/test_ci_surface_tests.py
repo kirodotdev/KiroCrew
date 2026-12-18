@@ -86,11 +86,6 @@ _BACKEND_GUARDS = (
     "test/test_artifact_import_parity.py",
     "test/test_knowledge_formats_parity.py",
     "test/test_windows_signing_contract.py",
-    "test/test_meetings_routes.py",
-    # Under the third testpath root, src/kiro_crew/apps/builtins in _BACKEND_ROOTS.
-    "src/kiro_crew/apps/builtins/design_critique/tests/test_manifest.py",
-    "src/kiro_crew/apps/builtins/crew_companion/tests/test_manifest.py",
-    "src/kiro_crew/apps/builtins/ops_mission_control/tests/test_routes_claim_and_slot.py",
 )
 
 _FRONTEND_GUARDS = (
@@ -407,13 +402,8 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_dev_fleet_app_make_live_cutover.py",
         "test_dev_fleet_app_trusted_helpers.py",
         "test_dev_fleet_app_context.py",
-        "test_dev_fleet_app_prune.py",
         "test_dev_fleet_app_fleet_cache.py",
-        "test_dev_fleet_app_teardown.py",
         "test_dev_fleet_app_foreground.py",
-        "test_dev_fleet_app_pull_build.py",
-        "test_dev_fleet_app_worktrees.py",
-        "test_dev_fleet_app_sync.py",
         "test_dev_fleet_app_guards.py",
         "test_pod_windows_boot.py",
     }
@@ -686,16 +676,7 @@ def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> Non
 # NOT skip when all are present, or the suite stops running everywhere.
 
 _CONTAINER_CONFTEST = (
-    _REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "container_tests"
-    / "conftest.py"
+    _REPO_ROOT / "src" / "kiro_crew" / "crew_image" / "runtime" / "container_tests" / "conftest.py"
 )
 
 
@@ -1292,3 +1273,37 @@ def test_each_kind_of_mention_keeps_a_backend_file_running(selector) -> None:
     for text in _BACKEND_NEAR_MISSES:
         assert not _reference(selector, text), text
         assert not selector._mentions_backend_foreign(text), text
+
+
+# Names `read_targets` would cut (`str.splitlines`) or change (its strip); Windows
+# refuses control characters in a file name.
+_UNLISTABLE_STEMS = ("new\nline", "carriage\rreturn", "crlf\r\nname", "nel\x85name", "ls name")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")
+@pytest.mark.parametrize("surface", ["backend", "frontend"])
+@pytest.mark.parametrize("stem", _UNLISTABLE_STEMS, ids=ascii)
+def test_a_name_one_line_cannot_carry_leaves_the_run_to_the_full_suite(
+    tmp_path, monkeypatch, capsys, surface, stem
+) -> None:
+    """A must-run file whose name the targets file cannot carry prints no list and
+    exits 3, which every caller in ci.yml reads as "run the full suite"."""
+    selector = _load_selector()
+    monkeypatch.setattr(selector, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(selector, "_is_windows", lambda: False)
+    guard = "import os\n\n\ndef test_x():\n    assert os.path.isfile('website/src/a.ts')\n"
+    if surface == "backend":
+        plain, odd = "test/test_plain.py", f"test/test_{stem}.py"
+        text = guard
+    else:
+        plain, odd = "website/src/plain.test.ts", f"website/src/{stem}.test.ts"
+        text = "import '../../src/kiro_crew/x.py'\nconst p = 'src/kiro_crew/'\n"
+    _seed(tmp_path / plain, text)
+    assert selector.main(["--surface", surface]) == 0
+    assert capsys.readouterr().out.splitlines() == [plain]
+    _seed(tmp_path / odd, text)
+    assert odd in selector.collect(surface)
+    assert selector.main(["--surface", surface]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be listed one per line" in captured.err

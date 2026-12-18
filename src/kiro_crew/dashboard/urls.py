@@ -20,12 +20,18 @@ import ipaddress
 import logging
 import os
 import socket
+import string
 import sys
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 logger = logging.getLogger(__name__)
+
+# Marker phrase in the dashboard's "static files not found" fallback page. It lives in
+# this stdlib-only leaf so the CLI's stale-dashboard probe can read it without importing
+# the handler tree; ``handlers.core`` builds the page from it and re-exports the name.
+DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
 
 _DEFAULT_PORT = 5476
 
@@ -113,8 +119,8 @@ def is_ssm_session() -> bool:
     higher in the chain.
 
     Linux-only (``parent_pid`` and ``linux_process_name`` answer ``None`` off
-    Linux). The hint it feeds is cosmetic, so an unreadable ``/proc`` means "not
-    detected", never an exception on the boot path.
+    Linux). An unreadable ``/proc`` means "not detected", never an exception on
+    the boot path.
     """
     from kiro_crew.platform_compat import linux_process_name, parent_pid
 
@@ -130,6 +136,19 @@ def is_ssm_session() -> bool:
     except Exception:
         return False
     return False
+
+
+def is_ssh_session() -> bool:
+    """Return ``True`` when this shell was reached over SSH."""
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+
+
+def is_remote_session() -> bool:
+    """Return ``True`` for an SSH or a Session Manager shell, whose user's browser is elsewhere.
+
+    The SSH variables alone are not enough: a Session Manager shell sets neither.
+    """
+    return is_ssh_session() or is_ssm_session()
 
 
 #: Ceiling on the startup hostname lookup. The hint it feeds is cosmetic; the
@@ -298,6 +317,28 @@ def dashboard_origin(url: str) -> str:
     if port == default_port:
         port = None
     return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+
+
+#: What one segment of a sub-path may hold: RFC 3986's unreserved characters, so a
+#: prefix can never end a cookie's ``Path`` attribute early or name another path.
+_PATH_SEGMENT_CHARS = frozenset(string.ascii_letters + string.digits + "-._~")
+
+
+def dashboard_path_prefix(url: str) -> str:
+    """Return the sub-path *url* serves the dashboard under (``/kirocrew``), or ``""``.
+
+    Behind a proxy that publishes the dashboard at ``https://host/kirocrew`` and strips
+    ``/kirocrew`` before forwarding, ``dashboard.url`` is that public URL, sub-path
+    included. ``""`` (the root) for an invalid URL, no path or ``/``, and for a path with
+    an empty, ``.``/``..`` or other-character segment.
+    """
+    if not dashboard_origin(url):
+        return ""
+    path = urlsplit(_ensure_scheme(url)).path.rstrip("/")
+    for segment in path.split(sep="/")[1:]:  # URL text, not a filesystem path
+        if segment in ("", ".", "..") or not set(segment) <= _PATH_SEGMENT_CHARS:
+            return ""
+    return path
 
 
 def dashboard_link_origin(dashboard_url: str, tunnel_url: str = "") -> str:
@@ -494,7 +535,12 @@ def bind_permitted(address: str, *, audit_tool: str = "") -> bool:
 
 
 def resolve_dashboard_host(local_only: bool, configured_host: str = "") -> str:
-    """Return the hostname users should use to reach the dashboard."""
+    """Return the hostname users should use to reach the dashboard.
+
+    A login link, which carries a credential, passes the result through
+    :func:`login_link_host`: ``localhost`` unless the gateway could not hold
+    the other loopback family, then the literal it holds.
+    """
     if configured_host:
         return configured_host
     if local_only:
@@ -510,6 +556,37 @@ def resolve_dashboard_host(local_only: bool, configured_host: str = "") -> str:
         # iframes; it is just not the single host the emitters + 302 converge on.
         return "localhost"
     return machine_hostname() or "localhost"
+
+
+def login_link_host(host: str, port: int) -> str:
+    """The host a login link for the gateway on *port* names, URL-ready.
+
+    *host* as given, unless it is ``localhost`` and the gateway recorded that
+    it could not hold the other loopback family (``run_marker.write_login_host``).
+    The name can then reach another process on that family, so the link names
+    the literal the gateway holds instead: a
+    credential goes to a name only while this gateway holds every family the
+    name reaches (``_start_secondary_loopback_site``).
+    """
+    if host != "localhost":
+        return host
+    from kiro_crew.instances import run_marker
+
+    held = run_marker.read_login_host(port)
+    if held == "::1":
+        return "[::1]"
+    return held or host
+
+
+def ssh_forward_spec(port: int) -> str:
+    """The ``ssh -L`` spec forwarding *port* to :func:`login_link_host` on this host.
+
+    A bracketed target is double-quoted so the user's local shell never globs
+    ``[::1]``; every shell they may paste into, ``cmd.exe`` included, strips them.
+    """
+    target = login_link_host("localhost", port)
+    spec = f"{port}:{target}:{port}"
+    return f'"{spec}"' if target.startswith("[") else spec
 
 
 def _host_without_port(host_header: str) -> str:
@@ -614,6 +691,10 @@ def format_dashboard_urls(
     With *with_token* false every URL is printed without its query string and a
     line names ``kirocrew token`` instead. The gateway passes that when
     :func:`login_link_may_print` is false.
+
+    The ``http://localhost`` a forwarded link names is the laptop's own end of
+    the forward. The forward's target is resolved on this host, so it names the
+    loopback address this gateway holds (:func:`ssh_forward_spec`).
     """
     parsed = urlparse(authed_url)
     if local_only is not True and "token" not in parse_qs(parsed.query):
@@ -621,9 +702,10 @@ def format_dashboard_urls(
     if not with_token:
         authed_url = parsed._replace(query="").geturl()
     _qs = f"?{parsed.query}" if parsed.query and with_token else ""
-    _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+    _is_ssh = is_ssh_session()
     _is_ssm = is_ssm_session()
     _is_remote = _is_ssh or _is_ssm
+    _forward = ssh_forward_spec(port)
 
     if _is_ssm and not _is_ssh:
         # No SSH path to the box: an `ssh -NL` line would be useless (the SSM
@@ -643,7 +725,7 @@ def format_dashboard_urls(
                 f"           http://localhost:{port}{_qs}",
             ]
         lines += [
-            f"Forward:   ssh -NL {port}:localhost:{port} <the host you reach this box on>",
+            f"Forward:   ssh -NL {_forward} <the host you reach this box on>",
         ]
         # main's Remote line named the machine; keep it as a hint, not a target.
         mh_ssm = machine_hostname()
@@ -662,7 +744,7 @@ def format_dashboard_urls(
         server = ssh_server_address()
         host = server or "<the host you ssh to>"
         lines = [
-            f"Dashboard: ssh -NL {port}:localhost:{port} {host}",
+            f"Dashboard: ssh -NL {_forward} {host}",
         ]
         if server is None:
             # The reachable address is unknown (private server address, or only
@@ -683,7 +765,7 @@ def format_dashboard_urls(
         if mh_local and mh_local != "localhost":
             ip = _resolve_hostname_bounded(mh_local)
             if ip and ip != "127.0.0.1":
-                lines.append(f"Remote:    ssh -NL {port}:localhost:{port} {mh_local}")
+                lines.append(f"Remote:    ssh -NL {_forward} {mh_local}")
 
     proxy = devspaces_proxy_url(port)
     if proxy and not local_only:

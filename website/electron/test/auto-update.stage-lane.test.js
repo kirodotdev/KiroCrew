@@ -22,6 +22,8 @@ async function flush(times = 8) {
 
 function laneHarness({ channel = "insider" } = {}) {
   const { deps, calls, handlers, states } = makeDeps({ osPlatform: "linux" });
+  // These cases are about the stage, not its signature (linux-manifest.test.js).
+  deps.verifyLinuxUpdate = async () => ({ ok: true });
   const lane = { channel };
   const notices = [];
   const quitHandlers = [];
@@ -92,20 +94,18 @@ test("the freshness bound is the documented 8s", () => {
 
 
 
-test("a quit does not install a stage from the channel the user left, and says why", async () => {
+test("a quit does not install a stage from the channel the user left", async () => {
   const h = laneHarness({ channel: "insider" });
   initAutoUpdate(h.deps);
   h.emit("update-downloaded", { version: "1.1.0-insider.1" });
+  await flush();
   h.lane.channel = "";
   h.feedFails();
   assert.strictEqual(h.fireQuit(), true, "the quit-time install did not run");
   await flush();
   assert.strictEqual(h.calls.quitAndInstall.length, 0, "installed the insider stage on quit");
   assert.strictEqual(h.calls.quits, 1, "the quit must still finish");
-  const notice = h.notices.at(-1);
-  assert.strictEqual(notice.title, "Update not installed");
-  assert.match(notice.body, /changed the update channel/);
-  assert.ok(!h.notices.some((n) => /withdrawn or superseded/.test(n.body)), "a channel change is not a withdrawal");
+  assert.deepStrictEqual(h.notices, [], "updates are silent: no OS notification");
 });
 
 test("a Download click on an offer from the channel the user left asks the selected channel instead", async (t) => {
@@ -132,6 +132,7 @@ test("a Download click on an offer from the channel the user left asks the selec
 
 async function failedInstall(h, u) {
   h.emit("update-downloaded", { version: "1.1.0" });
+  await flush();
   h.feedServes("1.1.0");
   await u.install();
   assert.strictEqual(h.calls.quitAndInstall.length, 1);

@@ -81,7 +81,9 @@ Edit `ui/src/App.tsx`. Your app is a standard React component that uses
 > bare `@kirocrew/app-sdk` specifier resolves to the host's vendored copy via
 > `window.__kirocrew_modules`. This guarantees your app shares the host's exact
 > React instance (so hooks work) and stays a small bundle. Mark these as
-> externals in your build (don't bundle them).
+> externals in your build (don't bundle them). The scaffolded `ui/package.json`
+> lists `@kirocrew/app-sdk` and `lucide-react` as optional peer dependencies, so
+> `npm install` does not try to fetch them.
 
 **TypeScript types.** Your dashboard serves the declarations for both
 specifiers at `/vendor/kirocrew-app-sdk.d.ts`, generated from the SDK it hosts.
@@ -345,8 +347,9 @@ The main SDK exports `useImeGuard` so app-owned inputs reuse the host's IME
 Enter protection. It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
 `fmtDate`, `fmtTime`, `fmtDateTime`, `fmtRelative`, `compareText` and
 `useLanguageGeneration`. Subscribe with the hook when a memoized component
-needs to repaint on language changes. Apps own their translation catalogs;
-these helpers share locale selection and formatting, not permission to modify
+needs to repaint on language changes, or when an effect hands a component's
+translated strings on (an imperative model fed from a memo). Apps own their
+translation catalogs; these helpers share locale selection and formatting, not permission to modify
 the dashboard's catalogs.
 
 For chat handoff, `openChat({ message, autoSend: false })` creates an unsent
@@ -373,7 +376,17 @@ For Python app hooks with an existing cron grant, use
 use the toggle methods instead. Foreign and missing job IDs are refused.
 `await ctx.cron.run_job_async(job_id)` runs an owned job now, paused or not,
 without touching its schedule. It returns `False` when a run of that job is
-already in flight, and has no sync form.
+already in flight or the gateway is restarting, and has no sync form.
+
+To decide what to pause or resume, read your jobs fresh with
+`await ctx.cron.list_jobs_async(include_disabled=True)` (App Kit seam level 27): it
+re-reads the cron store under its lock, so a pause the owner just made from the CLI or
+the dashboard is seen, which `list_jobs()`'s in-memory snapshot can miss for one timer
+poll, and it lists only your app's own jobs. Then call
+`ctx.cron.raise_if_store_unreadable()` before you conclude there is nothing to change:
+an unreadable `crons.json` loads as an empty list, and this raises the backend SDK's
+`CronStoreUnreadable` (a `ValueError`) for it, so report that instead of a no-op. A host
+below level 27 has neither method; test with `getattr`.
 
 The `add_job*` methods accept `approval_mode`, `timeout_secs` and `timeout` at
 create time. Pass `approval_mode="auto"` for an unattended agent job: the
@@ -442,8 +455,8 @@ undeclared paths throws an error.
 
 ## Python Client
 
-Python apps, CLI tools and services use the source-only `kirocrew-client`
-package from a Kiro Crew checkout. Install steps, the constructor and the full
+Python apps, CLI tools and services use the `kirocrew-client` package,
+released to PyPI as a pre-release. Install steps, the constructor and the full
 method table are in [API Reference](api-reference.md#python-client).
 
 ## Publishing Your App

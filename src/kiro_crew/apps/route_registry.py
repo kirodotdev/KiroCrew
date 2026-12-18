@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable
 from aiohttp import web
 
 from kiro_crew.apps.context import AppContext
+from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
 from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
 from kiro_crew.sel import sel
 
@@ -144,7 +145,7 @@ class RouteRegistry:
         self._app = app
         self._routes: dict[str, list[_RegisteredRoute]] = {}  # app_name -> routes
         self._contexts: dict[str, AppContext] = {}  # app_name -> context
-        self._catch_all_registered = False
+        self._catch_all: web.AbstractResource | None = None
 
     @property
     def http_app(self) -> web.Application:
@@ -160,10 +161,10 @@ class RouteRegistry:
 
     def ensure_catch_all(self) -> None:
         """Register the catch-all route on the aiohttp app (idempotent)."""
-        if self._catch_all_registered:
+        if self._catch_all is not None:
             return
-        self._app.router.add_route("*", "/api/apps/{app_name}/{path:.*}", self.dispatch)
-        self._catch_all_registered = True
+        route = self._app.router.add_route("*", "/api/apps/{app_name}/{path:.*}", self.dispatch)
+        self._catch_all = route.resource
         logger.info("Route Registry catch-all registered")
 
     async def register_app_routes(
@@ -227,6 +228,18 @@ class RouteRegistry:
             if rr.has_params:
                 rr.compiled, rr.param_names = _compile_pattern(path)
 
+            core_route = self._core_route_answering(app_name, method, path)
+            if core_route:
+                logger.warning(
+                    "App %s route %s /api/apps/%s%s is answered by the gateway's own route %s "
+                    "first, so the app's handler is not reached at that path",
+                    app_name,
+                    method,
+                    app_name,
+                    path,
+                    core_route,
+                )
+
             registered.append(rr)
             descriptions.append(f"{method} /api/apps/{app_name}{path}")
 
@@ -241,6 +254,28 @@ class RouteRegistry:
             descriptions,
         )
         return descriptions
+
+    def _core_route_answering(self, app_name: str, method: str, path: str) -> str | None:
+        """The core route aiohttp answers ``method`` on this app route with, if any.
+
+        Core mounts its own routes in an app's namespace before the catch-all
+        (``manifest.CORE_APP_ROUTE_SEGMENTS``) and aiohttp tries them in that order, so
+        an app route one of them also matches is not reached at its path for that method.
+        Only a path under a reserved first segment can be one; a ``{param}`` stands for
+        one segment.
+        """
+        if path.split("/", 2)[1] not in CORE_APP_ROUTE_SEGMENTS:
+            return None
+        target = f"/api/apps/{app_name}" + _PARAM_RE.sub("x", path)
+        for resource in self._app.router.resources():
+            if resource is self._catch_all:
+                break
+            info = resource.get_info()
+            pattern = info.get("pattern")
+            matched = pattern.fullmatch(target) if pattern else info.get("path") == target
+            if matched and any(route.method in (method, "*") for route in resource):
+                return resource.canonical
+        return None
 
     def deregister_app_routes(self, app_name: str) -> None:
         """Remove all routes for an app from internal table + unload modules."""

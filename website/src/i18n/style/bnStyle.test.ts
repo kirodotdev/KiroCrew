@@ -132,6 +132,17 @@ describe('bn register (style/bn.md §5)', () => {
     expect(bad, `${report(bad)}\n\nThere is no ceiling to raise for these — the value is yours.`)
       .toEqual([])
   })
+
+  // Blocks converted to তুমি whole, so they are held to it catalog-wide.
+  it.each(['updateModal'])('addresses the reader as তুমি throughout components.%s', (block) => {
+    const entries = Object.entries(bn).filter(([key]) => key.startsWith(`components.${block}.`))
+    // A block that matches no key would pass without checking anything.
+    expect(entries.length, `components.${block} has no keys in bn.json`).toBeGreaterThan(0)
+    const bad = entries
+      .filter(([, value]) => HONORIFIC.test(value) || FORMAL_IMPERATIVE.test(value))
+      .map(([key, value]) => `${key}: ${JSON.stringify(value.slice(0, 60))}`)
+    expect(bad, report(bad)).toEqual([])
+  })
 })
 
 describe('bn numerals (style/bn.md §2)', () => {

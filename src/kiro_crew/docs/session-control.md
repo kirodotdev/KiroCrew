@@ -16,7 +16,7 @@ owner modules. Two halves:
   `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`,
   `session_broadcast`,
   `session_status`, `session_adopt`, `session_handoff`, `session_release`,
-  `session_move_to_column`, `work_dispatch`, `crew_list`. These reach another session.
+  `session_move_to_column`, `work_dispatch`, `crew_list`, `worker_capabilities`. These reach another session.
 - **Sidebar shape** — `chat_folder_tree`, `chat_folder_create`,
   `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`,
   `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`,
@@ -52,10 +52,13 @@ conductor: a session that can dispatch but cannot edit a file. Always pass
 | `title` | no | Short sidebar name. Say what the session is FOR. Follows `session_rename`'s character rules (`invalid_title`), then is cut to 200 characters; a title whose first 200 characters show nothing is refused |
 | `agent` | no (but always pass it) | Agent to bind the session to. In a Bot's own chat it is not used: the session is always the Bot's own worker, on the Bot's memory and workspace with the worker's own tools plus whatever the Bot's settings add. Naming another Bot there is refused like any cross-workspace agent |
 | `agent_kind` | no | One value, `template`: run the shared template `agent` names on your own memory, even when a Bot carries the same name. Omit for name-first resolution (a Bot wins, with its own memory). A bare `kirocrew-worker` already means `template`, because that worker needs no memory of its own. Requires `agent` (`agent_kind_requires_agent` otherwise); a kind that does not resolve is refused `agent_unresolved` rather than falling back to whoever answers by default |
-| `folder` | no | Sidebar folder id or `/`-separated path to file it into, atomically with creation. Missing path segments are created (`mkdir -p`). The create is checked first, so a create that would be refused normally leaves no new empty folder behind (a race can still leave one). A folder with a project gives the new session that project; without one, the new session works in your own project |
+| `folder` | no | Sidebar folder id or `/`-separated path to file it into, atomically with creation. Missing path segments are created (`mkdir -p`). The create is checked first, so a create that would be refused normally leaves no new empty folder behind (a race can still leave one). Omitted, the session is filed in the folder your own session is filed in (the top level when yours is in none); `./x` is a path below your folder and `/` is the top level. A folder you name with a project gives the new session that project; otherwise the new session works in your own project |
 | `model` | no | Model the session starts on, pinned as if the person picked it in the model dropdown (same guard; refused with `model_rejected` when the picker would refuse it). Omitted, it is filled as below |
 | `reasoning_effort` | no | Reasoning effort the session starts at, one of the five standard levels: `low`, `medium`, `high`, `xhigh`, `max`. Any other value is refused with `effort_rejected` before anything is created. Omitted, it is filled as below |
-| `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
+| `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. One that would run the session's agent without a guard its own file sets (a `preToolUse` hook, a tool limit), and that configuration does not give (the default harness, the member route, or a bot's own harness setting; a `backend` the asking session was itself created with does not count), is refused too (`backend_guards_unapplied`): leave `backend` out, or start the agent with `spawn_run` from a chat where a person can approve it. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
+| `skills` | no | Up to 32 skill keys whose triggers may fire in the new session; `skills.max_triggered` still caps them, and `skill_search` and `$key` still reach the whole skill scope. Only for a `kirocrew-worker` or a Bot's own worker (`skills_not_for_agent` otherwise). A key outside the session's skill scope refuses the create (`unknown_skills`), with nothing created. Omit for the usual trigger matching |
+| `include_lessons` | no | `false` keeps lessons out of the new session for its whole life. Only for a session that just reads and reports; one that edits, runs git or pushes needs them. Left out, the session keeps them. Not taken with `crew`. |
+| `include_memory` | no | `false` keeps stored memory out of the new session for its whole life; for a bot's worker that is the bot's preference and project documents and its briefing. Put any fact the session needs in `message`. Left out, the session keeps it; `agent.subagent_memory` does not apply here. Not taken with `crew`. |
 | `autocompact_pct` | no | Context-usage percent (5 to 90) at which the NEW session auto-compacts, set as its own override as if the person set "Auto-compact at" in its context meter. Only the new session gets it; the global `session.autocompact_pct` and every other session are unchanged. The tool schema refuses an out-of-range value before any request reaches the dashboard. The reply is `Error: autocompact_pct: must be <= 90.0`, or `Error: autocompact_pct: must be >= 5.0` for a value below the range. Omit to follow the agent's own default, else the global value |
 | `message` | no | The new session's first message, delivered in the same call through `session_send`'s own path: same authorization, same size limit (`message_too_long`), same `[sent by session …]` line. A message `session_send` would refuse is refused before anything is created, and so is any message from an agent that auto-approves `session_create` but not `session_send` (`message_needs_send_approval`). If the session opens but delivery fails, the reply still names the key and the delivery error, and the session is kept |
 
@@ -108,7 +111,7 @@ use `session_fork` instead.
 |---|---|---|
 | `source` | no | The session to copy from: a session key, slot key, or its exact unique title. Omit to fork **your own** session |
 | `title` | no | Short sidebar name, kept as given within `session_create`'s title rules. Omit to start from `Fork of <source title>`, which is renamed automatically after the first message a person sends the fork |
-| `folder` | no | Sidebar folder id or `/`-separated path, created if missing (`mkdir -p`), as for `session_create`. Omit to leave the child in the source's folder |
+| `folder` | no | Sidebar folder id or `/`-separated path, created if missing (`mkdir -p`). Omit to leave the child in the source's folder |
 | `at_message_index` | no | Fork point: the position of the LAST message to carry, counting the source's user and assistant messages from 0. Omit to carry the whole transcript |
 
 The same thing as the dashboard's Fork button, for an agent. The new session
@@ -187,7 +190,10 @@ queue card at the head of the target's queue, unless it was already handed to
 the harness, so a restart never runs it twice. While
 `agent.peer_steer_loss_recovery` is off, a held peer steer injected into a Claude
 Code, Codex, Goose, Pi or OpenCode turn can still be dropped by that harness; its
-sender is told it may not have run and the receipt reads `unconfirmed@<time>`. A
+sender is told it may not have run and the receipt reads `unconfirmed@<time>`.
+Such a steer is not queued either: the send reply and the `session_status` row
+both say to check the target with `session_read_message` and send it again if
+the target did not act on it. A
 steer sent while the target's turn is ending is queued
 for its next turn, not held, and so is a steer to a target whose harness cannot
 take one. `steer` is ignored on an idle target, because
@@ -217,7 +223,7 @@ whatever the step would be refused on its own. It is not auto-approved.
 | `title`, `acceptance` | yes | As `action=create` takes them |
 | `agent` | yes | The worker's agent, as `session_create` takes it |
 | `seed` | yes | The seed prompt, sent only after the bind succeeded |
-| `agent_kind`, `folder`, `model`, `reasoning_effort`, `backend` | no | As `session_create` takes them |
+| `agent_kind`, `folder`, `model`, `reasoning_effort`, `backend`, `skills` | no | As `session_create` takes them |
 | **session_title** | no | The session's sidebar title; defaults to `title` |
 
 The reply names the `item_id` and `worker_session_key`. A failure names the step
@@ -284,7 +290,7 @@ stops waiting for that session and moves to the next. The reply is per target:
 📣 Queued for 2/6 session(s):
   ✅ `chat-7` — queued until its turn ends
   ✅ `chat-8` — started a turn on it
-  ❌ `chat-9` — no open session matches 'chat-9' (target_not_found)
+  ❌ `chat-9` — no open session matches 'chat-9'. If it is a closed session, find it with session_history_list and reopen it with session_revive; a closed session needs no session_close (target_not_found)
   ❌ `chat-10` — timed out; pending or queued, do not re-send (delivery_timeout)
   ❌ `chat-11` — timed out before hand-over, safe to re-send (delivery_timeout)
   ❌ `chat-12` — timed out and unavailable to inspect, outcome unknown (delivery_timeout)
@@ -301,9 +307,10 @@ believe reached everyone.
 `delivery_timeout` means only that this side stopped waiting. The gateway
 records the delivery's own progress instead of reconstructing it from target state:
 
-- **Before authorization:** the steer await was never entered, so the delivery did
-  not reach hand-over. Re-sending the same text is safe.
-- **Inside or after the steer await:** the outcome is unknown. Do not re-send; the
+- **Before authorization:** the hand-over await (the steer, or the plain send that
+  may drain the target's queue) was never entered, so the delivery did not reach
+  hand-over. Re-sending the same text is safe.
+- **Inside or after the hand-over await:** the outcome is unknown. Do not re-send; the
   instruction may already have executed.
 - **Pending or queued:** retained text is additional evidence that it may still
   run. Do not re-send it; a duplicate could run too. Empty containers do not prove
@@ -313,7 +320,7 @@ records the delivery's own progress instead of reconstructing it from target sta
 
 Every timeout row avoids claiming delivery or certain execution. Cancellation at
 the SEL and configuration prewarms remains distinguishable from cancellation in
-or after the steer await.
+or after the hand-over await.
 
 The target's transcript tags the message as a broadcast rather than a plain send,
 so a worker can tell an instruction its siblings also received from one aimed at
@@ -384,6 +391,9 @@ Neither field alone says the combined count is exact. A short list under an
 The roster holds at most **256** rows. Two counts say what was cut:
 `roster_omitted` is how many rows the 256-row cap dropped from the combined
 list, and `history_omitted` is how many the transcript scan itself left out.
+The cap keeps your open sessions ahead of the ones that are gone, and lost or
+unknown ones ahead of closed ones, so it never drops an open session to keep a
+gone one, or a lost or unknown one to keep a closed one.
 Both are `0` when nothing was cut. A call answers `caller_changed_mid_read` when
 your own session moved workspace during the read; call again.
 Read-only: it sends nothing and changes nothing.
@@ -393,7 +403,7 @@ Read-only: it sends nothing and changes nothing.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | yes | Session key, or its exact title |
-| `limit` | no (default 20, max 100) | Max messages to return |
+| `limit` | no (default 20, max 100) | Max messages to return; fewer when long messages would pass the reply size cap: a tail read then keeps the newest, a `since` read the oldest, and its cursor resumes at the first left out. One message too long for the cap by itself arrives cut short |
 | `since` | no | Return messages from this index onward |
 
 Read-only: it sends nothing and changes nothing about the target. This is how you
@@ -525,7 +535,52 @@ and mirrored sessions are refused.
 
 ### `crew_list`
 
-Takes one optional argument, `logins` (boolean). Advertised only while `work_ledger.remote_dispatch` is on, and open only to the owner's own conductor-mode chat, the same caller rules as `crew=` on the session tools. It lists every remote crew registered on this hub: its id and name, its connection state, its version and whether it matches this hub's major.minor, and, for a connected crew whose version matches, the crew's headroom snapshot (free memory and disk, load per CPU, posture), its own count of open hub workers (`open_workers`), the open bindings this hub holds on it (`bound_here`), its tags (the operator's `work_ledger.remote_dispatch_tags`, the names `requires.tags` matches; a tag that is not 1-32 of `a-z0-9_-`, starting with a letter or digit, with a letter is dropped), and its agent and model names. With `logins: true` it also shows each crew's login states, the ones `requires.logins` matches: `gh`, `glab` or `az`, each `valid`, `expired` or `unknown` (still checking); any other name or word is dropped, so no account or token is shown. Logins are opt-in because each crew runs its login checks first, waiting up to a few seconds; a plain call never waits on them. A crew too old to report logins shows `logins` in `unread`. It lists at most 32 crews and counts the rest. A crew that is not connected is listed but not read. A read that failed is named in `unread`; a slow model catalog costs only the agent and model names, never the version gate or the headroom. It reads what placement and the crew window's header already read; it writes nothing.
+Takes two optional arguments, `logins` and `mcp` (booleans). Advertised only while `work_ledger.remote_dispatch` is on, and open only to the owner's own conductor-mode chat, the same caller rules as `crew=` on the session tools. It lists every remote crew registered on this hub: its id and name, its connection state, its version and whether it matches this hub's major.minor, and, for a connected crew whose version matches, the crew's headroom snapshot (free memory and disk, load per CPU, posture), its own count of open hub workers (`open_workers`), the open bindings this hub holds on it (`bound_here`), its tags (the operator's `work_ledger.remote_dispatch_tags`, the names `requires.tags` matches; a tag that is not 1-32 of `a-z0-9_-`, starting with a letter or digit, with a letter is dropped), its agent and model names, and the names of the crew user's own skills (`skills`: none built in or added by an app) and switched-on MCP servers (`mcp`: none of Kiro Crew's own or an app's), at most 500 per list with the rest counted (`skills_omitted`, `mcp_servers_omitted`); names only, so no path, URL, command or setting leaves the crew. With `logins: true` it also shows each crew's login states, the ones `requires.logins` matches: `gh`, `glab` or `az`, each `valid`, `expired` or `unknown` (still checking); any other name or word is dropped, so no account or token is shown. Logins are opt-in because each crew runs its login checks first, waiting up to a few seconds; a plain call never waits on them. A crew too old to report logins shows `logins` in `unread`. With `mcp: true` each MCP server also shows `connected`, `failed` (its check failed or it needs a sign-in) or `unknown` (not checked under its current settings); a crew whose last check is over 10 minutes old checks again first, waiting up to a few seconds; a check that takes longer finishes for the next call. A crew too old to report skills or MCP servers shows `skills` and `mcp_servers` in `unread`, and one that cannot read its skill catalog yet shows `skills` there. It lists at most 32 crews and counts the rest. A crew that is not connected is listed but not read. A read that failed is named in `unread`; a slow model catalog costs only the agent and model names, never the version gate or the headroom. It reads what placement and the crew window's header already read; it writes nothing. The one thing it starts on a crew is, with `mcp: true`, the same MCP check the crew's MCP Servers page runs.
+
+### `worker_capabilities`
+
+Takes three optional arguments: `agent` and `backend` (as `session_create` takes
+them; pass the agent you will dispatch with, since with no `agent` the answer is
+for what `session_create` with no `agent` opens: a Bot's chat or its conducting
+worker gets the Bot's worker, any other caller its own agent) and `query` (a server, tool
+or skill name or keyword, at most 100 characters). Template additions count only on a backend that
+reads them at spawn. It answers for the worker your next `session_create` or
+`work_dispatch` would open: a Bot's own chat, and its worker that conducts, get
+the Bot's worker whatever `agent` names, as `session_create` does. With no
+`query` it lists that worker's MCP server names. With a `query` it says yes or no,
+names the worker's servers whose name or one of whose tools contains it (a tool
+hit as `server/tool`), and names the switched-on servers this gateway has that
+match while the worker lacks them. Names only, 30 per list and then a count, so
+the answer stays a line or two. A tool match is a hint: tool names are compared
+literally and gateway-wide per-tool switch-offs are not read, so the worker's MCP
+report after the dispatch stays the authority.
+
+A `query` is also answered for skills, because a conductor or a Bot's own chat
+loads only the skills it names itself and cannot see one that only its worker
+reaches. The yes or no stays about servers and tools. Beside it the answer names
+the matching skill keys the worker can load and the installed ones it cannot,
+with the way to add one: for a
+Bot's worker, a `request_capabilities` card or the Bot's **Abilities**; for any
+other worker, mapping the skill to its agent under **Customize → Custom agents →
+Skills**. What a worker can load depends on what was added to it:
+
+| Worker | Skills it can load |
+|---|---|
+| A Bot's worker, no skill added under Abilities | every installed skill |
+| A Bot's worker, skills added under Abilities | only the added skills |
+| `kirocrew-worker` | what the default agent maps, or every installed skill when it maps none |
+| Any other agent | what it maps; with none mapped, the `~/.kiro/skills` and trusted workspace `.kiro/skills` folders on Kiro CLI and KAS, and none elsewhere |
+
+On KAS a worker that maps no skill also loads the `~/.kiro/skills` and trusted
+workspace folders, which KAS reads by itself. A Bot's worker never runs on Kiro
+CLI.
+
+Keys only, 30 per list and then a count. When the worker's skills cannot be read
+just now the answer says so instead of saying no.
+
+It writes nothing. It passes the caller checks
+`session_status` passes, so a channel-linked, mirrored, incognito or app-scoped
+session is refused. It is auto-approved for conductors, team leads and Bots.
 
 ### `session_run_queued`
 
@@ -702,6 +757,15 @@ cancel is still in flight.
 `session_revive` brings it back — but it does discard a running turn's work. Read the session first
 when you are not sure what it is doing.
 
+A close can take longer than the tool waits for its reply, because stopping the
+target's agent process takes time. The tool then answers `no reply from the
+gateway to this close` instead of a refusal: the close may still finish. Do not
+close the target again. Look for it in `session_status` or `session_history_list`
+first. Once the first close has finished, a repeat answers `no open session
+matches`. With `crew`, read the target with `session_read_message` and `crew`:
+once the close has finished, a repeat or a read answers
+`crew_target_not_dispatched` or `crew_slot_not_found`.
+
 A session may close **itself**: pass your own session key as `target`. This is
 for a session that was opened for one job and has finished it, so it does not
 leave a tab for the person to dismiss. It is the same archival as closing a
@@ -787,6 +851,17 @@ Also refused: `auto` and `Auto (decision model)` (`model_owner_only`), because w
 preview on a slot on `auto` hands each turn's model to Jev routing, which only the
 owner may arm; and a read-only relay archive (`relay_archive_read_only`).
 
+A model the target's harness does not serve is refused with `model_rejected`, and
+the target keeps its model. The refusal names the model and some of the models the
+harness serves. The check uses the model list the harness last sent (for Kiro CLI,
+the list the model picker shows): an id that is not on it under any spelling the
+session start accepts, and that the model registry does not know, is refused, and
+so is an id another harness's list holds. Without such a refusal the target's next
+turn would run on the harness's default model. When no list is known yet, or the
+target runs on Claude Code, which takes model names and aliases as written, the pick
+is accepted. A model that is on the list but that the account cannot run is still
+accepted; the target's next turn then runs on the default and its chat says why.
+
 ### `session_reload`
 
 | Argument | Required | Meaning |
@@ -841,7 +916,11 @@ was ended with Stop, is refused with `turn_not_failed`, so this tool cannot make
 another session produce a fresh answer on top of a good one. The other refusals
 are Resume's own: `slot_running`, `slot_stopping`,
 `slot_queue_pending`, `slot_approval_pending`, `slot_subagents_running` and
-`slot_empty`. After two failed session starts in a row the call is refused too. A third
+`slot_empty`. `slot_empty` means there is nothing to continue from: no message, reply
+or heartbeat prompt. A long turn whose own request is older than the rows the session
+keeps in memory still counts, by its tool calls. If the saved transcript does not show
+who sent that request, the continuation runs without a person's authority over session
+commands, as a Dashboard card's turn does. After two failed session starts in a row the call is refused too. A third
 identical start will not go differently, so the host needs attention first
 (the refusal says to restart the gateway). An old relay chat, which ran on a
 remote crew and is read-only now, is refused with `relay_archive_read_only`.
@@ -934,7 +1013,7 @@ that turn does not take the note as background context; its transcript line stay
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | yes | The archived session: its slot key (`chat-7-...`), its `dashboard:<slot>` session key, the transcript name `list_sessions` reports, or its exact title when it is unique among archived sessions |
-| `folder` | no | Sidebar folder id or `/`-separated path to file it into once it is live (best-effort; the result's `filed` says whether it happened). Missing path segments are created (`mkdir -p`), like `session_create`'s `folder` |
+| `folder` | no | Sidebar folder id or `/`-separated path to file it into once it is live (best-effort; the result's `filed` says whether it happened). Missing path segments are created (`mkdir -p`) |
 
 The mirror of `session_close`: it pulls a history session back up into a live
 tab with its full transcript — the same thing as clicking it under Older Sessions at the
@@ -1147,7 +1226,8 @@ dashboard refuses an app agent or a Bot outright.
 ## Pinned order
 
 Pinned sessions sit at the top of their folder (or of the top level), in an
-order the person sets by dragging them. The gateway stores that order, so every
+order the person sets by dragging them. Dragging an unpinned session onto those
+rows pins it in the place it is dropped. The gateway stores that order, so every
 browser and every agent sees the same one.
 
 | Tool | Arguments | What it does |
@@ -1227,7 +1307,11 @@ write them; the `/api/chat/tag-columns` write endpoints refuse both.
 filters on and removes its other status tags; plain labels stay. `session` takes
 the same references as `chat_session_pin`. A column that does not filter on
 exactly one status tag, or that follows live state, cannot take a card: the tool
-answers "Not moved" and writes nothing. The rules of `chat_tag` `set_state`
+answers "Not moved" and writes nothing. With a column that also needs a label
+the session lacks (match all), or that excludes the status it gives (match
+none), the session still takes that status but the board does not show the card
+there: the tool says so and names the column's filter and the tags that keep the
+card out. The rules of `chat_tag` `set_state`
 hold: the column's status must be one an agent may both add and remove, so a
 status the person reserved or made add-only cannot be entered, and one it
 cannot remove cannot be left. If the session's tags change between the tool's
@@ -1255,7 +1339,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 
 | Code | Meaning |
 |---|---|
-| `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session |
+| `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session. The message names that way back (session_history_list, then session_revive) in the same words for every target, so it never says whether this one was closed |
 | `target_already_live` | session_revive only: the session is open already. The message carries its live key — address it directly |
 | `ambiguous_target` | The string matches more than one session across the three forms below. Address it by its session key |
 | `self_target` | A session cannot control itself. session_close and session_release are the exceptions: both accept the caller as the target |
@@ -1275,10 +1359,10 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `too_many_targets` | A broadcast reaches at most 50 sessions. Refused, never truncated — name a subset |
 | `target_required` | The broadcast selected no session. Name the sessions, or pass `all: true`. Leaving the target list out, or sending an empty one, reaches nobody |
 | `audience_conflict` | The broadcast named sessions and also passed `all: true`. Pass one of the two |
-| `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the steer await was never entered (the hand-over was not reached). Inside or after the steer await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
+| `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the hand-over await was never entered (the hand-over was not reached). Inside or after the hand-over await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
 | `caller_unidentified` | The calling session could not be resolved from the connection, so nothing was done |
 | `caller_changed_mid_read` | session_status: the calling session moved workspace while its roster was read. Call again |
-| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt; the refusal names which fact withheld the exemption. After a gateway restart, send one message in that DM first |
+| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt, and so is a dashboard chat whose Slack link is a thread the gateway itself opened in the owner's Slack DM; the refusal names which fact withheld the exemption. After a gateway restart, send one message in the Discord or Telegram DM first |
 | `memory_delegation_denied` | HTTP 403: session_create named a Bot's agent the caller may not bind (a cron, a fenced deputy, a peer member, a member thread on the shared store naming a member with private memory). The member's memory binding cannot be changed in Settings. Re-send with `agent_kind: "template"` to run that name's shared template on your own memory (a `kirocrew-worker` needs no memory of its own), or ask the owner to make the create from their own tab. The tool reply says the same |
 | `agent_kind_requires_agent` | `agent_kind` was given without `agent`. The namespace qualifies an explicit selection, not an inherited caller agent |
 | `invalid_agent_kind` | `agent_kind` is not `template`, the one value it takes |
@@ -1322,7 +1406,7 @@ are blocked and refused at dispatch in the same way, because they rearrange the
 person's board.
 `session_broadcast` is blocked for that reason multiplied by the fleet, and
 `session_status` because its rows carry other sessions' titles — the names of the
-user's private work, in front of whoever is in the thread, and `crew_list` for the same reason: it names the person's machines and their agents.
+user's private work, in front of whoever is in the thread, and `crew_list` for the same reason: it names the person's machines and their agents, as `worker_capabilities` names their MCP servers.
 
 A session linked to a messaging thread (Slack, Telegram, Discord and the rest)
 is refused when it calls `session_create`: `linked_session_caller`, or
@@ -1332,6 +1416,14 @@ create sessions and drive the ones it created. A thread, group, or a
 DM whose mirror points anywhere else gets no exemption. Right after a gateway
 restart the DM's origin is not on record yet: send one message in the DM, then
 retry.
+
+Slack gets the same exemption in one case: a dashboard chat whose Slack link is
+a new thread the gateway itself opened in the owner's Slack DM. The gateway
+opens such a thread when `slack.auto_link_sessions` links a chat on its first
+message, or when you use Connect to Slack without choosing a channel. The
+exemption holds only while that link stands. A link made before the upgrade, a
+link to an existing thread, a channel thread, or any relink is not exempt. To
+get the exemption, start a new chat or reconnect the chat in your Slack DM.
 
 ### Switches and ceilings
 
@@ -1366,7 +1458,9 @@ sessions open past the limit is refused with `bot_worker_cap_reached` (HTTP
 `spawn_sub_agents` are not counted: `agent.max_subagents` bounds them (a spawn
 past it waits in the queue), and so does the spawn depth limit. A session keeps
 its seat until it is closed, even after its work is done: close one that has
-finished (`session_close`), then try again.
+finished (`session_close`), then try again. If more sessions are already open
+than the limit allows (for example, it was lowered while they were open), the
+refusal says how many to close.
 
 ## Combining two chats
 

@@ -136,6 +136,7 @@ from kiro_crew.llm_helpers import (
     _billing_stats,
     _sum_usage,
     acp_error_is_session_not_found,
+    acp_error_is_throttle,
     acp_error_is_transient,
     advance_fallback_after_activity,
     advance_fallback_candidate,
@@ -177,7 +178,12 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.resource_status import pressure_level_held, read_memory_pressure_level
-from kiro_crew.sandbox import _agents_slice_cgroup_dir
+from kiro_crew.sandbox import (  # noqa: F401 - the last three read by host_memory
+    _agents_slice_cgroup_dir,
+    _agents_slice_expected_cgroup_dir,
+    _agents_slice_name,
+    _probe_cgroup_scope,
+)
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -228,6 +234,8 @@ from kiro_crew.subagent_manager import (
     copy_component_docs,
 )
 from kiro_crew.subagent_manager.continuation import (  # noqa: F401 - resolved by continuation.py via bind_component_globals
+    _not_running,
+    _run_require,
     _run_silent,
 )
 from kiro_crew.subagent_manager.monitoring import (  # noqa: F401 - resolved by monitoring.py via bind_component_globals
@@ -298,7 +306,9 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _AgingIdSet,
     _audit_ids,
     _injection_notice_outcome,
+    completion_notes,
     delivery_is_parked,
+    read_worktree_note,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _CGROUP_FLAGS_READ_CAP,
@@ -307,17 +317,25 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _LEGACY_DEFAULT_MAX,
     _MEMORY_PRICE_HOLDERS,
     _MEMORY_STAT_READ_CAP,
+    CGROUP_SCOPE_AGENTS,
+    CGROUP_SCOPE_GATEWAY,
+    CGROUP_SCOPE_OWN,
     MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
     MEMORY_CAUSE_READ_UNANSWERED,
+    _agent_spawns_wrapped,
     _agents_slice_available_gb,
+    _agents_slice_binding,
     _attributed_count,
     _auto_ceiling,
     _available_memory_gb,
+    _bounds_agents,
     _cgroup_available_gb,
+    _cgroup_level_readings,
     _cgroup_memory_roots,
     _configured_max_subagents,
     _container_cgroup_available_gb,
     _container_cgroup_reading,
+    _gateway_available_memory_gb,
     _host_available_gb,
     _host_mem_term,
     _macos_available_memory_gb,
@@ -330,11 +348,13 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _read_int_file,
     _read_reclaimable_file_bytes,
     _settled_runtime_hold_total_gb,
+    _slice_dir_headroom_gb,
     _subtree_cpu_jiffies,
     _working_set,
     check_memory_available,
     compute_max_subagents,
     compute_memory_sized_parallel_cap,
+    gateway_cgroup_levels,
     out_of_view_memory_pressure_file,
     out_of_view_memory_stall_us,
     pop_memory_check_cause,
@@ -345,8 +365,11 @@ from kiro_crew.subagent_parts.manager import SubagentManager
 from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     PINNED_RUNTIME_NOTE,
     _apply_shared_start_model,
+    _dedicated_start_drops_effort,
     _effort_channel,
     _effort_judged_at_session_start,
+    _kind_role_pins,
+    _launch_effort_note,
     _names_one_model,
     _pinned_model_shares,
     _refused_spawn_pin,
@@ -355,6 +378,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _spawn_effective_model,
     _subagent_default_effort,
     _subagent_default_model,
+    _task_kind_pins_model,
     effort_applied_note,
     effort_drop_reason,
     effort_pending_note,
@@ -394,6 +418,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _STEER_STARTUP_WAIT_SECS,
     _SUPPRESS_CEILING,
     _SYSTEM_PREFIX,
+    _TEARDOWN_KILL_TIMEOUT,
     _TEARDOWN_REPORT_GRACE,
     _TIMEOUT_SECS,
     _TRANSIENT_CONTINUE_MSG,
@@ -426,12 +451,17 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _NEUTRAL_REAP_REASONS,
     CREW_OWN_TOOLS,
     CREW_TOOLS_WITHHELD_NOTE,
+    STALE_TURN_END_NOTE,
     AnnounceCallback,
     SubagentInfo,
     _BareStateView,
     _context_groups_field,
     _context_groups_of,
     _DoneFlag,
+    idle_since_activity,
+    queue_record_write,
+    queue_records_write,
+    seed_run_folder,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401
@@ -458,6 +488,7 @@ from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401
     visible_agent_names,
 )
 from kiro_crew.subagent_parts.start_pricing import (  # noqa: F401
+    _EFFORT_PIN_REASON,
     _SETTLED_PROJECTION_CEILING_GB,
     _SHARED_START_MIN_GB,
     _SHARED_START_SAVING_GB,
@@ -706,6 +737,7 @@ _COMPONENT_GLOBAL_BINDINGS = (
     _subagents_dir,
     _ws_result_path,
     acp_error_is_session_not_found,
+    acp_error_is_throttle,
     acp_error_is_transient,
     advance_fallback_after_activity,
     advance_fallback_candidate,

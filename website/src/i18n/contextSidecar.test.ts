@@ -61,6 +61,7 @@ import { describe, it, expect } from 'vitest'
 import { CATALOGS as RUNTIME_CATALOGS } from './catalogs'
 import { DEFAULT_LANGUAGE } from './languages'
 import contextSidecar from './en.context.json'
+import { inKeyOrder, replayConflicts, replayEntries, replayRange } from '../../scripts/lib/i18n-context-order.mjs'
 
 /** Flatten a nested catalog to dotted leaf paths → string values. */
 function flatten(obj: unknown, prefix = ''): Record<string, string> {
@@ -140,6 +141,19 @@ describe('en.context.json shape', () => {
     expect(Object.keys(contextSidecar).sort()).toEqual(['_comment', 'entries'])
   })
 
+  it('keeps entries in key order, so branches that each add one merge cleanly', () => {
+    // A new entry goes where its key sorts, never at the end: two branches that
+    // each add one then change different lines, and git merges them unless the
+    // keys sort next to each other.
+    const keys = Object.keys(ENTRIES)
+    const sorted = Object.keys(inKeyOrder(ENTRIES))
+    const misplaced = keys.filter((key, index) => key !== sorted[index])
+    expect(
+      misplaced,
+      `entries out of key order; run \`npm run i18n:context:sort\` in website/:\n  ${misplaced.slice(0, 10).join('\n  ')}`,
+    ).toEqual([])
+  })
+
   it('is a sidecar, so no description can orphan a translation', () => {
     // The point of the whole mechanism: descriptions live outside the catalogs
     // the runtime loads, so editing one can never change a translation key.
@@ -214,5 +228,76 @@ describe('opaque-key coverage', () => {
       `these are D1 fragments, not abbreviations — delete the key in Phase 3 instead of ` +
         `describing it:\n  ${described.map(k => `${k} = ${JSON.stringify(EN[k])}`).join('\n  ')}`,
     ).toEqual([])
+  })
+})
+
+describe('replaying a branch onto the key-ordered sidecar', () => {
+  const parent = { 'a.kept': 'Kept as the parent had it.', 'b.edited': 'Old text.', 'c.dropped': 'Dropped by the branch.' }
+  const revision = { 'a.kept': 'Kept as the parent had it.', 'b.edited': 'New text.', 'z.added': 'Added by the branch.' }
+  const onMain = {
+    'a.kept': 'Reworded on main since the fork.',
+    'b.edited': 'Old text.',
+    'c.dropped': 'Dropped by the branch.',
+    'm.main': 'Added on main.',
+  }
+
+  it('applies the keys the branch added, changed and deleted', () => {
+    const replayed = replayEntries(onMain, parent, revision)
+    expect(replayed).toMatchObject({ 'b.edited': 'New text.', 'z.added': 'Added by the branch.' })
+    expect(replayed).not.toHaveProperty('c.dropped')
+    expect(replayConflicts(onMain, parent, revision)).toEqual([])
+  })
+
+  it("keeps main's own changes to keys the branch did not touch", () => {
+    expect(replayEntries(onMain, parent, revision)).toMatchObject({
+      'a.kept': 'Reworded on main since the fork.',
+      'm.main': 'Added on main.',
+    })
+  })
+
+  // One key, every way main and the branch can each leave, change, add or delete it
+  // since the fork. A missing value is a key that side does not have.
+  type SameKeyCase = { name: string; fork?: string; main?: string; branch?: string; conflict: boolean; replayed?: string }
+  const sameKeyCases: SameKeyCase[] = [
+    { name: 'the branch changed it and main did not', fork: 'Old.', main: 'Old.', branch: 'Branch.', conflict: false, replayed: 'Branch.' },
+    { name: 'main changed it and the branch did not', fork: 'Old.', main: 'Main.', branch: 'Old.', conflict: false, replayed: 'Main.' },
+    { name: 'both changed it to the same text', fork: 'Old.', main: 'Same.', branch: 'Same.', conflict: false, replayed: 'Same.' },
+    { name: 'both changed it to different text', fork: 'Old.', main: 'Main.', branch: 'Branch.', conflict: true, replayed: 'Main.' },
+    { name: 'main changed it and the branch deleted it', fork: 'Old.', main: 'Main.', conflict: true, replayed: 'Main.' },
+    { name: 'main deleted it and the branch changed it', fork: 'Old.', branch: 'Branch.', conflict: true },
+    { name: 'both deleted it', fork: 'Old.', conflict: false },
+    { name: 'both added it with different text', main: 'Main.', branch: 'Branch.', conflict: true, replayed: 'Main.' },
+    { name: 'both added it with the same text', main: 'Same.', branch: 'Same.', conflict: false, replayed: 'Same.' },
+  ]
+  const holding = (value?: string): Record<string, string> => (value === undefined ? {} : { key: value })
+
+  it.each(sameKeyCases)("when $name, it names a conflict only where a merge would, and keeps main's value there", c => {
+    const [fork, onMainNow, branch] = [holding(c.fork), holding(c.main), holding(c.branch)]
+    expect(replayConflicts(onMainNow, fork, branch)).toEqual(c.conflict ? [['key', c.main, c.branch]] : [])
+    expect(replayEntries(onMainNow, fork, branch)).toEqual(holding(c.replayed))
+  })
+
+  it('names conflicting keys in key order', () => {
+    const fork = { b: 'Old.', a: 'Old.' }
+    expect(replayConflicts({ b: 'Main.', a: 'Main.' }, fork, { b: 'Branch.', a: 'Branch.' })).toEqual([
+      ['a', 'Main.', 'Branch.'],
+      ['b', 'Main.', 'Branch.'],
+    ])
+  })
+
+  it.each([
+    ['REBASE_HEAD', { base: 'REBASE_HEAD^', tip: 'REBASE_HEAD' }],
+    ['abc..HEAD', { base: 'abc', tip: 'HEAD' }],
+    ['', null],
+    ['..HEAD', null],
+    ['abc..', null],
+    ['abc...HEAD', null],
+    ['HEAD~2..HEAD~1..HEAD', null],
+  ])('reads --replay %j as the range it names, or refuses it', (argument, range) => {
+    expect(replayRange(argument)).toEqual(range)
+  })
+
+  it('orders keys by code unit, the way the file is written', () => {
+    expect(Object.keys(inKeyOrder({ b: '', 'a.z': '', A: '', a: '' }))).toEqual(['A', 'a', 'a.z', 'b'])
   })
 })

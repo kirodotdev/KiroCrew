@@ -100,6 +100,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_pending_root": ("function", False, "skills"),
     "_pending_scripts_verdict": ("function", False, "skills_review"),
     "_pending_scripts_verdict_at": ("function", False, "skills_review"),
+    "_project_catalog_rows": ("function", False, "skills"),
     "_prune_versions": ("function", False, "skills"),
     "_rank_key": ("function", False, "skills"),
     "_read_candidate_pinned": ("function", False, "skills_review"),
@@ -114,6 +115,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_redact_file_in_place": ("function", False, "skills_review"),
     "_redact_text": ("staticmethod", False, "skills_review"),
     "_redact_validation_report": ("function", False, "skills_review"),
+    "_refresh_edition_paths": ("function", False, "skills_discovery"),
     "_repo_scope_satisfied": ("staticmethod", False, "skills_selection"),
     "_request_catalog_refresh": ("function", False, "skills"),
     "_resolve_path": ("function", False, "skills"),
@@ -138,6 +140,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "approve_pending_skill_checked": ("function", False, "skills_review"),
     "approve_pending_update_checked": ("function", False, "skills_review"),
     "archive_auto_skill": ("function", False, "skills"),
+    "audit": ("function", False, "skills"),
     "catalog_project_skills": ("function", False, "skills_review"),
     "catalog_status": ("function", False, "skills"),
     "close": ("function", False, "skills"),
@@ -173,6 +176,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "resolve_ledger_aliases": ("function", False, "skills"),
     "resolve_tool_read_keys": ("function", False, "skills"),
     "restore_auto_skill": ("function", False, "skills"),
+    "restore_builtin": ("function", False, "skills_builtin_restore"),
     "run_skill_lifecycle": ("function", False, "skills"),
     "scoped_skills": ("function", False, "skills_selection"),
     "search_skills": ("function", False, "skills"),
@@ -185,6 +189,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "sync_builtins": ("function", False, "skills_builtin_sync"),
     "trigger_hint": ("function", False, "skills"),
     "update_auto_skill": ("function", False, "skills"),
+    "uninstalled_builtins": ("function", False, "skills_builtin_restore"),
     "update_skill": ("function", False, "skills"),
 }
 
@@ -436,9 +441,7 @@ def test_a_moved_exception_keeps_the_facade_module_name() -> None:
         assert cls.__module__ == ("kiro_crew.skills" if name in named else home), name
 
 
-# --------------------------------------------------------------------------- #
 # The facade mirror
-# --------------------------------------------------------------------------- #
 
 
 def _index() -> _facade_mirror.MirrorIndex:

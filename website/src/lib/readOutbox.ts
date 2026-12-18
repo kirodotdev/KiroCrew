@@ -3,6 +3,7 @@
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { newerTs } from './slotReadRelay'
 import { readCovers } from '../store/dashboard/unread'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export const READ_OUTBOX_KEY = 'mc-read-outbox'
 export const READ_OUTBOX_MAX = 500
@@ -60,3 +61,9 @@ export const queuedReads = (): Record<string, string> => {
 /** Send every kept read once through *send*, after any write queued before it; a new socket calls this as it opens. */
 export const resendKeptReads = (send: (slot: string, readTs: string) => void): void =>
   locked(() => { for (const [slot, readTs] of Object.entries(queuedReads())) send(slot, readTs) })
+
+/** Test seam: no read waits for its write; the kept reads stay in storage. */
+export function __resetReadOutboxForTests(): void {
+  pending.clear()
+}
+registerModuleStateReset(__resetReadOutboxForTests)

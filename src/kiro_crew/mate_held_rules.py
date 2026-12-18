@@ -181,7 +181,7 @@ def _pieces(policy: dict[str, Any]) -> list[tuple[str, dict[str, Any], list[str]
         for tool, entry in settings.items():
             # Not narrowed to ``tool:<name>`` as a hook is: a setting limits what the
             # tool reaches, and a harness with no such tool (KAS, Claude) reaches it
-            # through the shell, so ``use_aws`` settings keep every call held.
+            # through the shell, so a ``use_aws`` entry that limits keeps every call held.
             cap = _capability_of_tool(str(tool)) or ANY
             paths = settings_paths(cap, entry, _GRANT_ONLY_SETTINGS)
             out.append((cap, {"toolsSettings": {tool: entry}}, paths))
@@ -379,13 +379,19 @@ def _is_bots(entry: Any, member_id: str) -> TypeGuard[dict[str, Any]]:
 
 
 def _as_shown(rules: Any) -> list[Any]:
-    """*rules* as the Profile tab shows them: each ``text`` with its credentials redacted."""
+    """*rules* as the Profile tab shows them: each ``text`` and each string in
+    ``paths`` with its credentials redacted."""
     from kiro_crew.security import redact
 
     shown: list[Any] = []
     for rule in rules or []:
         if isinstance(rule, dict) and isinstance(rule.get("text"), str):
             rule = {**rule, "text": redact(rule["text"])}
+        if isinstance(rule, dict) and isinstance(rule.get("paths"), list):
+            rule = {
+                **rule,
+                "paths": [redact(p) if isinstance(p, str) else p for p in rule["paths"]],
+            }
         shown.append(rule)
     return shown
 
@@ -443,8 +449,7 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
     An ask its old agent *source* states stays. When that agent cannot be read the
     file is left as it is, so it only asks more.
     """
-    from kiro_crew.config import paths as paths_mod
-    from kiro_crew.mate_config import write_mate_spec
+    from kiro_crew.mate_config import mate_config_path, write_mate_spec
     from kiro_crew.mate_mount_repair import _old_agent
     from kiro_crew.mate_policy_repair import _without_bare_asks
 
@@ -455,7 +460,7 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
     if not asks:
         return
     try:
-        path = paths_mod.mate_agents_dir() / f"{name}.json"
+        path = mate_config_path(name)
         try:
             mate_file = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1135,17 +1140,24 @@ _NOTICE_TEXT_CAP = 300
 def card_notice(held: list[str]) -> str:
     """The line an approval card shows when held limits *held* (their texts) made it ask.
 
-    It names the limits, so a person under Trust can tell why this call asks. It
-    points to no list: no dashboard surface shows held limits yet. The stored text
-    came from the old agent's file and may name a secret: the surface that shows it
-    redacts it first.
+    It names the limits, so a person under Trust can tell why this call asks, and
+    the list that holds them: the "Asks you first" section of the Bot's Profile
+    tab, where a person ends them (:func:`release_held`), left out while the record
+    cannot be read. The stored text came from the old agent's file and may name a
+    secret: the surface that shows it redacts it first.
     """
     quoted = "; ".join(dict.fromkeys(t for t in held if t)) or UNREADABLE
     if len(quoted) > _NOTICE_TEXT_CAP:
         quoted = quoted[: _NOTICE_TEXT_CAP - 1] + "…"
-    return (
+    notice = (
         "Auto-approve not applied: this bot kept a limit from its old settings that "
         f"asks you each time ({quoted})."
+    )
+    if quoted == UNREADABLE:
+        return notice
+    return (
+        f"{notice} Its Profile tab lists it under "
+        '"Asks you first", where you can stop these asks.'
     )
 
 

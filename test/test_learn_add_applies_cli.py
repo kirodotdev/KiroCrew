@@ -92,9 +92,9 @@ def test_an_omitted_tier_stores_no_applies(tmp_path, capsys) -> None:
     assert "applies" not in row
 
 
-def test_a_stated_tier_reaches_the_origin_gate_in_an_agent_session(tmp_path, capsys) -> None:
-    # Shadow mode only records, so the stored tier is the one the gate was handed.
-    _run(tmp_path, _parse(_RULE, "--applies", "always"), gate="shadow", in_agent_session=True)
+def test_a_stated_tier_is_kept_in_an_agent_session_with_the_gate_off(tmp_path, capsys) -> None:
+    # With the origin gate off nothing is gated, so the stated tier is stored as given.
+    _run(tmp_path, _parse(_RULE, "--applies", "always"), gate="off", in_agent_session=True)
 
     assert "Saved:" in capsys.readouterr().out
     [row] = _stored(tmp_path)

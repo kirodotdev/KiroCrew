@@ -503,7 +503,7 @@ class TestModes:
         _child(state, "chat-2", caller)
         ran: dict[str, str] = {}
 
-        async def _fake_run_chat(_state, slot, prompt):
+        async def _fake_run_chat(_state, slot, prompt, **_kwargs):
             ran["prompt"] = prompt
 
         monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -710,6 +710,99 @@ class TestATargetThatNeverAnswers:
         assert "UNKNOWN" in by_target["chat-3"]["error"]
         assert "Re-sending the same text is safe" not in by_target["chat-3"]["error"]
         assert by_target["chat-4"]["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_queue_drain_keeps_its_target_audit(self, tmp_path, monkeypatch):
+        """A queue-mode send to an idle target with entries waiting drains that queue.
+
+        The drain waits on the slot lock, so the broadcast bound can cancel the send
+        there, after the target gate allowed it and the text was queued. The send's
+        frame must still audit the unknowable outcome before re-raising.
+        """
+        from kiro_crew.dashboard import session_deliver
+
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        for name in ("chat-2", "chat-4"):
+            _busy(_child(state, name, caller))
+        idle = _child(state, "chat-3", caller)
+        idle._queue.append({"id": "older-entry", "content": "an older queued message"})
+
+        never = asyncio.Event()
+        expire = _bound_expires_at_the_hang(monkeypatch)
+
+        async def _drain_hangs(_state, slot):
+            assert slot is idle
+            expire()
+            await never.wait()
+            return []
+
+        audits: list[dict] = []
+        monkeypatch.setattr(session_deliver, "_drain_idle_queue", _drain_hangs)
+        monkeypatch.setattr(sc, "_audit", lambda **kwargs: audits.append(kwargs))
+
+        out = await sc.broadcast_to_targets(
+            state,
+            caller_session_key=_key(caller),
+            message="rebase first",
+            mode="queue",
+            all_created=True,
+        )
+        never.set()
+
+        rows = [row for row in audits if row["operation"] == "send" and row["slot_key"] == "chat-3"]
+        assert [row["outcome"] for row in rows] == ["cancelled"]
+        assert rows[0]["detail"]["delivery_result"] == "unknown"
+        # The text was queued behind the older entry before the drain stalled.
+        assert [item["id"] for item in idle._queue][0] == "older-entry"
+        assert len(idle._queue) == 2
+        by_target = {row["target"]: row for row in out["results"]}
+        assert by_target["chat-3"]["code"] == "delivery_timeout"
+        assert by_target["chat-4"]["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_drain_that_started_the_text_never_advises_resending(
+        self, tmp_path, monkeypatch
+    ):
+        """The drain can take this very text off the queue and start it before the
+        bound cancels the send. No queued copy is left to show it, so the row must
+        read UNKNOWN, never "safe to re-send": a re-send would run it twice."""
+        from kiro_crew.dashboard import session_deliver
+
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        idle = _child(state, "chat-2", caller)
+        idle._queue.append({"id": "older-entry", "content": "an older queued message"})
+
+        never = asyncio.Event()
+        expire = _bound_expires_at_the_hang(monkeypatch)
+
+        async def _drain_starts_everything_then_hangs(_state, slot):
+            assert slot is idle
+            started = [item["id"] for item in slot._queue]
+            slot._queue.clear()
+            expire()
+            await never.wait()
+            return started
+
+        monkeypatch.setattr(
+            session_deliver, "_drain_idle_queue", _drain_starts_everything_then_hangs
+        )
+
+        out = await sc.broadcast_to_targets(
+            state,
+            caller_session_key=_key(caller),
+            message="run exactly once",
+            mode="queue",
+            all_created=True,
+        )
+        never.set()
+
+        row = out["results"][0]
+        assert row["code"] == "delivery_timeout"
+        assert "UNKNOWN" in row["error"]
+        assert "Re-sending the same text is safe" not in row["error"]
+        assert idle._queue == []
 
     @pytest.mark.asyncio
     async def test_a_consumed_steer_timing_out_in_containment_stop_is_not_safe_to_resend(
@@ -1062,7 +1155,7 @@ class TestTheShieldedSteerDelivery:
         client = MagicMock()
         client.supports_steer = True
 
-        async def _steer(_message):
+        async def _steer(_message, *, origin: str = "user"):
             expire()
             await release.wait()
             return True
@@ -1806,7 +1899,7 @@ class TestBlockingFindingRegressions:
 
         async def _consume_then_hang(state_, **kwargs):
             progress = kwargs["_delivery_progress"]
-            progress.steer_await_entered = True
+            progress.handover_await_entered = True
             await never.wait()
 
         with patch.object(sc, "BROADCAST_TARGET_ALLOWANCE_SECS", 0.05):
@@ -1849,11 +1942,11 @@ class TestBlockingFindingRegressions:
         }
         assert {"_pending_steers", "_queue"} <= slot_reads
         assert "_steer_delivery_ids" not in slot_reads
-        assert "steer_await_entered" in progress_reads
+        assert "handover_await_entered" in progress_reads
         # No second progress flag: a field the classifier cannot act on is not a
-        # fact it keeps. A flag set only once ``steer_await_entered`` already is
+        # fact it keeps. A flag set only once ``handover_await_entered`` already is
         # answers the same, so its value never changes a reported outcome.
-        assert progress_reads == {"steer_await_entered"}
+        assert progress_reads == {"handover_await_entered"}
 
     def test_an_unauthorized_title_refusal_does_not_disclose_the_resolved_key(self, tmp_path):
         """A fenced caller gets its own spelling back, never a private slot key."""

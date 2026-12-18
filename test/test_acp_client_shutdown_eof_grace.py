@@ -8,7 +8,9 @@ lock behind.
 These tests run a real child in its own process group, because the contract is
 what happens to real processes: the lock file is gone, and nothing that ignores
 the close outlives the shutdown -- neither the agent, nor a child it left in its
-group, nor one that was never recorded.
+group, nor one that was never recorded. The stops that end an agent mid-session (a
+gate tripwire, the tool-stall watchdog, the retire of a steer that ignored its cancel, a
+failed fresh conversation) end a job its shell left in its session the same way.
 
 POSIX only. On Windows ``_kill_process`` drains the tree through pinned handles
 before it reaches the pipes, so it never waits and these paths do not exist.
@@ -26,8 +28,18 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kiro_crew import _process_group_supervisor, platform_compat
+from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import client_lifecycle
-from kiro_crew.acp.client import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO, AcpClient
+from kiro_crew.acp.client import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_KIRO,
+    AcpClient,
+    AcpError,
+    AcpProcessDied,
+    AcpToolGateUnroutable,
+)
+from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 pytestmark = pytest.mark.skipif(
@@ -376,3 +388,84 @@ async def test_shutdown_ends_a_job_the_agent_left_in_its_session(started, monkey
         if not _gone(other.pid, starts[other.pid]):
             other.kill()
         await await_until(asyncio.ensure_future(other.wait()), what="the second agent's exit")
+
+
+async def _trip_a_gate(client: AcpClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gate tripwire: an MCP control came to govern a MiMo Code session mid-session."""
+    client._acp_backend = ACP_BACKEND_MIMOCODE
+    client._mimocode_governed_stop = ("an mcp control governs this session", "Start a new chat.")
+    with pytest.raises(AcpToolGateUnroutable):
+        await client._tripwire_mimocode_governed_mcp(JsonRpcMessage(method="session/update"))
+
+
+async def _stall_a_tool(client: AcpClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool-stall watchdog: a tool was dispatched and nothing has come back since."""
+    monkeypatch.setattr(acp_client, "_TOOL_STALL_TIMEOUT", 0.0)
+    client._turn_done.clear()
+    client._tool_dispatched = True
+    client._stale_eligible = False
+    client._last_activity = 0.0
+
+    async def _silent_read(timeout: float = 0.0) -> None:
+        await asyncio.sleep(0)
+
+    client._read_message = _silent_read  # type: ignore[method-assign]
+    client._is_process_alive = lambda: True  # type: ignore[method-assign]
+    with pytest.raises(AcpProcessDied, match="tool stalled"):
+        async for _ in client._prompt_loop(req_id=1, timeout=FALLBACK_TIMEOUT_SECS):
+            pass
+
+
+async def _retire_a_steer(client: AcpClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The steer retire: a loop a steer started did not stop on its cancel."""
+    client._orphan_steers = {7}
+    client._orphan_steers_process = client._process
+    client._write_steer_cancel = AsyncMock()  # type: ignore[method-assign]
+    client._read_steer_answers = AsyncMock()  # type: ignore[method-assign]
+    with pytest.raises(AcpProcessDied, match="did not stop on cancel"):
+        await client._settle_orphan_steers()
+
+
+async def _fail_a_fresh_conversation(client: AcpClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fresh conversation on a reused claude adapter fails, and the adapter is stopped."""
+    claude = AcpClient(acp_backend=ACP_BACKEND_CLAUDE, work_dir=client._work_dir)
+    for name in ("_process", "_pid", "_start_time", "_child_pids"):
+        setattr(claude, name, getattr(client, name))
+    claude._session_id = "sess-1"
+    claude._seed_session_settings = AsyncMock(  # type: ignore[method-assign]
+        side_effect=AcpError("the settings seed failed")
+    )
+    with pytest.raises(AcpError, match="the settings seed failed"):
+        await claude.new_conversation()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not _process_group_supervisor.can_reap(),
+    reason="the pinned terminator needs Linux and a kernel that pins processes with pidfd_open",
+)
+@pytest.mark.parametrize(
+    "stop",
+    [_trip_a_gate, _stall_a_tool, _retire_a_steer, _fail_a_fresh_conversation],
+    ids=["gate-tripwire", "tool-stall", "steer-retire", "fresh-conversation"],
+)
+@pytest.mark.asyncio
+async def test_a_mid_session_stop_ends_a_job_the_agent_left_in_its_session(
+    started, monkeypatch, stop
+):
+    """Stopping an agent mid-session ends what its shell left behind, as a shutdown does.
+
+    These stops kill the agent without a shutdown and forget its process, and the
+    next turn starts a new one, so a job left in the old agent's session outside its
+    tree is read by no later teardown: it has to be read and ended by the stop itself.
+    """
+    client, proc, _, (job,) = await started("session")
+    job_start = platform_compat.get_process_start_id(job)
+    assert os.getsid(job) == proc.pid and os.getpgid(job) == job
+
+    await stop(client, monkeypatch)
+
+    await async_wait_until(
+        lambda: _gone(job, job_start),
+        off_loop=True,
+        describe=lambda: f"session job {job} outlived the stop",
+    )

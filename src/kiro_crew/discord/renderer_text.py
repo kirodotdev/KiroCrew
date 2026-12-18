@@ -19,6 +19,7 @@ from kiro_crew.discord.client import DISCORD_MAX_TEXT
 from kiro_crew.messaging.display_safety import outside_redaction_tags, redact_for_display
 from kiro_crew.messaging.outbound_files import protected_ref_spans
 from kiro_crew.messaging.renderer import chunk_text, split_options_trailer
+from kiro_crew.messaging.split import rewrite_outside_fences
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -56,9 +57,15 @@ def _strip_steering(text: str) -> str:
     including an UNCLOSED trailing fragment still streaming in (see the
     Telegram renderer for the show-then-vanish rationale)."""
     cleaned = strip_steering_acks(text)
-    cleaned = re.sub(r"\[STEERING\b[^\]\r\n]*$", "", cleaned)  # unclosed, streaming
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned
+    # A match cannot start before the last character that ends it, so the literal
+    # runs on the text after that point only. A final newline stays in the tail
+    # because ``$`` also matches just before it.
+    last_end = max(cleaned.rfind("]"), cleaned.rfind("\r"))
+    bound = max(last_end, cleaned.rfind("\n", 0, len(cleaned) - 1)) + 1
+    tail = re.sub(r"\[STEERING\b[^\]\r\n]*$", "", cleaned[bound:])  # unclosed, streaming
+    cleaned = cleaned[:bound] + tail
+    # A blank line inside a code block separates code, so only the prose is capped.
+    return rewrite_outside_fences(cleaned, lambda prose: re.sub(r"\n{3,}", "\n\n", prose))
 
 
 def _delivered_form(source: str) -> str:

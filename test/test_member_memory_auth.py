@@ -1,5 +1,6 @@
 """Ordinary authentication stays independent of canonical memory routing."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -22,8 +23,11 @@ async def test_internal_request_captures_one_member_before_other_work(env):
     scope = await _shared.member_request_scope(req)
     assert scope.store == "member-alice"
     await env.bind_session_async("dashboard:bob", "member-bob")
-    bind_session_execution(
-        "dashboard:alice", read_session_execution("dashboard:bob"), replace_existing=True
+    await asyncio.to_thread(
+        bind_session_execution,
+        "dashboard:alice",
+        read_session_execution("dashboard:bob"),
+        replace_existing=True,
     )
     again = await _shared.member_request_scope(req)
     assert again is scope
@@ -90,7 +94,7 @@ async def test_missing_canonical_member_is_not_global(env):
     from kiro_crew.history import ConversationLog
 
     key = "dashboard:missing"
-    ConversationLog().update_metadata(key, {"memory_store": "member-bob"})
+    await asyncio.to_thread(ConversationLog().update_metadata, key, {"memory_store": "member-bob"})
     scope = await _shared.member_request_scope(request(env, session=key, internal=True))
     assert not scope.verified
     assert scope.store is None
@@ -273,6 +277,11 @@ def test_unknown_process_incarnation_never_bootstraps_owner(monkeypatch):
 def test_unknown_or_sandboxed_host_provenance_refuses_owner(monkeypatch, platform, answer):
     monkeypatch.setattr(auth.sys, "platform", platform)
     monkeypatch.setattr(auth.platform_compat, "process_namespaces_match", lambda *a: answer)
+    monkeypatch.setattr(
+        auth.platform_compat,
+        "process_mount_namespaces_match_without_user_namespaces",
+        lambda *a: None,
+    )
     monkeypatch.setattr(auth.platform_compat, "process_is_sandboxed", lambda *a: answer)
     assert not auth._verified_host_process(123)
 

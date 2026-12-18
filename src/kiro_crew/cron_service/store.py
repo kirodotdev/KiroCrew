@@ -22,7 +22,7 @@ import math
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -41,11 +41,17 @@ from kiro_crew.cron_service.zone_default_migration import (
     LOCAL_DEFAULT_STORE_VERSION,
     predates_local_default,
 )
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
 
 logger = logging.getLogger("kiro_crew.cron")
 
-_CRONS_FILE = "crons.json"
+#: The directory that holds the job store. The sandbox seals this DIRECTORY read-only: a
+#: bind on the file itself is detached by the gateway's temp-file-and-rename save, a
+#: bind on the directory is not (``sandbox_leaves``).
+STORE_DIR = "cron-store"
+#: The store's path under the data home. Joins like a file name: ``base / _CRONS_FILE``.
+_CRONS_FILE = f"{STORE_DIR}/crons.json"
 
 
 #: 3: an empty job zone under an empty config zone is the host's zone, not UTC
@@ -132,20 +138,48 @@ def cron_store_lock(
 
     Off the event loop ONLY: the spin sleeps. Raises :class:`CronStoreBusy` after
     *timeout*. The lock file is opened without truncating so a contending opener
-    on Windows does not crash at open() before the spin starts.
+    on Windows does not crash at open() before the spin starts, and an open that
+    another process's handle refuses waits inside the same *timeout*
+    (:func:`_enter_lock_file`).
     """
     store_dir.mkdir(parents=True, exist_ok=True)
+    # Beside the store's directory, not in it: that directory is read-only in the
+    # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
-    with platform_compat.open_lock_file(lock) as lock_fd:
+    with ExitStack() as stack:
+        lock_fd = _enter_lock_file(stack, lock, deadline, poll)
         while not platform_compat.try_acquire_lock(lock_fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(lock_fd, lock.name, timeout, logger):
+                    break
                 raise CronStoreBusy(f"Could not acquire cron store lock within {timeout:g}s")
             time.sleep(poll)
         try:
             yield
         finally:
             platform_compat.release_lock(lock_fd)
+
+
+def _enter_lock_file(stack: ExitStack, lock: Path, deadline: float, poll: float) -> int:
+    """Open *lock* into *stack*, waiting until *deadline* while a Windows handle refuses it.
+
+    On Windows another process holding the sidecar without write sharing (a backup
+    or sync client) makes the open raise ``PermissionError``, which would fail the
+    lock at once instead of inside its timeout (GH-52488). The open is retried
+    only while :func:`platform_compat.file_held_open_elsewhere` sees that hold; any
+    other refusal, a POSIX one, or one past *deadline* raises as before. A hold
+    that ended before the probe gets one more open, so a release is never missed.
+    """
+    while True:
+        try:
+            return stack.enter_context(platform_compat.open_lock_file(lock))
+        except PermissionError:
+            if not platform_compat.IS_WINDOWS or time.monotonic() >= deadline:
+                raise
+            if not platform_compat.file_held_open_elsewhere(lock):
+                return stack.enter_context(platform_compat.open_lock_file(lock))
+        time.sleep(poll)
 
 
 def _is_representable_number(value: Any) -> bool:
@@ -378,8 +412,10 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         managed_by=_guard_str("managed_by"),
         app_manifest_digest=_guard_str("app_manifest_digest"),
         silent=j.get("silent", False),
+        header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
         person_owner_key=_guard_str("person_owner_key"),
+        released_app_origin=_guard_str("released_app_origin"),
         owner_member_id=_guard_str("owner_member_id"),
         owner_approval_mode=_guard_str("owner_approval_mode"),
         last_posted_hash=_guard_str("last_posted_hash"),
@@ -388,6 +424,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         last_failure_hash=_guard_str("last_failure_hash"),
         last_failure_at=_guard_num("last_failure_at", 0.0),
         consecutive_failures=_guard_num("consecutive_failures", 0),
+        limit_hold_until=_guard_num("limit_hold_until", 0.0),
         skip_dates=_str_list("skip_dates"),
         timezone=_guard_str("timezone"),
         persistent_session=j.get("persistent_session", True),
@@ -398,6 +435,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         on_tab_close="fresh" if j.get("on_tab_close") == "fresh" else "resume",
         folder_id=_guard_str("folder_id"),
         chat_folder_id=_guard_str("chat_folder_id"),
+        target_session_key=_guard_str("target_session_key"),
         project_path=_guard_str("project_path"),
         model=_guard_str("model"),
         last_retry_count=_guard_num("last_retry_count", 0),
@@ -414,6 +452,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         auto_pause_after_failures=_guard_num("auto_pause_after_failures", _AUTO_PAUSE_THRESHOLD),
         alert_after_failures=_guard_num("alert_after_failures", _ALERT_AFTER_DEFAULT),
         strict_schedule=j.get("strict_schedule", False),
+        wait_for_host_sign_in=j.get("wait_for_host_sign_in") is not False,
         script=_selector_str("script"),
         command=_selector_str("command"),
         timeout=_guard_num("timeout", 0),
@@ -423,6 +462,14 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         secret_env_pending_pin=_guard_str("secret_env_pending_pin"),
         secret_env_pending_ts=_guard_num("secret_env_pending_ts", 0.0),
         secret_env_resurfaced_pin=_guard_str("secret_env_resurfaced_pin"),
+        # Anything but a list of strings loads as no allowed rule, so the job still runs.
+        deny_rule_allows=(
+            list(_allows)
+            if isinstance(_allows := j.get("deny_rule_allows"), list)
+            and all(isinstance(r, str) for r in _allows)
+            else []
+        ),
+        deny_rule_allows_pin=_guard_str("deny_rule_allows_pin"),
     )
     # Measured on what the save writes back, so a coerced field does not count.
     # Skipping the record rather than clearing the field keeps a too-deep
@@ -468,9 +515,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
 
     * ``OSError`` — no file at all (every fresh install), permissions, or a
       directory where the file should be.
-    * ``UnicodeError`` — invalid UTF-8 on disk. The explicit encoding matches
-      :func:`~kiro_crew.atomic_write.atomic_write`, not the caller's locale.
-    * ``ValueError`` / ``TypeError`` — unparseable JSON.
+    * ``ValueError`` / ``TypeError`` — unparseable JSON, or bytes that are not
+      JSON text (``UnicodeDecodeError`` is a ``ValueError``). The bytes are
+      parsed as :func:`decode_store` parses them for :meth:`CronService._load`
+      (UTF-8 with or without a byte-order mark, or UTF-16/32, never the
+      caller's locale), so a store the scheduler loads is read here too.
     * ``RecursionError`` — deeply nested JSON; it is a ``RuntimeError``, not a
       ``ValueError``, so a decode-error tuple would miss it.
     * Shape — not an object holding a ``jobs`` list (``[]``, a scalar,
@@ -486,11 +535,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
     store still aborts an import or snapshot merge.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+        raw = path.read_bytes()
+    except OSError:
         # An ABSENT store is the fresh-install case: nothing to load is not a
         # fault. A path that is PRESENT but unusable — a directory, a broken
-        # symlink, unreadable bytes — is the opposite, since the scheduler
+        # symlink, a permission refusal — is the opposite, since the scheduler
         # loads nothing from it either and only that is worth reporting.
         # ``is_file()`` cannot draw this line: it is False for a directory and
         # for a broken symlink just as it is for a missing file. Use the
@@ -606,6 +655,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # an older build writes.
     if j.user_pause_generation:
         record["user_pause_generation"] = j.user_pause_generation
+    if j.limit_hold_until:
+        record["limit_hold_until"] = j.limit_hold_until
     if j.user_pause_requested:
         record["user_pause_requested"] = True
     # The optional ownership keys follow the same compatibility rule. An older
@@ -616,6 +667,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["app_manifest_digest"] = j.app_manifest_digest
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
+    if j.released_app_origin:
+        record["released_app_origin"] = j.released_app_origin
     if j.owner_member_id or j.owner_approval_mode:
         record["owner_member_id"] = j.owner_member_id
         record["owner_approval_mode"] = j.owner_approval_mode
@@ -627,21 +680,32 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # A job with no project directory saves to the bytes an older build wrote.
     if j.project_path:
         record["project_path"] = j.project_path
+    if j.target_session_key:
+        record["target_session_key"] = j.target_session_key
     # Written only when set, by the same rule.
     if j.new_chat_per_run:
         record["new_chat_per_run"] = True
     if j.notify_only:
         record["notify_only"] = True
+    # A job that waits for the host sign-in, the default, saves to the old bytes.
+    if j.wait_for_host_sign_in is False:
+        record["wait_for_host_sign_in"] = False
     if j.secret_env_resurfaced_pin:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
+    if j.deny_rule_allows or j.deny_rule_allows_pin:
+        record["deny_rule_allows"] = j.deny_rule_allows
+        record["deny_rule_allows_pin"] = j.deny_rule_allows_pin
     if j.on_tab_close == "fresh":
         record["on_tab_close"] = "fresh"
+    # ``""`` (no caption) is a setting, unlike ``None`` (the default caption).
+    if j.header is not None:
+        record["header"] = j.header
     # The pinned channel destination, as a pair, by the same rule.
     if j.channel_type or j.target_id:
         record["channel_type"] = j.channel_type
         record["target_id"] = j.target_id
-    # The last run's error kind, by the same rule: a job that never failed on a
-    # model throttle or capacity rejection saves to the bytes an older build wrote.
+    # The last run's error kind, by the same rule: a job whose last run stored no
+    # kind saves to the bytes an older build wrote.
     if j.last_error_kind:
         record["last_error_kind"] = j.last_error_kind
     return record
@@ -650,11 +714,12 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``person_owner_key``, ``owner_member_id`` with ``owner_approval_mode``,
+#: ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
-#: ``on_tab_close``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a non-default
-#: ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
+#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
+#: ``limit_hold_until``, ``wait_for_host_sign_in`` (written only when off), and a
+#: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
 #: stays cleared.
@@ -667,15 +732,21 @@ _KNOWN_JOB_KEYS = frozenset(
             schedule=CronSchedule(kind="cron"),
             user_pause_generation=1,
             user_pause_requested=True,
+            limit_hold_until=1.0,
             managed_by="-",
             app_manifest_digest="-",
             person_owner_key="-",
+            released_app_origin="-",
             owner_member_id="-",
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,
+            wait_for_host_sign_in=False,
             secret_env_resurfaced_pin="-",
+            deny_rule_allows=["-"],
+            deny_rule_allows_pin="-",
             on_tab_close="fresh",
+            header="-",
             channel_type="-",
             target_id="-",
             last_error_kind="-",
@@ -964,7 +1035,8 @@ def quarantine_dir(store: Path) -> Path:
     hidden as the store was, and an agent cannot plant a copy for doctor to
     tell the user to restore.
     """
-    return store.parent / "cron-history" / "quarantine"
+    home = store.parent.parent if store.parent.name == STORE_DIR else store.parent
+    return home / "cron-history" / "quarantine"
 
 
 def quarantine_copies(store: Path) -> list[Path]:

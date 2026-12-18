@@ -32,6 +32,7 @@ from pipeline_conductor_claim_preflight_helpers import (
 )
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestAPartialScanKeepsWhatItConfirmed:
@@ -89,9 +90,7 @@ class TestAPartialScanKeepsWhatItConfirmed:
         assert "risk=high" in out
 
 
-# --------------------------------------------------------------------------- #
 # the read-only guard — the no-write property, enforced not promised
-# --------------------------------------------------------------------------- #
 
 
 class TestNoWrites:
@@ -166,9 +165,7 @@ class TestNoWrites:
                 assert argv[3] in {"rev-parse", "merge-base", "grep"}, argv
 
 
-# --------------------------------------------------------------------------- #
 # end to end, over a stubbed forge
-# --------------------------------------------------------------------------- #
 
 
 def a_xref(number: int, *, repo: str = REPO) -> dict:
@@ -1222,5 +1219,6 @@ def _git(root: Path, args: list[str]):
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return done.returncode, (done.stdout or "").strip(), (done.stderr or "").strip()

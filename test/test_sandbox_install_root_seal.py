@@ -52,9 +52,7 @@ def _host(**overrides: object) -> PlanHost:
     return PlanHost(**fields)  # type: ignore[arg-type]
 
 
-# --------------------------------------------------------------------------- #
 # Which installs are packaged.
-# --------------------------------------------------------------------------- #
 
 
 @_POSIX_ONLY
@@ -101,9 +99,7 @@ def test_this_source_checkout_is_not_sealed(monkeypatch: pytest.MonkeyPatch) -> 
     assert sandbox._resolved_install_root_targets() == []
 
 
-# --------------------------------------------------------------------------- #
 # The desktop app's staged KAS engine root rides the same seal.
-# --------------------------------------------------------------------------- #
 
 
 @_POSIX_ONLY
@@ -145,9 +141,7 @@ def test_the_bundled_kas_root_is_read_only_on_both_launchers() -> None:
     assert f'(deny file-link (subpath "{kas_root}"))' in profile
 
 
-# --------------------------------------------------------------------------- #
 # The desktop app's bundled kiro-cli directory rides the same seal.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_kiro_cli_module_reads_the_same_env_name() -> None:
@@ -245,9 +239,7 @@ def test_the_resolver_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sandbox._resolved_install_root_targets() == []
 
 
-# --------------------------------------------------------------------------- #
 # The plan seals it on both backends.
-# --------------------------------------------------------------------------- #
 
 
 @_POSIX_ONLY
@@ -348,9 +340,7 @@ def test_the_seatbelt_profile_denies_renaming_a_parent_of_the_install_root() -> 
     assert f'(deny file-write* (subpath "{_INSTALL_ANCESTORS[0]}"))' not in profile
 
 
-# --------------------------------------------------------------------------- #
 # Delegated spawns: the workspace must not expose it.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -412,9 +402,7 @@ def test_a_delegated_workspace_whose_spelling_resolves_elsewhere_is_refused_by_i
     assert sandbox.delegated_workspace_exposes_sealed_target(install_dir.parent) is None
 
 
-# --------------------------------------------------------------------------- #
 # The updater keeps working: it runs in the gateway process, never wrapped.
-# --------------------------------------------------------------------------- #
 
 _SANDBOX_WRAPPERS = frozenset(
     {"wrap_argv", "wrap_argv_async", "sandboxed_spawn_argv", "sandboxed_spawn_argv_async"}

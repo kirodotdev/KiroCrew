@@ -28,11 +28,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 
 from kiro_crew.platform.context import PlatformCompositionError, installed_context
-from kiro_crew.platform.interfaces import (
-    PROVIDER_ACTION_LOGIN,
-    ProviderAction,
-    ProviderStatus,
-)
+from kiro_crew.platform.interfaces import ProviderAction, ProviderStatus
 
 if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import SpeechProviderRegistry, SttProvider, TtsProvider
@@ -323,23 +319,24 @@ def identifies_languages(provider: Any) -> bool:
     return getattr(provider, "identifies_languages", False) is True
 
 
+# What a check may return is read by the helpers every edition provider check
+# shares (``kiro_crew.provider_checks``). They are imported where a check is read,
+# not at module scope: the config loader imports this module in every process, and
+# a check is read only where a capability list is built.
+
+
 def _text(value: object, limit: int = 200) -> Optional[str]:
     """*value* as a short one-line string, or ``None`` when it is not a usable one."""
-    if not isinstance(value, str):
-        return None
-    value = " ".join(value.split())
-    return value[:limit] or None
+    from kiro_crew.provider_checks import one_line
+
+    return one_line(value, limit)
 
 
 def _coerce_action(action: object) -> Optional[ProviderAction]:
     """Keep an ``action`` only when it is a sign-in step with a label."""
-    if action is None:
-        return None
-    kind = getattr(action, "kind", None)
-    label = _text(getattr(action, "label", None), 80)
-    if kind != PROVIDER_ACTION_LOGIN or label is None:
-        return None
-    return ProviderAction(kind=PROVIDER_ACTION_LOGIN, label=label)
+    from kiro_crew.provider_checks import coerce_action
+
+    return coerce_action(action)
 
 
 def _coerce_status(status: object) -> ProviderStatus:
@@ -370,26 +367,10 @@ _SYNC_GRACE_SECS = 1.0
 
 
 async def _bounded(make: "Callable[[], Any]", timeout: float) -> Any:
-    """Await ``make()`` on this loop for at most *timeout* seconds.
+    """:func:`provider_checks.bounded`, naming a speech provider's call in its error."""
+    from kiro_crew.provider_checks import bounded
 
-    The wait is ``asyncio.wait``, not ``wait_for``: on a timeout the provider's
-    task is cancelled and the caller gets :class:`asyncio.TimeoutError` at once,
-    even when the provider ignores or delays the cancellation.
-    """
-    task: "asyncio.Future[Any]" = asyncio.ensure_future(make())
-    try:
-        done, _ = await asyncio.wait({task}, timeout=timeout)
-    except BaseException:
-        task.cancel()
-        raise
-    if not done:
-        task.cancel()
-        raise asyncio.TimeoutError
-    if task.cancelled():
-        # The provider cancelled itself; the caller was not cancelled, so this is
-        # a failure of the call, not a cancel to pass on.
-        raise RuntimeError("the speech provider's call was cancelled")
-    return task.result()
+    return await bounded(make, timeout, what="the speech provider's call")
 
 
 def _failed(name: object, timed_out: bool) -> ProviderStatus:

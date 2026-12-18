@@ -284,6 +284,70 @@ async def test_an_unchanged_file_revalidates_to_304(installed: Path) -> None:
         assert await again.read() == b"", "a 304 carries no body"
 
 
+def _count_art_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    import kiro_crew.bounded_read as bounded_read_mod
+
+    reads: list[int] = []
+    real = bounded_read_mod.bounded_read
+
+    def counting(fh: Any, limit: int, *args: Any, **kwargs: Any) -> bytes:
+        data = real(fh, limit, *args, **kwargs)
+        reads.append(len(data))
+        return data
+
+    monkeypatch.setattr(bounded_read_mod, "bounded_read", counting)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_a_matching_revalidation_reads_none_of_the_file(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The validator comes from the descriptor's ``fstat``, so a 304 needs none of the
+    bytes. The rail revalidates every app's icon on every dashboard load."""
+    reads = _count_art_reads(monkeypatch)
+    url = f"/apps/{APP}/art/assets/icon.webp"
+    async with TestClient(TestServer(_make_app())) as client:
+        first = await client.get(url)
+        assert await first.read() == b"icon-bytes"
+        assert reads == [len(b"icon-bytes")], "precondition: a 200 reads the file"
+        reads.clear()
+        again = await client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+        assert again.status == 304
+        assert again.headers["ETag"] == first.headers["ETag"]
+        assert again.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
+    assert reads == [], "a matching revalidation read the icon it did not send"
+
+
+@pytest.mark.asyncio
+async def test_a_changed_file_is_read_and_sent_again(installed: Path) -> None:
+    url = f"/apps/{APP}/art/assets/icon.webp"
+    async with TestClient(TestServer(_make_app())) as client:
+        first = await client.get(url)
+        await first.read()
+        (installed / "assets" / "icon.webp").write_bytes(b"new-icon-bytes")
+        again = await client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+        assert again.status == 200
+        assert await again.read() == b"new-icon-bytes"
+        assert again.headers["ETag"] != first.headers["ETag"]
+
+
+@pytest.mark.asyncio
+async def test_a_matching_revalidation_still_meets_the_descriptor_checks(
+    installed: Path, tmp_path: Path
+) -> None:
+    """A hardlink leaves inode, size and mtime alone, so the validator still matches.
+    The checks run before the 304, so the alias is refused rather than revalidated."""
+    url = f"/apps/{APP}/art/assets/icon.webp"
+    async with TestClient(TestServer(_make_app())) as client:
+        first = await client.get(url)
+        await first.read()
+        os.link(installed / "assets" / "icon.webp", tmp_path / "alias.webp")
+        assert (installed / "assets" / "icon.webp").stat().st_nlink == 2, "precondition"
+        again = await client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+        assert again.status == 404
+
+
 @pytest.mark.asyncio
 async def test_a_declared_NUL_name_answers_404_not_500(
     installed: Path, monkeypatch: pytest.MonkeyPatch

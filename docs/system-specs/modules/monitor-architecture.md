@@ -140,7 +140,8 @@ A conductor does not have to remember that arm. When `work_ledger_record`
 `conductor_patrol.ensure_patrol` arms a default patrol on it: `watch:
 "work-ledger"`, gated, every 300 seconds (`PATROL_INTERVAL_SECS`), with no cycle cap and the
 `monitoring.max_runtime_secs` ceiling (7 days as shipped) as its runtime: the one
-runaway backstop (`rfc-permanent-patrol.md`). It goes through the
+runaway backstop, measured from the ledger's last activity while items are open
+(`rfc-permanent-patrol.md`). It goes through the
 same chokepoint as an agent's own `monitor_start`
 (`autonudge_authz.authorize_and_add_nudge`), create-only, as an OUTSIDE arm with
 no `initiator_slot_key`: the bind route knows the calling session but not the
@@ -154,7 +155,12 @@ default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
 to send next steps and answers to `question` or `blocked` workers with
-`session_send` and `steer: true`. `SHIPPED_PATROL_MESSAGES` retains each shipped
+`session_send` and `steer: true`, except an item that waits on a person: one whose
+`reason` is `approval`, or `needs_human` unless the conductor's own rules let it
+decide. The conductor does not answer that item itself: it records the ask with
+`work_ask_record`, which the person-wait hold below requires, and puts the
+question in its reply rather than in a blocking `ask_question` card.
+`SHIPPED_PATROL_MESSAGES` retains each shipped
 text verbatim so persisted loops still pass the fixed-payload check. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
@@ -170,11 +176,15 @@ unsupported` and `patrol_reason` (`no-loop`, `replaced-system-stopped`,
 `outside-arm-refused`, `session-cannot-host-loop`, `arm-failed`,
 `autonudge-disabled`, `no-ledger`), plus a `patrol_note` telling the conductor to arm its own
 `monitor_start` in the same turn whenever no `work-ledger` watch is active after
-the bind. The MCP tool renders all three on every bind reply. A `session_create`
+the bind. After `user-stopped` the note says instead that the loop was stopped
+and is kept: the conductor arms none and asks the user to resume or clear it in
+the goal popover, because any re-arm over a kept stop is refused. The MCP tool
+renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
 the same `ensure_patrol` on its caller, with the same fields on its reply. A
 caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
-would read nothing and fire on its timer, so the reply says what fits instead. A
+would read nothing and fire on its timer, so the reply says what fits instead;
+over a loop a person stopped it answers `user-stopped` with the kept-stop note. A
 crew caller is still refused: neither route can tell the session's own turn
 from a cron, app or sub-agent turn on the same session key, and the only path
 that can (`session_directive_apply`, through `DIRECTIVE_TOOLS` and
@@ -195,26 +205,53 @@ read included -- a loop watching something else reads no ledger, so it does not
 count. The Crew page board does not show the flag yet.
 
 A `work-ledger` watch has its own quiet floor while no worker has reported.
-Every gated loop is delivered anyway after `_MAX_QUIET_STREAK` (10) quiet
+Every other gated loop is delivered anyway after `_MAX_QUIET_STREAK` (10) quiet
 ticks. For this kind that turn is the goal-conductor skill's active check of
 each open item ("A wake with no news is a check"), so the idle floor equals the
-shipped one. The probe publishes `WorkLedgerProbe.revision`,
+shipped one, and a code check below answers most of it before the turn is
+spent. The probe publishes `WorkLedgerProbe.revision`,
 a digest of each item's worker-owned report fields (`last_report_at`,
 `status`, `summary`; `no-reports` for a board read with none yet). The conductor's own writes -- a verdict, a new item -- do not
 move it, though they still move the kernel epoch. The gate keeps it on the
 monitor as `ledger_revision`, and every delivered turn copies it to
 `ledger_delivered_revision`. While the two match, the floor is
 `_IDLE_LEDGER_QUIET_FLOOR` (10) ticks, about hourly at the 300 s patrol
-interval, and it still delivers there, which also bounds a stall the probe's
-rate limit folded forward without waking. A new worker report keeps the
-shipped floor. Report and stall
+interval. A new worker report keeps the shipped floor.
+At either floor a code check runs before the turn is spent
+(`patrol_floor._floor_check_is_quiet`: `work_ledger.floor_facts` reads the
+facts off the event loop, `ledger_floor_check.decide` judges them). It wakes on
+a worker report since the last delivered turn, an open item that is stale,
+orphaned, pending-overdue, has an undelivered report or is past its
+`budget: <N>m`, a worker that owes the next move and is neither running nor
+looping, a `done` item whose worker holds no loop that can fire, and on any
+doubt: a read error, no open item, no recorded budget. A wake delivers the
+floor turn. Quiet spends no turn and restarts the streak, so the check runs
+again one floor later. A stall the probe's rate limit folded forward is still
+caught there, because the check computes `stale` fresh from the ledger. A hard
+backstop (`patrol_floor._patrol_backstop`, `_PATROL_BACKSTOP_SECS`, 2 h) bounds
+a wrong quiet: on any quiet tick, once 2 h pass since the loop's persisted
+`last_fire_ts` (else its `created_ts`), the tick delivers without consulting the
+check. A missing or future stamp skips the check, so the floor delivers as it
+did without one. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
+One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
+in one wake body; the rest stay uncharged, and the next ticks name them in order.
+A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
+then has still moved the revision, so the next floor check wakes on it.
 The idle floor never applies while the loop's recent turns failed to start or
 errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). An unchanged reading then
+`REVIEW_REQUIRED`, or an empty review decision with merge state `BLOCKED`, which
+is what a branch rule requiring no approving review count reports while the merge
+waits on a maintainer (`gate._pr_waits_only_on_review`). That reading cannot tell a
+reviewer wait from a `BLOCKED` the owner could clear, and the longer floor is
+accepted for both. A board read whole whose passed list is longer than the
+reading keeps (only the `checks:incomplete` marker in `unknown`) still counts as
+every check finished. A mergeability GitHub is still
+computing (`UNKNOWN`) reads as its last settled value there, as in the reading
+digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
 judge's knob with the shipped floor, not with this loop's. Other cases keep
 the shipped floor.
@@ -226,7 +263,9 @@ the worker's previous report raises no wake even across the conductor's own
 writes (a `decision`, a `verdict`, an `ask`; `ledger_wake.repeats_wait`): the
 same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
-summary. A new reason or a re-worded question is news. A `done` repeat is
+summary. A new reason or a re-worded question is news. The worker's previous report is
+looked for after the item's newest `bind` only, so a new worker's first wait
+wakes the conductor even when the released worker before it said the same. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
@@ -242,6 +281,11 @@ set in the
 gate's terminal recheck cannot spend the loop's own wake), bounded by
 `_MAX_REMEMBERED_TOKENS` and `_MAX_WATCHERS_PER_ITEM`, and dropped when the item
 closes. A newer stall token replaces older ones, since only the newest can recur.
+A `done` item whose `pending` verdict named a `pending_wake_at` raises one more
+wake once that time has come (`work_ledger.is_recheck_due`): the token
+`recheck:<pending_wake_at>` in the same seen set, replacing an older recheck token,
+on the item's own budget, with the brief `reason=recheck_due status=done`
+(`ledger_wake.recheck_brief`). A verdict still wakes nobody; it records a time.
 The probe also raises host wakes that belong to no report
 (`_posture_observations`): a change of the host's memory-and-disk posture, a
 further fall at the same `tight` or `critical` level
@@ -308,6 +352,8 @@ item ids and statuses, the same text `irq` may already persist outside the store
 gated read path. `AutoNudgeService.notify_turn_complete` brings the busy-retry
 forward to `delay=0` on turn end instead of waiting for the loop deadline, and the
 per-loop wake text is held in `_pending_monitor_wake`, a `dict` keyed by loop id.
+A report pulled forward while a wake is still owed adds its briefs to that text
+rather than replacing it, so the delivered wake names each item that moved.
 
 The steered wake keeps the ROW the fire writes. `steer_into_running_turn` takes the
 loop's `nudge_meta` (`{"cycle", "loop_id"}`) and persists the steer as a `nudge` row
@@ -337,11 +383,17 @@ when it asked for one and the slot is running. `send_to_target` keeps its audien
 fence, cancellation shield and post-RPC re-gate around those calls. The autonudge
 fire calls it too, with its own turn start as `start_turn`
 (`_start_dashboard_wake_turn`, which keeps the fire's admission gate, completion
-hook, background-turn budget and run kwargs): an idle slot runs that starter,
+hook, background-turn budget and run kwargs): an idle slot whose queue already
+holds entries drains first, so the wake never runs ahead of an older entry, and a
+drain that starts a turn leaves the wake to the running-slot answer; an idle slot
+with nothing to drain runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
-fire then steers a work-ledger wake or leaves the cycle to the turn's end.
+fire then steers a work-ledger wake or leaves the cycle to the turn's end. The
+wake's text goes out as injected context, so a picture it names reaches the model
+as its path: the starter runs its turn with `_text_injected`, and a requeued
+wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
 
 The `monitoring/` package now has a different extension point:
 `models.MonitorProbe`, a structural Protocol with no behaviour inheritance, plus
@@ -417,6 +469,21 @@ to the ceiling and bound-checks only a budget the caller supplied.
 Explicit stops remain available.
 Quarantine remains inspectable even below the ordinary four-hour default.
 
+`monitoring.require_system_cli` (boolean, default `false`) decides which `gh`,
+`glab` and `az` a monitor may run (`_RELAXABLE_MONITOR_CLIS`, the three the maintainer's
+decision names); every other monitor CLI keeps the strict rule. It feeds the one decision
+`monitoring.provider_cli.monitors_require_system_cli`, which
+`resolve_provider_cli` and `resolve_monitor_gh` (the GitHub pull
+request and workflow-run providers, and the prompt loop's pull request fetcher
+`probes/gh_pr.py`) both read on every `gh`, `glab` or `az` probe. A `monitoring` section that is not an
+object is kept as degraded (`config/validation.py` `_FAIL_CLOSED_PATHS`) and
+answers on. Off, a monitor runs
+the binary the gateway user could run in a terminal; on, or with
+`KIROCREW_PROVIDER_BIN_STRICT=1`, only a root-owned, symlink-free one. It has no
+Settings control: `kirocrew config set monitoring.require_system_cli true` sets it
+(a hand edit of `config.json` waits for the owner's review like any other), and the
+Advanced page shows it read-only. The rule and its accepted risk are in [security](security.md).
+
 `monitoring.budget_notice_pct` (0, the default, is off; 1 to 99 turns it on, and
 any other value reads as 0 through `coerce_budget_notice_pct`) lets a structured
 watch's wake name its spend before a budget stops it. `budget_notice_pct()` reads
@@ -424,8 +491,9 @@ only the live config snapshot, on every wake, so no restart is needed. When the
 agent turns, tokens or runtime have reached that share,
 `decision.monitor_budget_note` builds one `Budget:` line with each bound's used and
 total (the runtime as time left, the tokens as `at least` when a turn's usage went
-unreported), and `format_monitor_wake` places it above the next action. Below the
-share, or with the setting off, the envelope is unchanged. The line format is in
+unreported, or as `not reported` when no turn reported any), and
+`format_monitor_wake` places it above the next action. Below the share, or with
+the setting off, the envelope is unchanged. The line format is in
 [injected-messages](../common/injected-messages.md).
 
 `_timer` stops a prompt loop on a spent runtime budget only when it wakes, so
@@ -484,32 +552,42 @@ keeps the watch. A next round dispatched later is re-armed by its bind
 `monitor_update` and the default patrol set that watch (`POST /api/autonudge`
 takes no `watch`), so a loop a person armed and no agent re-aimed at the
 ledger is never ended this way. The runaway backstop is the same
-`monitoring.max_runtime_secs` ceiling, measured as the loop's age from
-`created_ts`: past it nothing is extended, the bound stops the loop as before,
-and the refusal is logged at WARNING. The age is read from `created_ts` once per
-process (on the first read after a load) and advances on the monotonic clock
-from there, so a wall-clock step while the gateway runs neither spends a loop's
-runtime budget nor gives it back. A writer of `created_ts` in the running
-gateway moves that reading with it instead of having it read again: a new loop
-and a resume of a spent budget start it at zero, and a released approval or
-person-wait hold hands back the span it held, measured on the monotonic clock
-from the hold's start, while `created_ts` moves by the wall-clock span, which
-is what a restart reads. A step before or during a hold therefore changes the
-budget only across a restart.
+`monitoring.max_runtime_secs` ceiling, measured as the ledger's quiet time: the
+age of its newest item event (`probes/work_ledger.py` `last_activity_ts`), never
+more than the loop's age from `created_ts`, and the loop's age when no event
+stamp reads. Past it nothing is extended, the bound stops the loop as before,
+and the refusal is logged at WARNING. A runtime budget already at the ceiling
+cannot be raised, so `_reanchor_budget` moves `created_ts` forward to the last
+activity, stored like the person-wait release; the budget then runs out one
+ceiling after the ledger last moved. The age is read from `created_ts` once per
+process (on the first read after a load) and advances on the awake clock
+(`platform_compat.awake_now()`) from there, so a wall-clock step while the
+gateway runs neither spends a loop's runtime budget nor gives it back. A
+writer of `created_ts` in the running gateway moves that reading with it
+instead of having it read again: a new loop and a resume of a spent budget
+start it at zero, and a released approval or person-wait hold hands back the
+span it held, measured on the awake clock from the hold's start, while
+`created_ts` moves by the wall-clock span, which is what a restart reads. A
+step before or during a hold therefore changes the budget only across a
+restart.
 `test_autonudge_budget.py::test_a_released_hold_hands_back_the_time_it_really_held`
 pins the hold cases. The
-budget is awake time while the gateway runs, the clock the loop's own
-`asyncio` waits use: `time.monotonic()` stops while the host is suspended on
-Linux and macOS, so a suspend there spends none of the budget, and it keeps
-counting on Windows, where a suspend is spent. Time before a restart is read
-back from the stored `created_ts` on the wall clock, so a suspend or a step that
-came before a restart counts in full.
+budget is awake time while the gateway runs: `awake_now()` is
+`time.monotonic()` on Linux and macOS, which stops while the host is suspended,
+and the unbiased interrupt time on Windows, whose `time.monotonic()` counts a
+suspend, so a suspend spends none of the budget on any of the three. Time
+before a restart is read back from the stored `created_ts` on the wall clock,
+so a suspend or a step that came before a restart counts in full.
 `test_autonudge_budget.py::test_a_suspend_spends_no_runtime_budget_until_a_restart`
 pins both readings.
 
 A work-ledger watch also HOLDS while every open item waits on a person: each is
-`blocked` or `question` with the worker's `reason` `approval` or `needs_human`,
-no item's worker session is gone, each carries the conductor's current `ask`
+`blocked` or `question` with the worker's `reason` `approval` or `needs_human`
+(and no such item's worker session is gone), or is a `human_approval` bar with no
+worker step left -- its worker reported `done`, or no worker was bound or reported,
+and no `pass` or `fail` verdict is recorded
+(`probes.work_ledger._awaits_approval_answer`; the person answers it, so its
+worker's session does not matter) -- each carries the conductor's current `ask`
 record (`probes.work_ledger.person_wait_asked`: no report after its newest `ask`
 event, read only once the fingerprint matches, so a question the conductor has
 not relayed keeps the patrol running and a `decide` or `close`, which clear the
@@ -611,12 +689,15 @@ other two. A plain prompt loop with `gate=False` that names one pull request
 sleeps in read-interval chunks (`subject_reads.sleep_until_cycle`) and reads
 the pull request's state between them. A head that newly conflicts with its
 base ends the sleep early, once per head, and the cycle runs through the normal
-ladder. `BEHIND` does not wake it: where protection requires an up-to-date head,
+ladder. A cycle a busy session refuses leaves that wake owed, so the next sleep
+ends again at its first read of the same conflict; a delivered cycle answers it,
+and so, for the next sleep, does a tick cancelled before its fire.
+`BEHIND` does not wake it: where protection requires an up-to-date head,
 every sync is behind again at the next base commit. That is the read's only effect: it never suppresses a cycle and never
 acts on a terminal reading, which remains the opt-out's promise. It keeps no
 `MonitorState`, because a monitor on an ungated row would make it the third
-shape; its one fingerprint lives in memory, so a restart wakes a standing
-conflict once more.
+shape; its fingerprint and any wake it still owes live in memory, so a restart
+wakes a standing conflict once more.
 
 What follows for this spec is that the substrate is not a new subsystem to build
 beside the loop. It is a change to what that one field holds and to which
@@ -948,7 +1029,22 @@ Extras never end the watch and never change the target's completion rule. One se
 of budgets bounds everything: the runtime budget measured from arming
 (`DEFAULT_MONITOR_RUNTIME_SECS`), the agent-turn and token budgets, and
 `max_provider_errors` as a lifetime limit of the watch (`MAX_MONITOR_PROVIDER_ERRORS`
-at most); there is no separate probe budget. The tool descriptions tell an agent
+at most); there is no separate probe budget. The runtime budget is awake time
+while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
+`keep_monitor_budget_awake` takes the watch's anchor when it is armed, and each
+`MonitorController.tick` of a running watch (through
+`align_monitor_budget_clock`) and each wake turn's completion first move the
+watch's `created_ts`, under the service lock, by the wall clock's gain over
+that awake time once the gain reaches a second, so every reader of
+`now - created_ts` sees awake time and `created_ts` reads as the budget's
+start rather than the arming time. A host suspend on any platform, or a
+wall-clock step either way, therefore neither spends the budget nor gives it
+back (`test_monitor_controller_suspend.py`). The moved
+`created_ts` is stored with the watch's next write, which a probe makes, so a
+suspend a tick saw stays out of the budget across a restart; one no tick saw
+before a restart, such as a gateway stopped while the host slept, is read from
+the stored `created_ts` on the wall clock and spent, as a prompt loop's is. The
+tool descriptions tell an agent
 waiting on a slow extra to raise `max_runtime_secs` and, for a long wait,
 `max_provider_errors` in the same call, noting that a higher limit also slows
 retiring a mistyped extra. When the target's own rules stop the watch, open extras
@@ -965,8 +1061,12 @@ own extra and end state, and it bumps `config_generation` so a probe that raced 
 is declined. A retarget onto a listed extra removes that entry. A dashboard restart
 of a stopped watch re-arms no extras: the restart route's copy clears the list,
 the records and the claim together, and the shared arming path forwards the field
-only when set. The dashboard monitor row does not draw extras yet; they are listed
-by `monitor_inspect` and `/api/monitors`.
+only when set. The chat composer's monitor popover lists each extra under the
+target with its state: waiting, merged, closed or can't be read, an ended one with
+the time it ended. On a stopped watch an open extra reads as stopped with the watch
+and an end state never delivered reads as not delivered, and one sentence after the
+exits text says Restart does not watch the extras. `monitor_inspect` and
+`/api/monitors` list them too.
 
 ### A pull request that waits on people
 
@@ -1183,10 +1283,16 @@ otherwise readable subject goes through the same kind gate in
 `_supplemental_provider_error_decision`: only `TRANSIENT` and `RATE_LIMITED` are
 retried, under the same `max_provider_errors` budget, and every other kind stops
 the watch at once rather than spending the budget on a failure that cannot heal.
+Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), the
+code a failed primary read of that kind is filed as, not under the subject's own
+classification such as `checks_incomplete`.
 
-**A skip is a third outcome, and it reaches three places.** A shared `github:api`
+**A skip is a third outcome, and it reaches three places.** A shared GitHub
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a
-refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). That is
+refusal to say so (`REASON_SHARED_COOLDOWN`, `is_unattempted_probe`). The cooldown is
+the later of the `github:api` (primary limit) and `github:secondary` (secondary limit)
+schedules still ahead of now (`shared_cooldown`), because the probe's token is refused
+while either one is spent; the summary names that scope. That is
 neither a success nor a provider error: it is no evidence about the subject at all,
 so it moves NEITHER counter — at `shadow.apply_monitor_probe` and at the production
 counting site, `AutoNudgeService.apply_monitor_probe` in
@@ -1306,6 +1412,28 @@ duration, which callers must size for. An ungated loop naming one pull request
 can run sooner: a head that newly needs a re-sync ends its sleep early (see
 *A monitor is a field, not a system*).
 
+The countdown is slept on the event loop's clock, `time.monotonic()`, which
+stands still while the host is suspended on Linux and macOS, while the deadline
+it counts toward is a wall-clock time. There the sleep is taken in stretches of
+at most `_WALL_CHECK_SECS` (`subject_reads._nap`), each ending on a look at the
+wall clock, and it ends once that clock has passed both the armed delay and the
+loop's deadline: a loop or monitor whose time passed while the host was
+suspended ends its sleep within one stretch of the resume instead of waiting
+out the rest of its interval. A sleep armed short of the deadline, such as a
+runtime budget's wake, keeps counting awake time until the deadline, so a
+suspend does not end it while the budget is unspent and the cycle is not due.
+A monitor waiting on its dispatched turn's completion evidence also counts that
+wait awake: the turn does no work while the host is suspended.
+The stretches add up to the armed delay, so a host that stays awake sleeps
+exactly that and a wall clock stepped back never lengthens a sleep; one stepped
+forward past the delay and the deadline ends it. Windows keeps the one sleep: on
+its coarser loop clock each sleep can end a little early, which many stretches
+would add up.
+`test_autonudge_subject_reads.py::test_a_loop_due_while_the_host_slept_fires_soon_after_it_wakes`
+and
+`test_autonudge_subject_reads.py::test_a_sleep_armed_short_of_the_deadline_is_not_ended_ahead_of_it`
+pin both.
+
 When the gateway starts, every loop whose deadline passed while the gateway was
 down, and every work-ledger loop's boot replay (a tick at delay zero), is queued
 in boot order on one `BootPacer` (`autonudge_service/boot_pacer.py`), so the
@@ -1331,7 +1459,8 @@ would go to the hours-long deadline and lose a conductor's replay, so a loop
 whose replay has not ticked yet is listed in `AutoNudgeService._boot_replays` and
 `_arm_from_deadline` re-arms it at delay zero instead, whichever path re-arms it
 (a turn's end, a settings update, a reconciler rescue); the first tick that
-starts drops it. An overdue loop re-armed after a
+starts drops it, and so do a pause, a removal and the service stopping, so a revive
+starts a fresh countdown. An overdue loop re-armed after a
 turn is overdue again and fires on the overdue beat. A host short of memory
 otherwise starts every woken session and its MCP servers in the same few seconds
 and crash-loops.
@@ -1690,7 +1819,7 @@ lifecycle stages, in different shapes:
 
 | Site | Lifecycle stage | Shape | Reachable from code |
 |---|---|---|---|
-| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
+| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` (plus the spec's `excludedTools` entries that start with `@`, `*` or `?`; any `excluded` entry so starting, from either source, is matched against `@<server>/<tool>`) and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
 | the same function's unresolved returns | before the exclude list is parsed | empty set plus the reason it could not be read; `tools/call` refuses, `tools/list` still lists | nothing to migrate; the refusal is audited per call |
 | `acp/kas_agents.to_client_custom_agent` | startup projection, before the session exists | `excludedTools` list relayed to the agent host | yes |
 | `acp/session_mcp.session_mcp_disabled_tools` | session projection: Claude `permissions.deny`, codex `rawInput.server`/`tool` | `(server, tool)` pairs, unioned from the agent spec AND the dashboard-written global `mcp.json` | yes |
@@ -1813,6 +1942,23 @@ only `BUDGET`, `SUCCESS`, `BLOCKED` and `TARGET_UNAVAILABLE` -- the
 system-imposed outcomes. A consumer-recorded stop is retained evidence, and an
 unknown outcome fails closed the same way, so the next arm on that session is
 refused with "its owner must clear it first from the dashboard's goal popover".
+A stop the session's own agent makes on a live watch carries the stop reason
+`agent_stop` (a dashboard stop keeps `user_stop`). It does not hold the session:
+that session's own `monitor_watch` or `monitor_start` may arm again, for any
+target (`monitoring.models.agent_stop_admits_rearm`, read by both service add
+paths, the stale-wake check and the tool preflight).
+`_stopped_row_is_replaceable` does not read it, so the work-ledger patrol still
+answers `user-stopped` over such a record. Before a re-arm replaces such a
+record, both add paths make sure its stop record is in
+`logs/autonudge_stops.jsonl`. A stop record names its loop id, reason and
+`stopped_at`, and only a complete line with all three counts: the line the stop
+wrote is reused, and a missing one is written on a line of its own and read
+back, and the file holding it is synced to disk. When it is not on file, the
+re-arm is refused and the record stays. The gateway's default patrol is not the
+session's own re-arm and never replaces such a record. A re-arm over it creates
+a new monitor with its own id, its own `created_ts` and fresh budgets, whatever
+its target.
 The consequence for an operator who turns this key on and then wants one session
-back on the prompt loop: an agent cannot make that swap, and the remedy is the
-owner's clear or restart action, never a retry.
+back on the prompt loop: the session's agent can make that swap itself, with
+`monitor_stop` and then `monitor_start`. After a person's dashboard stop it
+cannot, and the remedy is the owner's clear or restart action, never a retry.

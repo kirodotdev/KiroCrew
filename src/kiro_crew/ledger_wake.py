@@ -29,12 +29,12 @@ import math
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from kiro_crew import irq, platform_compat
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
 
@@ -265,6 +265,65 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
     read as looping has its stall wake SUPPRESSED, which an uncertain answer must not
     do -- the same rule :func:`worker_running` keeps.
     """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) or _monitor_can_fire(loop),
+    )
+
+
+def _monitor_can_fire(loop: Any) -> bool:
+    """Whether *loop* is an active structured monitor (``monitor_watch``) with budget left.
+
+    A structured monitor is always bounded, but by ``monitor.budgets`` (its runtime
+    budget is mandatory), not by the prompt loop's ``max_cycles`` and
+    ``max_runtime_secs``, which it leaves at zero, so :func:`_loop_can_fire` reads it
+    as unbounded. Budget left is the controller's own stop rule
+    (``monitor_budget_reason``); a settled watch (``outcome`` set) and one held on an
+    approval wake nobody. Anything unreadable answers False.
+    """
+    try:
+        from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+        from kiro_crew.monitoring.decision import monitor_budget_reason
+
+        if getattr(loop, "active", False) is not True or not is_structured_monitor_loop(loop):
+            return False
+        if getattr(loop, "approval_stalled", False):
+            return False
+        monitor = loop.monitor
+        return monitor.outcome is None and not monitor_budget_reason(monitor, now=time.time())
+    except Exception:
+        logger.debug("wake gate: monitor state unreadable", exc_info=True)
+        return False
+
+
+def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds an ACTIVE loop whose next tick fires a turn.
+
+    :func:`worker_looping` less a structured monitor and a loop in its person-wait
+    hold. A structured monitor fires a turn only when its probe has something to
+    report, so a wake that skipped on it would skip the worker's check-ins. A
+    work-ledger watch holds (``_holds_for_person_wait``, ``waiting_on_person``) while
+    every open item waits on a person and nothing moved since its last turn. A held
+    tick fires no turn and the hold has no bound of its own, yet
+    :func:`worker_looping` still counts the loop, on purpose: the worker it shelters
+    stays unflaggable and the crew row keeps reading it as work. A gateway wake that
+    skips only while a loop will fire again (``goal_reminder._monitor_loop_drives``)
+    reads this one. Judged per loop, so a held patrol under one key spelling does not
+    hide a loop that will fire under another.
+
+    Anything unreadable answers False, the same direction :func:`worker_looping`
+    takes, so such a wake runs as it would with no loop.
+    """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) and not getattr(loop, "waiting_on_person", False),
+    )
+
+
+def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
+    """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
     if nudge_service is None or not session_key:
         return False
     getter = getattr(nudge_service, "get_by_slot", None)
@@ -276,8 +335,36 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and _loop_can_fire(loop):
+        if loop is not None and fires(loop):
             return True
+    return False
+
+
+def worker_loop_failing(nudge_service: Any, session_key: str) -> bool:
+    """Whether one of *session_key*'s active loops has failed its recent turns.
+
+    A loop whose turns fail still counts as looping until it stands down, yet it
+    wakes a worker that does nothing. The quiet-floor check
+    (:mod:`kiro_crew.probes.ledger_floor_check`) spends the conductor's turn on it.
+    Anything unreadable answers True: here the dangerous direction is False, which
+    lets the check stay quiet.
+    """
+    if nudge_service is None or not session_key:
+        return False
+    getter = getattr(nudge_service, "get_by_slot", None)
+    if not callable(getter):
+        return True
+    try:
+        for candidate in _loop_keys(session_key):
+            loop = getter(candidate)
+            if loop is not None and getattr(loop, "active", False) is True:
+                if (getattr(loop, "consecutive_failed_cycles", 0) or 0) > 0 or (
+                    getattr(loop, "consecutive_start_failures", 0) or 0
+                ) > 0:
+                    return True
+    except Exception:
+        logger.debug("wake gate: loop failure lookup failed for %s", session_key, exc_info=True)
+        return True
     return False
 
 
@@ -428,15 +515,20 @@ def cause_token(status: str | None, reason: str | None) -> str:
 
 
 def previous_report(events: list[Any], index: int) -> Any:
-    """The newest WORKER report before ``events[index]``, or ``None``.
+    """The newest report before ``events[index]`` since the item's last ``bind``, or ``None``.
 
     The conductor's own writes (``decision``, ``verdict``, ``ask``) are skipped: they
     are things the conductor already knows, so a worker saying the same wait on
-    either side of one has still said nothing new.
+    either side of one has still said nothing new. A ``bind`` ends the search: it
+    starts a new worker's run (a bind needs a released item), and that worker's first
+    wait is news even when the worker before it said the same.
     """
     for prior in reversed(events[:index]):
-        if (getattr(prior, "kind", "") or "").strip() in WORKER_EVENT_KINDS:
+        kind = (getattr(prior, "kind", "") or "").strip()
+        if kind in WORKER_EVENT_KINDS:
             return prior
+        if kind == "bind":
+            return None
     return None
 
 
@@ -526,7 +618,7 @@ def _rate_lock(conductor_key: str) -> Iterator[None]:
         yield
 
 
-def _read_rate(conductor_key: str) -> dict[str, Any]:
+def _read_rate(conductor_key: str, *, strict: bool = False) -> dict[str, Any]:
     """The rate map, or empty when there is nothing to trust.
 
     Best-effort by contract: a missing map means nothing has been rate-limited
@@ -534,6 +626,12 @@ def _read_rate(conductor_key: str) -> dict[str, Any]:
     one extra wake. Never creates the directory -- a read that answers "nothing
     recorded" needs none, and a reader that made one would leave residue for every
     conductor anything ever asked about.
+
+    *strict* is for :func:`note_wake` and :func:`forget_items`, which rewrite the
+    whole file from this read: a file that is there but cannot be read (on Windows,
+    another program holding it open without read sharing past the retry) raises
+    ``OSError`` instead of reading as empty, which would drop every other item's
+    wakes and seen tokens.
     """
     try:
         path = _rate_path(conductor_key)
@@ -542,8 +640,12 @@ def _read_rate(conductor_key: str) -> dict[str, Any]:
         if path.stat().st_size > _MAX_RATE_BYTES:
             logger.warning("wake gate: the rate file is past its own bound; ignoring it")
             return {}
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        value = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        if strict and isinstance(exc, OSError):
+            raise
         logger.debug("wake gate: reading the rate file failed", exc_info=True)
         return {}
     return value if isinstance(value, dict) else {}
@@ -614,6 +716,26 @@ def already_woke(conductor_key: str, item_id: str, token: str, *, watcher: str =
     return token in _seen_tokens(_read_rate(conductor_key).get(item_id), watcher)
 
 
+def _delivered(entry: Any, watcher: str) -> int:
+    """*watcher*'s delivered-deliverable ``seq`` in one item's rate entry, or ``0``."""
+    held = entry.get("delivered") if isinstance(entry, dict) else None
+    value = held.get(watcher) if isinstance(held, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def delivered_seq(conductor_key: str, item_id: str, *, watcher: str = "") -> int:
+    """The newest deliverable ``seq`` *watcher* already woke its conductor for, or ``0``.
+
+    Kept in the item's own ``delivered`` field, outside the seen set: that set is cut
+    at :data:`_MAX_REMEMBERED_TOKENS`, and later wakes on a busy item would push a
+    deliverable token out of it and re-announce files already handed over. A missing
+    or damaged value reads as ``0``.
+    """
+    return _delivered(_read_rate(conductor_key).get(item_id), watcher)
+
+
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
     """Drop *item_ids*' budgets and seen sets; whether the file is as asked.
 
@@ -621,14 +743,15 @@ def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
     keeping its tokens only grows the file. Writes only when one of the items is
     present, so a quiet tick with closed items costs a read and no write or lock.
     The write re-reads under :func:`_rate_lock`, so a charge another watch made
-    since the first read is kept; a lock that cannot be taken answers False.
+    since the first read is kept; a lock that cannot be taken, or a file that is
+    there but cannot be read, answers False.
     """
-    current = _read_rate(conductor_key)
-    if not any(item_id in current for item_id in item_ids):
-        return True
     try:
+        current = _read_rate(conductor_key, strict=True)
+        if not any(item_id in current for item_id in item_ids):
+            return True
         with _rate_lock(conductor_key):
-            current = _read_rate(conductor_key)
+            current = _read_rate(conductor_key, strict=True)
             present = [item_id for item_id in item_ids if item_id in current]
             if not present:
                 return True
@@ -636,7 +759,7 @@ def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
                 current.pop(item_id, None)
             return _write_rate(conductor_key, current)
     except OSError:
-        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
         return False
 
 
@@ -648,9 +771,13 @@ def note_wake(
     replaces: str = "",
     watcher: str = "",
     cause: str = "",
+    delivered: int = 0,
     now: float | None = None,
 ) -> bool:
     """Spend one wake from *item_id*'s budget; whether the write landed.
+
+    *delivered*, when set, is the newest deliverable ``seq`` this wake names; it
+    becomes *watcher*'s :func:`delivered_seq` for the item (never lowered).
 
     The budget is shared by every watch on the ledger, because the item it would
     wake is the same item. *token* joins *watcher*'s seen set only. *cause*
@@ -671,13 +798,13 @@ def note_wake(
     probe refuses the wake it could not charge and folds it forward instead.
 
     The read, the change and the write run under :func:`_rate_lock`, so two watches
-    charging at once both land. A lock that cannot be taken answers False, the same
-    as a write that did not land.
+    charging at once both land. A lock that cannot be taken, or a file that is there
+    but cannot be read, answers False, the same as a write that did not land.
     """
     moment = time.time() if now is None else now
     try:
         with _rate_lock(conductor_key):
-            current = _read_rate(conductor_key)
+            current = _read_rate(conductor_key, strict=True)
             entry = current.get(item_id)
             remembered = _seen_tokens(entry, watcher)
             charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
@@ -708,6 +835,18 @@ def note_wake(
                 # Re-inserted last, so dict order is write order and the oldest set goes first.
                 seen[watcher] = head + kept[: _MAX_REMEMBERED_TOKENS - len(head)]
                 entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
+            if delivered > 0:
+                stored_marks = entry.get("delivered")
+                marks = {
+                    str(key): value
+                    for key, value in (
+                        stored_marks.items() if isinstance(stored_marks, dict) else ()
+                    )
+                    if key != watcher and isinstance(value, int)
+                }
+                # Re-inserted last, so the oldest-written watcher goes first.
+                marks[watcher] = max(delivered, _delivered(entry, watcher))
+                entry["delivered"] = dict(list(marks.items())[-_MAX_WATCHERS_PER_ITEM:])
             current[item_id] = entry
             if len(current) > _MAX_TRACKED_ITEMS:
                 ordered = sorted(
@@ -718,7 +857,7 @@ def note_wake(
                 current = dict(ordered[:_MAX_TRACKED_ITEMS])
             return _write_rate(conductor_key, current)
     except OSError:
-        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
         return False
 
 
@@ -794,7 +933,13 @@ def wake_brief(*, item_id: str, status: str) -> str:
     return f"[work-ledger wake] item={item_id} status={status or '(unset)'}"
 
 
-def stall_brief(*, item_id: str, status: str | None) -> str:
+def stall_brief(
+    *,
+    item_id: str,
+    status: str | None,
+    closed: bool = False,
+    background_launch_secs: float | None = None,
+) -> str:
     """Text for a SILENCE wake, marked as such.
 
     A different shape from :func:`wake_brief` because it says the opposite thing:
@@ -802,9 +947,56 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    Structural only, for the reason :func:`wake_brief` gives.
+    ``worker=`` says which silence it is: the session is gone (``closed``) or still
+    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    long ago its harness last launched work that runs on after the turn (a
+    backgrounded command), so a conductor can tell a worker parked on its own
+    command from one that died. It is the newest launch, not proof the work is still
+    running: the harness reports no end. Text only; it never decides whether this
+    wake fires.
+
+    Structural only, for the reason :func:`wake_brief` gives. The launch's own
+    description is left out for the same reason: it is the command the worker ran.
     """
-    return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    if closed:
+        return f"{text} worker=closed"
+    text = f"{text} worker=idle"
+    if background_launch_secs is not None and math.isfinite(background_launch_secs):
+        minutes = max(0, int(background_launch_secs // 60))
+        text = f"{text} background_launched={minutes}m_ago"
+    return text
+
+
+def deliverable_brief(
+    *, item_id: str, new: int, first_seq: int, last_seq: int, status: str, not_held: int = 0
+) -> str:
+    """Text for a wake about files or links the worker reported as asked-for output.
+
+    Any status, ``progress`` included: the person asked for the file, so it must not
+    wait for the worker's next waking report. Counts and ``seq`` numbers only, never
+    the paths, for the reason :func:`wake_brief` gives; the conductor reads the rows
+    with ``work_ledger_read(item_id=<id>)``, where ``seq`` in this range marks the new
+    ones. *not_held* counts unseen ``seq`` numbers missing from the item's rows (a path
+    reported again, or rows past the item's cap), so a conductor knows a gap is there.
+    """
+    rows = f"seq={first_seq}" if first_seq == last_seq else f"seq={first_seq}-{last_seq}"
+    gap = f" not_held={not_held}" if not_held > 0 else ""
+    return (
+        f"[work-ledger wake] item={item_id} deliverable new={new} {rows}{gap} "
+        f"status={status or '(unset)'}"
+    )
+
+
+def recheck_brief(*, item_id: str) -> str:
+    """Text for a ``pending`` acceptance whose recheck time has come.
+
+    Neither a report nor a silence: the conductor's own ``pending`` verdict named a
+    ``pending_wake_at``, and the patrol reached it. ``status=done`` sends the conductor
+    to ``accept_eval`` for the item (:data:`WAKE_READ_POINTER`). Structural only, for
+    the reason :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=recheck_due status=done"
 
 
 def undelivered_wake_brief(*, item_id: str, tool: str) -> str:

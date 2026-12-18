@@ -83,11 +83,12 @@ describe('the generic tool row', () => {
     expect(el!.type).toBe(ToolCallLine)
     expect(el!.props).toMatchObject({
       slot: 'zzq-slot',
-      running: true,
       disclosure: true,
       disclosureKey: 'zzq-key',
       appInPanel: true,
     })
+    // The row reads its run state from the tool log; the transcript's flag is not forwarded.
+    expect(el!.props).not.toHaveProperty('running')
     expect(el!.props.onFileOpen).toBe(OPTS.onFileOpen)
     expect(el!.props.onDisclosureChange).toBe(OPTS.onToolDisclosureChange)
     // Second argument to ctx.row is the wide-row flag.

@@ -26,6 +26,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
+from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
 
 
 def _entry_is_the_declared_server(entry: object, spec: Mapping[str, Any]) -> bool:
@@ -440,6 +441,14 @@ def _apply_allowed_tools_ceiling(config: dict, *, source: str, audit: bool = Tru
         if not isinstance(ref, str):
             continue
         (kept if _may_auto_approve(ref) else withheld).append(ref)
+    # A server withheld only by an operator deny keeps its other tools' grants.
+    stand_ins = [
+        exact
+        for ref in withheld
+        for exact in sibling_tool_grants(ref, _may_auto_approve)
+        if exact not in kept
+    ]
+    kept.extend(stand_ins)
     config["allowedTools"] = kept
     if withheld and audit:
         try:
@@ -451,6 +460,7 @@ def _apply_allowed_tools_ceiling(config: dict, *, source: str, audit: bool = Tru
                 resources=(
                     f"{', '.join(withheld)} mounted without auto-approve "
                     "(governance ceiling); calls go through the approval gate"
+                    + stand_in_note(stand_ins)
                 ),
             )
         except Exception:  # noqa: BLE001 — the audit must not break the build
@@ -537,6 +547,16 @@ def final_ceiling_pass(config: dict) -> None:
                 # tool ref, so drop it entirely rather than keep or audit it.
                 continue
             (kept if _may_auto_approve(ref) else withheld).append(ref)
+        # A spec's own ``@server`` grant withheld only by an operator deny keeps
+        # its other tools' grants here too: a rebuild of an existing spec reaches
+        # no other filter that would put them back.
+        stand_ins = [
+            exact
+            for ref in withheld
+            for exact in sibling_tool_grants(ref, _may_auto_approve)
+            if exact not in kept
+        ]
+        kept.extend(stand_ins)
         config["allowedTools"] = kept
         if withheld:
             # Withholding a grant is a permission DECISION, and this final pass is
@@ -555,6 +575,7 @@ def final_ceiling_pass(config: dict) -> None:
                     resources=(
                         f"{', '.join(withheld)} mounted without auto-approve "
                         "(governance ceiling); calls go through the approval gate"
+                        + stand_in_note(stand_ins)
                     ),
                 )
             except Exception:  # noqa: BLE001 — the audit must not break a rebuild

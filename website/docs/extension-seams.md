@@ -9,10 +9,10 @@ The backend has the sibling mechanism, Composed Platform Providers: see
 [`docs/system-specs/modules/platform-context.md`](../../docs/system-specs/modules/platform-context.md).
 The two are independent. Nothing here reads `CONTRACT_VERSION`.
 
-## The eighteen registry seams
+## The twenty registry seams
 
 Each entry is one registrar the edition may call, paired with the reader the core
-already calls. `src/extensions.ts` names exactly these eighteen in its header.
+already calls. `src/extensions.ts` names exactly these twenty in its header.
 `src/test/extensionSeams.test.tsx` exercises each one except the source-provider
 seam (`src/test/sourceProviderSeam.test.ts`), the Feature Preview row seam
 (`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`) and the document-tab
@@ -37,7 +37,8 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Readout-capsule segments | `apps/capsuleSegments.tsx` | `registerCapsuleSegment()` to `getCapsuleSegments()` |
 | Overview status cards | `pages/overviewStatCards.tsx` | `registerOverviewStatCards()` to `getOverviewStatCards()` |
 | Feature Preview rows | `pages/settings/featurePreviewRows.ts` | `registerFeaturePreviewRows()` to `getFeaturePreviewRows()` (duplicate id refused through `reportSeamCollision`) |
-| Overview lower panel (single owner) | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
+| Overview lower panel (single owner), shown on Settings > About | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
+| App Store registry fetch notice footer (single owner) | `components/appstore/registryFetchNoticeFooter.ts` | `registerRegistryFetchNoticeFooter()` to `getRegistryFetchNoticeFooter()`, rendered inside the Discover page's registry fetch notice |
 | Overview built-in suppression (subtractive) | `pages/overviewBuiltins.ts` | `suppressOverviewBuiltin()` to `isOverviewBuiltinSuppressed()` |
 | Panel-navigation chords | `hooks/useKeyboardShortcuts.ts` | `registerPanelShortcut()`, read by the shortcut handler and `DEFAULT_SHORTCUTS` |
 | Non-app route prefixes | `components/MigrationCheck.tsx` | `registerNonAppPrefix()`, read by `MigrationCheck` |
@@ -45,6 +46,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Phone-connection method renderers | `components/mobileConnectRenderers.tsx` | `registerMobileConnectRenderer()` to `getMobileConnectRenderers()` / `canRenderMobileConnectKind()` |
 | Remote-instance provisioner forms | `components/remoteProvisionerRenderers.tsx` | `registerRemoteProvisionerRenderer()` to `getRemoteProvisionerRenderer()` / `canRenderRemoteProvisionerKind()` |
 | Remote-crew row actions (keyed by the row's `provisioner_id`; refuses `aws_ec2`, a chained row, an empty contribution and a duplicate) | `components/remoteCrewRowActions.tsx` | `registerCrewRowActions()` to `getCrewRowActions(inst)` |
+| Artifact actions on library entries and the viewer (menu items and a detail line; refuses an empty or padded id, no component and a duplicate) | `components/library/artifactActions.tsx` | `registerArtifactActions()` to `ArtifactActionsMenu` / `ArtifactActionMenuItems` / `ArtifactActionDetails` |
 | Bare-token autolink rules | `utils/autolinkRules.ts` | `registerAutolinkRules()` to `getAutolinkRules()` |
 | Tabs beside an opened file or artifact (side panel) | `pages/chat/documentPanelTabRegistry.ts` | `registerDocumentPanelTabs()` to `getDocumentPanelTabs()`, rendered by `DocumentPanelTabs` |
 
@@ -56,9 +58,9 @@ methods" and "Highlighting languages" below.
 
 Other `register*()` functions in `src/` (built-in surfaces, command-palette
 providers, tool pills, terminal sockets) are core-internal wiring, not edition
-seams. Only the eighteen above are called from the composition root.
+seams. Only the twenty above are called from the composition root.
 
-Seventeen of the eighteen are **additive** — the edition contributes a surface. The
+Nineteen of the twenty are **additive** — the edition contributes a surface. The
 remaining one is **subtractive**: `suppressOverviewBuiltin()` removes a built-in
 Overview surface for a distribution whose environment makes it permanently
 inapplicable, which no additive seam can express. It is named `suppress*` rather
@@ -295,9 +297,13 @@ seed `dashboard.theme_color` (and `theme_mode`) in the deployment's
 `config.json`. The dashboard applies the server value from
 `GET /api/theme/boot` over any stored client choice and writes it back, so a
 fresh install lands on the edition's theme and the user keeps free choice from
-then on. One caveat: the very first paint, before that response arrives, uses
-the compiled-in default (`DEFAULT_COLOR_THEME`); a returning visitor is
-unaffected because the applied value persists in `localStorage`.
+then on. A browser that has never opened the dashboard asks for that response
+from `index.html`'s head while the entry module loads, and seeds the theme keys
+it finds absent, so the first render already uses the edition's theme when the
+answer lands before that render starts. One caveat: when it lands later, the
+very first paint uses the compiled-in default (`DEFAULT_COLOR_THEME`) until the
+app applies the answer; a returning visitor is unaffected because the applied
+value persists in `localStorage`.
 
 ## Collision policy
 
@@ -511,7 +517,8 @@ make room, while the component itself never collapses with the measured level.
 The narrowest desktop width leaves the group about 206px, of which the built-in
 dot, metric icon, credit icon and bell already claim roughly 139px. At the last
 rungs the capsule is reduced to its connection glyph, which hides registered
-segments along with the core readouts, and the measured ladder folds the update
+segments along with the core readouts (a click on the glyph then shows them all,
+registered segments included, in a popover under it), and the measured ladder folds the update
 pill to its icon. A group that still overflows clips instead of overflowing the
 header: on desktop from its far end, the bell first and the connection glyph last;
 on phones from its leading edge.
@@ -529,7 +536,7 @@ actions group clips from the leading edge.
 
 **Overview status cards.** `registerOverviewStatCards([{ id, order?, component }])`
 adds a self-contained `StatCard` (owning its own query and state, like the core
-`TunnelStatus`) to the Settings Overview grid, after the core cards, in ascending
+`TunnelStatus`) to the status grid on Settings > About, after the core cards, in ascending
 `order`. Each receives a `delay` prop for the grid's stagger animation.
 
 **Feature Preview rows.** `registerFeaturePreviewRows([{ id, component }])` adds a
@@ -554,8 +561,22 @@ contributions follow. Each tab body sits in its own `ErrorBoundary`. A
 working-tree diff gets no strip, and with no visible tab the document renders
 exactly as in the stock build.
 
+**Registry fetch notice footer.** `registerRegistryFetchNoticeFooter({ id, component })`
+claims one line under the message of the notice the App Store's Discover page shows
+when registries failed to fetch. Only an edition knows what a reader can do about a
+registry the edition itself pins (who grants access, where to ask); the core's
+remedies cover only the causes it can tell apart. The component receives
+`failures` (each `{ name, cause?, host?, repo?, cached? }`, the list the notice
+names; empty when the notice shows only the offline-catalog line) and renders
+`null` when it has nothing to add for them. It sits inside the
+notice, so it closes and comes back with it, and inside its own `ErrorBoundary`,
+so a throwing footer leaves the notice as it was. One owner: a second
+registration is a collision, as with the Overview lower panel below. The stock
+build registers none and the notice is unchanged.
+
 **Overview lower panel.** `registerOverviewPanel({ id, component })` claims the
-region below the Usage/Memory summary grid, which the stock build leaves empty.
+region below the status tiles on Settings > About (Overview's status moved
+there when the Overview tab was split up), which the stock build leaves empty.
 Unlike every other registry here this slot holds **at most one** entry: the first
 registration owns the region, and a second is a collision (throws in dev/test,
 warns and is ignored in production) rather than appending or replacing. That is
@@ -840,14 +861,22 @@ the shared `X-Session-Key` header, the session-expiry hooks a
 method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
-`jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending` and `jKasLoginRead`)
+`jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
+`jKasLoginRead`, `jCrewPeerFolders` and `jInstanceChatSlots`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
-instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, and
+instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
+remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
 the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
-`relay_apps_teammate` for a teammate reaching the Crew through the relay, and the
-relay viewer's routine refusals of `GET /api/relay-viewer/crews`), which is not an edition's decision to make. None of them imports a
+`relay_apps_teammate` for a teammate reaching the Crew through the relay, the
+relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503
+`proxy_peer_not_connected` and `proxy_peer_restarting` returned to the sidebar's
+folder and chat-slots polls of a remote crew (`crewPeerFolders`,
+`instanceChatSlots`) while the hub still calls an offline crew connected, or
+while the hub itself restarts it),
+which is not an edition's decision to make. The reads a person starts on a remote
+crew (`crewPeerGet`) keep `j`. None of them imports a
 runtime value
 from `client.ts` (the telemetry module takes the Kiro usage types defined there
 as types only), so the transport and its recovery keep one definition.

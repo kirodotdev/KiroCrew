@@ -108,6 +108,13 @@ def test_a_non_cron_session_is_never_touched(log) -> None:
     assert os.path.exists(path)
 
 
+def test_every_pass_is_logged_even_when_it_removes_nothing(log, caplog) -> None:
+    _write(log, f"cron:{JOB}:0f0f0f0f", age_from=NOW - 60)
+    with caplog.at_level("INFO", logger="kiro_crew.cron"):
+        assert _prune(log) == 0
+    assert f"removed 0 of 1 run transcript(s) in {os.fspath(log._dir)}" in caplog.text
+
+
 def test_one_pass_removes_at_most_the_cap(log) -> None:
     for i in range(5):
         _write(log, f"cron:{JOB}:0000000{i}")

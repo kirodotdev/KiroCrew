@@ -51,6 +51,7 @@ from kiro_crew.apps.manager_tree import (
     _remove_any_shape,
 )
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import (  # noqa: F401 - read_config_text: served by the apps.manager facade
     ConfigReadError,
     config_local_path,
@@ -293,6 +294,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             name=name,
             error=f"not uninstalling {name!r}: its approved permissions could not be read ({exc})",
         )
+    trust_dropped = False
     try:
         # The approved set goes first, so a removal that fails leaves the execution
         # grant untouched; the disable stays until the uninstall commits.
@@ -314,10 +316,13 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         granted_repository = _trust_grant_repository(name)
         granted_local = _trust_grant_local(name)
         _drop_trust_grant(name)
+        trust_dropped = True
         # Drop any host-exec grant too, for the same name-reuse reason: a grant left
         # behind would authorize a pod for a different app later installed under this
-        # name. Best-effort and no-op unless this app runs code outside the sandbox.
-        revoke_host_exec(name)
+        # name. A no-op unless this app runs code outside the sandbox; a revoke that leaves
+        # the marker refuses the uninstall like any other step here.
+        if not revoke_host_exec(name):
+            raise OSError(f"could not revoke the host-exec grant for {name!r}")
         # And its worker auto-approve grants, so none outlives the app.
         revoke_worker_auto_approve(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
@@ -332,11 +337,23 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 name,
                 exc_info=True,
             )
+        # A step after the trust-grant drop failed: the app stays, so its grant does too.
+        if trust_dropped:
+            try:
+                _restore_trust_grant(
+                    name, had_grant, granted_repository, local=granted_local, expected_app=meta
+                )
+            except Exception:  # noqa: BLE001 - report the real error, never mask it
+                logger.warning(
+                    "could not restore %r's execution grant after a failed removal",
+                    name,
+                    exc_info=True,
+                )
         return AppResult(
             ok=False,
             name=name,
             error=(
-                f"not uninstalling {name!r}: its third-party execution grant could "
+                f"not uninstalling {name!r}: a grant it holds could "
                 f"not be removed ({exc}). The grant is keyed on the name, so removing "
                 f"the app while it stands would let any future app installed under "
                 f"this name run code without asking. Clear the cause and retry."
@@ -478,7 +495,18 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 except OSError:
                     pass
                 _data_pin.verify()
-                shutil.move(str(data), str(tmp_data))
+                # A rename, never a copy: Windows refuses it while a file in data/ is
+                # open, and a copy's delete would stop at that file with the rest gone.
+                try:
+                    rename_with_retry(data, tmp_data)
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) is None:
+                        raise
+                    raise PermissionError(
+                        exc.errno,
+                        f"{data} could not be moved aside ({exc.strerror}); a file in it is "
+                        f"likely open in another process. {_UNINSTALL_RETRY_HINT}",
+                    ) from exc
                 # POST-MOVE sweep: the lock cannot be held across the move
                 # (the open lock file lives INSIDE data/ and Windows refuses
                 # to move a tree holding an open file), so a fast concurrent
@@ -525,7 +553,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             _rmtree_app_dir(dest)
             if tmp_data.is_dir():
                 dest.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(tmp_data), str(data))
+                rename_with_retry(tmp_data, data)
         else:
             _rmtree_app_dir(dest)
         # Point of commit: every destructive step succeeded, the app is
@@ -568,7 +596,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 _data_restore = dest / "data"
                 if _tmp_restore.is_dir() and not _data_restore.exists():
                     dest.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(_tmp_restore), str(_data_restore))
+                    rename_with_retry(_tmp_restore, _data_restore)
             except OSError as restore_exc:
                 logger.warning(
                     "Could not restore preserved data for app %s after a " "failed uninstall: %s",
@@ -645,6 +673,14 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             )
         return AppResult(ok=False, name=name, error=f"failed to remove app: {exc}{restore_note}")
 
+    # Committed: its Crew API grant goes now, so a failed uninstall, which keeps the
+    # App, keeps its grant too. A reinstall under this name gets a new one; a revoke
+    # that cannot be written is audited and never fails the uninstall.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_uninstall(name)
+
     # Committed: only now does the owner's disable go, so the app was never seen
     # enabled while its tree was on disk. A failure leaves it for a later app
     # under this name, which then starts disabled (fail closed).
@@ -660,6 +696,22 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         protected_app_state.forget_owner_browser_sites(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's browser sites", exc_info=True)
+    # The transcripts the gateway recorded as its own turns go too, so a later app
+    # under this name resumes none of them.
+    from kiro_crew.apps import app_turn_transcripts
+
+    try:
+        app_turn_transcripts.forget_app(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's turn transcripts", exc_info=True)
+    # Deferred like the transcripts: the Slack messages posted for it go too, so none is
+    # a later app's to edit or thread (each also names this install's ``installedAt``).
+    from kiro_crew.apps import app_slack_posts
+
+    try:
+        app_slack_posts.forget_app(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).
@@ -792,7 +844,7 @@ def _count_uninstall(labels: tuple[str, str], *, keep_data: bool) -> None:
         logger.debug("uninstall count failed for %s", labels[0], exc_info=True)
 
 
-def trust_grant_removal_blocked(name: str) -> str | None:
+def trust_grant_removal_blocked(name: str, *, refuse_held_overlay: bool = True) -> str | None:
     """Return why *name*'s execution grant could not be dropped, or ``None``.
 
     A read-only PRECONDITION. Both uninstall entry points run destructive,
@@ -803,6 +855,11 @@ def trust_grant_removal_blocked(name: str) -> str | None:
     strands a half-removed app and re-runs ``onUninstall`` on every retry. Callers
     therefore ask this FIRST and abort while it is still free to abort — the same
     reason the cron cleanup is ordered ahead of the script.
+
+    A ``config.local.json`` that Windows still refuses to read after the
+    sharing-window retry gets a retry reason, because the loader skips a held
+    overlay only until the hold ends. *refuse_held_overlay* ``False`` reads it as
+    granting nothing instead, for :func:`_drop_trust_grant`.
     """
     # An overlay-owned grant cannot be dropped by writing config.json: the loader
     # deep-merges config.local.json OVER it and save() strips overlay-owned values
@@ -815,10 +872,25 @@ def trust_grant_removal_blocked(name: str) -> str | None:
     #
     # Both files are read as the load reads them, with no is_file() check first: a
     # deleted file whose endorsed copy is still in force is that copy, and only
-    # FileNotFoundError (neither exists) means absent.
+    # FileNotFoundError (neither exists) means absent. Function-local, so the
+    # apps.manager facade serves no new name.
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
     local = config_local_path()
     try:
-        raw_local = json.loads(read_endorsed_config_text(local))
+        raw_local = json.loads(
+            retry_read_sharing_window(lambda: read_endorsed_config_text(local), local)
+        )
+    except PermissionError as exc:
+        if refuse_held_overlay and platform_compat.IS_WINDOWS:
+            # Another program holding the file open looks the same as a permission
+            # that denies reading, and the loader skips the overlay only until a hold
+            # ends, so "no overlay grant" here could leave this app's grant behind.
+            return (
+                f"{local} could not be read (another program may be holding it open, or "
+                f"its permissions deny reading); try again: {exc}"
+            )
+        raw_local = {}  # POSIX, or past the precondition: the loader ignores it, as below
     except (OSError, UnicodeError, json.JSONDecodeError):
         raw_local = {}  # absent or unreadable: the loader ignores it, so do we
     agent_local = raw_local.get("agent") if isinstance(raw_local, dict) else None
@@ -878,7 +950,10 @@ def _drop_trust_grant(name: str) -> None:
     endpoints do: ``KiroCrewConfig.load()`` degrades a corrupt file to defaults, so
     a blind load/save would erase everything else the file holds.
     """
-    blocked = trust_grant_removal_blocked(name)
+    # Past the precondition, which already refused a held overlay: dropping the base
+    # grant stays the safe step, and refusing here would leave it armed after the
+    # delete or in a rollback.
+    blocked = trust_grant_removal_blocked(name, refuse_held_overlay=False)
     if blocked:
         raise RuntimeError(blocked)
 

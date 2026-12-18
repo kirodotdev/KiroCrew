@@ -80,6 +80,8 @@ export interface UseIssuesResult {
   refetch: () => void
   /** True while a next page is loading. */
   isFetchingNextPage: boolean
+  /** True when the last failure was a next-page read. */
+  isFetchNextPageError: boolean
 }
 
 const NO_ISSUES: IssueSummary[] = []
@@ -129,5 +131,6 @@ export function useIssues(query: IssueSearchRequest, opts: UseIssuesOptions = {}
     fetchNextPage: () => { if (enabled && hasNextPage && !isFetchingNextPage) void fetchNextPage() },
     refetch: () => { if (enabled) void refetch() },
     isFetchingNextPage,
+    isFetchNextPageError: enabled && result.isFetchNextPageError,
   }
 }

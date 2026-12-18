@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import signal
 import sys
 from unittest.mock import patch
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
-from kiro_crew import update_boot_apply, update_next_start
-from kiro_crew.testing.wait import await_until
+from kiro_crew import platform_compat, update_boot_apply, update_next_start
+from kiro_crew.testing.wait import await_until, default_timeout
 
 
 class _Calls:
@@ -293,6 +295,24 @@ def test_the_arm_is_cleared_before_the_exec_so_a_restart_onto_the_same_version_c
     _boot()
 
     assert seen == [False]
+
+
+def test_the_queued_gateway_log_lines_are_written_before_the_exec(calls, monkeypatch) -> None:
+    """The exec runs no ``atexit`` handler, so the apply's output line, still queued
+    for ``gateway.log``, is written first."""
+    update_next_start.arm("2.0.0")
+    calls.installed_after = "2.0.0"
+    order: list[str] = []
+
+    async def _flush_log() -> None:
+        order.append("gateway.log tail")
+
+    monkeypatch.setattr("kiro_crew.cli.flush_log_queue_before_exec", _flush_log)
+    monkeypatch.setattr(update_boot_apply, "_reexec", lambda launcher, exe: order.append("exec"))
+
+    _boot()
+
+    assert order == ["gateway.log tail", "exec"]
 
 
 def test_a_crash_looping_apply_gives_up_after_its_attempts(calls) -> None:
@@ -584,6 +604,67 @@ def test_without_process_groups_the_apply_child_is_killed_without_an_interrupt()
     asyncio.run(run())
 
     assert events == ["kill"]
+
+
+#: A stand-in apply child: an entry point that inherited ``ignore`` (the
+#: dispositions a gateway started with ``&`` passes on), released what an entry
+#: point releases, says it is ready, then waits to be stopped.
+_APPLY_CHILD = """
+import signal, sys, time
+for name in sys.argv[1].split(","):
+    if name:
+        signal.signal(getattr(signal, name), signal.SIG_IGN)
+from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+release_inherited_ignores()
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="process groups and signals")
+@pytest.mark.parametrize(
+    ("ignored", "grace", "stopped_by"),
+    [("", 30.0, "interrupt"), ("SIGINT,SIGTERM", 0.5, "kill")],
+    ids=["default-interrupt", "interrupt-ignored-under-background-job"],
+)
+def test_the_apply_child_is_stopped_whatever_it_inherited(
+    ignored: str, grace: float, stopped_by: str
+) -> None:
+    """The one SIGINT product stop still ends a real apply child.
+
+    A child that takes SIGINT ends on it. One started under ``&`` keeps its
+    inherited SIGINT ignore, so the interrupt does nothing and the kill after
+    the grace period ends it.
+    """
+
+    async def run() -> int | None:
+        with unblocked_signals():
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                _APPLY_CHILD,
+                ignored,
+                stdout=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        try:
+            assert proc.stdout is not None
+            ready = await asyncio.wait_for(proc.stdout.readline(), timeout=default_timeout())
+            assert ready.strip() == b"ready"
+            with patch.object(update_boot_apply, "INTERRUPT_GRACE_SECS", grace):
+                await asyncio.wait_for(
+                    update_boot_apply._stop_apply_child(proc), timeout=default_timeout()
+                )
+            return proc.returncode
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    returncode = asyncio.run(run())
+
+    expected = -signal.SIGINT if stopped_by == "interrupt" else -signal.SIGKILL
+    assert returncode == expected
 
 
 def test_an_update_that_asked_a_question_at_boot_tells_the_person_to_run_it(calls) -> None:

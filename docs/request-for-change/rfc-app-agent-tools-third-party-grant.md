@@ -6,7 +6,7 @@ created: 2026-11-12
 last-audited: 2026-11-23
 audited-at: 516db85995
 doc-pr: 35966
-implementation-prs: []
+implementation-prs: [17015]
 tracking-issues: [32727]
 supersedes: []
 superseded-by: []
@@ -182,8 +182,8 @@ Register one staged grant family, `agentTools`, through the registry in
 code path. Each writer of a first approved set needs one new rule, which
 section 2 describes.
 
-One entry is one tool: `<tool name>@<digest>`. The digest is the first 12 hex
-characters of SHA-256 over the canonical JSON of these fields: the block's
+One entry is one tool: `<tool name>@<digest>`. The digest is the whole SHA-256
+(64 hex characters) over the canonical JSON of these fields: the block's
 route, and the tool's `title`, `description`, input schema, `timeoutSeconds`,
 `result`, `strictSession` and `maxResultChars`. A change to any of these gives
 a new entry, so the update rule treats it as widening. A higher

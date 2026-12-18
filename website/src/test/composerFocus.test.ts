@@ -19,11 +19,11 @@
  *      so a label-based lookup matches in English only and silently no-ops for
  *      every other locale.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
+import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, revealComposerIn, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
 
 let touch = false
 vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => touch }))
@@ -97,6 +97,27 @@ describe('revealComposer', () => {
     composer.remove()
     revealComposer()
     await expect(flushFrame()).resolves.toBeUndefined()
+  })
+})
+
+describe('revealComposerIn', () => {
+  it('focuses the composer inside the given root, not the first one on the page', async () => {
+    const root = document.createElement('div')
+    const own = document.createElement('textarea')
+    own.setAttribute('data-composer-input', '')
+    root.appendChild(own)
+    document.body.appendChild(root)
+    onTestFinished(() => root.remove())
+    revealComposerIn(root)
+    await flushFrame()
+    expect(document.activeElement).toBe(own)
+  })
+
+  it('does nothing without a root or a composer inside it', async () => {
+    revealComposerIn(null)
+    revealComposerIn(document.createElement('div'))
+    await flushFrame()
+    expect(document.activeElement).not.toBe(composer)
   })
 })
 

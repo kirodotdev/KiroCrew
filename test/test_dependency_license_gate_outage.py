@@ -10,6 +10,7 @@ means the review could not run. Both fail closed.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -70,7 +71,7 @@ def _run_verdict(tmp_path: Path, retry: str, gh_exit: int) -> subprocess.Complet
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/usr/bin/env bash\n"
-        f"printf '%s\\n' \"$*\" >> {tmp_path / 'calls'}\n"
+        f"printf '%s\\n' \"$*\" >> {shlex.quote(str(tmp_path / 'calls'))}\n"
         f"[ {gh_exit} -eq 0 ] || echo 'gh: HTTP 503: Service Unavailable' >&2\n"
         f"exit {gh_exit}\n",
         encoding="utf-8",

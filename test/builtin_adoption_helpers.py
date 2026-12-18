@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import RepoTemplates
+from pin_table_helpers import install_pins
 
 from kiro_crew.apps import builtin_adoption_fetch as fetch_mod
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
@@ -206,14 +207,6 @@ def host_with_seams(monkeypatch: pytest.MonkeyPatch, level: int = 1) -> None:
     from kiro_crew.apps import app_sdk_level
 
     monkeypatch.setattr(app_sdk_level, "APP_SDK_LEVEL", level)
-
-
-def install_pins(monkeypatch: pytest.MonkeyPatch, path: Path, rows: list[dict[str, Any]]) -> None:
-    """Repoint the pin table at a file holding *rows*."""
-    path.write_text(json.dumps({"schemaVersion": 1, "pins": rows}), encoding="utf-8")
-    monkeypatch.setattr(pins_mod, "_PINS_PATH", path)
-    monkeypatch.delenv(pins_mod.HARNESS_PINS_ENV, raising=False)
-    pins_mod.load_adoption_pins.cache_clear()
 
 
 @dataclass

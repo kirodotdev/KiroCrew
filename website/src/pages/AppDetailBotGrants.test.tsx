@@ -17,6 +17,8 @@ const api = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api }))
 
 import AppDetailBotGrants from './AppDetailBotGrants'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
+import { i18nT } from '../i18n/t'
 import { PREVIEW_BOT_CHAT_APP_TOOLS, setPreviewFlag } from '../utils/previewFlags'
 
 function wrap(children: ReactNode) {
@@ -25,6 +27,8 @@ function wrap(children: ReactNode) {
 }
 
 beforeEach(() => {
+  // Nothing else clears these mocks, so calls and answers from an earlier test would carry in.
+  vi.resetAllMocks()
   api.members.mockResolvedValue({
     members: [
       { name: 'code-reviewer', slug: 'code-reviewer', display_name: 'Reviewer' },
@@ -42,6 +46,15 @@ describe('AppDetailBotGrants', () => {
     expect(api.getAppBotGrants).not.toHaveBeenCalled()
   })
 
+  it('shows the Bot list for an app whose Crew API scopes use Bots, and none for other scopes', async () => {
+    const { unmount } = render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={['responses:write']} />))
+    expect(api.getAppBotGrants).not.toHaveBeenCalled()
+    unmount()
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={['responses:write', 'bots:chat']} />))
+    expect(await screen.findByRole('checkbox', { name: 'writer' })).toBeInTheDocument()
+    expect(screen.getByTestId('bots-scope-crew-api')).toHaveTextContent(i18nT('pages.appDetailPage.bots_scope_crew_api'))
+  })
+
   it('shows the ticked list, marks an unapproved scope, and saves the new ticks', async () => {
     render(wrap(<AppDetailBotGrants appName="notes" declared={['read', 'wake']} />))
     const writer = await screen.findByRole('checkbox', { name: 'writer' })
@@ -54,6 +67,50 @@ describe('AppDetailBotGrants', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
     await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['writer', 'code-reviewer']))
     expect(await screen.findByRole('status')).toHaveTextContent('Saved.')
+  })
+
+  it('names the first Bot as the roster shows it, not by its config key', async () => {
+    api.members.mockResolvedValue({
+      members: [
+        { name: 'mate', slug: 'mate' },
+        { name: 'writer', slug: 'writer' },
+      ],
+    })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read', 'wake']} />))
+    const first = await screen.findByRole('checkbox', { name: i18nT('components.assistantWelcome.default_name') })
+    expect(first).toHaveAttribute('id', 'bot-grant-notes-mate')
+    expect(screen.queryByRole('checkbox', { name: 'mate' })).toBeNull()
+    expect(screen.getByText(i18nT('components.assistantWelcome.default_name'))).toBeInTheDocument()
+  })
+
+  it('shows the display name a Bot has, trimmed, even for the first Bot', async () => {
+    api.members.mockResolvedValue({ members: [{ name: 'mate', slug: 'mate', display_name: ' Scout ' }] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} />))
+    expect(await screen.findByRole('checkbox', { name: 'Scout' })).toBeInTheDocument()
+  })
+
+  it('sorts the first Bot by the name it shows', async () => {
+    api.members.mockResolvedValue({
+      members: [
+        { name: 'writer', slug: 'writer' },
+        { name: 'mate', slug: 'mate' },
+        { name: 'cat', slug: 'cat' },
+      ],
+    })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} />))
+    await screen.findByRole('checkbox', { name: i18nT('components.assistantWelcome.default_name') })
+    expect(screen.getAllByRole('checkbox').map(box => box.getAttribute('aria-label'))).toEqual([i18nT('components.assistantWelcome.default_name'), 'cat', 'writer'])
+  })
+
+  it('saves the first Bot by its slug, not its shown name', async () => {
+    api.members.mockResolvedValue({ members: [{ name: 'mate', slug: 'mate' }] })
+    api.getAppBotGrants.mockResolvedValue({ bots: [], declaredScopes: ['read'], scopes: ['read'] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} />))
+    const first = await screen.findByRole('checkbox', { name: i18nT('components.assistantWelcome.default_name') })
+    await waitFor(() => expect(first).toBeEnabled())
+    fireEvent.click(first)
+    fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
+    await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['mate']))
   })
 
   it('with no Bots, links to New bot and shows no Save', async () => {
@@ -77,5 +134,21 @@ describe('AppDetailBotGrants', () => {
     await screen.findByRole('checkbox', { name: 'writer' })
     expect(screen.queryByTestId('bots-scope-tools-preview-off')).toBeNull()
     setPreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS, false)
+  })
+  // A failed roster read with nothing cached re-reads every 30s, and the
+  // re-read clears `error` while it runs: the notice and its text hold through it.
+  it('keeps the read failure notice and its message up while the failed roster re-reads', async () => {
+    api.members.mockRejectedValue(new Error('Members request failed (HTTP 500)'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<MemoryRouter><QueryClientProvider client={client}><AppDetailBotGrants appName="notes" declared={['read']} /></QueryClientProvider></MemoryRouter>)
+    expect(await screen.findByText('Members request failed (HTTP 500)', {}, { timeout: 5000 })).toBeInTheDocument()
+
+    api.members.mockImplementation(() => new Promise<never>(() => {}))
+    const calls = api.members.mock.calls.length
+    void client.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(api.members.mock.calls.length).toBe(calls + 1))
+    expect(client.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByText('Members request failed (HTTP 500)')).toBeInTheDocument()
+    client.clear()
   })
 })

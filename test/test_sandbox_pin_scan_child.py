@@ -3,9 +3,10 @@
 On Linux the scan of the host's ``/proc`` runs in a spawned child so its
 syscalls stop re-taking the gateway's GIL. Pinned here:
 
-- the real child runs end to end (a real spawn reading the real ``/proc``) and
-  is what ``_mount_pinned_source_names`` / ``_bound_source_basenames`` answer
-  with on Linux;
+- the real child runs end to end (a real spawn of the child module reading the
+  real ``/proc``, its listing narrowed to pid 1 and itself) and is what
+  ``_mount_pinned_source_names`` / ``_bound_source_basenames`` answer with on
+  Linux;
 - every way the child can fail -- no start, timeout, crash, non-zero exit,
   malformed reply -- answers ``None``, which the sweep treats as an unproven
   scan, so a dead-pid directory is kept.
@@ -20,18 +21,45 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox_mount_sweep, sandbox_pin_scan_child
+from kiro_crew import platform_compat, sandbox_mount_sweep, sandbox_pin_scan_child
 from kiro_crew.sandbox import (
     _MOUNT_SOURCE_MAX_AGE_SECONDS,
     _cleanup_stale_sandbox_mount_sources,
     _PinScanCoverage,
 )
+from kiro_crew.testing.wait import default_timeout
 
 requires_linux = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the pin scan child runs on Linux only"
 )
 
 _DEAD_PID = 4_194_305  # above Linux PID_MAX_LIMIT (2**22) -- never a live process
+
+#: The child module run as ``python -m`` runs it, with the scan's listing of ``/proc``
+#: narrowed to pid 1 and the child itself. A walk of every task takes as long as the
+#: host makes it, so the test walks tasks it chose and its cost stays its own. A child
+#: that exits 0 without its scan ever listing ``/proc`` this way exits 3 instead, so a
+#: scan that lists it some other way fails this test rather than passing with a walk
+#: of the whole host. Any other exit, and a crash's traceback, reach the test as they are.
+_CHILD_WALKING_TWO_TASKS = (
+    "import os, runpy\n"
+    "listdir, walked, narrowed = os.listdir, {'1', str(os.getpid())}, []\n"
+    "def _listdir(path='.'):\n"
+    "    if path != '/proc':\n"
+    "        return listdir(path)\n"
+    "    narrowed.append(path)\n"
+    "    return [name for name in listdir(path) if not name.isdecimal() or name in walked]\n"
+    "os.listdir = _listdir\n"
+    "code = 0\n"
+    "try:\n"
+    f"    runpy.run_module({sandbox_pin_scan_child._CHILD_MODULE!r}, run_name='__main__')\n"
+    "except SystemExit as done:\n"
+    "    code = done.code\n"
+    "if code in (0, None) and not narrowed:\n"
+    "    os.write(2, b'the scan never listed /proc through os.listdir\\n')\n"
+    "    code = 3\n"
+    "raise SystemExit(code)\n"
+)
 
 
 def _python(code: str) -> list[str]:
@@ -42,18 +70,23 @@ def _python(code: str) -> list[str]:
 def test_real_child_scans_the_host_proc(monkeypatch: pytest.MonkeyPatch, sandbox_sweep_original):
     """A real spawned child reads the real /proc and its answer is what the
     gateway-side entry points return."""
-    reply = sandbox_pin_scan_child.scan_in_child("keyed")
+    real = sandbox_pin_scan_child.scan_in_child
+
+    def _two_task_child(kind: str, **kw):
+        argv = platform_compat.isolated_python_argv("-P", "-c", _CHILD_WALKING_TWO_TASKS, kind)
+        return real(kind, argv=argv, timeout=default_timeout(), **kw)
+
+    reply = _two_task_child("keyed")
     assert reply is not None
     pinned, complete, covered = reply
     assert isinstance(pinned, set) and all(n.startswith("kirocrew_sb_") for n in pinned)
     assert isinstance(complete, bool) and isinstance(covered, bool)
 
     calls: list[str] = []
-    real = sandbox_pin_scan_child.scan_in_child
 
     def _spy(kind: str, **kw):
         calls.append(kind)
-        return real(kind, **kw)
+        return _two_task_child(kind, **kw)
 
     monkeypatch.setattr(sandbox_pin_scan_child, "scan_in_child", _spy)
     pinned, _ = sandbox_sweep_original("_mount_pinned_source_names")(coverage=_PinScanCoverage())

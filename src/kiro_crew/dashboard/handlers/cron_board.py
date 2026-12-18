@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.dashboard.handlers.cron_shared import (
     _app_caller,
     _audit_app_cron,
+    _cron_unreadable_response,
     _invalid_path_id_response,
     _redacted_grant_map,
     _refuse_foreign_app_job,
@@ -92,6 +93,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # module import order entirely.
     from kiro_crew.apps.cron_sdk import app_owner_name
     from kiro_crew.cron import (  # noqa: F811
+        CronStoreUnreadable,
         _job_tz,
         compute_next_run_ts,
         default_timezone_name,
@@ -101,7 +103,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
         job_zone_name,
     )
     from kiro_crew.cron_service.model import parked_by_its_run
-    from kiro_crew.cron_service.schedule import backoff_delaying_next_run
+    from kiro_crew.cron_service.schedule import backoff_delaying_next_run, never_fires
     from kiro_crew.dashboard.chat_utils_display import _redact_for_display
     from kiro_crew.host_timezone import published_host_timezone
     from kiro_crew.security.redaction_switch import always_scan, credential_pass_bypassed
@@ -109,6 +111,17 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     def _r(text: str) -> str:
         # The two redaction passes every free-text field below goes through.
         return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+    def _deny_allows(job: Any) -> list[dict[str, str]]:
+        # The rule key goes back verbatim, as Remove sends it; the label is redacted.
+        from kiro_crew.dashboard.cron_deny_allow import rule_label, verified_allows
+
+        return [{"rule": k, "label": _r(rule_label(k))} for k in verified_allows(job)]
+
+    def _deny_work(job: Any) -> str:
+        from kiro_crew.dashboard.cron_deny_allow import work_digest
+
+        return work_digest(job)
 
     def _result_text(text: str) -> str:
         # The credential pass over the whole text, through the display redaction's
@@ -128,6 +141,13 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # loop with the store read/hash. The hot per-connection status push and the
     # other mutation handlers keep using the cache-only list_jobs().
     jobs = await state.crons.list_jobs_async(include_disabled=True)
+    # An unreadable store loads as an empty list; answer the write routes'
+    # refusal so the page says so instead of showing no jobs. A missing
+    # file is not unreadable and still lists as empty.
+    try:
+        state.crons.raise_if_store_unreadable()
+    except CronStoreUnreadable as exc:
+        return _cron_unreadable_response(exc)
     # An app token reaches this list route, but like every per-job cron route
     # it sees only the jobs it created, judged by the same host-written
     # ``created_by`` ``app:<name>`` stamp ``_refuse_foreign_app_job`` reads.
@@ -149,8 +169,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     elif app:
         jobs = [j for j in jobs if app_owner_name(j.created_by) == app]
         _audit_app_cron(app, "crons.list", "allowed", f"jobs={len(jobs)}")
-    # A crewmate's goal check-ins are controlled only by its Goals tab switches,
-    # so neither the Schedule page nor a crewmate's Schedules tab lists them;
+    # A crewmate's goal check-ins are controlled only by its Proactive switches,
+    # so neither the Schedule page nor a crewmate's schedule list lists them;
     # the store still runs them. The stale-wake job is controlled only by its
     # Feature preview switch, so it is left out too. Only those: every other
     # managed job stays.
@@ -199,6 +219,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     jobs = [_job_snapshot(j) for j in jobs]
 
     def _build() -> str:
+        from kiro_crew.cron_service.auto_vouch import withheld_note
+
         data = [
             {
                 "id": j.id,
@@ -267,6 +289,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # Same reason: the edit form's switch would read "resume" and a
+                # save would turn a "fresh" job back.
+                "on_tab_close": j.on_tab_close,
                 # The edit form's auto-pause field reads it so a save shows the
                 # job's real limit; 0 means the job never auto-pauses.
                 "auto_pause_after_failures": j.auto_pause_after_failures,
@@ -293,6 +318,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "has_result": bool(j.last_result),
                 "has_slot": live[j.id][0],
                 "next_run_ts": compute_next_run_ts(j, now=now),
+                # A cron expression that matches no calendar date (`0 0 31 2 *`):
+                # saved as given, so the page says the job never runs.
+                "never_runs": never_fires(j.schedule),
                 # Why `next_run_ts` may sit later than the schedule says: a job
                 # that keeps failing with auto-pause off (or a raised limit) backs
                 # off, and compute_next_run_ts already returns the shifted time.
@@ -325,11 +353,16 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                     _redacted_grant_map(j.secret_env_pending) if _owner_view else None
                 ),
                 "secret_env_pending_ts": (j.secret_env_pending_ts or None) if _owner_view else None,
+                # The deny rules the owner allowed for this job, owner-only like the
+                # grants: only a list whose pin verifies, so a planted one shows nothing.
+                "deny_rule_allows": (_deny_allows(j) if _owner_view else None),
+                # What an allow sends back: the version of the job the owner saw.
+                "deny_rule_work": (_deny_work(j) if _owner_view else None),
                 "last_result": _result_text(j.last_result or "") or None,
                 # When `last_result` was produced (epoch), so a notification can
                 # tell whether the job's result is still the one it carries.
                 "last_result_ts": j.last_result_ts or None,
-                "last_error": _result_text(j.last_error or "") or None,
+                "last_error": _result_text(withheld_note(j) or j.last_error or "") or None,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
                 # Epoch time a claimed run starts executing, while it waits out
@@ -338,6 +371,51 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
             }
             for j in jobs
         ]
+        from kiro_crew.preflight import has_host_sign_in
+
+        # Only an edition with a host sign-in holds a run for it, so only there
+        # does a row carry the job's switch and whether its last run was held.
+        # A reminder is delivered before the hold, so its row carries neither.
+        # Held is the stored outcome alone, so the held run never reads as a
+        # failure until the next run, whether the wait is turned off or the
+        # person signs in again. Waiting is a held run whose wait is on while
+        # the sign-in still reads expired: once the person signs in again the
+        # row stops waiting at once, not at the next run. A probe with no
+        # answer keeps it waiting, and one still running after
+        # ``has_host_sign_in`` waited its bound is not waited for again, so a
+        # listing pays that bound at most once. A schedule that never fires
+        # is not waiting for anything, so Never runs wins over the wait. With
+        # ``cron.sign_in_notice`` off the owner
+        # chose not to hear of the wait, so a held run shows as the error it
+        # is stored as, neither held nor waiting.
+        host_sign_in = has_host_sign_in()
+        if host_sign_in:
+            from kiro_crew.config import KiroCrewConfig
+            from kiro_crew.config import live as live_config
+            from kiro_crew.preflight import host_sign_in_expired_now, host_sign_in_probe_pending
+
+            notice = (live_config.snapshot() or KiroCrewConfig.load()).cron.sign_in_notice
+            still_expired: bool | None = None
+            probed = False
+            for row, j in zip(data, jobs):
+                if j.notify_only:
+                    continue
+                row["wait_for_host_sign_in"] = j.wait_for_host_sign_in is not False
+                held = bool(
+                    notice
+                    and j.last_status == "error"
+                    and j.last_error_kind == "host_sign_in_held"
+                    and not j.script
+                    and not j.command
+                )
+                waits = held and row["wait_for_host_sign_in"] and not row["never_runs"]
+                if waits and not probed:
+                    still_expired = (
+                        None if host_sign_in_probe_pending() else host_sign_in_expired_now()
+                    )
+                    probed = True
+                row["host_sign_in_held"] = held
+                row["host_sign_in_waiting"] = waits and still_expired is not False
         if job_id is not None:
             return json.dumps(data[0])
         return json.dumps(
@@ -346,6 +424,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "server_tz": _r(tz_name or "") or None,
                 "default_tz": _r(default_tz),
                 "host_tz": _r(host_tz) or None,
+                "host_sign_in": host_sign_in,
             }
         )
 
@@ -373,6 +452,13 @@ def _get_cron_folders_lock() -> LoopBoundLock:
 async def api_cron_folders(request: web.Request) -> web.Response:
     """GET /api/cron-folders — list all cron folders."""
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_cron_folders_authoritative", True):
+        # A failed boot load left the list empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the list stands.
+        async with _get_cron_folders_lock():
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_cron_folders_if_unknown)
     # Serialize a shallow snapshot, not the live list: rename_cron_folder
     # mutates a folder dict's "name" in place, so encoding state._cron_folders
     # by reference could interleave with a concurrent rename and surface a torn

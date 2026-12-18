@@ -111,9 +111,9 @@ def _rejected_read_error(client: Any) -> web.Response:
 # so the exchange stores it with the tokens and refresh reuses the stored one.
 _OAUTH_CALLBACK_PATH = "/api/wakatime/oauth/callback"
 
-# The dashboard route that mounts the WakaTime panel (Settings > Overview,
+# The dashboard route that mounts the WakaTime panel (Settings > Usage,
 # ``?view=wakatime``). The callback returns here so the result is shown.
-_WAKATIME_PANEL_PATH = "/settings/overview"
+_WAKATIME_PANEL_PATH = "/settings/usage"
 
 
 def _forwarded_host(request: web.Request) -> str:

@@ -17,6 +17,7 @@ import sys
 import time
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import session_environment as se
 from kiro_crew.coder import remote_worker
@@ -544,8 +545,15 @@ def _sessions(home):
     return sessions
 
 
+def _spawn(argv):
+    # The guest's kill and _end's terminate must reach it even when the suite
+    # was started with SIGTERM ignored.
+    with unblocked_signals():
+        return subprocess.Popen(argv)
+
+
 def _sleeper(*argv):
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *argv])
+    return _spawn([sys.executable, "-c", "import time; time.sleep(60)", *argv])
 
 
 def _guest_sh(home, command):
@@ -569,8 +577,8 @@ def test_stale_workers_from_another_gateway_process_are_reaped(tmp_path):
     stale_port = sessions / "bind-1-gdead00-0001.port"
     # Shaped like a real worker: its argv carries --port-file <its record>.
     stale = _sleeper("--port-file", str(stale_port))
-    live = subprocess.Popen(["sleep", "60"])
-    reused = subprocess.Popen(["sleep", "60"])  # a pid the kernel handed to someone else
+    live = _spawn(["sleep", "60"])
+    reused = _spawn(["sleep", "60"])  # a pid the kernel handed to someone else
     try:
         stale_port.write_text(f"41000 {stale.pid}\n")
         (sessions / "bind-1-gdead00-0001.key").write_text("k")
@@ -622,7 +630,7 @@ def test_the_stop_command_returns_only_once_the_worker_has_exited(tmp_path):
         "open(sys.argv[1] + '.ready', 'w').close()\n"
         "time.sleep(60)\n"
     )
-    proc = subprocess.Popen([sys.executable, "-c", program, str(gone), "--port-file", str(port)])
+    proc = _spawn([sys.executable, "-c", program, str(gone), "--port-file", str(port)])
     try:
         port.write_text(f"41000 {proc.pid}\n")
         ready = tmp_path / "gone.ready"

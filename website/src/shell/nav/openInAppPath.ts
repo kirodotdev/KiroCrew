@@ -5,11 +5,11 @@ import { localCovered, prefillCrewAddForm, setActiveId } from '../../store/insta
 import { useCrewDeepLink } from '../../lib/crewDeepLink'
 import { REMOTE_CREW_SETTINGS_PATH, remoteCrewAddFromPath } from '../../lib/remoteCrewAddLink'
 import { setAgentSwitchNotice, switchSlot } from '../../store/chatSlice'
-import { openClosedSession } from '../../lib/openClosedSession'
+import { noLaterPick, openClosedSession } from '../../lib/openClosedSession'
 import { i18nT } from '../../i18n/t'
 import { sessionKeyFrom } from '../../utils/sessionKeys'
 import { isMissingSlotError } from '../../utils/thunkError'
-import { applyNavIntentInMain, chatDeepLinkSlot, isAppDetailPath, isMembersPath } from '../../utils/navIntent'
+import { applyNavIntentInMain, chatDeepLinkSlot } from '../../utils/navIntent'
 import { useIsCurrentUrl, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
 
 /**
@@ -53,14 +53,16 @@ export function useOpenInAppPath(): (path: string) => void {
       // and tell a failed lookup from a confirmed deletion.
       const switchOrResume = (key: string) => {
         const closedKey = sessionKeyFrom(key)
-        void dispatch(switchSlot({ key, announceOnMissing: true, quietOnMissing: closedKey !== null, leaveSplit: true })).then(action => {
+        const switching = dispatch(switchSlot({ key, announceOnMissing: true, quietOnMissing: closedKey !== null, leaveSplit: true, pick: true }))
+        // Taken once the link's own switch has started, so that pick is the baseline.
+        const noLater = noLaterPick(appStore.getState)
+        void switching.then(action => {
           if (!closedKey || !switchSlot.rejected.match(action) || !action.payload || !isMissingSlotError(action.payload)) return
-          // A later switch owns the pane now; do not pull it back.
-          const stillCurrent = () => appStore.getState().chat.slotSwitchLatestRequestId === action.meta.requestId
-          if (!stillCurrent()) return
+          // A later pick supersedes the link. The chat page's own moves do not.
+          if (!noLater()) return
           const showActionError = (message: string) => { dispatch(setAgentSwitchNotice({ message, error: true })) }
-          void openClosedSession({ key: closedKey, title: closedKey, leaveSplit: true }, dispatch, showActionError, stillCurrent).then(outcome => {
-            if (outcome === 'failed' && stillCurrent()) {
+          void openClosedSession({ key: closedKey, title: closedKey, leaveSplit: true }, dispatch, showActionError, noLater).then(outcome => {
+            if (outcome === 'failed' && noLater()) {
               showActionError(i18nT('components.markdownRenderer.closed_session_open_failed', { name: closedKey }))
             }
           })
@@ -91,13 +93,12 @@ export function useOpenInAppPath(): (path: string) => void {
       navigate(REMOTE_CREW_SETTINGS_PATH)
       return
     }
-    // An app detail or Bots page link names an app or Bot in the local Crew. Over a
-    // Remote Crew pane a bare navigate would route the hidden local pane, so
-    // bring the local Crew forward first, as a session link does: the leave
-    // prompt then sits over the draft it is asking about.
-    if ((isAppDetailPath(path) || isMembersPath(path)) && localCovered(appStore.getState())) {
-      dispatch(setActiveId(null))
-    }
+    // Every other path is a page of the local Crew (the app menu's Settings… and
+    // About, an app detail or Bots page link). Over a Remote Crew pane a bare
+    // navigate would route the hidden local pane, so bring the local Crew forward
+    // first, as a session link does: the leave prompt then sits over the draft
+    // it is asking about.
+    if (localCovered(appStore.getState())) dispatch(setActiveId(null))
     if (!mayLeave()) return
     navigate(path)
   }, [navigate, dispatch, mayLeaveForNavigation, isCurrentUrl, appStore, openCrewLink])

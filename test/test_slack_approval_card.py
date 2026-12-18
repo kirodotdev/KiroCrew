@@ -18,6 +18,7 @@ import json
 import re
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from test_slack_renderer import _Provider, _RecSlack
 
 import kiro_crew.slack.handler as handler
@@ -28,6 +29,8 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.messaging import APPROVAL_INTERACTIVE, PROMPT_CHOICE, OutputEvent, TurnDriver
+from kiro_crew.messaging.approval import INPUT_HIDDEN
+from kiro_crew.messaging.approval_scan import _SCAN_CHARS
 from kiro_crew.slack import renderer as slack_renderer
 from kiro_crew.slack.handler import _TRUNCATION_MARKER
 from kiro_crew.slack.renderer import (
@@ -394,3 +397,109 @@ class TestEveryCardNamesTheServer:
         assert ts == "1781300000.0001"
         blocks = slack.post_blocks.call_args.args[1]
         assert "MCP tool: *aws-outlook-mcp* / *email_send*" in json.dumps(blocks), blocks
+
+
+def _edit(line: str, eol: str = "\n") -> str:
+    """A file edit as the approval cards receive it: a unified diff whose new line is *line*."""
+    return eol.join(["--- a.py", "+++ a.py", "@@ -1 +1 @@", '-if role == "user":', f"+{line}"])
+
+
+class TestAnInputThatCannotReadAsSentIsHidden:
+    """A bidi override or zero-width character makes a code block read other than
+    what the tool gets, so every card shows the shared hidden-input line instead."""
+
+    @staticmethod
+    def _cards(tool_input: str) -> dict[str, list[dict]]:
+        from kiro_crew.notifications.bridge_slack import action_blocks
+
+        event = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST, request_id="rq1", title="edit", tool_input=tool_input
+        )
+        return {
+            "transport": build_approval_blocks("edit", "rq1", "s", "n", tool_input=tool_input),
+            "native dm": handler._build_approval_blocks(event, is_dm=True),
+            "native channel": handler._build_approval_blocks(event, is_dm=False),
+            "native code channel": handler._build_approval_blocks(
+                event, is_dm=False, channel_trust=True
+            ),
+            "bridge": action_blocks("note", "tok", tool_input),
+        }
+
+    @pytest.mark.parametrize("hidden", ["\u202e", "\u2066", "\u200b", "\r"])
+    def test_every_card_hides_the_input(self, hidden):
+        for name, card in self._cards(_edit(f'if role == "admin{hidden}":')).items():
+            texts = _texts(card)
+            assert INPUT_HIDDEN in texts, (name, card)
+            assert not any(hidden in t for t in texts), (name, card)
+            assert not _fenced(card), (name, card)
+
+    @pytest.mark.parametrize("eol", ["\n", "\r\n"])
+    def test_a_plain_edit_still_shows(self, eol):
+        for name, card in self._cards(_edit('if role == "admin":', eol)).items():
+            assert any('+if role == "admin":' in t for t in _fenced(card)), (name, card)
+            assert INPUT_HIDDEN not in _texts(card), (name, card)
+
+    def test_a_crlf_insert_still_shows(self):
+        from kiro_crew.acp._dispatch_parts.surfaced_text import derive_edit_diff
+
+        # An insert's diff ends on its last line's own carriage return.
+        params = {
+            "command": "insert",
+            "path": "a.py",
+            "insertLine": 2,
+            "content": "a = 1\r\nb = 2\r\n",
+        }
+        tool_input = derive_edit_diff(params)
+        assert tool_input.endswith("+b = 2\r"), repr(tool_input)
+        event = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST, request_id="rq1", title="edit", tool_input=tool_input
+        )
+        for name, card in {**self._cards(tool_input), "renderer": _card_for(event)}.items():
+            assert any("+b = 2" in t for t in _fenced(card)), (name, card)
+            assert INPUT_HIDDEN not in _texts(card), (name, card)
+
+    def test_a_long_crlf_edit_the_scan_cuts_between_cr_and_lf_still_shows(self):
+        head = _edit('if role == "admin":', "\r\n") + "\r\n+"
+        tool_input = head + "a" * (_SCAN_CHARS - 1 - len(head)) + "\r\n+b"
+        assert tool_input[_SCAN_CHARS - 1 : _SCAN_CHARS + 1] == "\r\n"
+        event = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST, request_id="rq1", title="edit", tool_input=tool_input
+        )
+        cards = {"transport": _card_for(event), "bridge": self._cards(tool_input)["bridge"]}
+        for name, card in cards.items():
+            assert any('+if role == "admin":' in t for t in _fenced(card)), (name, card)
+            assert INPUT_HIDDEN not in _texts(card), (name, card)
+
+    def test_a_coloured_input_still_shows(self):
+        # The display scan strips colour escapes, so they hide nothing it shows.
+        card = _card_for(
+            AcpEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                request_id="rq1",
+                title="bash",
+                tool_input="echo \x1b[31mred\x1b[0m",
+            )
+        )
+        assert any("echo red" in t for t in _fenced(card)), card
+        assert INPUT_HIDDEN not in _texts(card), card
+
+    def test_a_hidden_character_the_display_scan_would_strip_still_hides(self):
+        # Where markup splits a key, the scan emits the rendered form, which drops
+        # zero-width characters, so the card tests the input before the scan.
+        card = _card_for(
+            AcpEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                request_id="rq1",
+                title="edit",
+                tool_input=_edit(f'key = {_MARKED}; role = "admin\u200b"'),
+            )
+        )
+        shown = "\n".join(_texts(card))
+        assert INPUT_HIDDEN in _texts(card), card
+        assert "admin" not in shown and _BODY not in shown, shown
+
+    def test_the_dm_card_keeps_trust_session(self):
+        card = self._cards(_edit('if role == "admin\u202e":'))["native dm"]
+        (actions,) = [b for b in card if b["type"] == "actions"]
+        labels = [b["text"]["text"] for b in actions["elements"]]
+        assert labels == ["Approve", "Trust session", "Reject"], labels

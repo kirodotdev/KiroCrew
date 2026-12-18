@@ -22,8 +22,10 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.jsonl_util import RECORD_CAP, UndecodableRecord, UnreadableRecord
+from kiro_crew.member_memory_merge import _space
 from kiro_crew.memory_stores import (
     MEMORY_STORES_DIR_NAME,
     is_host_local_store_state,
@@ -182,6 +184,83 @@ def _validate_identifier(name: str) -> str:
     return name
 
 
+def _missing_record_ids(conn: Any, table: str, where: str) -> list[str]:
+    """Record ids of the live source rows of *table* that the destination does not hold.
+
+    Read before the insert; only these rows are added, so only they take the source life.
+    """
+    # (kind, key column) of the tables whose rows carry a record id in the record metadata.
+    keys = {"semantic_memory": ("fact", "key"), "episodic_memories": ("episode", "id")}
+    if table not in keys:
+        return []
+    kind, pk = keys[table]
+    held = {row[0] for row in conn.execute(f"SELECT {pk} FROM main.{table}")}
+    return [
+        record_meta.record_id_for(kind, row[0])
+        for row in conn.execute(f"SELECT {pk} FROM src.{table} {where}")
+        if isinstance(row[0], str) and row[0] and row[0] not in held
+    ]
+
+
+def _copy_record_life(conn: Any, record_ids: list[str]) -> None:
+    """Copy the record metadata and current life id of rows the merge just added.
+
+    A pin holds the life id of the memory it was made on; without both rows the next open
+    mints a new id and the pin reads as deleted. A source or destination without the
+    tables keeps today's behaviour (the next open mints).
+    """
+    if not record_ids:
+        return
+    cols = [
+        c
+        for c in _table_columns(conn, "main", "memory_record_meta")
+        if c in _table_columns(conn, "src", "memory_record_meta")
+    ]
+    if "record_id" in cols:
+        for col in cols:
+            _validate_identifier(col)
+        for start in range(0, len(record_ids), 500):
+            chunk = record_ids[start : start + 500]
+            conn.execute(
+                f"INSERT OR IGNORE INTO main.memory_record_meta ({','.join(cols)}) "
+                f"SELECT {','.join(cols)} FROM src.memory_record_meta "
+                f"WHERE record_id IN ({','.join('?' for _ in chunk)})",
+                chunk,
+            )
+    if not _table_columns(conn, "main", "memory_record_incarnation"):
+        return
+    for rid in record_ids:
+        token = _source_life(conn, rid)
+        if token:
+            conn.execute(
+                "INSERT OR REPLACE INTO main.memory_record_incarnation (record_id, token) "
+                "VALUES (?, ?)",
+                (rid, token),
+            )
+
+
+def _source_life(conn: Any, record_id: str) -> str:
+    """The current life id of a source record: its newest life note, else its incarnation
+    row, as `memory_record_metadata.incarnation_of` reads a store. A life note is what a
+    build that does not write life ids leaves when it revives a record."""
+    for sql in (
+        "SELECT COALESCE((SELECT token FROM src.memory_record_life_note WHERE record_id = :id "
+        "ORDER BY rowid DESC LIMIT 1), (SELECT token FROM src.memory_record_incarnation "
+        "WHERE record_id = :id))",
+        "SELECT token FROM src.memory_record_incarnation WHERE record_id = :id",
+    ):
+        try:
+            row = conn.execute(sql, {"id": record_id}).fetchone()
+        except Exception:  # the source lacks a table; try the narrower read
+            continue
+        return (row[0] or "") if row else ""
+    return ""
+
+
+def _table_columns(conn: Any, schema: str, table: str) -> list[str]:
+    return [row[1] for row in conn.execute(f"PRAGMA {schema}.table_info({table})")]
+
+
 def _merge_memory(src_db: Path, dst_db: Path) -> bool:
     """Row-merge src_db into dst_db; False when the source is refused and nothing is imported."""
     # The integrity check runs on the attached database, so the staged name is resolved
@@ -206,6 +285,13 @@ def _merge_memory(src_db: Path, dst_db: Path) -> bool:
             conn.rollback()
             print(f"  ⚠️  Source DB integrity check failed: {result} — skipping merge")
             return False
+        # Vectors compare only within one embedding space: rows from a bundle not provably
+        # in the live space come in with no vector, and the gateway re-embeds them.
+        try:
+            live_space = _space(conn)
+            keep_vectors = live_space[0] is not None and _space(conn, "src") == live_space
+        except facade.sqlite3.OperationalError:  # no memory_meta table: no recorded space
+            keep_vectors = False
         for table, cols, where in [
             (
                 "semantic_memory",
@@ -228,12 +314,18 @@ def _merge_memory(src_db: Path, dst_db: Path) -> bool:
                 raise ValueError(f"Table {table!r} not in merge allowlist")
             for col in cols.split(", "):
                 _validate_identifier(col.strip())
+            picked = ", ".join(
+                "NULL" if col == "embedding" and not keep_vectors else col
+                for col in cols.split(", ")
+            )
             try:
                 before = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                added = _missing_record_ids(conn, table, where)
                 conn.execute(
                     f"INSERT OR IGNORE INTO {table} ({cols}) "
-                    f"SELECT {cols} FROM src.{table} {where}"
+                    f"SELECT {picked} FROM src.{table} {where}"
                 )
+                _copy_record_life(conn, added)
                 after = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 label = table.replace("_", " ").title()
                 print(f"  {label} imported: {after - before}")
@@ -329,14 +421,14 @@ def _merge_crons(src_path: Path, dst_path: Path) -> bool:
                     os.path.realpath(dst_path.parent), what="live cron store", refusal=OSError
                 )
             in_place = dst_dir_fd is not None and _cron_rewrite_in_place()
-            dst_text, dst_seen, dst_fd = _read_cron_store_once(
+            dst_raw, dst_seen, dst_fd = _read_cron_store_once(
                 dst_path,
                 what="live cron store",
                 dir_fd=dst_dir_fd,
                 keep_open=dst_dir_fd is not None,
                 writable=in_place,
             )
-            dst = json.loads(dst_text)
+            dst = json.loads(dst_raw)
         except (OSError, ValueError) as exc:
             print(f"  ⚠️  Could not read {dst_path}: {exc} — skipping cron merge")
             return False
@@ -376,10 +468,12 @@ def _read_cron_store_once(
     dir_fd: int | None = None,
     keep_open: bool = False,
     writable: bool = False,
-) -> tuple[str, os.stat_result, int | None]:
-    """Open *path* once, judge the descriptor, and read the text through it.
+) -> tuple[bytes, os.stat_result, int | None]:
+    """Open *path* once, judge the descriptor, and read the bytes through it.
 
-    Returns the text, the descriptor's ``fstat`` (the identity the caller re-checks
+    Returns the bytes, for ``json.loads`` to parse as the scheduler does
+    (``decode_store``: UTF-8 with or without a byte-order mark, UTF-16 or UTF-32,
+    never the locale codepage), the descriptor's ``fstat`` (the identity the caller re-checks
     before replacing the name) and, with *keep_open*, the descriptor, which the caller
     then owns. Keeping it open makes the re-check sound: an open inode cannot be freed,
     so its number cannot be reused by a file planted at the name. The rewrite also
@@ -425,16 +519,14 @@ def _read_cron_store_once(
         chunks = []
         while chunk := os.read(fd, 1024 * 1024):
             chunks.append(chunk)
-        # Cron job names are operator-authored text and routinely non-ASCII, so the
-        # locale codepage is the wrong decoder for this file on any host.
-        text = b"".join(chunks).decode("utf-8")
+        raw = b"".join(chunks)
     except BaseException:
         os.close(fd)
         raise
     if not keep_open:
         os.close(fd)
-        return text, seen, None
-    return text, seen, fd
+        return raw, seen, None
+    return raw, seen, fd
 
 
 def _write_merged_crons(
@@ -468,12 +560,26 @@ def _write_merged_crons(
         )
         return False
     existing = {j.get("name") for j in dst.get("jobs", [])}
+    # The scheduler addresses a job by id (remove, pause, edit, Run now, its history
+    # and its `cron:<id>` session), and the id below is derived from the name: two
+    # bundle jobs with one name, or a live job an earlier merge imported and the
+    # person renamed since, would share it. So each import takes an id no other job
+    # holds. Only a string can be a loaded job's id.
+    taken = {j["id"] for j in dst.get("jobs", []) if isinstance(j.get("id"), str)}
     imported = 0
     for job in src.get("jobs", []):
         name = job.get("name")
         if not name or name in existing:
             continue
-        job["id"] = hashlib.md5(f"{name}-imported".encode(), usedforsecurity=False).hexdigest()[:8]
+        seed = f"{name}-imported"
+        job_id = hashlib.md5(seed.encode(), usedforsecurity=False).hexdigest()[:8]
+        attempt = 0
+        while job_id in taken:
+            attempt += 1
+            digest = hashlib.md5(f"{seed}-{attempt}".encode(), usedforsecurity=False)
+            job_id = digest.hexdigest()[:8]
+        job["id"] = job_id
+        taken.add(job_id)
         dst.setdefault("jobs", []).append(job)
         imported += 1
     document = json.dumps(dst, indent=2)

@@ -61,6 +61,7 @@ if TYPE_CHECKING:
         grant_own_trust,
         hook_gate_busy,
         hook_gate_kwargs,
+        host_reject_kwargs,
         is_allowed_user,
         is_session_trusted,
         is_shared_listed,
@@ -198,29 +199,36 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
-    from kiro_crew import mate_held_rules, web_ask_rule
+    from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
-    # or an organisation's ``ask`` on a KAS web call (``web_ask_rule``): no rung
+    # or a call only a person may approve (``person_ask``): no rung
     # below approves a call it covers on its own; it reaches the prompt.
     _held = list(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + web_ask_rule.held_phrases(event)
+    ) + await person_ask.held_phrases(event, soft_confirm=not is_yolo_mode())
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
     tool_result = None
     if context_builder:
-        tool_result = await run_in_tool_gate_pool(
-            context_builder.hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=_agent or "",
-            **hook_gate_kwargs(event),
-        )
+        from kiro_crew.hooks import approver_present
+        from kiro_crew.wrapper_chain import effective_agent
+
+        # Every request here can reach the Slack approval prompt below.
+        with approver_present():
+            tool_result = await run_in_tool_gate_pool(
+                context_builder.hooks.on_tool_call,
+                event.title,
+                on_queue_timeout=hook_gate_busy,
+                session_key=session_key,
+                agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
+                **hook_gate_kwargs(event),
+            )
     _deny_reason: str | None = None
     _deny_error = "hook_deny"
     _deny_meta: dict[str, str] | None = None
@@ -249,15 +257,18 @@ async def _answer_permission_request(
         )
         # A hook deny is a HOST verdict on the call, not the
         # person's: tell the model so in-band before the reject
-        # hands it kiro-cli's "User denied tool execution".
+        # hands it kiro-cli's "User denied tool execution", and send
+        # Crew's own reason with the reject where the request takes one.
+        reject_kwargs = host_reject_kwargs(event, _deny_reason)
         await _steer_host_deny(
             client,
             event,
             _deny_reason,
             cause=DENY_CAUSE_POLICY,
             audited=True,
+            reason_sent=bool(reject_kwargs),
         )
-        await client.reject_tool(event.request_id)
+        await client.reject_tool(event.request_id, **reject_kwargs)
         Stats().inc_tool_denial()
         # event.title is LLM-authored — redact before posting.
         _blocked_title, _ = redact_exfiltration_urls(event.title)
@@ -344,7 +355,9 @@ async def _answer_permission_request(
         )
         return False
 
-    if approval_mode == APPROVAL_AUTO and not _held:
+    # ``auto``, Trust and YOLO answer a plan handoff alone (``held_past_trust``).
+    _trust_held = person_ask.held_past_trust(_held)
+    if approval_mode == APPROVAL_AUTO and not _trust_held:
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -383,7 +396,7 @@ async def _answer_permission_request(
         ) and thread_trust.sender_trusted(turn.sessions, session_key, turn.user_id, event)
     else:
         _session_trusted = is_session_trusted(session_key)
-    if not _held and (_yolo_now or _session_trusted):
+    if not _trust_held and (_yolo_now or _session_trusted):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -414,6 +427,8 @@ async def _answer_permission_request(
         )
         return False
 
+    # Read before the approval starts, so nothing between it and the post can raise.
+    _notice = await person_ask.soft_card_line(_held, event)
     logger.info("Permission request: tool=%s req_id=%s", event.title, event.request_id)
     task.await_approval()
     # The stream-prep Slack calls below run BEFORE _request_approval
@@ -436,6 +451,7 @@ async def _answer_permission_request(
         session_key,
         is_dm=channel.startswith("D"),
         requester=turn.user_id,
+        notice=_notice,
     )
     task.resume()
     sel().log_tool_invocation(
@@ -495,7 +511,7 @@ async def _reject_orphaned_tool(
 
 
 async def _steer_host_deny(
-    provider: Any, event: Any, reason: str, *, cause: str, audited: bool
+    provider: Any, event: Any, reason: str, *, cause: str, audited: bool, reason_sent: bool = False
 ) -> None:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
@@ -530,7 +546,9 @@ async def _steer_host_deny(
     caller audits both outcomes once the request is answered). The orphan
     reject audits only in the second case: the SEL ledger is append-only,
     and a decision already on it must not gain a second row nothing
-    reconciles.
+    reconciles. *reason_sent* is True when the caller's reject carries
+    :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+    :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
     """
     safe_reason, _ = redact_exfiltration_urls(reason or "")
     safe_reason, _ = redact_credentials(safe_reason)
@@ -541,6 +559,7 @@ async def _steer_host_deny(
             safe_reason,
             cause=cause,
             bound_secs=_STEER_NOTICE_BOUND_SECS,
+            reason_sent=reason_sent,
         )
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(
@@ -563,13 +582,14 @@ async def _request_approval(
     session_key: str = "",
     is_dm: bool = True,
     requester: str = "",
+    notice: str = "",
 ) -> str:
     """Post approval buttons, wait for click, return 'approved' or 'rejected'.
 
     *requester* is the Slack user whose turn asked, the one person besides the owner
-    whose click may answer the prompt.
+    whose click may answer the prompt. *notice* is the card's high-risk line.
     """
-    blocks = _build_approval_blocks(event, is_dm=is_dm)
+    blocks = _build_approval_blocks(event, is_dm=is_dm, notice=notice)
     # If posting the approval prompt fails, the ACP permission request would
     # otherwise be left unanswered — the subprocess blocks forever and every
     # later turn wedges behind it. Reject the tool before re-raising so the
@@ -605,6 +625,8 @@ async def _request_approval(
         # cause. The finally pop is idempotent, and a late click hits the
         # already-resolved path.
         claimed = _pending_approvals.pop(key, None) is not None
+        _why = f"the Slack approval prompt went unanswered for {max(1, round(approval_timeout))}s"
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_APPROVAL_TIMEOUT)
         # Steer FIRST, reject SECOND: while the permission request is still
         # unanswered the turn is provably in flight, so the notice is queued
         # rather than dropped, and the model learns the denial was an expired
@@ -621,13 +643,13 @@ async def _request_approval(
             await _steer_host_deny(
                 provider,
                 event,
-                "the Slack approval prompt went unanswered for "
-                f"{max(1, round(approval_timeout))}s",
+                _why,
                 cause=DENY_CAUSE_APPROVAL_TIMEOUT,
                 # The caller audits this outcome after the wire is answered;
                 # a cancellation here would skip that row, so the orphan
                 # reject writes it.
                 audited=False,
+                reason_sent=bool(reject_kwargs),
             )
         if claimed:
             # Only the claim winner answers the wire. A lost claim means a
@@ -636,7 +658,7 @@ async def _request_approval(
             # cancelled outcome cancels the WHOLE turn. The click's own wire
             # failure cannot strand the request either: handle_interaction
             # answers the wire itself when its approve/reject raises.
-            await provider.reject_tool(event.request_id)
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             Stats().inc_tool_denial()
         else:
             # A click beat the deadline and owns the answer. The future was
@@ -759,8 +781,8 @@ async def handle_interaction(
             from kiro_crew.slack.turn_requester import live_card_requester
 
             _asker = live_card_requester(_linked)
-            # A code channel's or Conductor thread's session is reached as a
-            # requester only by its opener, in its own channel: a session relinked
+            # A code channel's session is reached as a requester only by its opener,
+            # a Conductor thread's by a shared user, in its own channel: a session relinked
             # to another thread keeps its requester, so the card it posts there is
             # not theirs.
             _cc_slots = tuple(s for s in (_linked.slot_key, _linked.session_key) if s)
@@ -776,8 +798,8 @@ async def handle_interaction(
             if not is_shared_user(user_id)
             else (
                 "code channel is owner-only"
-                # The opener of the Conductor thread or code channel this card is
-                # in still reaches its own session (requester rule below). Trust
+                # The opener of the code channel this card is in, or a shared user
+                # in a Conductor thread, still reaches its session (requester rule below). Trust
                 # there stays the owner's: no sender, so no opener is admitted.
                 if any(
                     shared_user_refused_for_slot(
@@ -872,8 +894,9 @@ async def handle_interaction(
                     if not pending.future.done():
                         pending.future.set_result(_OUTCOME_REJECTED)
                     return _ACTION_REJECT
-                elif not trust_permitted():
-                    # A ``permission_mode`` deny of ``trust``: approve this one tool.
+                elif not trust_permitted() or getattr(pending, "one_time", False):
+                    # A ``permission_mode`` deny of ``trust``, or a start held for a
+                    # backend guard: approve this one call only.
                     action_id = _ACTION_APPROVE
                 elif is_shared_listed(user_id):
                     # A shared user's press covers their own turns in this thread,

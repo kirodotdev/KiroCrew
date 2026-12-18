@@ -44,9 +44,7 @@ def _event(key: str = SLOT, fold: str = "work", revision: int = 1, scope: str = 
     )
 
 
-# --------------------------------------------------------------------------- #
 # Disposer
-# --------------------------------------------------------------------------- #
 
 
 def test_the_disposer_stops_delivery_and_is_idempotent():
@@ -94,9 +92,7 @@ def test_disposing_one_of_two_identical_callbacks_keeps_the_other():
     assert seen == [1]
 
 
-# --------------------------------------------------------------------------- #
 # Keyed subscriptions
-# --------------------------------------------------------------------------- #
 
 
 def test_filters_deliver_only_matching_events_and_unfiltered_sees_all():
@@ -175,9 +171,7 @@ def test_an_event_with_unhashable_attributes_does_not_break_the_publish():
     assert plain == [odd]
 
 
-# --------------------------------------------------------------------------- #
 # Baseline
-# --------------------------------------------------------------------------- #
 
 
 def test_a_baseline_needs_a_full_key():

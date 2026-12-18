@@ -154,9 +154,10 @@ describe('an auto-compact retry clears the stale toast before it writes again', 
 })
 
 describe('the banner renders in every layout', () => {
-  it('mounts once for the popout and embed frames and once for the dashboard', () => {
+  it('mounts once for the popout and embed frames, once for the dashboard and once for the fullscreen hint over a Remote Crew tab', () => {
     const app = readFileSync(join(SRC, 'App.tsx'), 'utf8')
-    expect(app.match(/<AgentSwitchNoticeBanner\b/g)).toHaveLength(2)
+    expect(app.match(/<AgentSwitchNoticeBanner\b/g)).toHaveLength(3)
     expect(app).toMatch(/\{\(isPopout \|\| isEmbed\) && agentSwitchNotice && <AgentSwitchNoticeBanner\b/)
+    expect(app).toMatch(/\{activeInstanceId !== null && isFullScreenExitHint\(agentSwitchNotice\) && <AgentSwitchNoticeBanner\b/)
   })
 })

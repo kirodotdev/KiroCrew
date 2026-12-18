@@ -21,6 +21,8 @@ exit code. The families here hold the rest:
   the pod session bus, the dashboard's bind and auth, and whether the gateway answers
 * :mod:`~kiro_crew.doctor_checks.resources` -- memory pressure, tmpfs headroom,
   installer residue and the agents directory
+* :mod:`~kiro_crew.doctor_checks.scratch` -- the scratch root's ownerless folders the
+  sweep keeps
 * :mod:`~kiro_crew.doctor_checks.workload` -- cron health, the task queue, overload
   bounds and loop-stall history
 * :mod:`~kiro_crew.doctor_checks.channels` -- Slack, Discord, WhatsApp and every other

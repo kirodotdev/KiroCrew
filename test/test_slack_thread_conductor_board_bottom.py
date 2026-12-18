@@ -1,17 +1,22 @@
 """A Conductor thread's board stays after the latest reply.
 
-A thread's board is not pinned, so replies bury it. When the board changes and
-the thread has a newer reply under it, the board is posted again at the bottom
-and the old message deleted; with nothing under it, it is edited in place. The
-publisher runs against the recorded fake Slack of the thread-board tests.
+A thread's board is not pinned, so replies bury it. When the board is edited
+(a row changed, or a live board's one-minute stamp refresh) and the thread has a
+newer reply under it, the board is posted again at the bottom and the old message
+deleted; with nothing under it, it is edited in place. The publisher runs against
+the recorded fake Slack of the thread-board tests.
 """
 
 from __future__ import annotations
+
+import asyncio
 
 import pytest
 from test_slack_thread_conductor_board import (  # noqa: F401  (fixtures)
     ANCHOR,
     CHANNEL,
+    OWNER,
+    TEAM,
     _enabled,
     _Slack,
     _World,
@@ -19,8 +24,8 @@ from test_slack_thread_conductor_board import (  # noqa: F401  (fixtures)
 
 from kiro_crew.slack.code_channels import board as board_pkg
 from kiro_crew.slack.code_channels import comments, surface, surface_store
-from kiro_crew.slack.code_channels.board import publisher
-from kiro_crew.slack.code_channels.store import thread_key
+from kiro_crew.slack.code_channels.board import model, publisher
+from kiro_crew.slack.code_channels.store import Binding, thread_key
 
 ROOM = thread_key(CHANNEL, ANCHOR)
 #: The fake numbers every message in order: the first board, a reply, the moved board.
@@ -47,6 +52,12 @@ class _ThreadSlack(_Slack):
         self.replies.append(ts)
         return ts
 
+    async def post_message(self, channel, text, thread_ts=None):
+        self.calls.append(("post_message", channel, thread_ts, text))
+        ts = self._next()
+        self.replies.append(ts)  # a page is a thread reply too
+        return ts
+
     async def fetch_thread_replies(
         self, channel, thread_ts, limit=200, warn_on_pagination=True, *, oldest=None, latest=None
     ):
@@ -67,6 +78,14 @@ class _ThreadSlack(_Slack):
         return ts
 
 
+@pytest.fixture(name="no_host_dns", autouse=True)
+def no_host_dns_fixture(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The board scrubber's host-name read (``getfqdn``) may reverse-resolve over
+    DNS on first use: stubbed for every test here, so the module's cached answer
+    is neither read nor filled."""
+    _floor_monkeypatch.setattr(model, "_host_names", lambda: ("box.example.internal", "box"))
+
+
 @pytest.fixture
 def slack(_floor_monkeypatch):
     fake = _ThreadSlack()
@@ -83,6 +102,15 @@ def slack(_floor_monkeypatch):
 @pytest.fixture
 def world(tmp_path, monkeypatch, slack):
     return _World(tmp_path, monkeypatch, slack)
+
+
+@pytest.fixture
+def now(monkeypatch):
+    """The publisher's clock, moved by the test alone."""
+    at = [5000.0]
+    monkeypatch.setattr(publisher, "_clock", lambda: at[0])
+    monkeypatch.setattr(publisher, "_page_time", lambda: at[0])
+    return at
 
 
 def _board_ts() -> str:
@@ -123,7 +151,7 @@ def test_a_board_that_is_already_last_is_edited_in_place(world, slack):
     assert _board_ts() == B1
 
 
-def test_an_unchanged_board_is_not_moved_by_a_newer_reply(world, slack):
+def test_an_unchanged_board_is_not_moved_before_its_stamp_refresh(world, slack):
     world.worker("it_00000001")
     world.refresh()
     slack.reply()
@@ -255,6 +283,133 @@ def test_after_a_restart_the_stored_board_is_the_one_moved_and_deleted(world, sl
     assert slack.of("delete_message") == [("delete_message", CHANNEL, B1)]
     assert _board_ts() == B2
     assert len(slack.of("post_blocks")) == 2
+
+
+def test_a_stale_refresh_moves_a_buried_live_board(world, slack, now):
+    world.worker("it_00000001")
+    world.refresh()
+    slack.reply()
+    now[0] += publisher.STALE_SECS  # no row changed: the stamp refresh alone
+    world.refresh()
+
+    assert len(slack.of("post_blocks")) == 2
+    assert slack.of("delete_message") == [("delete_message", CHANNEL, B1)]
+    assert slack.of("update_message") == []
+    assert _board_ts() == B2
+    assert slack.replies == ["1700000102.000100", B2]  # exactly one board, after the reply
+
+
+def test_a_stale_refresh_edits_a_board_that_is_still_last_in_place(world, slack, now):
+    world.worker("it_00000001")
+    world.refresh()
+    now[0] += publisher.STALE_SECS
+    world.refresh()
+
+    assert len(slack.of("fetch_thread_replies")) == 1
+    assert len(slack.of("post_blocks")) == 1 and slack.of("delete_message") == []
+    assert [c[2] for c in slack.of("update_message")] == [B1]
+    assert _board_ts() == B1
+
+
+def test_a_stale_refresh_moves_the_board_below_the_owners_page_once(world, slack, now):
+    world.worker("it_00000001", status="question", reason="needs_human")
+    world.live["chat-it_00000001"] = "idle"
+    world.state.owner_id = OWNER
+    world.refresh()
+    page = slack.replies[-1]
+    assert _board_ts() == B1 and len(slack.of("post_message")) == 1  # the page, under the board
+
+    now[0] += publisher.STALE_SECS
+    world.refresh()
+    assert len(slack.of("post_blocks")) == 2
+    assert slack.of("delete_message") == [("delete_message", CHANNEL, B1)]
+    assert slack.replies == [page, B2] and _board_ts() == B2
+    assert len(slack.of("post_message")) == 1  # no second page
+
+    now[0] += publisher.STALE_SECS
+    world.refresh()
+    assert len(slack.of("post_blocks")) == 2 and len(slack.of("delete_message")) == 1
+    assert [c[2] for c in slack.of("update_message")] == [B2]
+    assert len(slack.of("post_message")) == 1
+
+
+def test_a_stale_move_waits_a_minute_from_the_last_edit(world, slack, now):
+    world.worker("it_00000001")
+    world.refresh()
+    now[0] += 50.0
+    _change(world, 2)
+    world.refresh()  # edited in place: the minute runs from here
+    assert [c[2] for c in slack.of("update_message")] == [B1]
+
+    slack.reply()
+    for wait in (publisher.MIN_EDIT_GAP_SECS - 1.0, publisher.STALE_SECS - 1.0):
+        now[0] = 5050.0 + wait  # inside the edit gap, then one second short of the minute
+        world.refresh()
+    assert len(slack.of("fetch_thread_replies")) == 1  # the change's own read, no other
+    assert len(slack.of("post_blocks")) == 1 and slack.of("delete_message") == []
+
+    now[0] = 5050.0 + publisher.STALE_SECS
+    world.refresh()
+    assert len(slack.of("post_blocks")) == 2
+    assert slack.of("delete_message") == [("delete_message", CHANNEL, B1)]
+    assert slack.replies[-1] == _board_ts()
+
+
+def test_a_buried_board_with_no_live_row_is_left_alone(world, slack, now):
+    world.worker("it_00000001")
+    world.live["chat-it_00000001"] = "idle"
+    world.items[0].status = "done"
+    world.refresh()
+    slack.reply()
+    now[0] += publisher.STALE_SECS
+    world.refresh()
+
+    assert len(slack.wrote()) == 1  # the first post; no read, no edit, no move since
+
+
+def test_a_stale_refresh_edits_in_place_where_slack_refused_a_delete(world, slack, now):
+    world.worker("it_00000001")
+    world.refresh()
+    publisher._move_refused.add(ROOM)
+    slack.reply()
+    now[0] += publisher.STALE_SECS
+    world.refresh()
+
+    assert slack.of("fetch_thread_replies") == [] and len(slack.of("post_blocks")) == 1
+    assert [c[2] for c in slack.of("update_message")] == [B1]
+
+
+def test_a_stale_refresh_with_a_failed_replies_read_edits_in_place(world, slack, now, monkeypatch):
+    world.worker("it_00000001")
+    world.refresh()
+    slack.reply()
+
+    async def _boom(*a, **k):
+        raise RuntimeError("history not readable")
+
+    monkeypatch.setattr(slack, "fetch_thread_replies", _boom)
+    now[0] += publisher.STALE_SECS
+    world.refresh()
+    assert len(slack.of("post_blocks")) == 1 and slack.of("delete_message") == []
+    assert [c[2] for c in slack.of("update_message")] == [B1]
+
+
+def test_a_code_channels_pinned_board_is_not_read_or_moved_by_a_stale_refresh(world, slack, now):
+    binding = Binding(
+        channel_id="C0CODE00001", team_id=TEAM, session_key="chat-cond", anchor_ts="1.0"
+    )
+    snapshot = model.BoardSnapshot(
+        rows=(model.WorkerRow(item_id="it_00000001", title="Fix the login", state=model.WORKING),)
+    )
+
+    def publish() -> str:
+        return asyncio.run(publisher.publish(binding, snapshot, link_for=lambda key: ""))
+
+    assert publish() == "posted"
+    slack.reply()
+    now[0] += publisher.STALE_SECS
+    assert publish() == "updated"
+    assert [c[0] for c in slack.wrote()] == ["post_blocks", "add_pin", "update_message"]
 
 
 def test_ts_order_is_exact_past_a_floats_digits():

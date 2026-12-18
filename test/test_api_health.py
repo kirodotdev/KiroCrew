@@ -122,6 +122,38 @@ async def test_the_identity_read_does_not_run_on_the_event_loop() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_probe_answers_while_every_default_worker_is_held() -> None:
+    """The desktop app kills a gateway that misses about a minute of /api/live
+    probes, and the stall watchdog needs minutes to tell a stalled default executor
+    from a busy one. A probe queued behind that executor would kill the gateway
+    before the watchdog writes its stack dump, so once the id is known the probe
+    must not need a worker."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.gateway_identity import gateway_id
+    from kiro_crew.testing.wait import default_timeout
+
+    minted = gateway_id()
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    release = threading.Event()
+    # Parking the only default worker IS the condition under test, and `release` is
+    # set in `finally`, so a regression fails the bounded `wait_for`, not a hang.
+    held = loop.run_in_executor(None, release.wait)  # flake-ok: starving the pool is the test
+    req = _probe_req(headers={"Host": "127.0.0.1:5476"})
+    req.app = {"allowed_origins": {"http://localhost:5476"}}
+    try:
+        resp = await asyncio.wait_for(core_mod.api_live(req), timeout=default_timeout())
+    except TimeoutError:
+        pytest.fail("/api/live waited for a default-executor worker while every one was held")
+    finally:
+        release.set()
+        await held
+    assert json.loads(resp.body)["gateway_id"] == minted
+
+
+@pytest.mark.asyncio
 async def test_the_gateway_id_rides_the_same_gate_as_the_version() -> None:
     """It is an identity fingerprint, so it belongs behind the direct-local check
     rather than on the public probe boundary — the same reasoning that keeps the
@@ -901,7 +933,7 @@ async def test_the_record_names_the_authenticated_caller_not_the_static_label(
         raise web.HTTPForbidden(text="WebSocket origin not allowed")
 
     for identity, expected in (
-        ({"app": "code-review-sage", "user": "u-1"}, "code-review-sage"),
+        ({"app": "issue-radar", "user": "u-1"}, "issue-radar"),
         ({"app": "", "user": "alice"}, "alice"),
         ({}, "dashboard_user"),
     ):

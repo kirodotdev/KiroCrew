@@ -297,10 +297,36 @@ def _cfg(channel: str) -> SimpleNamespace:
 # message carrying plain text so the command intercepts are not taken.
 
 
+@pytest.fixture(autouse=True)
+def _drop_live_roster() -> Any:
+    yield
+    from kiro_crew.config import live
+
+    live.reset_for_tests()
+
+
+def _prime_sole_owner(channel: str) -> None:
+    """Publish a live roster naming the one allow-listed sender, who is then the owner.
+
+    Auto-approve grants apply to the channel owner only, and the dispatcher reads
+    its roster from the live config, not from the ``cfg=`` it booted with.
+    """
+    import dataclasses
+
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    base = KiroCrewConfig()
+    section = dataclasses.replace(getattr(base, channel), allowed_emails=["kyle@example.com"])
+    live.reset_for_tests()
+    live.watch().prime(dataclasses.replace(base, **{channel: section}))
+
+
 def _build_webex(sessions: Any, ctx: Any) -> tuple[Any, str, Any, Any]:
     from kiro_crew.webex import transport_dispatch as mod
     from kiro_crew.webex.client import WebexInbound
 
+    _prime_sole_owner("webex")
     d = mod.WebexDispatcher(
         sessions=sessions,
         ctx_builder=ctx,
@@ -386,6 +412,7 @@ def _build_teams(sessions: Any, ctx: Any) -> tuple[Any, str, Any, Any]:
         sessions=sessions,
         ctx_builder=ctx,
         cfg=_cfg("teams"),
+        allowed_emails={"kyle@example.com"},
         agent=None,
         conv_log=None,
         approval_mode="interactive",

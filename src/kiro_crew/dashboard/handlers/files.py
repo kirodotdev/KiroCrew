@@ -23,6 +23,7 @@ the map.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures  # noqa: F401 - owner: path_probe
 import contextlib  # noqa: F401
 import datetime as _dt  # noqa: F401
 import errno  # noqa: F401
@@ -93,12 +94,14 @@ from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.chat_folders_paths import _drive_spelling  # noqa: F401 - owner: path_probe
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     dashboard_slot_key,
     drained_to_thread,
     effective_session_key,
     run_config_write,
+    slot_history_key,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
@@ -160,7 +163,9 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
     _branch_file_patch,
     _cat_file_blobs,
     _cat_file_lines,
+    _dubious_ownership_response,
     _git_repo_listing,
+    _is_dubious_ownership_verdict,
     _is_not_a_repo_verdict,
     _porcelain_unquote,
     _probe_git_dir,
@@ -176,6 +181,7 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
 from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_doc_segments,
     _grep_docs,
+    _grep_fenced,
     _grep_hit,
     _grep_pdf_segments,
     _grep_python,
@@ -191,6 +197,8 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
+    _groups,
+    _lay_out,
     _PreviewUnsupported,
     _redact_block,
     _redact_blocks,
@@ -219,8 +227,10 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _PathProbeBusy,
     _probe_busy_response,
     _probe_request_path,
+    _refuse_if_unverified,
     _run_path_probe,
     _tracked_path_probe,
+    _unc_path_refused,
     _validate_dashboard_path,
 )
 from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
@@ -268,6 +278,7 @@ from kiro_crew.dashboard.file_api.project_tree import (  # noqa: F401
     _project_tree_in_nested_repo,
     _project_tree_is_link,
     _project_tree_listing,
+    _project_tree_literal_env,
     _project_tree_nested_ignored,
     _project_tree_nested_repos,
     _project_tree_pin,
@@ -300,6 +311,9 @@ from kiro_crew.dashboard.file_api.sheet import (  # noqa: F401
     api_file_sheet,
 )
 from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
+    _close_late_checked_file,
+    _close_late_media,
+    _close_off_loop,
     _download_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
@@ -345,7 +359,12 @@ from kiro_crew.dashboard.handlers.messaging import _resolve_session_target  # no
 from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: uploads
     _is_path_too_long_error,
 )
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane  # noqa: F401
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
+from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
+    _read_rows as _read_session_file_rows,
+)
+from kiro_crew.dashboard.session_files import rows_omit_files  # noqa: F401 - owner: git_panel
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
     validate_session_folder_root,
@@ -359,6 +378,7 @@ from kiro_crew.dashboard.slot_projection import summary_rows  # noqa: F401
 from kiro_crew.dashboard.state import (  # noqa: F401
     VALID_MEMORY_MODES,
     DashboardState,
+    _displaying_slot,
     append_and_surface,
     load_window_off_loop,
 )
@@ -367,29 +387,41 @@ from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks  # noqa: F401
+from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
 from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+    run_sandboxed_git,
+)
+from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
+    GIT_DUBIOUS_OWNERSHIP_CODE,
+    GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
+    GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
 from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope  # noqa: F401
+from kiro_crew.git_output import git_output_args  # noqa: F401 - owner: editor
+from kiro_crew.git_worktree_scope import (  # noqa: F401
+    git_path_output,
+    worktree_probe_failure_is_empty_scope,
+)
 from kiro_crew.github_runner import validate_provider_executable  # noqa: F401
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
     safe_read_prefix,
+    unc_probe_allowed,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
+from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,
@@ -404,8 +436,9 @@ from kiro_crew.platform.context import (  # noqa: F401
     redact_log_via_context,
     redact_owner_view_via_context,
 )
-from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
+from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor, git_panel
     git_command_env,
+    nested_repo_config_keys,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
@@ -420,6 +453,7 @@ from kiro_crew.security import (  # noqa: F401
     _STREAM_HOLDBACK_MAX,
     BINARY_MIME_ALLOWLIST,
     _stall_prefix,
+    gate_expands_spelling,
     is_sensitive_canonical_path,
     is_sensitive_path,
     is_sensitive_resolved_path,
@@ -631,6 +665,11 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
 #: Largest file ``/api/file-download`` reads whole into memory. A larger one is
 #: streamed in bounded chunks. The route is owner-only and does not scan content.
 _DOWNLOAD_SCAN_MAX_BYTES = _MAX_UPLOAD_BYTES
+#: The byte count of a ``/api/file-download`` body, sent beside Content-Length.
+#: A proxy that re-frames the body, such as an HTTP/2 tunnel, drops
+#: Content-Length and keeps this header, and the dashboard reads it to choose
+#: between buffering the file in the page and the browser's own download.
+_FILE_SIZE_HEADER = "X-File-Size"
 #: How long one chunk read of an unscanned download may take before the
 #: response is dropped. A healthy disk answers a chunk in milliseconds; a hung
 #: network mount never does, and the read must not hold the response open.
@@ -712,67 +751,8 @@ def _walk_monotonic() -> float:
 # SEARCH_RESULT_LIMIT_MAX in FolderPanel.tsx.
 _SEARCH_LIMIT_CEILING = 60
 _ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
-_ALLOWED_TEXT_EXT = {
-    ".txt",
-    ".text",
-    ".xwiki",
-    ".md",
-    ".json",
-    ".jsonl",
-    # Excalidraw scene JSON — the composer's sketch pad attaches one per
-    # sketch, and the dashboard has a dedicated read-only renderer for it
-    # (FileRenderers routes on this exact extension). Content-wise it is
-    # ordinary JSON text.
-    ".excalidraw",
-    ".har",
-    ".yaml",
-    ".yml",
-    ".xml",
-    # draw.io / diagrams.net XML source.
-    ".drawio",
-    ".csv",
-    ".tsv",
-    ".log",
-    # CNAB remittance (.rem) and return (.ret) files — the Brazilian banking
-    # (FEBRABAN) interchange format. Fixed-width ASCII/Latin-1 records, so they
-    # read as plain text; the read path and FileRenderers already treat an
-    # unknown extension as text, this just lets them past the upload boundary.
-    ".rem",
-    ".ret",
-    # Saved email messages (RFC 5322 / MIME): ASCII headers plus a body whose
-    # binary parts are base64 or quoted-printable, so they read as plain text.
-    ".eml",
-    ".py",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".jsx",
-    # The viewer renders these only inside a fully sandboxed frame: no script
-    # and no same-origin access.
-    ".html",
-    ".htm",
-    ".css",
-    ".sh",
-    ".bash",
-    ".rb",
-    ".go",
-    ".rs",
-    ".java",
-    ".c",
-    ".cpp",
-    ".h",
-    ".hpp",
-    # More source and config text, stored as uploaded bytes: file-read answers
-    # text/plain, file-download is attachment + nosniff, the viewer renders none
-    # of these as a page, and a server-side language (.php) never executes here.
-    ".php",
-    ".sql",
-    ".kt",
-    ".swift",
-    ".cs",
-    ".vue",
-    ".toml",
-}
+#: Uploads accept any file type; these sets only pick the per-type handling
+#: (signature check, media streaming, diagnostic log) for the types listed.
 _ALLOWED_DOC_EXT = {
     ".pdf",
     ".doc",
@@ -784,6 +764,9 @@ _ALLOWED_DOC_EXT = {
     ".ppt",
     ".pptx",
     ".potx",
+    # Outlook messages. No signature check: .msg also names plain-text files
+    # (ROS message definitions, Tcl message catalogs).
+    ".msg",
     ".odt",
     ".ods",
     ".odp",
@@ -793,43 +776,20 @@ _ALLOWED_DOC_EXT = {
     ".gz",
     ".tgz",
 }
-#: Video containers accepted at the upload boundary. Deliberately narrower than
-#: ``FileRenderers``' VIDEO_EXTS: every entry here must be verifiable by
-#: :func:`_sniff_media_type` AND playable by ``<video>``, so an accepted upload
-#: is always one the chat can actually show. ``.mkv`` is excluded — it shares
-#: WebM's EBML signature but browser playback is unreliable, and accepting a
-#: file that then refuses to play is worse than refusing it at the door.
+#: Video containers the upload streams and signature-checks as video.
+#: Deliberately narrower than ``FileRenderers``' VIDEO_EXTS: every entry here
+#: must be verifiable by :func:`_sniff_media_type` AND playable by ``<video>``.
+#: Any other container (``.mkv``, ``.avi``) is stored as a plain file under
+#: the general size cap, like any other unknown type.
 _ALLOWED_VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm"}
-#: Media containers a browser will often play but the upload boundary does not
-#: accept. Rejecting them with the bare "Unsupported file type" reads as "video
-#: is not supported at all", when the actual remedy is a re-encode -- so the
-#: refusal for one of these names the containers that do work. VIDEO containers
-#: only: naming the video set to an audio upload (``.m4a``) would tell its
-#: sender to re-encode audio into a video container, which is worse than the
-#: bare refusal.
-_VIDEO_HINT_EXT = frozenset(
-    {".mkv", ".ogv", ".avi", ".mpg", ".mpeg", ".wmv", ".flv", ".3gp"}
-)
-#: HEIC/HEIF photo names. The dashboard converts these to JPEG in the browser
-#: before upload, so one arriving here skipped that step (a page loaded before
-#: the conversion shipped, or a client other than the dashboard). The boundary
-#: still refuses it -- no model reads HEIC -- but says how to get past it.
-_HEIC_HINT_EXT = frozenset({".heic", ".heif"})
-#: Apple iWork names. Keynote, Pages and Numbers save a closed binary format
-#: no parser here reads, so the boundary refuses them, but names the export
-#: that does upload. ``.key`` is also a PEM private key's extension, hence the "if".
-_IWORK_HINT_EXT = frozenset({".key", ".pages", ".numbers"})
-_IWORK_HINT = (
-    "If it is an Apple Keynote, Pages or Numbers document, use File > Export To "
-    "in that app to save a PowerPoint, Word, Excel or PDF copy, and upload that."
-)
 #: Media type :func:`_sniff_media_type` must report for the claimed video
 #: extension. The MP4 family (mp4/m4v/mov) all carry a ``ftyp`` box at offset 4
 #: and sniff as ``video/mp4``; QuickTime's brand differs but the box does not.
 #:
 #: This gate proves the bytes are the claimed FAMILY, not the exact container:
 #: ``.webm`` and ``.mkv`` share the EBML magic, so an ``.mkv`` renamed to
-#: ``.webm`` passes here even though the ``.mkv`` extension is refused.
+#: ``.webm`` passes here and is streamed as video, while a plain ``.mkv`` is
+#: stored as an ordinary file.
 #: Distinguishing them needs the EBML DocType, which is not worth parsing for
 #: this boundary -- the gate's job is to keep NON-media bytes off disk (CWE-434),
 #: and the extension set is what carries the narrower "accepted means playable"
@@ -864,9 +824,8 @@ _MEDIA_EXT_MIME: dict[str, str] = {**_VIDEO_EXT_MIME, **_AUDIO_EXT_MIME}
 # against their file signature BEFORE the bytes are written. Raster types are
 # verified by the shared sniffer (:mod:`kiro_crew.messaging.raster`), so all
 # consumers agree on what counts as each image type (including WebP's form tag
-# at offset 8, which a bare ``RIFF`` prefix would not check). Text formats (and
-# SVG, which is XML) have no reliable magic and remain gated by the extension
-# allowlist only.
+# at offset 8, which a bare ``RIFF`` prefix would not check). Text formats,
+# SVG and unknown types have no reliable magic and are stored as sent.
 _ZIP_CONTAINER_EXTS = {
     ".docx", ".dotx", ".xlsx", ".xltx", ".pptx", ".potx", ".odt", ".ods", ".odp", ".zip"
 }
@@ -897,6 +856,13 @@ _READ_PATH_EXTRA_MAGIC: tuple[tuple[bytes, str], ...] = (
 #: program holds the file without sharing it for reading (a Windows sharing or
 #: lock violation), and the same request succeeds once that program closes it.
 _FILE_BUSY_ERROR = "the file is open in another program; close it there and retry"
+#: The ``error`` a file read answers with its 400 ``unc_path_refused``: opening a
+#: network path makes Windows connect to that host, so only shares under the
+#: gateway's own folders are opened (see ``hooks.unc_probe_allowed``).
+_UNC_PATH_REFUSED_ERROR = (
+    "network (UNC) paths outside Kiro Crew's own folders are not opened; for a WSL "
+    "project, run Kiro Crew inside WSL and open its dashboard from the Windows browser"
+)
 
 
 #: Canonical upload extension per sniffed raster type: the suffix a mislabelled
@@ -1111,7 +1077,7 @@ _PATH_COMPLETE_MAX_SCAN = 5000
 # same question in a separate process with its own allow-root model; the row
 # shape is shared with it (``file``/``line``/``preview``; see `_grep_hit` for why
 # there is no column) but nothing is shared at runtime -- gating here goes through this module's
-# ``_validate_dashboard_path`` / ``is_sensitive_path`` chokepoint.
+# ``_validate_dashboard_path`` / ``_grep_fenced`` chokepoint.
 
 #: Wall-clock budget for ONE request, shared by the text and document passes.
 #: The rail queries on a keystroke debounce, so a partial answer that SAYS it is
@@ -1218,7 +1184,7 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
             return _probe_busy_response(resource="drives", operation="browse_dirs", caller=caller)
         _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources="drives")
         return web.json_response({"path": "", "parent": "", "dirs": drives})
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.
@@ -1270,7 +1236,7 @@ async def api_browse_files(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.
@@ -1359,8 +1325,9 @@ _BRANCH_DIFF_MAX_BLOB_BYTES = 4 * 1024 * 1024
 # refuses under its own ``"unreadable"`` cause rather than borrowing this one.
 # Refusing both is correct, since neither can be proven safe, but telling the
 # reader a program ran is not, and neither is handing them both causes at once.
+# The name may be empty: git binds an empty ``filter=`` attribute to ``[filter ""]``.
 _GIT_FILTER_KEY_RE = re.compile(
-    r"^filter\..+\.(process|smudge|clean)$", re.IGNORECASE
+    r"^filter\..*\.(process|smudge|clean)$", re.IGNORECASE
 )
 
 

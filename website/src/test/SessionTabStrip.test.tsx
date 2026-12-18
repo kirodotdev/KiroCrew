@@ -11,6 +11,8 @@ import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { createTestStore, expectWheelToScrollRow, openAllTabsMenu } from './helpers'
+import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 import type { RootState } from '../store'
 import SessionTabStrip from '../components/SessionTabStrip'
 import { useSessionTabs } from '../hooks/useSessionTabs'
@@ -132,6 +134,29 @@ describe('SessionTabStrip rendering', () => {
     expect(screen.getByTestId('session-tab-status-unread')).toBeTruthy()
   })
 
+  it('identifies an owed action with its glyph, not a colour-only dot', () => {
+    // A question and an approval both need the person, and a single coloured dot
+    // tells them apart only by two shades. Each gets the same glyph the session
+    // list draws; a running tab keeps its dot.
+    const slots = [
+      { key: 'chat-1', pending_approval: true },
+      { key: 'chat-2', needs_input: true },
+      { key: 'chat-3', running: true },
+    ] as unknown as Slots
+    renderStrip({ tabs: ['chat-1', 'chat-2', 'chat-3'], slots })
+    const approval = screen.getByTestId('session-tab-status-permission')
+    const question = screen.getByTestId('session-tab-status-question')
+    const running = screen.getByTestId('session-tab-status-running')
+    // Owed-action tabs draw an SVG glyph and no dot.
+    expect(approval.querySelector('svg')).toBeTruthy()
+    expect(approval.querySelector('span.rounded-full')).toBeNull()
+    expect(question.querySelector('svg')).toBeTruthy()
+    expect(question.querySelector('span.rounded-full')).toBeNull()
+    // A running tab keeps its dot and shows no glyph.
+    expect(running.querySelector('svg')).toBeNull()
+    expect(running.querySelector('span.rounded-full')).toBeTruthy()
+  })
+
   it('puts the status in WORDS on the tab, not only in the dot colour', () => {
     // The dot is aria-hidden and colour is its only channel: without the word a
     // screen-reader user gets no status at all, and "needs you" vs "idle" is two
@@ -205,6 +230,18 @@ describe('SessionTabStrip all-tabs menu', () => {
     act(() => { fireEvent.click(rows[1]) })
     expect(onSelect).not.toHaveBeenCalled()
     expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
+  it('while the first socket opens, a refused row keeps its name and says what the top bar says (#53269)', () => {
+    // The strip's store boots with its first socket pending.
+    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false })
+    const rows = openAllTabsMenu()
+    expect(rows[1]).toHaveAttribute('aria-disabled', 'true')
+    expect(rows[1]).toHaveAttribute('title', en.app.gateway_connecting)
+    expect(rows[1]).toHaveAccessibleName(/^Debugging the reaper.*(unread|Unread)/s)
+    expect(rows[1].getAttribute('aria-label')).not.toMatch(/gateway offline/)
+    act(() => { fireEvent.click(rows[1]) })
+    expect(onSelect).not.toHaveBeenCalled()
   })
 })
 
@@ -345,9 +382,11 @@ describe('SessionTabStrip interaction', () => {
     const tab = screen.getByTestId('session-tab-chat-2')
     const middle = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
     fireEvent(tab, middle)
+    fireEvent.mouseUp(tab, { button: 1 })
     expect(middle.defaultPrevented).toBe(true)
     const primary = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
     fireEvent(tab, primary)
+    fireEvent.mouseUp(tab, { button: 0 })
     expect(primary.defaultPrevented).toBe(false)
   })
 
@@ -386,9 +425,11 @@ describe('SessionTabStrip interaction', () => {
     // The assertions name the REASON rather than checking the title is truthy:
     // the session name always satisfies truthy, so a weak assertion passed while
     // an ordering bug (spreading offlineProps before `title`) clobbered the
-    // explanation entirely.
+    // explanation entirely. An outage: the first socket has closed.
+    const store = makeStore()
+    store.dispatch(sseDisconnected())
     render(
-      <Provider store={makeStore()}>
+      <Provider store={store}>
         <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
       </Provider>,
     )
@@ -398,6 +439,24 @@ describe('SessionTabStrip interaction', () => {
     // Screen-reader users hear the reason too, not just a disabled state.
     expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper disabled — gateway offline')
     expect(tab.className).toContain('cursor-not-allowed')
+  })
+
+  it('while the first socket opens the tab keeps its name and says it is connecting (#52479)', () => {
+    const store = makeStore()
+    render(
+      <Provider store={store}>
+        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
+      </Provider>,
+    )
+    const tab = screen.getByTestId('session-tab-chat-2')
+    expect(tab.getAttribute('aria-disabled')).toBe('true')
+    expect(tab.getAttribute('title')).toBe(en.app.gateway_connecting)
+    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper')
+    // The strip is memoized and `connected` stays false when the first socket
+    // fails, so only the strip's own read of the flag can repaint it.
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(tab.getAttribute('title')).toBe('Gateway offline — reconnect to switch sessions')
+    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper disabled — gateway offline')
   })
 
   it('keeps the session name as the title while connected', () => {
@@ -449,6 +508,64 @@ describe('useSessionTabs', () => {
     )
     rerender({ active: 'chat-3' })
     expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+  })
+
+  describe('a create while createdOpensTab is on', () => {
+    type Created = { slot: string; requestId: string } | null
+    type P = { active: string; created: Created; on?: boolean }
+    const LIVE4 = [...LIVE, { key: 'chat-4' }]
+    const mount = (initialProps: P) => renderHook(
+      ({ active, created, on = true }: P) => useSessionTabs('chat', active, LIVE4, true, created, on),
+      { initialProps },
+    )
+
+    it('opens its session beside the active tab instead of replacing it', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const { result, rerender } = mount({ active: 'chat-1', created: null })
+      rerender({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1' } })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3', 'chat-2'])
+      expect(result.current.cue).toBeNull()
+    })
+
+    it('opens a tab once: a later activation that is not a create still replaces', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const created = { slot: 'chat-3', requestId: 'r1' }
+      const { result, rerender } = mount({ active: 'chat-1', created: null })
+      rerender({ active: 'chat-3', created })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3', 'chat-2'])
+      act(() => { result.current.closeTab('chat-3') })
+      rerender({ active: 'chat-1', created })
+      // The same create is still the store's last one, but it already opened.
+      rerender({ active: 'chat-3', created })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+      rerender({ active: 'chat-4', created })
+      expect(result.current.tabs).toEqual(['chat-4', 'chat-2'])
+    })
+
+    it('ignores the create an earlier visit left in the store', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const stale = { slot: 'chat-3', requestId: 'r0' }
+      const { result, rerender } = mount({ active: 'chat-1', created: stale })
+      rerender({ active: 'chat-3', created: stale })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
+
+    it('off, replaces the active tab', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const { result, rerender } = mount({ active: 'chat-1', created: null, on: false })
+      rerender({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1' }, on: false })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
+
+    it('turned on later, never opens a tab for a create made while it was off', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const created = { slot: 'chat-3', requestId: 'r1' }
+      const { result, rerender } = mount({ active: 'chat-1', created: null, on: false })
+      rerender({ active: 'chat-3', created, on: false })
+      rerender({ active: 'chat-2', created, on: true })
+      rerender({ active: 'chat-3', created, on: true })
+      expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
   })
 
   it('leaves the set alone when the activated session is already a tab', () => {
@@ -667,8 +784,8 @@ describe('useSessionTabs', () => {
 })
 
 describe('useSessionTabs on a surface that does not own the set', () => {
-  // Every embedded host — popped-out window, artifact companion panel, Papyrus
-  // co-author panel, app-SDK chat panel — mounts ChatPage on the dashboard's own
+  // Every embedded host — popped-out window, artifact companion panel, app-SDK
+  // chat panel — mounts ChatPage on the dashboard's own
   // origin, so it shares this localStorage key. Left live, each would reconcile
   // the key against ITS active session and overwrite the dashboard's working set
   // with a session the dashboard never opened.

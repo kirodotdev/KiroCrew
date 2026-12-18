@@ -61,7 +61,8 @@ agent *hint* only:
 * ``agent`` is carried as a hint and applied ONLY if the target has an agent by
   that name; otherwise it is dropped rather than left dangling.
 * ``folder_id``, ``tags``, ``pinned``, ``artifact``, ``app``,
-  ``linked_session_key`` and ``forked_from`` are all local-graph references and
+  ``linked_session_key``, ``forked_from`` and the fork point (``fork_point_mid``,
+  ``fork_point_ts``, ``fork_direction``) are all local-graph references and
   are not carried at all. The arriving session's PLACEMENT is nonetheless not the
   top level: it is derived locally from ``origin`` by
   :mod:`kiro_crew.dashboard.arrival_folders`, which files it under
@@ -77,10 +78,11 @@ import logging
 import sys as _sys
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import __version__, _facade_mirror, platform_compat  # noqa: F401
+from kiro_crew import __version__, _facade_mirror, platform_compat, validation  # noqa: F401
 from kiro_crew.agent_discovery import list_agents  # noqa: F401
 from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry  # noqa: F401
 from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401
+from kiro_crew.context_assembly.replay import _opens_wake_turn
 
 # The import path's layering note (why chat_handlers is imported function-locally)
 # is in ``session_transfer_install``, beside the code it governs.
@@ -96,6 +98,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     session_transcript_remains,
     session_was_deleted,
 )
+from kiro_crew.dashboard.chat_regenerate import _turn_opening_inject_kind
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _sync_dashboard_slots,
     effective_session_key,
@@ -109,6 +112,7 @@ from kiro_crew.dashboard.session_transfer_layers import (
 )
 from kiro_crew.dashboard.session_transfer_staging import (
     _IMPORT_TITLE_MARKER,
+    _MAX_TITLE_CHARS,
     _VISIBLE_ROLES,
     BUNDLE_VERSION,
     TransferBundle,
@@ -128,6 +132,7 @@ from kiro_crew.history import (  # noqa: F401 - re-exported to the bundle's call
     mint_row_mid,
     monotonic_transcript_ts,
 )
+from kiro_crew.history_schema import IMPORTED_INJECTED_TURN_META_KEY
 from kiro_crew.instances.constants import (  # noqa: F401
     DEFAULT_SESSION_TRANSFER_TIMEOUT_SECS,
     SESSION_IMPORT_MEMORY_WAIT_SECS,
@@ -139,6 +144,7 @@ from kiro_crew.security import (
     redact_local_paths,
 )
 from kiro_crew.sel import sel  # noqa: F401
+from kiro_crew.session_directive import SECTION_MARKER_ROLE  # noqa: F401
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 logger = logging.getLogger("kiro_crew.dashboard.session_transfer")
@@ -560,11 +566,66 @@ def _assemble_bundle(
     over a tunnel is byte-identical with and without this feature.
     """
     messages: list[dict[str, Any]] = []
+    section_markers: list[dict[str, Any]] = []
     for m in all_messages:
         if is_warm_task_brief_message(m):
             continue
         role = m.get("role")
-        if role not in _VISIBLE_ROLES:
+        if role == SECTION_MARKER_ROLE:
+            # Carried OUT-OF-BAND: ``messages`` keeps exactly the roles a v1/v2
+            # importer validates, so an older peer ignores this and does not reject.
+            marker_meta = m.get("meta")
+            label = marker_meta.get("label", "") if isinstance(marker_meta, dict) else ""
+            # The label is a SECOND copy of caller text, so it needs the same egress
+            # scrub as the rendered content beside it, not just a type coercion.
+            marker_label = label if isinstance(label, str) else ""
+            marker_label, _ = redact_exfiltration_urls(marker_label)
+            marker_label, _ = redact_credentials(marker_label)
+            # A redaction tag can be longer than what it replaced; the receiver refuses
+            # an over-cap label, and with it the whole bundle.
+            marker_label = marker_label[: validation.max_section_label()]
+            marker_content = m.get("content", "")
+            if not isinstance(marker_content, str):
+                marker_content = ""
+            marker_content, _ = redact_exfiltration_urls(marker_content)
+            marker_content, _ = redact_credentials(marker_content)
+            section_markers.append(
+                {
+                    "at": len(messages),
+                    "label": marker_label,
+                    # Capped AFTER redaction: a redaction tag can be longer than the
+                    # secret it replaced, and the receiver rejects an over-cap content.
+                    "content": marker_content[:_MAX_TITLE_CHARS],
+                    "ts": m.get("ts") if isinstance(m.get("ts"), str) else "",
+                }
+            )
+            continue
+        injected = _turn_opening_inject_kind(m)
+        if not injected and _opens_wake_turn(m):
+            if not m.get("content"):
+                continue
+            # A sub-agent report or a monitor or AutoNudge wake that opened a
+            # turn travels the same way, named by its role.
+            injected = role
+        meta = m.get("meta")
+        if (
+            role == "user"
+            and isinstance(meta, dict)
+            and meta.get(IMPORTED_INJECTED_TURN_META_KEY) is True
+        ):
+            # An injected turn this host imported: its kind did not travel, so it
+            # goes out as the generic one and the next import withholds it too.
+            injected = "injected"
+        if injected:
+            # A cron notification, an app message, a workflow or heartbeat wake,
+            # a sub-agent report, or a monitor or AutoNudge wake: the chat shows
+            # it and the next reply answers it, so leaving it out drops a turn.
+            # It travels as a ``user`` row holding the stored row's text, which
+            # every importer accepts, and the additive ``injected`` key says
+            # who sent it: the importer withholds the person's authority from it,
+            # and the Markdown heading names the sender.
+            role = "user"
+        elif role not in _VISIBLE_ROLES:
             continue
         content = m.get("content", "")
         # Redact on the way OUT, not only on the way in. This bundle leaves the
@@ -576,11 +637,15 @@ def _assemble_bundle(
         # well-behaved sender.
         #
         # User turns stay verbatim, matching the fork and import paths: redacting
-        # what the human typed would corrupt their own words.
-        if role != "user":
+        # what the human typed would corrupt their own words. An injected prompt
+        # is machine-written, so it is redacted like any other non-user row.
+        if role != "user" or injected:
             content, _ = redact_exfiltration_urls(content)
             content, _ = redact_credentials(content)
-        messages.append({"role": role, "content": content, "ts": m.get("ts", "")})
+        message: dict[str, Any] = {"role": role, "content": content, "ts": m.get("ts", "")}
+        if injected:
+            message["injected"] = injected
+        messages.append(message)
 
     # Strip our own marker so a session bounced back and forth does not
     # accumulate one prefix per hop.
@@ -603,6 +668,10 @@ def _assemble_bundle(
         "agent": agent,
         "messages": messages,
     }
+    # Additive and omitted when empty, so a bundle from a session with no markers
+    # is shaped exactly as this code produced before markers existed.
+    if section_markers:
+        bundle["section_markers"] = section_markers
     # Layer B rides along only when the session has one. Its events were already
     # egress-redacted in :func:`_read_layer_b`; the envelope carries no secret
     # (its paths and title are neutralised on import).
@@ -662,12 +731,15 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.session_transfer_install import (  # noqa: F401
         _IMPORT_WINDOW,
+        _MARKER_TS_CLOCK_SKEW,
+        _MAX_MARKER_TS_CHARS,
         _build_redacted_rows,
         _install_arrived_bundle,
         _prefix_row,
         _PrefixPublication,
         _remove_after_save,
         _resolve_agent,
+        _splice_section_markers,
         _validate_bundle,
         _write_import_prefix,
         api_chat_slot_import,
@@ -682,11 +754,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_QUEUED_EXPANSIONS,
         _MEMORY_HEADROOM_BYTES,
         _MEMORY_POLL_SECS,
-        _MESSAGE_MARKER,
         _NON_BMP_LEAD,
+        _NOT_BRACKETS,
         _PARSE_MEMORY_FACTOR,
         _PER_MESSAGE_BYTES,
         _PER_VALUE_BYTES,
+        _ROW_PARENT,
         _STRUCTURAL_MARKS,
         _SURROGATE_ESCAPE,
         _WIDE_ESCAPE,
@@ -745,7 +818,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.session_transfer_staging import (  # noqa: F401
         _CHUNK_BYTES,
-        _MAX_TITLE_CHARS,
         _PROCESS_STARTED_AT,
         _SUPPORTED_BUNDLE_VERSIONS,
         LayerBEvents,

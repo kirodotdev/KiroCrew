@@ -138,8 +138,18 @@ class TestRealLoader:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", VERBS)
-    async def test_a_300_character_name_is_a_coded_400(self, loader, sel, method):
-        assert _is_name_too_long(await _call(method, "a" * 300))
+    async def test_a_300_character_name_is_a_400_or_a_404_by_the_probe(
+        self, loader, sel, method, tmp_path
+    ):
+        """The coded 400 where the existence probe raises (CPython 3.12 and 3.13); from
+        3.14 the probe answers "absent" and the name is a 404, never a 500."""
+        name = "a" * 300
+        try:
+            (tmp_path / "skills" / name).exists()
+        except OSError:
+            assert _is_name_too_long(await _call(method, name))
+        else:
+            assert (await _call(method, name)).status == 404
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", VERBS)

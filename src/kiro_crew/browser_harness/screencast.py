@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import logging
 import secrets
 import struct
@@ -54,19 +53,15 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from kiro_crew import live_frames
 from kiro_crew.browser_harness.frames import FrameOps, FrameRegistry, enable_auto_attach
 from kiro_crew.browser_harness.screencast_closed_roots import closed_secrets
+from kiro_crew.live_frames import CARD_ACK_TIMEOUT_S, decode_frame, encode_frame
 
 logger = logging.getLogger(__name__)
 
 #: ``type`` of the JSON header that precedes every binary frame on the owner websocket.
 FRAME_HEADER_TYPE = "browser_frame"
-
-#: Big-endian header-length prefix: ``>I``, four bytes.
-_HEADER_LEN = struct.Struct(">I")
-
-#: Longest JSON header the decoder accepts; a real one is under 200 bytes.
-MAX_HEADER_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -127,10 +122,6 @@ TAKEOVER_RUNG = rung_index(0, TAKEOVER_FPS_STEP)
 
 #: Seconds without a frame after an input before the screencast is restarted.
 WATCHDOG_S = 3.0
-#: Longest wait for the card's ack before the frame counts as late and Chrome is
-#: acked anyway, so a card that stopped acking slows the stream instead of
-#: freezing it.
-CARD_ACK_TIMEOUT_S = 2.0
 #: Shortest interval between two password-box queries to the page.
 MASK_MIN_INTERVAL_S = 0.25
 #: A frame is late when it reaches the card after this many periods.
@@ -227,30 +218,6 @@ class LiveConfig:
 _QUALITY_FLOORS: dict[str, int] = {"auto": 0, "high": 0, "medium": 1, "low": 2}
 
 
-def encode_frame(header: Mapping[str, Any], jpeg: bytes) -> bytes:
-    """The owner-websocket binary message: 4-byte header length, JSON header, JPEG."""
-    head = json.dumps(dict(header), separators=(",", ":")).encode("utf-8")
-    return _HEADER_LEN.pack(len(head)) + head + jpeg
-
-
-def decode_frame(blob: bytes) -> tuple[dict[str, Any], bytes]:
-    """Split a binary frame message back into its header and JPEG bytes.
-
-    Raises ``ValueError`` on a short, oversized or non-object header: the card's
-    decoder and the tests share this one definition of the wire shape.
-    """
-    if len(blob) < _HEADER_LEN.size:
-        raise ValueError("frame shorter than its length prefix")
-    (length,) = _HEADER_LEN.unpack_from(blob, 0)
-    if length > MAX_HEADER_BYTES or len(blob) < _HEADER_LEN.size + length:
-        raise ValueError("frame header length out of range")
-    start = _HEADER_LEN.size
-    header = json.loads(blob[start : start + length].decode("utf-8"))
-    if not isinstance(header, dict):
-        raise ValueError("frame header is not a JSON object")
-    return header, blob[start + length :]
-
-
 def frame_header(
     session_key: str,
     seq: int,
@@ -264,17 +231,12 @@ def frame_header(
     ``stream`` names the :class:`LiveStream` the frame came from. ``seq`` restarts
     at 1 with every stream (a new turn, a tab switch, a gateway restart), so the
     card scopes its once-per-frame ack to ``(stream, seq)`` and never holds a new
-    stream's frames behind an old stream's high-water mark.
+    stream's frames behind an old stream's high-water mark. The common fields and
+    their order come from :func:`kiro_crew.live_frames.frame_header`.
     """
-    return {
-        "type": FRAME_HEADER_TYPE,
-        "session_key": session_key,
-        "stream": stream,
-        "seq": seq,
-        "w": width,
-        "h": height,
-        "mask": mask,
-    }
+    return live_frames.frame_header(
+        FRAME_HEADER_TYPE, session_key, stream, seq, width, height, mask=mask
+    )
 
 
 def clip_mask_rects(
@@ -793,6 +755,9 @@ class LiveStream:
         #: The tab's cross-origin iframes, each on a child session of ours
         #: (``browser_harness.frames``): the mask, the snapshot and quick asks read them.
         self.frames = FrameRegistry()
+        #: Auto-attach calls in child frame sessions still in flight (held so the
+        #: loop keeps them; each drops itself when done).
+        self._attach_tasks: set[asyncio.Task[None]] = set()
         #: Names this stream on every frame header; the card scopes acks to it.
         self.stream_id = secrets.token_hex(4)
         #: Frame pixels per viewport CSS pixel of the last frame (1.0 until one lands).
@@ -916,6 +881,11 @@ class LiveStream:
             task.cancel()
         if self._mask_refresh is not None:
             self._mask_refresh.cancel()
+        for pending in list(self._attach_tasks):
+            # Their sessions detach below: an auto-attach left running would only
+            # fail against a gone session.
+            pending.cancel()
+        self._attach_tasks.clear()
         try:
             if self.casting:
                 await self._stop_cast()
@@ -1044,8 +1014,26 @@ class LiveStream:
 
     # ── frames ─────────────────────────────────────────────────────────────
 
+    def _attach_nested(self, child: str) -> None:
+        """Turn on auto-attach in the child frame session *child*, off the event
+        path: the event callback runs on the relay's reader, which a reply to a
+        call awaited here would have to come through."""
+
+        async def run() -> None:
+            try:
+                await enable_auto_attach(self.relay, child)
+            except Exception:  # noqa: BLE001 - its nested frames stay unchecked
+                logger.debug("live stream: nested frame auto-attach failed", exc_info=True)
+
+        task = asyncio.ensure_future(run())
+        self._attach_tasks.add(task)
+        task.add_done_callback(self._attach_tasks.discard)
+
     async def _on_event(self, msg: dict[str, Any]) -> None:
-        self.frames.handle(msg)
+        child = self.frames.handle(msg)
+        if child:
+            # Frames nested inside this frame attach to its session in turn.
+            self._attach_nested(child)
         if msg.get("method") == "Page.screencastVisibilityChanged" and msg.get("sessionId") in (
             None,
             self.session_id,
@@ -1501,6 +1489,45 @@ class LiveStream:
                 out.append(
                     [float(nums[0]) + at[0], float(nums[1]) + at[1], float(nums[2]), float(nums[3])]
                 )
+        out += await self._nested_frame_boxes(place)
+        return out
+
+    async def _nested_frame_boxes(self, place: FrameOps) -> list[Any]:
+        """The whole box of each frame directly under the tab that holds a nested
+        cross-origin frame with a secret field, in page CSS pixels.
+
+        A nested frame's boxes are in its own viewport, which sits at an offset
+        inside another frame the browser does not hand back in page pixels, so the
+        field cannot be placed exactly; the top-level frame that holds it is masked
+        whole instead: at its exact viewport when it can be placed, otherwise over
+        its owner's bounds. A frame whose owner is gone adds none.
+        """
+        out: list[Any] = []
+        masked: set[str] = set()
+        for _frame_id, sid, parent in self.frames.all_sessions():
+            if parent == self.session_id:
+                continue
+            top = self.frames.top_frame_of(sid)
+            if not top or top in masked:
+                continue
+            try:
+                reply, _made = await self._mask_query(sid)
+            except Exception:  # noqa: BLE001 - the frame went away
+                continue
+            value = (reply.get("result") or {}).get("value") if isinstance(reply, dict) else None
+            boxes = value.get("boxes") if isinstance(value, dict) else None
+            if not isinstance(boxes, list) or not boxes:
+                continue
+            top_sid = self.frames.session_of(top)
+            box = await place.frame_box(top, (top_sid, None))
+            if box is None:
+                # A scaled or transformed frame cannot be placed exactly, but the
+                # whole frame can still be painted over: its owner's bounds.
+                box = await place.owner_bounds(top)
+            if box is None:
+                continue
+            out.append(box)
+            masked.add(top)
         return out
 
     # ── control ────────────────────────────────────────────────────────────

@@ -26,6 +26,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.history import transcript_stem
+from kiro_crew.llm_helpers import provider_model_pin_refused
 from kiro_crew.messaging.commands import YOLO_OWNER_ONLY
 from kiro_crew.messaging.link import build_dm_session_key
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
@@ -172,12 +173,22 @@ async def _apply_model(
             f"conversation keeps its current model; the switch applies to your "
             f"next one (`/new`)."
         )
+    couldnt_switch = (
+        f"⚠️ Couldn't switch this conversation to **{label}** — it applies to "
+        f"your next conversation (`/new`)."
+    )
     try:
         provider = self.sessions.get_provider(session_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
         if set_model is None:
             return next_new
         await set_model(model_id)
+        # The shared-runtime handle refuses a pick without raising: it keeps
+        # serving its old model and records the id, resetting the record at
+        # the start of every call, so a value is THIS pick's verdict.
+        if provider is not None and provider_model_pin_refused(provider):
+            logger.warning("Webex /model: live set_model refused for %s", session_key)
+            return couldnt_switch
     except Exception as exc:
         logger.warning(
             "Webex /model: live set_model failed for %s: %s",
@@ -382,7 +393,11 @@ async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> N
         owner_mint_extra,
         parse_duration,
     )
-    from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+    from kiro_crew.dashboard.urls import (
+        dashboard_origin,
+        login_link_host,
+        parse_dashboard_url,
+    )
 
     # Positive test against the named constant, not ``!= "direct"``: a Webex
     # room type this code has not seen must not inherit what a direct room
@@ -434,7 +449,7 @@ async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> N
             # No configured dashboard.url: fall back to the local port
             # (parse_dashboard_url applies the KIROCREW_PORT override).
             _, port = parse_dashboard_url(self.cfg.dashboard.url)
-            origin = f"http://localhost:{port}"
+            origin = f"http://{login_link_host('localhost', port)}:{port}"
         # Credential issuance MUST be audited (backend-security-controls).
         sel().log_api_access(
             caller=caller,

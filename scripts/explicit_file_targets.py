@@ -25,7 +25,7 @@ per-entry path work, which is the measured gap to ``--ignore-glob=*``.
 The gate does not reuse ``scripts/ci_file_shards.py --file-shard-targets`` because
 that option turns explicit arguments into ``testpaths`` discovery, so ordinary
 ignore rules apply to the targets.
-``src/kiro_crew/apps/builtins/aws_control/crew/runtime/container_tests/conftest.py``
+``src/kiro_crew/crew_image/runtime/container_tests/conftest.py``
 sets ``collect_ignore_glob = ["test_*.py"]`` when its environment declines: a
 target there given as an explicit argument with this plugin runs as ``1 skipped``
 (its ``pytest_pycollect_makemodule`` substitutes a declining module), while through

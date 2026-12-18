@@ -220,7 +220,7 @@ export function useCommandBarOverlayRootRows({
           // composer is focused only once it has landed (#15732): `pending` enters
           // the slot synchronously, and a caret placed before the gateway answers
           // would file the keystrokes typed meanwhile under a slot a 404 then evicts.
-          const switched = dispatch(switchSlot({ key: slot.key, announceOnMissing: true, gesture: true })).unwrap()
+          const switched = dispatch(switchSlot({ key: slot.key, announceOnMissing: true, gesture: true, opensTab: true })).unwrap()
           navigate('/chat')
           focusComposerForOpenedSession(switched, slot.key, store)
         },
@@ -265,7 +265,7 @@ export function useCommandBarOverlayRootRows({
         // sort key of its own.
         run: async () => {
           // See the attention row above (#15732).
-          const switched = dispatch(switchSlot({ key: slot.key, announceOnMissing: true, gesture: true })).unwrap()
+          const switched = dispatch(switchSlot({ key: slot.key, announceOnMissing: true, gesture: true, opensTab: true })).unwrap()
           navigate('/chat')
           focusComposerForOpenedSession(switched, slot.key, store)
         },
@@ -290,7 +290,7 @@ export function useCommandBarOverlayRootRows({
         // in the mutation's `onSuccess`; it belongs to the row either way. A user who
         // moved to another session or page while the create ran stays there.
         run: async () => {
-          showCreatedChat(await createChatForView(dispatch, store.getState, { crewModeDefault: true }), navigate)
+          showCreatedChat(await createChatForView(dispatch, store.getState, { crewModeDefault: true, previousProject: true }), navigate)
         },
         keywords: ['chat', 'start', 'blank'],
       },

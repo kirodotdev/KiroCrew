@@ -35,6 +35,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from kiro_crew.messaging.graphemes import joins_previous
+
 logger = logging.getLogger(__name__)
 
 #: What one attempt to publish a debt settled. ``owed`` is the only one that leaves the
@@ -89,8 +91,8 @@ MAX_COLLAPSE = 50
 
 #: What a receipt SHOWS for a message whose only content was an upload. An
 #: attachment-only message has no text, and a blank line in the bubble reads as a
-#: message the queue lost. Lives here because every channel that ingests files
-#: needs the same substitution in both receipt transitions.
+#: message the queue lost. :func:`receipt_text` shows it for any item with no
+#: text, so no channel quotes an empty message in any receipt state.
 ATTACHMENT_PLACEHOLDER = "[attachment]"
 
 
@@ -120,9 +122,19 @@ def receipt_address_key(label: str, *parts: object) -> str:
 
 
 def short(text: str, limit: int = 40) -> str:
-    """Collapse whitespace and truncate for compact receipt display."""
+    """Collapse whitespace and truncate for compact receipt display.
+
+    The cut never lands inside a character the reader sees as one (a flag, an
+    emoji sequence, a letter with its accent); one character longer than the
+    limit keeps the plain cut.
+    """
     collapsed = " ".join(text.split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
+    if len(collapsed) <= limit:
+        return collapsed
+    cut = limit - 1
+    while cut > 0 and joins_previous(collapsed, cut):
+        cut -= 1
+    return collapsed[: cut or limit - 1] + "…"
 
 
 def receipt_text(
@@ -134,10 +146,13 @@ def receipt_text(
     """Render the single collapsing receipt for ``texts`` (order preserved).
 
     Only the first :data:`RECEIPT_MAX_ITEMS` are listed verbatim; the count
-    prefix still reflects the true total.
+    prefix still reflects the true total. An item with no visible text (in
+    practice a message that carried only files) shows
+    :data:`ATTACHMENT_PLACEHOLDER` rather than an empty quote, on every channel
+    and in every state.
     """
     count = len(texts)
-    items = " · ".join(f"“{short(t)}”" for t in texts[:RECEIPT_MAX_ITEMS])
+    items = " · ".join(f"“{short(t) or ATTACHMENT_PLACEHOLDER}”" for t in texts[:RECEIPT_MAX_ITEMS])
     if count > RECEIPT_MAX_ITEMS:
         items += f" · …and {count - RECEIPT_MAX_ITEMS} more"
     if cancelled:
@@ -442,8 +457,9 @@ class ReceiptQueue:
         """Create the receipt, or append to it and edit in place.
 
         ``display_text`` is what the receipt SHOWS, which is not always the raw
-        message: a file-capable channel substitutes :data:`ATTACHMENT_PLACEHOLDER`
-        for an attachment-only message so the bubble is not blank. Caller MUST hold
+        message: a channel may pass its own label for an attachment-only message,
+        and :func:`receipt_text` shows :data:`ATTACHMENT_PLACEHOLDER` for any line
+        left with no text, so the bubble is never blank. Caller MUST hold
         :attr:`lock`, and MUST have already enqueued the message under that same
         hold.
 

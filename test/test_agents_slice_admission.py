@@ -219,6 +219,13 @@ class TestCompositeProbePicksTheBindingCeiling:
         assert sa._cgroup_available_gb() == want
 
 
+def _ample_host_clamped_by_the_cgroup(min_gb: float = 0.0) -> tuple[bool, float]:
+    """``check_memory_available`` on a host with 19 GB free: it folds the cgroup headroom in."""
+    cgroup_gb = sa._cgroup_available_gb()
+    available = 19.0 if cgroup_gb < 0 else min(19.0, cgroup_gb)
+    return available >= min_gb, available
+
+
 class TestAdmissionSeesTheSlice:
     """The incident, end to end: host memory ample, slice exhausted."""
 
@@ -228,8 +235,8 @@ class TestAdmissionSeesTheSlice:
         mp.setattr(sa.platform_compat, "IS_LINUX", True, raising=False)
         mp.setattr(sa.platform_compat, "IS_MACOS", False, raising=False)
         mp.setattr(sa.platform_compat, "IS_WINDOWS", False, raising=False)
-        mp.setattr(sa, "check_memory_available", lambda min_gb=0.0: (True, 19.0))
-        mp.setattr(sa, "_container_cgroup_available_gb", lambda: -1.0)
+        mp.setattr(sa, "check_memory_available", _ample_host_clamped_by_the_cgroup)
+        mp.setattr(sa, "_container_cgroup_available_gb", lambda **_: -1.0)
         # A pressured probe reads the slice's ceiling files; keep it off the
         # machine's own slice.
         mp.setattr(sb, "_USER_MANAGER_CGROUP_BASE", str(tmp_path / "no-slice"))
@@ -287,7 +294,7 @@ class TestAgentCeilingAttribution:
             encoding="utf-8",
         )
         mp = _floor_monkeypatch
-        mp.setattr(sa, "_container_cgroup_available_gb", lambda: -1.0)  # a bare host
+        mp.setattr(sa, "_container_cgroup_available_gb", lambda **_: -1.0)  # a bare host
         mp.setattr(sb, "_USER_MANAGER_CGROUP_BASE", str(tmp_path))
         mp.setattr(rs.platform_compat, "host_available_mib", lambda: 165 * 1024)
 
@@ -302,14 +309,14 @@ class TestAgentCeilingAttribution:
         assert ceiling == rs.AgentCeiling(ceiling_gb=370.0, host_available_gb=165.0, shmem_gb=89.0)
         assert ceiling.shmem_notable
 
-    def test_host_tighter_than_the_slice_is_not(self, monkeypatch):
-        monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: 3.0)
+    def test_host_tighter_than_the_slice_is_not(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sa, "_agents_slice_binding", lambda: (tmp_path, 3.0))
         monkeypatch.setattr(rs.platform_compat, "host_available_mib", lambda: 1024)
         assert rs._read_agent_ceiling() is None
 
-    def test_container_tighter_than_the_slice_is_not(self, monkeypatch):
-        monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: 3.0)
-        monkeypatch.setattr(sa, "_container_cgroup_available_gb", lambda: 1.0)
+    def test_container_tighter_than_the_slice_is_not(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sa, "_agents_slice_binding", lambda: (tmp_path, 3.0))
+        monkeypatch.setattr(sa, "_container_cgroup_available_gb", lambda **_: 1.0)
         assert rs._read_agent_ceiling() is None
 
     def test_an_unreadable_host_figure_is_not_attributed(self, monkeypatch):
@@ -317,7 +324,7 @@ class TestAgentCeilingAttribution:
         assert rs._read_agent_ceiling() is None
 
     def test_a_slice_without_a_ceiling_is_not_attributed(self, monkeypatch):
-        monkeypatch.setattr(sa, "_agents_slice_available_gb", lambda: -1.0)
+        monkeypatch.setattr(sa, "_agents_slice_binding", lambda: (None, -1.0))
         assert rs._read_agent_ceiling() is None
 
     def test_the_incident_note_names_the_agent_ceiling(self):

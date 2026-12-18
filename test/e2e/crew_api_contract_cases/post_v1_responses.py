@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from e2e.crew_api_contract_spec import APP, OWNER, Case
+from e2e.crew_api_contract_spec import APP, APP_WITH_BOTS, OWNER, Case
 
 from kiro_crew.testing.fake_acp_backend import ERROR_TRIGGER
 
@@ -32,8 +32,26 @@ def _in_a_conversation(body: Any) -> None:
     assert body["conversation"]["id"].startswith("conv_"), body
 
 
+def _with_file(file_id: str) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": [{"type": "input_file", "file_id": file_id}]}]
+
+
 CASES = [
     Case("the owner runs a turn", OWNER, 200, json=_ask(), check=_completed),
+    Case(
+        "the owner's turn reads a text file the owner uploaded",
+        OWNER,
+        200,
+        json=lambda gateway: {"model": gateway.model, "input": _with_file(gateway.owner_file())},
+        check=_completed,
+    ),
+    Case(
+        "a turn naming a file nobody uploaded is refused",
+        OWNER,
+        404,
+        "not_found",
+        json=_ask(input=_with_file("file_" + "f" * 24)),
+    ),
     Case(
         "a turn the engine fails is a failed response",
         OWNER,
@@ -94,10 +112,24 @@ CASES = [
         json={"model": "no-such-agent-or-bot", "input": "hello"},
     ),
     Case(
-        "an app is refused while the route serves the owner alone",
+        "an app runs a turn with a Bot its grant holds",
+        APP_WITH_BOTS,
+        200,
+        json=lambda gateway: {"model": gateway.granted_bot, "input": "hello"},
+        check=_completed,
+    ),
+    Case(
+        "an app names an agent that is not a Bot of its grant",
+        APP_WITH_BOTS,
+        404,
+        "model_not_found",
+        json=_ask(),
+    ),
+    Case(
+        "an app whose grant holds no bots:chat starts no turn",
         APP,
         403,
-        "owner_only",
+        "insufficient_scope",
         json={"model": "x", "input": "hello"},
     ),
 ]

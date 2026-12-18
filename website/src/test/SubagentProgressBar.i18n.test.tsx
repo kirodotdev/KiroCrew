@@ -10,8 +10,7 @@
  * of the stalled-row sentence #4020 already converted in this component.
  *
  * These tests mount the real component under a non-English language and read
- * what the user would read. Same shape as
- * apps/design-critique/DesignCritiqueComposer.i18n.test.tsx.
+ * what the user would read.
  */
 
 import { describe, it, expect, vi, afterAll } from 'vitest'
@@ -91,7 +90,7 @@ describe('SubagentProgressBar — per-row tool counter localisation', () => {
   })
 
   it('localises the counter in every authored language, singular and plural', async () => {
-    for (const lang of ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'zh-CN']) {
+    for (const lang of ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'tr', 'zh-CN']) {
       await i18next.changeLanguage(lang)
       for (const count of [1, 5]) {
         const expected = i18next.t(KEY, { count }) as string

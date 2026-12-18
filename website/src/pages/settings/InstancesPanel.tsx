@@ -32,11 +32,14 @@ import { WARM_SET_CAP_AUTO_CEILING, usesSsmTransport } from '../../utils/remoteC
 import { Card, Btn } from '../../components/ui'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 
 import { i18nT } from '../../i18n/t'
 import { fmtDuration, fmtUnit } from '../../i18n/format'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { Trans } from 'react-i18next'
 
 import { SettingRef } from '../../components/settingRef/SettingRef'
@@ -78,17 +81,18 @@ export function humanizeSecs(secs: number): string {
   return fmtUnit(secs, 'second', { maximumFractionDigits: 0 })
 }
 
-export function StatusBadge({ status }: { status: InstanceTunnelStatus }) {
-  const dot = STATE_DOT[status.state] ?? 'bg-muted'
+/** `pending` names a teardown in flight (Deleting…, Stopping…): it replaces the
+ *  tunnel's state, which reads Connected until the machine is gone. */
+export function StatusBadge({ status, pending }: { status: InstanceTunnelStatus; pending?: string }) {
+  const dot = pending ? 'bg-warn' : STATE_DOT[status.state] ?? 'bg-muted'
   return (
     <span className="inline-flex items-center gap-1.5 text-[13px] text-muted">
       <span className={`inline-block w-2 h-2 rounded-full ${dot}`} aria-hidden />
-      <span>{i18nT(STATE_LABEL_KEY[status.state])}</span>
+      <span>{pending ?? i18nT(STATE_LABEL_KEY[status.state])}</span>
       {/* The tunnel's own error from the backend. `askAgent` is safe: the crew
           record is already persisted, and every draft either host holds (the
           add form here, the add/edit forms in RemoteCrewPanel) lives in the
-          store, so the hand-off's navigation loses nothing. Props are unchanged
-          on purpose — RemoteCrewPanel renders this badge on its rows too. */}
+          store, so the hand-off's navigation loses nothing. */}
       <ErrorNotice variant="inline" className="max-w-[240px]" message={status.error} askAgent />
     </span>
   )
@@ -150,6 +154,9 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
     dispatch(setCrewAddForm(isBlankInstanceForm(form.values, blank) ? null : { ...form.values }))
   }, [form.values, blank, dispatch])
 
+  // Adding writes to the gateway, so it is refused while the dashboard is offline.
+  const online = useConnected()
+  const connecting = useGatewayConnecting()
   const addMutation = useMutation({
     mutationFn: () => api.addInstance(form.body()),
     onSuccess: () => {
@@ -192,7 +199,8 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
         askAgent
       />
       <div className="mt-3">
-        <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid}>
+        <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid || !online}
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'), connecting)}>
           {addMutation.isPending ? i18nT('pages.settings.instancesPanel.adding') : i18nT('pages.settings.instancesPanel.add_remote_crew')}
         </Btn>
       </div>
@@ -308,7 +316,11 @@ export function InstancesPanel() {
 
   const connectMutation = useMutation({
     mutationFn: (id: string) => api.connectInstance(id),
-    onMutate: clearNotices,
+    onMutate: (id: string) => {
+      clearNotices()
+      // A person asked for this crew, so auto-connect's backoff starts over.
+      clearConnectBackoff(id)
+    },
     onSuccess: (st, id) => {
       if (st.state === 'connected') {
         const name = instances.find(i => i.id === id)?.name || id
@@ -481,11 +493,13 @@ export function InstancesPanel() {
               mounted in this branch. Retry stays as a sibling — it covers a
               momentary drop, the hand-off covers everything else. */}
           <ErrorNotice message={error} askAgent />
-          <div className="mt-2">
-            <Btn onClick={() => reload()}>
-              <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={error}>
+            <div className="mt-2">
+              <Btn onClick={() => reload()}>
+                <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </Card>
       ) : (
         <>

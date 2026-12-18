@@ -6,17 +6,25 @@ The chat still runs. The range is ``KIRO_CLI_TESTED_RANGE``, which
 
 from __future__ import annotations
 
+import shlex
 from types import SimpleNamespace
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.acp import chat_runtime_sharing
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import kas_bundle as kas_bundle_install
-from kiro_crew.acp.client_turn_control import KIRO_CLI_TESTED_RANGE, untested_version_issue
+from kiro_crew.acp.client_turn_control import (
+    KIRO_CLI_TESTED_RANGE,
+    backend_tested_range_label,
+    untested_version_issue,
+)
 from kiro_crew.acp.harness import kas as kas_harness
+from kiro_crew.acp.harness import kas_version_floors
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.agent_sdk import kiro_cli_release
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.acp import AcpProvider
@@ -24,17 +32,28 @@ from kiro_crew.providers.acp import AcpProvider
 LABEL = "2.27.0 to 3.x"
 
 
+@pytest.fixture(autouse=True)
+def _posix_step(_floor_monkeypatch):
+    """The notice text here is the POSIX spelling; the Windows one has its own test."""
+    _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+
+
 def test_the_range_is_the_one_the_label_names():
     assert KIRO_CLI_TESTED_RANGE == ((2, 27, 0), (4, 0, 0))
 
 
-@pytest.mark.parametrize("version", ["2.27.0", "2.27.1", "2.32.0", "3.1.0", "3.3.0", "3.99.9"])
-def test_the_docker_pin_and_every_3x_release_are_silent(version):
-    assert untested_version_issue(ACP_BACKEND_KIRO, version) == ""
+_TESTED = named_cases(
+    "test_the_docker_pin_and_every_3x_release_are_silent",
+    "version",
+    ["2.27.0", "2.27.1", "2.32.0", "3.1.0", "3.3.0", "3.99.9"],
+)
+_UNREADABLE = named_cases(
+    "test_an_unreadable_version_is_silent", "version", ["", "unknown", "3.3", "v3.3.0", None]
+)
 
 
-@pytest.mark.parametrize("version", ["", "unknown", "3.3", "v3.3.0", None])
-def test_an_unreadable_version_is_silent(version):
+@pytest.mark.parametrize("version", [*_TESTED, *_UNREADABLE])
+def test_a_tested_or_unreadable_version_is_silent(version):
     assert untested_version_issue(ACP_BACKEND_KIRO, version) == ""
 
 
@@ -43,6 +62,55 @@ def test_an_older_kiro_cli_is_told_to_update(version):
     issue = untested_version_issue(ACP_BACKEND_KIRO, version)
     assert f"kiro-cli {version} is outside the tested range {LABEL}" in issue
     assert "'kiro-cli update'" in issue
+
+
+def test_a_caller_that_knows_the_file_names_it_and_its_step():
+    issue = untested_version_issue(
+        ACP_BACKEND_KIRO, "2.23.1", binary="/opt/kc/kiro-cli", update_step="Run X."
+    )
+    assert issue.startswith("kiro-cli 2.23.1 at /opt/kc/kiro-cli is outside the tested range")
+    assert issue == (
+        "kiro-cli 2.23.1 at /opt/kc/kiro-cli is outside the tested range 2.27.0 to 3.x. Run X."
+    )
+    newer = untested_version_issue(
+        ACP_BACKEND_KIRO, "4.0.0", binary="/opt/kc/kiro-cli", update_step="Run X."
+    )
+    assert newer.endswith("A Kiro Crew update moves the tested range.")
+
+
+def test_the_range_label_is_the_one_the_notice_words():
+    assert backend_tested_range_label(ACP_BACKEND_KIRO) == LABEL
+    assert backend_tested_range_label("no-such-backend") == ""
+    assert kiro_cli_release.kiro_cli_tested_range_label() == LABEL
+
+
+def test_doctor_reads_the_chats_own_notice():
+    notice = kiro_cli_release.kiro_cli_untested_version_notice("4.0.0")
+    assert notice == untested_version_issue(ACP_BACKEND_KIRO, "4.0.0") != ""
+    assert kiro_cli_release.kiro_cli_untested_version_notice("3.6.0") == ""
+
+
+@pytest.mark.parametrize(
+    ("read", "engine"),
+    [
+        ("0.66.127", (0, 66, 127)),
+        # The manifest is a file on disk: only its numbers reach a caller that prints.
+        ("\x1b]0;spoof\x07 0.66.127-rc.1\x1b[31m", (0, 66, 127)),
+        (None, None),
+        (OSError(13, "Permission denied"), None),
+    ],
+    ids=["read", "control-text", "no-extract", "raises"],
+)
+def test_the_relay_engine_is_its_parsed_numbers_or_unread(monkeypatch, read, engine):
+    def _read(cli):
+        assert cli == (3, 6, 0)
+        if isinstance(read, BaseException):
+            raise read
+        return read
+
+    monkeypatch.setattr(chat_runtime_sharing, "relay_engine_version", _read)
+
+    assert kiro_cli_release.kas_relay_engine_version((3, 6, 0)) == engine
 
 
 @pytest.mark.parametrize("version", ["4.0.0", "5.2.1"])
@@ -131,6 +199,13 @@ async def test_the_relay_spawn_records_the_notice_for_its_kiro_cli(
     _relay(monkeypatch, tmp_path, version)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert bool(harness.untested_version_notice) is warns
+    if warns:
+        assert f" at {tmp_path / 'kiro-cli'} is outside " in harness.untested_version_notice
+    if version == (2, 21, 4):
+        assert harness.untested_version_notice.endswith(
+            "To update that copy, run this, then start a new chat:\n"
+            f"{shlex.quote(str(tmp_path / 'kiro-cli'))} update"
+        )
     handle = SimpleNamespace()
     harness.record_session_projection(handle, None, "a")
     assert handle.kas_untested_version_notice == harness.untested_version_notice

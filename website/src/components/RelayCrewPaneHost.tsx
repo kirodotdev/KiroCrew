@@ -14,6 +14,8 @@
  * hidden until then), <main> shows the Crew's name and "Connecting…" instead of
  * a blank or black area. While the pane hides under a local menu or dialog,
  * <main> shows the Crew's name the same way, so the window never reads as empty.
+ * The Windows and Linux full screen hint is about the window, and the page draws
+ * it where the pane would cover it, so while it is up the pane starts below it.
  */
 import { useEffect, useState } from 'react'
 import RelayConnectingCover from './RelayConnectingCover'
@@ -22,6 +24,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import { relayPaneClosed, relayPaneHeader } from '../store/instancesSlice'
 import { RELAY_PANE_OVERLAY_SELECTOR, RELAY_PANE_WARM_CAP, relayPaneBridge, relayPaneRect } from '../lib/relayCrewPanes'
 import { setThemeModeOverride } from '../hooks/themeModeOverride'
+import { isFullScreenExitHint } from '../utils/agentSwitchFeedback'
 
 const NO_IDS: string[] = []
 
@@ -38,6 +41,7 @@ export default function RelayCrewPaneHost() {
     return o && o.gen === (s.instances.pickSeq ?? 0) ? o.name : null
   })
   const activeName = useAppSelector(s => s.instances.relayTabs?.find(t => t.id === s.instances.relayActive)?.name ?? null)
+  const hintUp = useAppSelector(s => isFullScreenExitHint(s.chat.agentSwitchNotice))
   // Panes whose page has loaded; the shell shows a pane only after that.
   const [loaded, setLoaded] = useState<Record<string, true>>({})
   // Whether the active pane is hidden under a local menu or dialog right now.
@@ -79,7 +83,7 @@ export default function RelayCrewPaneHost() {
     if (victim) void bridge.closePane(victim)
     if (!active) return
     const report = () => {
-      const at = relayPaneRect()
+      const at = relayPaneRect(hintUp ? document.querySelector<HTMLElement>('[data-testid="agent-switch-notice"]') : null)
       if (at) void bridge.setPaneBounds(active, ...at)
     }
     // Where it goes before it shows.
@@ -106,7 +110,7 @@ export default function RelayCrewPaneHost() {
       mo.disconnect()
       setUnderOverlay(false)
     }
-  }, [active, live])
+  }, [active, live, hintUp])
 
   const connecting = opening ?? (active && waitsForLoad && !loaded[active] ? activeName : null)
   if (connecting !== null) return <RelayConnectingCover name={connecting} />

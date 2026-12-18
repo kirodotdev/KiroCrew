@@ -147,12 +147,14 @@ pointer file, which is not an image, and is recorded as unobtainable (the card
 falls back to the name-seeded gradient). Keep art as plain committed files under
 the size caps: an art file over 8 MiB is never served, so its card falls back to
 the gradient, and an owner-tier row prewarms only the first 12 paths of each
-screenshots field. This limitation applies only to pre-install store art: the install
-and update paths are not masked and check out LFS content as usual, from the host
-the app is cloned from only: every registry git command pins `lfs.url` to the
+screenshots field. No fetch made before an install resolves Git LFS content: the
+registry index, `app.json` and the store-page files arrive as pointer files, so
+commit them as plain files too. The install and update paths are not masked and
+check out LFS content as usual. Every registry git command pins `lfs.url` to the
 endpoint Git LFS derives from the clone URL, so a committed `.lfsconfig` that sets
-`lfs.url` or `remote.<name>.lfsurl` is overridden. Keep LFS objects on the same
-forge as the repository.
+`lfs.url` or `remote.<name>.lfsurl` is overridden. The pin covers the LFS API
+request only: Git LFS downloads each object from the URL that request's answer
+names. Keep LFS objects on the same forge as the repository.
 
 ## 5. Setup and lifecycle scripts
 
@@ -396,6 +398,31 @@ server, too. Only the static files of an installed UI bundle are still served
 from `/apps/<name>/ui/`. Tell users in your README to trust the app when they enable it; a
 user who has not will see `app_execution_denied` rather than a working install.
 
+### A backend that starts commands
+
+An in-process backend (`backend.hooks`) runs inside the gateway process, and that process is not sandboxed. If the
+command it starts runs something that a role session, an agent or a user can write, such as a test file, a server
+entry file, or a repository's `.git/config` (which git reads), that content runs with the user's full rights. A note
+in the README does not change this.
+
+So a backend starts such a command through the app-backend SDK in
+[`kiro_crew.apps.backend_sdk`](api-reference.md#backend-sdk-kiro_crewappsbackend_sdk), at the `standard` tier or
+stricter: `run_sandboxed_async` (or `run_sandboxed`) for a command it runs to completion, and `sandboxed_argv_async`
+when it reads the output as it comes. Where Kiro Crew cannot sandbox the command and the host does not permit
+unsandboxed exec, `SandboxUnavailableError` is raised (and the import fails on a Kiro Crew without the SDK); stop that step and say why, and do not run the command
+another way. Three details:
+
+- The SDK first shipped in Kiro Crew 0.13.0, so an app that uses it sets `minKiroCrewVersion` to `0.13.0` or later.
+- On a host with no sandbox backend where unsandboxed exec is permitted (the Windows platform default, or an
+  operator who set `agent.sandbox_allow_unsandboxed_exec: true`), the SDK does not raise: it runs the command
+  unconfined and records an `unconfined` audit event. The SDK is still the route to use; that host's operator has
+  chosen to run commands without a sandbox.
+- When the command runs sandboxed, the sandbox's launcher does not raise for a program that is not there: it exits
+  non-zero. On the unconfined path above, a missing program raises `FileNotFoundError` instead. If your code must
+  tell a missing `node` or `git` from a command that failed, check that the program exists before you start it.
+
+Commands that run nothing a session or a user can write (for example `lsof` on the app's own process) do not need it.
+
 Repository layout:
 
 ```
@@ -597,7 +624,10 @@ The store's Install button (`POST /api/apps/registry/install`, or the SSE varian
    `pip install -r requirements.txt` for a Python source tree. A missing
    `npm` is a logged skip, and so is a gateway interpreter with no `pip`
    module; when pip is present the step runs on the gateway's own interpreter
-   and a failed run fails the install. **An official-catalog entry does
+   and a failed run fails the install. That pip run takes the version ranges
+   the gateway's own dependencies declare as constraints, so an app dependency
+   that needs a release outside them fails the install instead of replacing
+   the gateway's copy. **An official-catalog entry does
    not clone a branch**: it fetches exactly the commit the published catalog
    pins and hard-fails on any mismatch, never reuses a pre-existing checkout
    (the old one is set aside and restored if the install fails), and clones
@@ -659,10 +689,18 @@ installed one.
 
 - Patch for fixes, minor for features, major for breaking changes (agent config
   schema, MCP tool interface).
+- Set `minKiroCrewVersion` to the lowest stable Kiro Crew release whose App Kit
+  level covers every seam you use, never lower. `src/kiro_crew/apps/app_sdk_level.py`
+  in the Kiro Crew repo describes the levels that have no file of their own, and each level from 91 up is one
+  file in `src/kiro_crew/apps/sdk_levels/`. The highest `<N>.txt` there at a stable
+  release's tag (`vX.Y.Z`) is the level that release provides. The
+  official registry lists a version only once that stable release has shipped.
 - `minKiroCrewVersion` is checked on install and update, by the gateway that serves
   the request; a too-old gateway refuses with its own version and says to update
   Kiro Crew, then restart that gateway. `kirocrew app install` names the version
-  of the gateway that decided.
+  of the gateway that decided. The store does not offer an update whose listing
+  states a `minKiroCrewVersion` newer than that gateway; for an official-catalog
+  app that takes the catalog publishing the field beside `version`.
 - Users update from the store or via `POST /api/apps/{name}/update`. For a
   registry-sourced app the update runs its preflight, stops the backend and
   deregisters the app's resources, then re-clones, rebuilds, and re-runs
@@ -672,6 +710,15 @@ installed one.
   request from a terminal through a running gateway; it is not available on
   native Windows, which has no dashboard Unix socket, so use the Update button
   there.
+- A user can let installed apps update themselves (Settings → About → Installed
+  app updates, or per app on its page). The gateway checks every 6 hours. An
+  automatic update takes the same steps once your app is idle: no session it
+  owns is mid-turn, none of its cron jobs or Job SDK runs is running, and its
+  startup hook has finished. A version that declares a permission the installed
+  one does not (a new `permissions.api` or `events` entry, a grant such as
+  `network` turned on, `memory` widened) is never installed automatically, and
+  neither is one while the user's memory consent names the installed version;
+  the user gets a note asking them to update instead.
 
 ## 14. Review checklist
 
@@ -690,6 +737,9 @@ installed one.
 - [ ] `onUninstall` cleans up everything created outside
       `~/.kiro/crew/apps/{name}/`, and nothing the gateway already manages
 - [ ] `README.md` explains what the app does and how to use it
+- [ ] A backend that starts a command running content a role session, an agent or a user can write (tests, a server, git in a
+      repository they can change) starts it through `kiro_crew.apps.backend_sdk`, stops that step on
+      `SandboxUnavailableError`, and sets `minKiroCrewVersion` to `0.13.0` or later
 - [ ] The app installs and enables cleanly from a local clone
 
 Reviewers check that the manifest is complete, the permissions are proportionate,

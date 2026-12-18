@@ -21,7 +21,9 @@ owner let into a Shared Crew is refused.
 An app reads the same ``info`` the owner reads. Its ``capabilities`` lists under
 ``agents`` only what its grant allows (:func:`crew_api_models.models_for_grant`, the
 list ``GET /v1/models`` gives it), and the owner's catalog is never read for it.
-No caller gets a ``quota``: quota is not built.
+No caller gets a ``quota``: quota is not built. An app's ``limits`` also carry
+``rate_limit_per_minute``, the requests its grant may make a minute
+(``crew_api_auth.REQUESTS_PER_MINUTE``); the owner's calls are not counted.
 """
 
 from __future__ import annotations
@@ -32,8 +34,8 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.config.paths import data_home
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
-from kiro_crew.dashboard.crew_api_errors import CREW_API_VERSION
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, REQUESTS_PER_MINUTE
+from kiro_crew.dashboard.crew_api_errors import CREW_API_VERSION, contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import models_for_grant, usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
@@ -63,12 +65,18 @@ FEATURES: Final = (
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
-SERVED_FEATURES: Final[frozenset[str]] = frozenset()
+SERVED_FEATURES: Final[frozenset[str]] = frozenset({"file_uploads"})
 
 
 def _agent() -> dict[str, Any]:
-    """One agent's abilities: text in, plain text out, no reasoning summary."""
-    return {"input_modalities": ["text"], "structured_output": False, "reasoning_summary": []}
+    """One agent's abilities: text and text files in (``input_file``, read by the
+    gateway into the prompt, so every agent takes them), plain text out, no
+    reasoning summary. No image: no turn takes ``input_image`` yet."""
+    return {
+        "input_modalities": ["text", "file"],
+        "structured_output": False,
+        "reasoning_summary": [],
+    }
 
 
 async def _refusal(request: web.Request, path: str) -> web.Response | None:
@@ -90,15 +98,30 @@ async def _capabilities(request: web.Request) -> web.Response:
         return denied
     credential = request.get(CREDENTIAL_KEY)
     # An app's agents come from its grant alone: the owner's catalog is not read.
-    models = (
-        models_for_grant(credential) if credential is not None else await usable_models_off_loop()
-    )
+    if credential is None:
+        models = await usable_models_off_loop()
+    else:
+        try:
+            # Off the loop: it reads the Bot roster and the grant record.
+            models = await asyncio.to_thread(models_for_grant, credential)
+        except web.HTTPException:
+            raise  # answered as the owner's failing read is, by ``owner_route``
+        except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+            return contract_error(
+                503,
+                "instance_unavailable",
+                "the Bot roster is unavailable",
+                request_id_for(request),
+            )
+    limits: dict[str, int] = {"max_input_bytes": _MAX_PROMPT_BYTES}
+    if credential is not None:
+        limits["rate_limit_per_minute"] = REQUESTS_PER_MINUTE
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},
             "features": {name: name in SERVED_FEATURES for name in FEATURES},
             "agents": {row["id"]: _agent() for row in models},
-            "limits": {"max_input_bytes": _MAX_PROMPT_BYTES},
+            "limits": limits,
         }
     )
 
@@ -115,7 +138,17 @@ async def _info(request: web.Request) -> web.Response:
     denied = await _refusal(request, INFO_PATH)
     if denied is not None:
         return denied
-    instance_id = await asyncio.to_thread(_instance_id)
+    try:
+        instance_id = await asyncio.to_thread(_instance_id)
+    except OSError:
+        # The kept ID could not be read (another program holds the file): answering
+        # with a new one would show the caller an identity the relay never sees.
+        return contract_error(
+            503,
+            "instance_unavailable",
+            "the instance ID cannot be read right now",
+            request_id_for(request),
+        )
     return web.json_response({"id": instance_id, "form": FORM, "api_version": CREW_API_VERSION})
 
 

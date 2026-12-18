@@ -794,6 +794,14 @@ async def test_agent_config_put_unreadable_config_persists_nothing(tmp_path, mon
         # property is unchanged: the unit's first durable step refuses.
         raise ConfigReadError("config.json is corrupt")
 
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
+    rung: list[bool] = []
+
+    async def _ring(_state: object) -> bool:
+        rung.append(_get_config_lock().locked())
+        return True
+
     with (
         patch("kiro_crew.dashboard.handlers._installed_agent_config", return_value=installed),
         patch("kiro_crew.dashboard.handlers._find_agent_config", return_value=defaults),
@@ -809,11 +817,14 @@ async def test_agent_config_put_unreadable_config_persists_nothing(tmp_path, mon
             lambda config: None,
         ),
         patch("kiro_crew.dashboard.handlers.agents.update_config_locked", _unreadable),
+        patch("kiro_crew.notifications.config_syntax_note.ring_for_refused_save", _ring),
     ):
         response = await api_agent_config(request)
 
     assert response.status == 500
     assert json.loads(response.text)["code"] == "config_unreadable"
+    # The page links the config.json note: rung once, after the locks are released.
+    assert rung == [False]
     assert state.read_text() == before_state, (
         "the bookkeeping sidecar was written before the config read failed, so "
         "the 500 leaves bookkeeping durable for a spec that was never written"

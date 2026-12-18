@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.security import _REDACTED_CREDENTIAL_TAG, _STREAM_HOLDBACK_JWT_MAX
+from kiro_crew.security import _REDACTED_CREDENTIAL_TAG, _STREAM_HOLDBACK_JWT_MAX, redact
 
 # How far BEYOND its kept slice each diagnostic-site pattern redaction reads. A
 # credential straddling the slice boundary is only detectable while the bytes
@@ -42,6 +42,9 @@ _MAX_SCRIPT_STDERR_TAIL = 500
 
 # How much of an unparsable script stdout is reported, taken from the START.
 _MAX_BAD_OUTPUT_HEAD = 200
+
+# How much of each stream a script printed its run keeps, taken from the END.
+_MAX_SCRIPT_OUTPUT_TAIL = 16 * 1024
 
 #: Private-key PEM block markers, with the SAME label class the batch
 #: redactor's PEM alternative anchors on (``[A-Z ]*PRIVATE KEY``). Only
@@ -207,3 +210,22 @@ def _safe_tail_redaction_window(text: str, keep: int) -> str:
             return _mask_from_open_block(window[line_end:], severed_open)
         return _REDACTED_CREDENTIAL_TAG + window[line_end:]
     return window
+
+
+def _output_tail(text: str) -> str:
+    """The redacted end of ``text``, at most ``_MAX_SCRIPT_OUTPUT_TAIL`` chars.
+
+    Redacted BEFORE the cut, over the window ``_safe_tail_redaction_window``
+    builds. A cut is marked with ``...`` inside the limit; a cut inside a line
+    drops the severed part, so what is kept starts at a line, unless the kept
+    end is one line longer than the limit, which is kept as its end.
+    """
+    text = text.rstrip()
+    if not text:
+        return ""
+    kept = redact(_safe_tail_redaction_window(text, _MAX_SCRIPT_OUTPUT_TAIL))
+    if len(kept) > _MAX_SCRIPT_OUTPUT_TAIL:
+        tail = kept[-(_MAX_SCRIPT_OUTPUT_TAIL - 4) :]
+        line_end = tail.find("\n")
+        kept = "...\n" + tail[line_end + 1 :] if line_end != -1 else "..." + tail
+    return kept

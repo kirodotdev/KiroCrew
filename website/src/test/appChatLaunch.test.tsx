@@ -72,6 +72,19 @@ describe('useChatLauncher().createChat', () => {
     expect(new Headers(init.headers).get('X-Session-Key')).toBe('dashboard:chat-1-1')
   })
 
+  it('carries the checked resume id with the app named, and no field when there is none', async () => {
+    const fetchMock = stubFetch(200, { key: 'notes-followup-r' })
+    const { result } = launcher()
+    await result.current.createChat({ slotKey: 'notes-followup-r', agent: 'notes-reviewer', resume: 'a'.repeat(32) })
+    await result.current.createChat({ slotKey: 'notes-followup-s', agent: 'notes-reviewer', resume: '' })
+    const bodies = fetchMock.mock.calls.map(call => JSON.parse(String((call as unknown as [string, RequestInit])[1].body)))
+    expect(bodies[0]).toEqual({
+      name: 'notes-followup-r', agent: 'notes-reviewer', memory_mode: 'persistent',
+      resume: 'a'.repeat(32), app_launch: 'notes', embed_app: 'notes',
+    })
+    expect(bodies[1]).not.toHaveProperty('resume')
+  })
+
   it('rejects with the gateway refusal and its status outside the declaration', async () => {
     stubFetch(403, { error: 'this app may not open that chat', code: 'app_chat_launch_refused' })
     const { result } = launcher()

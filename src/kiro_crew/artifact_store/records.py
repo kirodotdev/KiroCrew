@@ -18,6 +18,7 @@ from dataclasses import fields as fields_of
 from pathlib import Path
 from typing import Any
 from typing import List as _List
+from typing import cast
 
 from kiro_crew.artifact_store.model import (
     Artifact,
@@ -25,11 +26,13 @@ from kiro_crew.artifact_store.model import (
     ArtifactError,
     ArtifactPublication,
     ArtifactValidationError,
+    CommentScope,
+    CommentSyncState,
     ForkMetadata,
     ImageMetadata,
 )
 from kiro_crew.deploy.webapp_types import webapp_metadata_from_dict
-from kiro_crew.publish_provider import DEFAULT_PROVIDER
+from kiro_crew.publish_provider import DEFAULT_PROVIDER, CommentStatus
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +223,10 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         raise ValueError(f"meta.json version is not a finite number: {path}") from exc
     return Artifact(
         slug=str(slug),
-        name=str(raw.get("name", slug)),
+        # A null name (an edit outside the store) reads as the slug, like an absent
+        # one, never as the word None. created_at, updated_at, description and
+        # session_key keep str(): the guards, the sweep and the session scope compare them.
+        name=str(slug) if raw.get("name") is None else str(raw["name"]),
         kind=str(raw.get("kind", "widget")),
         kind_auto=bool(raw.get("kind_auto", False)),
         source=str(raw.get("source", "chat")),
@@ -236,11 +242,26 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         # home, configured relocate roots).
         source_root=str(raw.get("source_root", "")),
         source_copy_only=bool(raw.get("source_copy_only", False)),
+        source_mirror_pending=(
+            raw["source_mirror_pending"]
+            if isinstance(raw.get("source_mirror_pending"), str)
+            else ""
+        ),
+        source_mirror_pending_as_given=raw.get("source_mirror_pending_as_given") is True,
         folder_id=str(raw.get("folder_id") or ""),
         pinned=bool(raw.get("pinned", False)),
         session_key=str(raw.get("session_key", "")),
         auto_registered=bool(raw.get("auto_registered", False)),
         goal_report=raw.get("goal_report") is True,
+        # Only text names a grant: any other value reads as no grant, so a damaged
+        # record is never shown to an app.
+        created_by_grant=(
+            raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+        ),
+        # The same rule for the app mark: a damaged one reads as no app's.
+        created_by_app=(
+            raw["created_by_app"] if isinstance(raw.get("created_by_app"), str) else ""
+        ),
         publication=publication,
         fork_metadata=fork_metadata,
         version_kinds=version_kinds,
@@ -393,7 +414,9 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 id=str(cid),
                 origin=str(raw.get("origin") or "local"),
                 provider=raw.get("provider"),
-                scope=str(raw.get("scope") or "private"),
+                # shortcut: scope, status and sync_state are cast, not checked; this
+                # store wrote them. Validate here if the file gets other writers.
+                scope=cast(CommentScope, str(raw.get("scope") or "private")),
                 author=str(raw.get("author") or ""),
                 is_agent=bool(raw.get("is_agent")),
                 body=str(raw.get("body") or ""),
@@ -405,13 +428,16 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 anchor_version=raw.get("anchor_version"),
                 thread_id=str(raw.get("thread_id") or cid),
                 parent_id=raw.get("parent_id"),
-                status=str(raw.get("status") or "open"),
+                status=cast(CommentStatus, str(raw.get("status") or "open")),
                 target_provider=raw.get("target_provider"),
                 target_external_id=raw.get("target_external_id"),
-                sync_state=str(raw.get("sync_state") or "local_only"),
+                sync_state=cast(CommentSyncState, str(raw.get("sync_state") or "local_only")),
                 anchor_orphaned=bool(raw.get("anchor_orphaned")),
                 created_at=str(raw.get("created_at") or ""),
                 updated_at=str(raw.get("updated_at") or ""),
+                created_by_grant=(
+                    raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+                ),
             )
         )
     return comments
@@ -445,6 +471,8 @@ def encode_comments(comments: _List[ArtifactComment]) -> str:
             entry["target_external_id"] = c.target_external_id
         if c.anchor_orphaned:
             entry["anchor_orphaned"] = True
+        if c.created_by_grant:
+            entry["created_by_grant"] = c.created_by_grant
         if c.anchor_quote:
             entry["anchor_quote"] = c.anchor_quote
         if c.anchor_prefix:

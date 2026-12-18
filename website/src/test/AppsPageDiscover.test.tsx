@@ -32,8 +32,8 @@ vi.mock('../api/client', () => ({
 vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'dark' }) }))
 
 // The Library tiles' overflow menu is a Radix DropdownMenu, which happy-dom
-// cannot drive — swap in the repo's stateful mock (FileExplorerPageCoverage
-// pattern): Trigger click toggles, items render inline as role="menuitem".
+// cannot drive — swap in the repo's stateful mock: Trigger click toggles,
+// items render inline as role="menuitem".
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 vi.mock('../components/AppIcon', () => ({
@@ -83,11 +83,11 @@ function renderPage(path = '/apps') {
 
 const REGISTRY_APPS = [
   {
-    name: 'code-review-sage', displayName: 'Code Review Sage', author: 'kirocrew',
-    description: 'Self-evolving deep code reviewer for GitHub PRs.', version: '3.2.0',
+    name: 'review-coach', displayName: 'Review Coach', author: 'kirocrew',
+    description: 'Deep code reviewer for GitHub PRs.', version: '3.2.0',
     tags: ['code-review', 'github'], featured: 1, installed: false, updateAvailable: false,
-    heroImage: '/api/apps/blob?repo=Sage&path=hero-light.png',
-    heroImageDark: '/api/apps/blob?repo=Sage&path=hero-dark.png',
+    heroImage: '/api/apps/blob?repo=ReviewCoach&path=hero-light.png',
+    heroImageDark: '/api/apps/blob?repo=ReviewCoach&path=hero-dark.png',
   },
   {
     name: 'oncall-radar', displayName: 'Oncall Radar', author: 'kirocrew',
@@ -126,7 +126,7 @@ describe('AppsPage — hybrid Discover', () => {
     // plus a `row` of two, every card the same component. Three kickers is
     // that contract; a fourth surface or a bespoke fallback card breaks it.
     expect(await screen.findAllByText('FEATURED')).toHaveLength(3)
-    const heading = await screen.findByRole('heading', { level: 2, name: 'Code Review Sage' })
+    const heading = await screen.findByRole('heading', { level: 2, name: 'Review Coach' })
     expect(heading).toBeInTheDocument()
     // A row card shows the featured=2 app: it renders twice —
     // once as the row card, once in the All-apps list below.
@@ -158,7 +158,7 @@ describe('AppsPage — hybrid Discover', () => {
     // survives the category pick untouched (same card count as before), and a
     // featured app OUTSIDE the picked category still shows there.
     expect(screen.getAllByText('FEATURED')).toHaveLength(kickersBefore)
-    expect(screen.getAllByRole('button', { name: /View details for Code Review Sage/ }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: /View details for Review Coach/ }).length).toBeGreaterThan(0)
   })
 
   it('search filters rows and hides editorial; row click routes to detail', async () => {
@@ -254,16 +254,16 @@ describe('AppsPage — hero art and provenance trust', () => {
     // and the dense row -- and a row rendering a 96x54 crop of marketing art is
     // the thing that changed. Asserting the exact count is what makes a
     // regression that puts art back into rows fail here.
-    const heroes = document.querySelectorAll('img[src="/api/apps/blob?repo=Sage&path=hero-dark.png"]')
+    const heroes = document.querySelectorAll('img[src="/api/apps/blob?repo=ReviewCoach&path=hero-dark.png"]')
     expect(heroes.length).toBe(1)
     // useTheme is stubbed to dark, so the light asset is never requested.
-    expect(document.querySelector('img[src="/api/apps/blob?repo=Sage&path=hero-light.png"]')).toBeNull()
+    expect(document.querySelector('img[src="/api/apps/blob?repo=ReviewCoach&path=hero-light.png"]')).toBeNull()
   })
 
   it('falls back to gradient art when a hero image fails to load', async () => {
     renderPage()
     await screen.findAllByText('FEATURED')
-    const sel = 'img[src="/api/apps/blob?repo=Sage&path=hero-dark.png"]'
+    const sel = 'img[src="/api/apps/blob?repo=ReviewCoach&path=hero-dark.png"]'
     const before = document.querySelectorAll(sel).length
     // Fail the first hero (the spotlight); it must drop to gradient art while
     // the other surfaces keep their own independent attempt.

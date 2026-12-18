@@ -623,7 +623,7 @@ class TestSessionsIncludeEndedArgument:
 
         slack = MockSlackClient()
         with patch("kiro_crew.slack.handler._collect_recent_sessions_off_loop", _fake):
-            await _handle_sessions_command(command, slack, "C1", "1.0", "1.0", "slack:C1", None)
+            await _handle_sessions_command(command, slack, "D1", "1.0", "1.0", "slack:D1", None)
         assert seen["include_ended"] is include_ended
 
 
@@ -817,6 +817,27 @@ class TestBuildSessionsBlocks:
 
 class TestHandleSessionsCommandDelegation:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel", ["C123", "G123"])
+    @pytest.mark.parametrize("command", ["sessions", "sessions all"])
+    async def test_outside_a_dm_points_to_the_dm_and_reads_no_session(
+        self, channel, command, monkeypatch
+    ):
+        """A channel, a thread in one and a group DM are read by other people."""
+
+        def _never(*args, **kwargs):
+            raise AssertionError("no session may be read outside a DM")
+
+        monkeypatch.setattr(sessions_view, "_collect_recent_sessions", _never)
+        slack = MockSlackClient()
+        await _handle_sessions_command(
+            command, slack, channel, "100.000", "200.000", f"{channel}:100.000", None
+        )
+
+        assert [a[0] for a in slack.actions] == ["post"]
+        assert slack.actions[0][1]["text"] == "Type `sessions` in a DM with me."
+        assert slack.actions[0][1]["thread_ts"] == "100.000"
+
+    @pytest.mark.asyncio
     async def test_empty_posts_no_recent_sessions_message(self, tmp_path, monkeypatch):
         sess_dir = tmp_path / "sessions"
         sess_dir.mkdir()
@@ -824,7 +845,7 @@ class TestHandleSessionsCommandDelegation:
 
         slack = MockSlackClient()
         await _handle_sessions_command(
-            "sessions", slack, "C123", "100.000", "100.000", "C123:100.000", None, sessions=None
+            "sessions", slack, "D123", "100.000", "100.000", "D123:100.000", None, sessions=None
         )
 
         # Posts a plain text message (not blocks) on empty
@@ -850,7 +871,7 @@ class TestHandleSessionsCommandDelegation:
 
         slack = MockSlackClient()
         await _handle_sessions_command(
-            "sessions", slack, "C123", "100.000", "100.000", "C123:100.000", None, sessions=None
+            "sessions", slack, "D123", "100.000", "100.000", "D123:100.000", None, sessions=None
         )
 
         # Posts via post_blocks, not post_message
@@ -877,7 +898,7 @@ class TestHandleSessionsCommandDelegation:
             await _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
                 "session-key",
@@ -911,7 +932,7 @@ class TestHandleSessionsCommandDelegation:
 
         slack = MockSlackClient()
         await _handle_sessions_command(
-            "sessions", slack, "C123", "100.000", "100.000", "C123:100.000", None, sessions=sm
+            "sessions", slack, "D123", "100.000", "100.000", "D123:100.000", None, sessions=sm
         )
 
         assert [a[0] for a in slack.actions] == ["blocks"]
@@ -943,7 +964,7 @@ class TestHandleSessionsCommandDelegation:
             await _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
                 "session-key",
@@ -984,7 +1005,7 @@ class TestHandleSessionsCommandDelegation:
             await _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
                 "session-key",
@@ -1452,10 +1473,10 @@ class TestCollectorEventLoopOffload:
             _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
-                "C123:100.000",
+                "D123:100.000",
                 None,
                 sessions=None,
             )

@@ -80,6 +80,8 @@ class DeferredSteer:
     #: The cross-session sender (``meta.relay``) a queued peer send carries; the saved
     #: queue entry (:func:`saved_queue_entries`) carries it too.
     relay_meta: dict = field(default_factory=dict, repr=False)
+    #: The server-derived request author carried by every relay persistence shape.
+    relay_author: dict = field(default_factory=dict, repr=False)
     attempts: int = 0
 
 
@@ -124,6 +126,7 @@ def hold(
     origin_meta: dict | None = None,
     text: str = "",
     relay_meta: dict | None = None,
+    relay_author: dict | None = None,
 ) -> str:
     """Hold a steer for the next boundary; return ``HELD`` or why it was not held.
 
@@ -153,6 +156,7 @@ def hold(
             origin_meta=dict(origin_meta or {}),
             text=text,
             relay_meta=dict(relay_meta or {}),
+            relay_author=dict(relay_author or {}),
         )
     )
     slot._deferred_steer_receipts.pop(steer_id, None)
@@ -254,6 +258,7 @@ def saved_queue_entries(slot: "_ChatSlot") -> list[dict[str, Any]]:
     from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         SESSION_SEND_QUEUED_META,
     )
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
     entries: list[dict[str, Any]] = []
     for held in list(slot._deferred_steers):
@@ -262,6 +267,8 @@ def saved_queue_entries(slot: "_ChatSlot") -> list[dict[str, Any]]:
         meta: dict[str, Any] = {**held.origin_meta, SESSION_SEND_QUEUED_META: True}
         if held.relay_meta:
             meta["relay"] = dict(held.relay_meta)
+        if held.relay_author:
+            meta[MESSAGE_AUTHOR_META_KEY] = dict(held.relay_author)
         entries.append({"id": held.steer_id, "content": held.text, "kind": "", "meta": meta})
     return entries
 

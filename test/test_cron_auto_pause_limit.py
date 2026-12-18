@@ -28,6 +28,7 @@ from kiro_crew.cron_service.model import (
     validate_auto_pause_after_failures,
 )
 from kiro_crew.cron_service.schedule import compute_next_run_ts, is_due, next_wake_secs
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 # ``add_job`` imports this module on first use, and it binds ``sel`` by name at import.
 # Imported here, before any test below replaces ``kiro_crew.sel.sel``, so that binding is
@@ -228,11 +229,12 @@ class TestNeverPauseBackoff:
         assert is_due(job, nxt)
 
     def test_cron_display_with_an_out_of_range_backoff_end_has_no_next_run(self) -> None:
-        # A millisecond last_run_ts puts the backoff end past the year datetime can hold.
+        # A last run at 23:40 on the last day datetime can hold puts the backoff end
+        # past it. (A millisecond last_run_ts lies ahead of now, so it counts no
+        # backoff: see test_cron_clock_step_back.)
         job = self._quarter_hourly_failing()
-        now = job.last_run_ts + 60
-        job.last_run_ts *= 1000
-        assert compute_next_run_ts(job, now) is None
+        job.last_run_ts = datetime(9999, 12, 31, 23, 40, tzinfo=timezone.utc).timestamp()
+        assert compute_next_run_ts(job, job.last_run_ts + 60) is None
 
     def test_cron_display_without_backoff_stays_strictly_future(self) -> None:
         job = self._quarter_hourly_failing()
@@ -387,7 +389,7 @@ class TestStore:
         again = CronService(base_dir=tmp_path)
         again._load()
         assert again.get_job(job.id).auto_pause_after_failures == _AUTO_PAUSE_THRESHOLD
-        assert "auto_pause_after_failures" not in (tmp_path / "crons.json").read_text(
+        assert "auto_pause_after_failures" not in (tmp_path / _CRONS_FILE).read_text(
             encoding="utf-8"
         )
 

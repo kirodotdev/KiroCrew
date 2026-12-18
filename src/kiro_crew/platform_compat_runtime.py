@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.platform_compat_native import IS_POSIX, IS_WINDOWS
+from kiro_crew.platform_compat_native import _SUBPROCESS_NO_WINDOW, IS_POSIX, IS_WINDOWS
 from kiro_crew.platform_compat_proctable import _proc_children, darwin_child_pids
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -44,6 +44,76 @@ _UTF8_PROCESS_ENV = {
     "PYTHONUTF8": "1",
     "PYTHONIOENCODING": "utf-8:backslashreplace",
 }
+
+#: Windows: present in a process's environment, it stops a bare program name and
+#: ``shutil.which`` from searching the current directory before PATH.
+_NO_CWD_LOOKUP = "NoDefaultCurrentDirectoryInExePath"
+#: The value Kiro Crew writes, so an entry point can tell it from a user's own.
+_NO_CWD_LOOKUP_OURS = "kirocrew"
+
+#: Shared head of the opener children: the target arrives on stdin, and stderr is not
+#: inherited, so an app the child starts cannot hold the parent's pipe open.
+_OPENER_CHILD_HEAD = """\
+import os, sys
+os.set_inheritable(2, False)
+target = sys.stdin.buffer.read().decode("utf-8")
+"""
+#: ``os.startfile(target)``; a failure exits 1 with its message on stderr.
+_STARTFILE_CHILD_SOURCE = _OPENER_CHILD_HEAD + """\
+try:
+    os.startfile(target)
+except OSError as exc:
+    sys.stderr.buffer.write(str(exc).encode("utf-8", "backslashreplace"))
+    sys.exit(1)
+"""
+#: ``webbrowser.open(target, new=argv[1])``; exits 0 when it returned true.
+_BROWSER_CHILD_SOURCE = _OPENER_CHILD_HEAD + """\
+import webbrowser
+sys.exit(0 if webbrowser.open(target, new=int(sys.argv[1])) else 1)
+"""
+
+
+def _run_opener_child(source: str, target: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """Run *source* in a child Python with the user's environment; *target* goes on stdin."""
+    return subprocess.run(
+        isolated_python_argv("-I", "-c", source, *args),
+        input=target.encode("utf-8"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        env=dict(os.environ),
+        creationflags=_SUBPROCESS_NO_WINDOW,
+        check=False,
+    )
+
+
+def startfile_with_user_lookup(startfile: Callable[[str], object], target: str) -> None:
+    """``os.startfile(target)``, the started program getting the user's own lookup.
+
+    ``os.startfile`` takes no environment. On Windows, when ``os.environ`` holds no
+    value of the setting, any real one is Kiro Crew's (see :func:`ensure_utf8_console`),
+    so it runs in a child Python started with ``os.environ``; otherwise *startfile* is
+    called here. Raises ``OSError`` carrying the child's last error line when it fails.
+    """
+    if not IS_WINDOWS or _NO_CWD_LOOKUP in os.environ:
+        startfile(target)
+        return
+    done = _run_opener_child(_STARTFILE_CHILD_SOURCE, target)
+    if done.returncode:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"os.startfile exited {done.returncode}")
+
+
+def browser_open_with_user_lookup(
+    browser_open: Callable[..., object], url: str, new: int = 0
+) -> bool:
+    """``webbrowser.open(url, new=new)``, the browser getting the user's own lookup.
+
+    Split as :func:`startfile_with_user_lookup` is: *browser_open* is called here when
+    the lookup is already the user's. True when the browser was opened.
+    """
+    if not IS_WINDOWS or _NO_CWD_LOOKUP in os.environ:
+        return bool(browser_open(url, new=new))
+    return _run_opener_child(_BROWSER_CHILD_SOURCE, url, str(new)).returncode == 0
 
 
 def _ensure_utf8_process_environment() -> None:
@@ -210,8 +280,11 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    from kiro_crew.inherited_signal_ignores import kept_across_exec
+
     try:
-        os.execv(launcher, argv)
+        with kept_across_exec():
+            os.execv(launcher, argv)
     except OSError:
         _withdraw_children_for_successor()
         _rearm_process_alarm_after_failed_exec(previous_alarm)
@@ -251,8 +324,11 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    from kiro_crew.inherited_signal_ignores import kept_across_exec
+
     try:
-        os.execv(resolved, argv)
+        with kept_across_exec():
+            os.execv(resolved, argv)
     except OSError:
         _withdraw_children_for_successor()
         _rearm_process_alarm_after_failed_exec(previous_alarm)
@@ -514,6 +590,54 @@ def _soften_non_unicode_posix_streams() -> None:
             pass
 
 
+#: The Windows console mode flags a console needs to act on VT escape sequences.
+_ENABLE_PROCESSED_OUTPUT = 0x0001
+_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_VT_OUTPUT_MODE = _ENABLE_PROCESSED_OUTPUT | _ENABLE_VIRTUAL_TERMINAL_PROCESSING
+_STD_OUTPUT_HANDLE = -11
+_STD_ERROR_HANDLE = -12
+
+
+def _enable_console_vt(std_handle: int) -> bool:
+    """Turn on VT processing for one Windows standard handle; True when it is on.
+
+    A new console window starts with it off, and CPython never sets it, so escape
+    sequences would print as characters. VT processing acts only together with
+    processed output, so both flags are required. Best effort: a handle that is not a
+    console (a pipe, a file, ``NUL``), or a console older than Windows 10 1511 that
+    refuses the flag, answers False and is left as it was.
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel32.GetStdHandle(std_handle))
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        if mode.value & _VT_OUTPUT_MODE == _VT_OUTPUT_MODE:
+            return True
+        wanted = ctypes.c_uint32(mode.value | _VT_OUTPUT_MODE)
+        return bool(kernel32.SetConsoleMode(handle, wanted))
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return False
+
+
+def stdout_renders_escapes() -> bool:
+    """True when terminal escape sequences written to ``sys.stdout`` are acted on.
+
+    A pipe or a file would keep them as literal bytes, and a Windows console shows
+    them as characters unless VT processing is on, which this turns on when it
+    can. Callers print plain text when this is False.
+    """
+    try:
+        if not sys.stdout.isatty():
+            return False
+    except (AttributeError, ValueError, OSError):
+        # A detached or closed stream cannot be interrogated.
+        return False
+    return not IS_WINDOWS or _enable_console_vt(_STD_OUTPUT_HANDLE)
+
+
 def ensure_utf8_console() -> None:
     """Keep Kiro Crew's process tree UTF-8 and repair current Windows streams.
 
@@ -529,12 +653,26 @@ def ensure_utf8_console() -> None:
     with backslashreplace so a stray un-encodable char degrades to an escape
     instead of crashing. On POSIX, an ASCII-only stream (``LANG=C`` with UTF-8
     mode off) keeps its encoding but replaces un-encodable glyphs with ``?``.
+    On Windows it also turns off the current-directory program lookup of this
+    process, for ``shutil.which`` and for a bare program name alike, without
+    changing ``os.environ`` (see platform-compat.md, "Windows program lookup"),
+    and turns on VT processing for a stdout or stderr console, so the escape
+    sequences the CLI writes to a terminal draw instead of printing as characters.
+    The CLI and MCP entry points call this first, which is why it lives here.
     Idempotent and safe to call once at startup.
     """
     _ensure_utf8_process_environment()
     if not IS_WINDOWS:
         _soften_non_unicode_posix_streams()
         return
+    # Kiro Crew's own program lookups skip the current directory; an environment
+    # handed to a program the user chose is built from os.environ, so it stays theirs.
+    if os.environ.get(_NO_CWD_LOOKUP) == _NO_CWD_LOOKUP_OURS:  # from a Kiro Crew parent
+        del os.environ[_NO_CWD_LOOKUP]  # also unsets the real variable
+    if _NO_CWD_LOOKUP not in os.environ:  # the user set none
+        os.putenv(_NO_CWD_LOOKUP, _NO_CWD_LOOKUP_OURS)  # the real environment only
+    for std_handle in (_STD_OUTPUT_HANDLE, _STD_ERROR_HANDLE):
+        _enable_console_vt(std_handle)
     # Repair the current streams below, and separately make the invariant
     # inheritable by MCP/session children and any later re-exec.  Environment
     # variables affect the next interpreter at construction time; setting them

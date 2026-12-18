@@ -276,6 +276,9 @@ class TestCapAlignment:
         # Written only by the scheduler when it resurfaces a stale grant's
         # re-approval request; never via CRON_ADD_SCHEMA.
         "secret_env_resurfaced_pin",
+        # The pin over a job's allowed deny rules: minted only by the owner's
+        # deny-rules route, never via CRON_ADD_SCHEMA.
+        "deny_rule_allows_pin",
         # The app bridge's stamp of the manifest entry an app job was built
         # from: written by register_app_crons_with_service alone, never via
         # CRON_ADD_SCHEMA or any operator update. General ID cap applies.
@@ -283,10 +286,15 @@ class TestCapAlignment:
         # A job's project directory: set from the CLI only, never via
         # CRON_ADD_SCHEMA (MCP cron_add does not take it). General ID cap applies.
         "project_path",
+        # The caption a job's result posts start with: set from the CLI only,
+        # never via CRON_ADD_SCHEMA. General ID cap applies.
+        "header",
         # A job's pinned channel destination: chosen on the Schedule page, so it
         # is accepted on POST/PATCH /api/crons and has no CRON_ADD_SCHEMA entry.
         "channel_type",
         "target_id",
+        # The chat a job also posts into: named on POST /api/crons only.
+        "target_session_key",
     }
 
     def test_table_caps_match_cron_add_schema(self):
@@ -353,6 +361,10 @@ class TestAntiDrift:
             "last_error",
             "last_result",
             "last_result_stamp",
+            # Set only by the script run, from what the child printed.
+            "run_output",
+            # Set only by the gateway's cron approver, from the waiting call's title.
+            "awaiting_approval",
             "last_posted_hash",
             "last_failure_hash",
             "approval_mode",
@@ -366,6 +378,9 @@ class TestAntiDrift:
             # read from the verified caller session; no caller sets either.
             "owner_member_id",
             "owner_approval_mode",
+            # Written only by the release of a job's maker, from the maker chain's
+            # app; no create or update path takes it.
+            "released_app_origin",
             # Set only by the run, from the raised error's transport tags.
             "last_error_kind",
         }

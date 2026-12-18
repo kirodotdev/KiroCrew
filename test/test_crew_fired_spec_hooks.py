@@ -328,7 +328,7 @@ def test_every_skipped_spec_hook_is_audited_once(monkeypatch):
 
     audited: list = []
     monkeypatch.setattr(
-        agent_mod, "_sel_hook_rejected", lambda event, value, reason: audited.append(reason)
+        agent_mod, "_sel_hook_rejected", lambda event, value, reason, **_: audited.append(reason)
     )
     docs = [
         {
@@ -461,12 +461,25 @@ def test_the_command_bound_is_the_shell_gate_scan_ceiling():
     assert spec_hooks._MAX_COMMAND_LEN == MAX_SCANNABLE_COMMAND_CHARS
 
 
+def test_the_windows_command_limit_is_cmd_exes_line_less_its_wrapper(monkeypatch):
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert spec_hooks._windows_command_limit() is None
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setenv("ComSpec", r"C:\Windows\system32\cmd.exe")
+    assert spec_hooks._windows_command_limit() == 8191 - len(r'C:\Windows\system32\cmd.exe /c ""')
+    monkeypatch.delenv("ComSpec")
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    assert spec_hooks._windows_command_limit() == 8158
+
+
 def test_a_command_past_the_bound_is_dropped_with_its_length_and_the_fix(monkeypatch, caplog):
     import kiro_crew.agent as agent_mod
 
     audited: list = []
     monkeypatch.setattr(
-        agent_mod, "_sel_hook_rejected", lambda event, value, reason: audited.append(reason)
+        agent_mod, "_sel_hook_rejected", lambda event, value, reason, **_: audited.append(reason)
     )
     command = "x" * (spec_hooks._MAX_COMMAND_LEN + 1)
     with caplog.at_level("WARNING", logger=spec_hooks.logger.name):
@@ -576,9 +589,176 @@ def test_only_a_stored_hook_that_fired_rewrites_hooks_json(tmp_path, monkeypatch
     assert (tmp_path / "hooks.json").read_bytes() != before
 
 
+@pytest.mark.parametrize(
+    ("event", "spec_command", "stored_exit", "stored_out", "expected"),
+    [
+        (HOOK_EVENT_AGENT_SPAWN, "c", 0, "guide", ["stored"]),
+        (HOOK_EVENT_USER_PROMPT_SUBMIT, "c", 0, "guide", ["stored"]),
+        (HOOK_EVENT_AGENT_SPAWN, "other", 0, "guide", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_AGENT_SPAWN, "c", 1, "guide", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_AGENT_SPAWN, "c", 0, "", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_STOP, "c", 0, "guide", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_PRE_TOOL_USE, "c", 0, "guide", ["stored", "spec:a1:x"]),
+    ],
+    ids=[
+        "spawn",
+        "prompt",
+        "other-command",
+        "stored-failed",
+        "stored-silent",
+        "stop",
+        "pre-tool-use",
+    ],
+)
+def test_a_spec_hook_whose_command_a_stored_hook_injected_is_skipped(
+    tmp_path, monkeypatch, event, spec_command, stored_exit, stored_out, expected
+):
+    """A script that is a stored hook and a spec hook puts its output in the prompt once.
+
+    The spec copy still runs when its command differs, when the stored copy gave
+    no output, and on the events where either copy's result can block or start a turn.
+    """
+    store = ScriptHookStore(tmp_path)
+    store.create({"name": "stored", "event": event, "command": "c"})
+    ran: list = []
+
+    async def fake_run(hook, context="", hook_event=None, **kwargs):
+        ran.append(hook.name or hook.id)
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            stdout="guide" if hook.spec_origin else stored_out,
+            exit_code=0 if hook.spec_origin else stored_exit,
+            command=hook.command,
+        )
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
+    spec = ScriptHook(id="spec:a1:x", event=event, command=spec_command, spec_origin="user")
+    tool = "shell" if event == HOOK_EVENT_PRE_TOOL_USE else ""
+    asyncio.run(store.fire(event, tool_name=tool, extra_hooks=[spec]))
+    assert ran == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows spec form of a spaced path")
+@pytest.mark.parametrize(
+    "case, origin, skipped",
+    [
+        ("spec-copy", "user", True),
+        ("project-spec-copy", "project", True),
+        ("stored-cmd-form", "user", False),
+        ("hook-file-cmd-form", "user_file", False),
+    ],
+    ids=["spec-copy", "project-spec-copy", "stored-cmd-form", "hook-file-cmd-form"],
+)
+def test_a_spec_hook_for_a_spaced_script_a_stored_hook_injected_is_skipped(
+    tmp_path, monkeypatch, case, origin, skipped
+):
+    """The spec writes a script whose path has a space as ``cmd.exe /d /c "<path>"``; a
+    stored hook whose command is exactly that path is that script, so its output goes in
+    once. Only an agent spec's own hook is read back: a stored hook spelled in the
+    ``cmd.exe`` form, or a ``~/.kiro/hooks`` file hook spelled so, is another string."""
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    spaced = str(tmp_path / "Jane Doe" / "guide.sh")
+    (tmp_path / "Jane Doe").mkdir()
+    Path(spaced).write_text("echo guide\n", encoding="utf-8")
+    if case == "stored-cmd-form":
+        stored_command, written = f'{kiro_hooks._windows_cmd_prefix()}{spaced}"', spaced
+    else:
+        stored_command, written = spaced, kiro_hooks._spec_hook_command(spaced)
+    store = ScriptHookStore(tmp_path)
+    store.create({"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": stored_command})
+    ran: list = []
+
+    async def fake_run(hook, context="", hook_event=None, **kwargs):
+        ran.append(hook.name or hook.id)
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            stdout="guide",
+            exit_code=0,
+            command=hook.command,
+        )
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
+    assert written != stored_command
+    spec = ScriptHook(
+        id="spec:a1:x", event=HOOK_EVENT_AGENT_SPAWN, command=written, spec_origin=origin
+    )
+    asyncio.run(store.fire(HOOK_EVENT_AGENT_SPAWN, extra_hooks=[spec]))
+    assert ran == (["stored"] if skipped else ["stored", "spec:a1:x"])
+
+
+def test_the_spec_hook_read_back_runs_off_the_event_loop(tmp_path, monkeypatch):
+    """The read-back stats the script it names, which on a mapped network drive can stall,
+    so the prompt-hook skip asks it from a worker thread, never on the gateway's loop."""
+    store = ScriptHookStore(tmp_path)
+    store.create({"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": "c"})
+    ran: list = []
+    read_back: list = []
+
+    async def fake_run(hook, context="", hook_event=None, **kwargs):
+        ran.append(hook.name or hook.id)
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            stdout="guide",
+            exit_code=0,
+            command=hook.command,
+        )
+
+    def fake_read_back(command):
+        try:
+            asyncio.get_running_loop()
+            read_back.append("on the loop")
+        except RuntimeError:
+            read_back.append("off the loop")
+        return "c"
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
+    monkeypatch.setattr("kiro_crew.agent._spec_hook_script", fake_read_back)
+    spec = ScriptHook(
+        id="spec:a1:x", event=HOOK_EVENT_AGENT_SPAWN, command='cmd "c"', spec_origin="user"
+    )
+    asyncio.run(store.fire(HOOK_EVENT_AGENT_SPAWN, extra_hooks=[spec]))
+    assert read_back == ["off the loop"]
+    assert ran == ["stored"]
+
+
 def _passthrough_sandbox(monkeypatch):
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+
+
+def test_a_stored_hook_edited_while_it_runs_still_injects_its_script_once(tmp_path, monkeypatch):
+    """An edit landing mid-run takes effect next fire: this fire runs and injects the
+    script the stored hook started with, and skips only the spec copy of that script."""
+    _passthrough_sandbox(monkeypatch)
+    commands = {}
+    for name in ("a", "b"):
+        script = tmp_path / f"{name}.py"
+        script.write_text(f"print('from {name}')\n", encoding="utf-8")
+        commands[name] = f'"{sys.executable}" "{script}"'
+    store = ScriptHookStore(tmp_path)
+    stored = store.create(
+        {"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": commands["a"]}
+    )
+
+    def edit_then_allow(sk=""):
+        # The dashboard's edit, on the worker thread the governance check runs on.
+        store.update(stored.id, {"command": commands["b"]})
+        return None
+
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", edit_then_allow)
+    spec = ScriptHook(
+        id="spec:a1:x", event=HOOK_EVENT_AGENT_SPAWN, command=commands["a"], spec_origin="user"
+    )
+    results = asyncio.run(store.fire(HOOK_EVENT_AGENT_SPAWN, extra_hooks=[spec]))
+    assert stored.command == commands["b"]
+    assert [r.stdout for r in results] == ["from a"]
 
 
 def test_a_spec_pre_tool_use_hook_exit_2_blocks(tmp_path, agents_dir, monkeypatch, notices):
@@ -796,7 +976,11 @@ def test_a_failed_post_tool_use_hook_is_not_warned_again_by_the_turn(caplog):
     with caplog.at_level("WARNING", logger=chat_runner.logger.name):
         asyncio.run(turn_spec_hooks._fire(turn, HOOK_EVENT_POST_TOOL_USE, tool_name="t"))
     assert fired == [HOOK_EVENT_POST_TOOL_USE]
-    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == chat_runner.logger.name and r.levelname == "WARNING"
+    ] == []
 
 
 @pytest.mark.parametrize(
@@ -1185,6 +1369,13 @@ def test_no_unread_steering_notice_where_resources_are_read_or_nothing_is_ruled(
 def test_the_default_agent_gets_no_unread_steering_notice(agents_dir, notices, project):
     _write_spec(agents_dir, "kirocrew", resources=["file://.kiro/steering/**/*.md"])
     _prepare(_in(ACP_BACKEND_CODEX, project), "kirocrew", is_new=True)
+    assert not any(_UNREAD_STEERING in t for t in notices)
+
+
+@pytest.mark.parametrize("agent", ["kirocrew-team-lead", "kirocrew-conductor"])
+def test_an_agent_crew_ships_gets_no_unread_steering_notice(agent, agents_dir, notices, project):
+    _write_spec(agents_dir, agent, resources=["file://.kiro/steering/**/*.md"])
+    _prepare(_in(ACP_BACKEND_CLAUDE, project), agent, is_new=True)
     assert not any(_UNREAD_STEERING in t for t in notices)
 
 

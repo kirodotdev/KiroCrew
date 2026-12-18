@@ -56,7 +56,7 @@ Fields of an entry:
 | `text` | The reply. A long reply is sent as several message chunks, so it arrives whole whatever its size. |
 | `tools` | Tool calls shown before the reply. Each has a `title`, and optionally `kind` (default `other`), `input` (an object) and `status` (`completed`, the default, or `failed`). The stand-in shows these calls; it does not run them. A call larger than 1 Mi characters once serialized is left out with a warning. |
 | `stop` | How the turn ends: `end_turn` (default), `max_tokens` or `refusal`. |
-| `error` | Fail the turn with this message instead of replying. It cannot be combined with `text` or `tools`, and a message larger than 1 Mi characters is left out with a warning. |
+| `error` | Fail the turn with a JSON-RPC error instead of replying: a string is its message, and an object is the error itself, a string `message` with an optional integer `code` and an optional `data` object. It cannot be combined with `text` or `tools`, and an error larger than 1 Mi characters is left out with a warning. |
 
 A script never makes a turn fail on its own, apart from an `error` entry. A file
 that cannot be read or is not valid JSON, and any entry that breaks the rules
@@ -127,3 +127,19 @@ def test_my_agent_refuses_to_deploy(tmp_path, monkeypatch):
 For a unit test that needs no gateway, call
 `kiro_crew.testing.scripted_replies.parse_script(text, name)` and ask the
 result's `reply_for(session_id, prompt)` what a prompt would get.
+
+## Resume a session after a restart
+
+The stand-in cannot resume a session unless you ask. Point
+`KIROCREW_KIRO_BIN` at `kiro_crew.testing.fake_acp_backend_resume` instead (the
+same launcher recipe, with that module name; in pytest,
+`fake_acp_backend_launcher(tmp_path, resume=True)`), or set
+`KIROCREW_FAKE_ACP_RESUME=1` for the stand-in itself. The stand-in then tells
+the host it can load a session, keeps each session as `<sid>.json` and
+`<sid>.jsonl` under `$KIRO_HOME/sessions/cli` (set `KIRO_HOME` to a throwaway directory,
+or they land in `~/.kiro`), and answers `session/load` by
+replaying the earlier turns. That works after the stand-in's own process was
+replaced, so a gateway restart followed by a follow-up to an earlier
+conversation or sub-agent can be tried with no sign-in. A launcher is the way to
+choose it on a `pod_up` throwaway instance, which takes only `KIROCREW_KIRO_BIN`.
+Without it nothing changes: the stand-in still says it cannot load a session.

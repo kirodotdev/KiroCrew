@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import type { ReactNode } from 'react'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { store as appStore, type RootState } from '../store'
@@ -82,6 +82,8 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPane from '../components/ChatPane'
+import { api } from '../api/client'
+import { stubFileKinds } from './fileKindsStub'
 
 const SLOT = 'pane-1'
 
@@ -138,6 +140,9 @@ beforeEach(() => {
   __resetPaneDraftsForTests()
   settleSend = null
   sentId = undefined
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('ChatPane prompt stash: a restored draft is consumed on confirmed delivery', () => {
@@ -205,4 +210,32 @@ describe('ChatPane prompt stash: a restored draft is consumed on confirmed deliv
       await waitFor(() => expect(loadPromptStash(SLOT)).toEqual([]))
     },
   )
+})
+
+describe('ChatPane prompt stash: staged files', () => {
+  // The pane's files live in its own state; the Composer root holds the setter
+  // the stash replaces them through.
+  it('stashes an uploaded file with the draft and brings its chip back', async () => {
+    const uploaded = '/home/u/.kiro/crew/uploads/a1_shot.png'
+    vi.mocked(api.uploadFiles).mockResolvedValueOnce({ paths: [uploaded] })
+    const probe = stubFileKinds()
+    renderPane()
+    const box = (await screen.findAllByRole('textbox'))[0]
+    fireEvent.change(box, { target: { value: 'pane draft' } })
+    const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [new File(['png'], 'shot.png', { type: 'image/png' })] } })
+    await waitFor(() => expect(screen.getByRole('group', { name: uploaded })).toBeInTheDocument())
+
+    await act(async () => { fireEvent.keyDown(box, { key: 's', ctrlKey: true }) })
+    await flushStash()
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(screen.queryByRole('group', { name: uploaded })).toBeNull()
+    expect(loadPromptStash(SLOT).map(e => [e.text, e.files])).toEqual([['pane draft', [uploaded]]])
+
+    await act(async () => { fireEvent.keyDown(box, { key: 's', ctrlKey: true }) })
+    await waitFor(() => expect(box).toHaveValue('pane draft'))
+    expect(screen.getByRole('group', { name: uploaded })).toBeInTheDocument()
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(probe).toHaveBeenCalledWith([uploaded])
+  })
 })

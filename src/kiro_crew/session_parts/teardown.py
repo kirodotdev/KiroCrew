@@ -12,7 +12,7 @@ Instance fields read: none.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -116,6 +116,20 @@ def set_child_teardown_handler(self: SessionManager, handler: Any) -> None:
     self._lifecycle_boundary().set_child_teardown_handler(handler)
 
 
+def shared_session_keys_on_pid(self: SessionManager, pid: int) -> tuple[str, ...]:
+    """The live sub-agent sessions that share the process *pid* with a session here.
+
+    Such a session holds a handle on another session's runtime and is never
+    entered in this registry, so :meth:`runtime_pids` cannot list it. The
+    registered child-teardown handler, the ``SubagentManager``, owns those
+    handles and answers. Empty when no handler is registered.
+    """
+    handler: Any = self._lifecycle_boundary()._child_teardown
+    if handler is None:
+        return ()
+    return tuple(handler.shared_session_keys_on_pid(pid))
+
+
 def set_recycle_callback(self: SessionManager, cb: _RecycleCallback | None) -> None:
     """Register the lifecycle recycle callback."""
     self._lifecycle_boundary().set_recycle_callback(cb)
@@ -126,9 +140,9 @@ async def _fire_recycle_callback(self: SessionManager, key: str, *, reason: str)
     await self._lifecycle_boundary()._fire_recycle_callback(key, reason=reason)
 
 
-async def remove(self: SessionManager, key: str) -> None:
+async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = False) -> None:
     """Retire a session while preserving its resumable mapping."""
-    await self._lifecycle_boundary().remove(key)
+    await self._lifecycle_boundary().remove(key, forget_unused_start=forget_unused_start)
 
 
 async def retire_kiro_identity_sessions(
@@ -377,3 +391,8 @@ async def _eager_respawn(self: SessionManager, key: str) -> None:
 async def drain_all_providers(self: SessionManager, *, keep_busy: bool = False) -> list:
     """Pop registered sessions and return their providers (``keep_busy`` skips a held one)."""
     return await self._lifecycle_boundary().drain_all_providers(keep_busy=keep_busy)
+
+
+async def reset_after_turns(self: SessionManager, keys: Collection[str]) -> int:
+    """Reset the sessions under *keys*, a busy one when its turn ends; how many were reset."""
+    return await self._lifecycle_boundary().reset_after_turns(keys)

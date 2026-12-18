@@ -32,7 +32,7 @@ async def test_a_new_during_admission_leaves_the_waiting_turn_on_its_keys_agent(
         ran.append(kwargs)
         return False
 
-    async def _admit_after_a_new(*, session_key, text, automation, run, refused):
+    async def _admit_after_a_new(*, session_key, text, automation, run, refused, owner):
         # While this message waits, the owner moves the default and the same chat
         # starts a new conversation, which repins the route to the new default.
         prime_live("agent", default_agent=_NEW)
@@ -42,12 +42,15 @@ async def test_a_new_during_admission_leaves_the_waiting_turn_on_its_keys_agent(
 
     d._run_turn = _run_turn  # type: ignore[method-assign]
     monkeypatch.setattr(turn_gate, "run_channel_turn", _admit_after_a_new)
+    gen = d._conv.current_gen(_ROUTE)
 
     await d.handle_message(_dm("hi"))
 
     (turn,) = ran
     assert turn["session_key"].split(":")[1] == "kirocrew"
     assert turn["agent"] == "kirocrew"
+    # The end-of-turn notice compares this with the route's generation.
+    assert turn["gen"] == gen != d._conv.current_gen(_ROUTE)
 
 
 def test_the_picker_names_the_agent_the_open_conversation_runs(

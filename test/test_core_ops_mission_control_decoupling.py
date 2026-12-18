@@ -1,12 +1,12 @@
 """GATE: Kiro Crew core does not depend on the Ops Mission Control app's code.
 
-Ops Mission Control (``ops-mission-control``) is to leave this repository whole. That
-is only possible while nothing outside ``src/kiro_crew/apps/builtins/`` imports it. What
-the app needs from the core it imports from the core (the governance gate, the
-notification bus, the redactor, the hidden-leaf staging); its tests of those pins run
-in the app's own ``tests/``.
+Ops Mission Control (``ops-mission-control``) ships no wheel copy: its backend, its
+dashboard page and its skill run from its own repository at the commit its adoption
+pin names. What the app takes from the core it takes through the public backend SDK
+(``kiro_crew.apps.backend_sdk``) and the App Kit context it is handed; its parity pins
+run in the app's own ``tests/``.
 
-Two properties are pinned:
+Three properties are pinned:
 
 1. **No core module or script imports the app.** Every module under
    ``src/kiro_crew`` outside ``apps/builtins/``, and every script under
@@ -20,16 +20,16 @@ Two properties are pinned:
    Docstrings are prose and are not read. The rows left are listed in
    ``KNOWN_NAME_REFERENCES`` with the reason each stays; a new one fails here, and
    so does a listed one that is gone.
+3. **The wheel ships no copy of the app.**
 
-The ``ops_mission_control_api`` agent tool is the app's own: ``app.json`` declares it
-in its ``agentTools`` block and the app's route serves it, the allowlist dispatcher
+The ``ops_mission_control_api`` agent tool is the app's own: its ``app.json`` declares
+it in its ``agentTools`` block and the app's route serves it, the allowlist dispatcher
 and the channel hold of ``POST /rotation/arm`` included, so no core row names it. The
 one core row left with its name is the display-title table
 (``data/mcp_tool_titles.json``), which this scan does not read, and which keeps its
 chat label and its remote-session grant (``app-kit-platform.md``, section 30.1).
 
-The scans are the shared ones in ``test/core_app_independence.py``. The dashboard
-half is ``website/src/apps/ops-mission-control/opsMissionControlBoundary.test.ts``.
+The scans are the shared ones in ``test/core_app_independence.py``.
 
 If this goes red because core reached for the app, add a generic, app-keyed seam
 the app fills instead. Do not add an exemption.
@@ -51,7 +51,9 @@ APP_NAMES = ("ops_mission_control", "ops-mission-control")
 
 #: (path relative to ``src/kiro_crew``, or to the repo root for a script; the
 #: literal): the core strings that still name the app, each with why it is not a
-#: seam. Each row is deleted together with the file, table or tool it names.
+#: seam. Each row is deleted together with the file, table or tool it names. They
+#: name files in the operator's data home that the adopted app keeps using, never
+#: the app's code.
 KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
     {
         # -- The sandbox's leaf tables. The app's credential store and autonomy
@@ -65,30 +67,6 @@ KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
         ("security/paths_lists.py", "ops_mission_control_policy.json"),
         ("security/paths_lists.py", "/apps/ops-mission-control/data/rotation.yaml"),
         ("security/paths_lists.py", "/apps/ops-mission-control/data/incidents/index.json"),
-        # -- The security-posture tables classify named files of the package, built-in
-        #    apps included: the core's audit of the app's code, not a reach into it.
-        ("security_posture.py", "apps/builtins/ops_mission_control/backend/secrets.py"),
-        (
-            "security_posture.py",
-            "apps/builtins/ops_mission_control/backend/providers/github_issues.py",
-        ),
-        ("security_posture.py", "apps/builtins/ops_mission_control/backend/providers/http.py"),
-        *(
-            ("security_posture_sinks_delivery.py", f"apps/builtins/ops_mission_control/{rel}")
-            for rel in (
-                "backend/slack_out.py",
-                "backend/registry.py",
-                "backend/ledger_sync.py",
-                "backend/dispatch.py",
-                "backend/routes.py",
-                "backend/notify_out.py",
-                "backend/store.py",
-            )
-        ),
-        # -- The app's chat skill ships in ``builtin_skills/ops-mission-control/`` like
-        #    every other packaged skill, so the closed skill-id list names it;
-        #    ``test_feature_usage`` pins that list equal to the tree.
-        ("metrics/feature_usage.py", "ops-mission-control"),
         # -- The docs lint's exact allowlist of runtime-data paths a module spec cites:
         #    ``security.md`` names the two files the write-protect table above holds,
         #    and they never exist in a checkout.
@@ -122,6 +100,14 @@ def test_the_strings_naming_the_app_are_the_pinned_list(core_trees):
         "a pinned reference is gone; delete its row from KNOWN_NAME_REFERENCES: "
         f"{sorted(pinned - found)}"
     )
+
+
+def test_the_wheel_ships_no_copy_of_the_app():
+    """The package directory is gone, so a builtin lookup cannot resolve it."""
+    import kiro_crew.apps.builtins as builtins_pkg
+
+    assert not (Path(builtins_pkg.__file__).parent / "ops_mission_control" / "app.json").exists()
+    assert "ops_mission_control" not in builtins_pkg.BUILTIN_NAMES
 
 
 @pytest.mark.parametrize(

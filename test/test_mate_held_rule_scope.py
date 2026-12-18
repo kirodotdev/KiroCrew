@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 
 import pytest
+from named_cases_helpers import named_cases
 
 import kiro_crew.config.paths as paths_mod
 from conftest import requires_symlinks
@@ -84,17 +85,20 @@ def test_a_pre_approval_in_another_spelling_is_stripped_by_the_tool_limit():
     assert out["allowedTools"] == ["fs_read"]
 
 
-@pytest.mark.parametrize("matcher", ["web", "FS_WRITE", "USE_AWS", "some_tool"])
-def test_a_tag_a_case_variant_or_an_unknown_name_still_covers_every_call(matcher):
-    hooks = {"preToolUse": [{"matcher": matcher, "command": "x"}]}
+_TAG_VARIANT_OR_UNKNOWN = named_cases(
+    "test_a_tag_a_case_variant_or_an_unknown_name_still_covers_every_call",
+    "matcher",
+    ["web", "FS_WRITE", "USE_AWS", "some_tool"],
+)
+_NO_SINGLE_TOOL = named_cases(
+    "test_a_matcher_that_names_no_single_tool_still_covers_every_call",
+    "matcher",
+    ["use_*", "*", "", "a b"],
+)
 
-    _out, held = mate_held_rules.split_policy(False, BASE, {"hooks": hooks}, _FILE)
 
-    assert [h["capability"] for h in held] == [mate_held_rules.ANY]
-
-
-@pytest.mark.parametrize("matcher", ["use_*", "*", "", "a b"])
-def test_a_matcher_that_names_no_single_tool_still_covers_every_call(matcher):
+@pytest.mark.parametrize("matcher", [*_TAG_VARIANT_OR_UNKNOWN, *_NO_SINGLE_TOOL])
+def test_a_matcher_that_is_not_one_tool_name_still_covers_every_call(matcher):
     hooks = {"preToolUse": [{"matcher": matcher, "command": "x"}]}
 
     _out, held = mate_held_rules.split_policy(False, BASE, {"hooks": hooks}, _FILE)
@@ -493,13 +497,27 @@ def test_the_narrowing_never_widens_a_recorded_limit():
 # ── 3. The card says which held limit made it ask ────────────────────────────
 
 
-def test_the_card_notice_names_the_held_limits_and_no_list_that_is_not_there():
+def test_the_card_notice_names_the_held_limits_and_the_list_that_ends_them():
     notice = mate_held_rules.card_notice([_HOOK_TEXT, _HOOK_TEXT, _DENY_TEXT])
 
     assert notice.count(_HOOK_TEXT) == 1
     assert _DENY_TEXT in notice
-    # No dashboard surface lists held limits yet, so the notice points to none.
-    assert "Profile tab" not in notice
+    # It names the Profile tab section that lists and ends them, in the page's own labels.
+    catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.json"
+    page = json.loads(catalog.read_text(encoding="utf-8"))["pages"]["membersPage"]
+    assert f"{page['profile_tab']} tab" in notice
+    assert page["held_limits_heading"] in notice
+
+
+def test_the_card_notice_names_no_list_while_the_record_cannot_be_read():
+    notice = mate_held_rules.card_notice([mate_held_rules.UNREADABLE])
+
+    assert mate_held_rules.UNREADABLE in notice
+    # The Profile tab section cannot load while the record is unreadable.
+    catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.json"
+    page = json.loads(catalog.read_text(encoding="utf-8"))["pages"]["membersPage"]
+    assert f"{page['profile_tab']} tab" not in notice
+    assert page["held_limits_heading"] not in notice
 
 
 def test_the_card_notice_quotes_at_most_a_bounded_text():

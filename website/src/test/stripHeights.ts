@@ -16,7 +16,6 @@ import { vi } from 'vitest'
  */
 export const PREVIEW_STRIP_H = 81
 const SESSION_REF_STRIP_H = 43
-export const UPLOAD_STRIP_H = 47
 
 let byTestid: Record<string, number> = {}
 let observed: { cb: ResizeObserverCallback; target: Element; observer: ResizeObserver }[] = []
@@ -57,7 +56,6 @@ export function stubStripHeights(): void {
   byTestid = {
     'preview-strip': PREVIEW_STRIP_H,
     'session-ref-strip': SESSION_REF_STRIP_H,
-    'composer-upload-strip': UPLOAD_STRIP_H,
   }
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,

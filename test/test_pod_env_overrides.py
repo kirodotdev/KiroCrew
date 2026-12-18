@@ -78,6 +78,16 @@ def test_an_unusable_kiro_bin_is_refused(tmp_path: Path) -> None:
             env_overrides.parse_assignments([entry])
 
 
+@pytest.mark.parametrize("key", env_overrides.FAKE_FILE_KEYS)
+def test_a_fake_file_must_be_an_absolute_file(key: str, tmp_path: Path) -> None:
+    body = tmp_path / "fake.json"
+    body.write_text("{}")
+    assert env_overrides.parse_assignments([f"{key}={body}"]) == {key: str(body)}
+    for value in ("relative/fake.json", str(tmp_path / "missing.json"), str(tmp_path)):
+        with pytest.raises(env_overrides.EnvOverrideError, match="not an absolute path to a file"):
+            env_overrides.parse_assignments([f"{key}={value}"])
+
+
 def test_an_empty_kiro_bin_is_refused(tmp_path: Path) -> None:
     # Executable discovery never runs an empty file, so it could not be the child.
     empty = tmp_path / "empty-kiro-cli.py"
@@ -296,6 +306,20 @@ def test_boot_drops_a_hand_edited_value_that_fails_the_check(
     assert KEY not in env
     assert probed["test_double"] is False
     assert "ignoring env override" in capsys.readouterr().out
+
+
+@requires_posix_pod_lifecycle
+def test_pod_exec_is_never_lent_the_host_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the pod's gateway is answered, so a `pod exec` command gets no socket."""
+    from kiro_crew import pod_host_sign_in as phs
+
+    c = _plane(tmp_path, monkeypatch)
+    rt.write_env_file(c, "x", {})
+    monkeypatch.setattr(phs, "host_socket_for_pod", lambda port: "/run/host-dashboard.sock")
+    _, env = rt.pod_context(c, "x")
+    assert phs.SOCKET_ENV not in env
 
 
 @requires_posix_pod_lifecycle

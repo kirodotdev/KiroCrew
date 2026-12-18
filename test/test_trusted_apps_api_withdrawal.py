@@ -72,7 +72,55 @@ async def test_failed_cron_cleanup_does_not_report_a_successful_revoke(
         async with _client() as client:
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
-            assert (await resp.json())["disabled"] is True
+            body = await resp.json()
+            assert body["disabled"] is True
+            # The success note is a finished step, not a warning on the revoke.
+            assert body["warnings"] == []
+    assert _APP not in _stored(home).get("apps_trusted", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("job_cleanup", "expected_warnings"),
+    [
+        pytest.param(
+            "partial: removed 2, 1 worker(s) still running",
+            ["job cleanup incomplete: partial: removed 2, 1 worker(s) still running"],
+            id="workers-still-running",
+        ),
+        pytest.param(
+            "failed: run records may remain",
+            ["job cleanup incomplete: failed: run records may remain"],
+            id="store-unreadable",
+        ),
+        pytest.param("removed 3 run record(s)", [], id="clean"),
+    ],
+)
+async def test_unfinished_job_cleanup_reaches_the_revoke_response(
+    home: Path, tmp_path: Path, mock_sel, job_cleanup: str, expected_warnings: list[str]
+):
+    # ``on_app_disable`` reports the durable-job cleanup as PROSE in ``job_cleanup``.
+    # An unfinished value rides on the revoke's 200 as a warning the operator can
+    # read; whether it should refuse the revocation instead is not decided here,
+    # so the grant still goes.
+    import kiro_crew.apps.teardown as appteardown
+
+    async def _jobs(name: str, record: dict, **_kw: object) -> dict:
+        return {"cron_cleanup": "removed 1 job(s)", "job_cleanup": job_cleanup}
+
+    _install(tmp_path, _APP, enabled=True)
+    with (
+        patch.object(appteardown, "on_app_disable", _jobs),
+        patch.object(appteardown, "stop_app_backend", lambda name: True),
+        patch.object(appteardown, "deregister_app", lambda name: None),
+    ):
+        async with _client() as client:
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 200, await resp.text()
+            body = await resp.json()
+            assert body["disabled"] is True
+            assert body["warnings"] == expected_warnings
     assert _APP not in _stored(home).get("apps_trusted", [])
 
 
@@ -218,6 +266,43 @@ async def test_refused_revoke_does_not_switch_the_app_off(home: Path, tmp_path: 
     teardown.assert_not_called()
     meta = _read_installed(_APP)
     assert meta is not None and meta.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_is_refused_while_a_windows_hold_keeps_config_local_unread(
+    home: Path, tmp_path: Path, mock_sel, monkeypatch: pytest.MonkeyPatch
+):
+    # A process holding config.local.json without read sharing past the read retry
+    # hides its grant only until the hold ends. Answering 200 would report a revoke
+    # the overlay undoes, so the revoke is refused, names the file, and stops nothing.
+    from windows_sim import read_text_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+
+    _install(tmp_path, _APP, enabled=True)
+    (home / "config.json").write_text(json.dumps({"agent": {"bot_name": "Base"}}), encoding="utf-8")
+    (home / "config.local.json").write_text(
+        json.dumps({"agent": {"apps_trusted": [_APP]}}), encoding="utf-8"
+    )
+    base_before = (home / "config.json").read_bytes()
+    with patch("kiro_crew.dashboard.handlers.security.teardown_app_runtime") as teardown:
+        async with _client() as client:
+            with (
+                monkeypatch.context() as held,
+                read_text_sharing_violation(match="config.local.json", times=10_000),
+            ):
+                held.setattr(platform_compat, "IS_WINDOWS", True)
+                held.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+                resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 409
+            body = await resp.json()
+            assert body["code"] == "config_corrupt"
+            assert "config.local.json" in body["error"]
+
+    teardown.assert_not_called()
+    meta = _read_installed(_APP)
+    assert meta is not None and meta.enabled is True
+    assert (home / "config.json").read_bytes() == base_before
 
 
 def test_uninstall_holds_the_shared_config_lock_across_the_grant_drop(home: Path, tmp_path: Path):

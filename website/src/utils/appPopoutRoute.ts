@@ -53,8 +53,9 @@ const APP_STORE_SEGMENTS = new Set(['library', '-'])
  *  - `/apps`, `/apps/library`, `/apps/detail/x`, `/chat`, `/settings` → `null`.
  *
  * `hasBuiltin` is injected rather than imported so this module stays free of
- * the component registry (and its lazy page imports): the one caller that has
- * to decide on a live route passes `hasBuiltinComponent`.
+ * the component registry (and its lazy page imports): a caller that decides on
+ * a live route passes `popoutPageCheck`'s judge (`pages/corePopoutPages.tsx`),
+ * which also knows an adopted former built-in's legacy route.
  */
 export function appRouteOf(pathname: string, hasBuiltin: (route: string) => boolean): string | null {
   const segs = pathname.split('/').filter(Boolean)

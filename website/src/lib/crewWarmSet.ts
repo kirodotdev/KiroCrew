@@ -11,6 +11,8 @@
  * the next account never warms a Crew only the last one opened, in any window.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 const KEY = 'mc-crew-recent'
 /** How many opened Crews are remembered; far more than any cap needs. */
 const MAX_REMEMBERED = 50
@@ -52,6 +54,12 @@ export function recentCrews(): string[] {
   if (last?.raw !== raw) last = { raw, list: parse(raw) }
   return last.list
 }
+
+/** Test seam: the next read starts from storage, as at load. */
+export function __resetCrewWarmSetForTests(): void {
+  last = null
+}
+registerModuleStateReset(__resetCrewWarmSetForTests)
 
 function write(next: string[]) {
   try {

@@ -162,6 +162,35 @@ describe('redaction', () => {
     expect(redactSecrets('password=hunter2hunter2')).not.toContain('hunter2hunter2')
   })
 
+  it('blanks a relayed pane capability wherever it appears', () => {
+    // The capability is a live bearer credential in every URL, route and stack
+    // of a relayed pane; an "Ask the agent" report must not carry it.
+    const cap = 'Zk3pQ_live-capability-AbC123'
+    for (const text of [
+      `/instance-pane/${cap}/api/sessions`,
+      `GET https://hub.example/instance-pane/${cap}/assets/main.js:5:10`,
+      `at http://crew-hub.test:1234/instance-doc/${cap}/sandbox-doc/d1/t1`,
+      `"/instance-pane/${cap}"`,
+    ]) {
+      const out = redactSecrets(text)
+      expect(out).not.toContain(cap)
+      expect(out).toMatch(/\/instance-(pane|doc)\/\[redacted\]/)
+    }
+  })
+
+  it('keeps the capability out of the journal and the prompt', () => {
+    const cap = 'Zk3pQ_live-capability-AbC123'
+    const report = recordError({
+      source: 'api',
+      message: `fetch failed for /instance-pane/${cap}/api/sessions`,
+      endpoint: `/instance-pane/${cap}/api/sessions`,
+      route: `/instance-pane/${cap}/chat`,
+      detail: `Error\n    at http://hub.example/instance-pane/${cap}/assets/main.js:1:2`,
+    })
+    expect(JSON.stringify(report)).not.toContain(cap)
+    expect(buildErrorPrompt(report, 'lead')).not.toContain(cap)
+  })
+
   it('leaves ordinary diagnostic text intact', () => {
     const text = 'ENOENT: no such file or directory, open /tmp/report.json'
     expect(redactSecrets(text)).toBe(text)

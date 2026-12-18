@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 _join_segments = "".join
 
 if TYPE_CHECKING:
-    from asyncio import Task
+    from asyncio import Task, TimerHandle
     from asyncio.locks import Lock
     from collections.abc import Awaitable, Callable
     from typing import Any
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
+        LLMEvent,
         MonitorCompletionHook,
         RefusalInfo,
         ReplayFamily,
@@ -64,6 +65,11 @@ class _Flow(enum.Enum):
     CONTINUE = "continue"
 
 
+def _never_stopped(_turn: object) -> bool:
+    """The Stop check a turn has until the runner sets its own."""
+    return False
+
+
 class _ChatTurn:
     """One turn's inputs and the state its phases share; see the module docstring."""
 
@@ -76,9 +82,29 @@ class _ChatTurn:
     _attachments: "tuple[str, ...] | list[str]"
     _attachment_meta: "dict[str, list[str]] | None"
     _synthetic_payload: "bool"
+    # The turn's text is not the person's (a gateway prompt), so its whole prompt
+    # goes out as injected context (``chat_runner._segment_user_span``).
+    _text_injected: "bool"
+    # The words typed beside an @mention whose prompt body is context (a package's
+    # prompt): the only text of the turn that goes out as the person's
+    # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
+    _mention_typed_words: "str | None"
+    # The one user segment a retry, Resume or Regenerate of an API request carries
+    # (``queue_drain`` from the queue entry, ``chat_regenerate`` from the request's
+    # row): its text is a plain string, and this is what ``_turn_dispatch_prep``
+    # reads as what the person asked. ``None`` otherwise.
+    _carried_user_segment: "str | None"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
+    # The sender line this turn's first attempt stamped, when this turn retries a
+    # person's request (``queue_drain`` from ``_queue_recovery``'s entry); else "".
+    _recovery_sender: "str"
+    # The sender line this turn's prompt carries, taken out of any requeued text.
+    _sender_stamp: "str"
+    # Look-alike sender tags are scrubbed from text people wrote (a Shared Crew,
+    # or a turn with a sender line): read by every later prepend.
+    _sender_tags: "bool"
     _steer_possibly_delivered: "bool"
     _responsive_human: "bool"
     _responsive_protected: "bool"
@@ -104,6 +130,7 @@ class _ChatTurn:
     _mirror_reply_only: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
+    _sound_automation: "bool | None"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -112,6 +139,9 @@ class _ChatTurn:
     # The agent started this turn on its own between prompts: it reads the
     # session's pending turn with ``stream_unsolicited`` and sends no prompt.
     _agent_started: "bool"
+    # A turn KAS started for a background job: its approvals follow the
+    # background-turn mode rule (``tool_approval``).
+    _kas_wake: "bool"
     # That turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
     # open the client holds back the next prompt (``agent_started``).
     _agent_turn_stream: "Any"
@@ -120,6 +150,10 @@ class _ChatTurn:
     _agent_cancel_owed: "bool"
     # The event that cancel was sent at; it answered the asks the client held open.
     _agent_cancel_event: "Any"
+    _queued_entries: "tuple[dict, ...]"
+    # The Kiro Workflows router started this turn with its marker on an idle chat.
+    _router_marker: bool
+    _message_is_typed: bool
 
     # State those functions write, or read after the turn rebinds it.
     _acquired: "bool"
@@ -129,7 +163,11 @@ class _ChatTurn:
     _admission_slot: "Any"
     _activity_after_terminal: "int"
     _allocation_kwargs: "dict[str, Any]"
+    # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
+    # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
+    _agent_spawn_context_sent: "bool"
     _answer_text: "str"
+    _applied_turn_effort: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
     _builtin_identity_trusted: "bool"
@@ -147,6 +185,8 @@ class _ChatTurn:
     _live_context_reading: "tuple[int, int] | None"
     _live_context_at: "float"
     _crew_log_actor: "str"
+    # No person started this turn: positively known automation (``turn_entry``).
+    _turn_is_automation: "bool"
     _crew_log_error: "str"
     _crew_log_sid: "str"
     _crew_log_step: "int"
@@ -166,6 +206,8 @@ class _ChatTurn:
     # No auto-approve answers this request: a card's turn, a held Bot limit or an
     # organisation's web ``ask``; set with ``_web_ask``.
     _no_auto_approve: "bool"
+    # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
+    _bot_limit_held: "bool"
     _dir_consumed_out: "dict[str, str]"
     _dispatch_lock: "Lock"
     _dispatch_lock_held: "bool"
@@ -195,6 +237,7 @@ class _ChatTurn:
     _is_refusal_retry_turn: "bool"
     _is_synthetic: "bool"
     _jev_route_text: "str"
+    _kas_observe: "bool"
     _l1_escalated: "bool"
     _l1_interrupted: "bool"
     _leak_card_posted: "bool"
@@ -205,13 +248,26 @@ class _ChatTurn:
     _message_without_merge_cards: "str"
     _mirror_active_task: "str"
     _mirror_active_task_title: "str"
+    # The ``tool_call`` the open step was titled from, so its refinement can rename the
+    # step; None when a purpose line titles it.
+    _mirror_refinable_call: "LLMEvent | None"
     _mirror_chan: "str | None"
     _mirror_post_ts: "str | None"
     _mirror_stream_ts: "str"
     # ``messages_noted()`` count when the mirror's task stream was opened; None with none open.
     _mirror_stream_messages_noted: "int | None"
+    # ``stream_clock()`` reading when the mirror's live task stream opened; 0.0 with none open.
+    _mirror_stream_started_at: "float"
+    # Held by whatever reads or changes the mirror's stream and running step
+    # (``chat_turn/mirror_stream_renewal.py``).
+    _mirror_stream_lock: "Lock"
+    # The timer renewing the mirror's stream before Slack's 10-minute limit; None until it opens.
+    _mirror_stream_renewal: "Task[None] | None"
     _mirror_task_counter: "int"
     _mirror_thread: "str | None"
+    # Whether each Slack destination the turn could post into is withheld as an app's
+    # link, by (thread, channel), asked at dispatch (``recipient.app_link_verdicts``).
+    _slack_link_verdicts: "dict[tuple[str, str], bool]"
     _mirror_stream_tried: "bool"
     _mirror_thinking_ts: "str"
     _mirror_echo_posted: "bool"
@@ -238,6 +294,7 @@ class _ChatTurn:
     _pending_dir_tool: "dict[str, str]"
     _pending_input_digest: "dict[str, str]"
     _pending_tool_ids: "dict[str, PostToolIdentity]"
+    _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
@@ -251,10 +308,17 @@ class _ChatTurn:
     _recovering_compaction: "bool"
     _recovering_infra: "bool"
     _recovering_promise: "bool"
+    _queued_own_recovery: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
     _refusal_reasons: "list[tuple[str, str]]"
+    # The deny cause of a ``_refusal_reasons`` entry that is not a policy verdict,
+    # keyed by that entry (``tool_approval._fold_host_refusals`` is the writer).
+    _refusal_causes: "dict[tuple[str, str], str]"
+    # The ``_refusal_reasons`` entries the transport made past the recovery cap:
+    # they mark the turn as refused, and no recovery is owed for them.
+    _unowed_refusals: "list[tuple[str, str]]"
     # The open segment a refusal hop dropped (``session_events._on_model_fallback``):
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
@@ -273,6 +337,10 @@ class _ChatTurn:
     _saw_terminal_event: "bool"
     _saw_text_chunk: "bool"
     _seen_tool_identity: "dict[str, tuple[str, str]]"
+    # The agent's own tool calls (never a sub-agent's) a live YOLO or the chat's
+    # "Trust all tools" approved this turn: the only calls whose confirm-only MCP
+    # ask that grant may accept (``grant_answers.elicitation_answered_by``).
+    _grant_approved_calls: "set[str]"
     _sel_tool_labels: "dict[str, tuple[str, str]]"
     _send_receipt_selectors: "dict[str, str]"
     _session_deny_waivers: "frozenset[str]"
@@ -286,7 +354,7 @@ class _ChatTurn:
     _prompt_segments: "tuple[Any, ...]"
     _spec_hooks: "list[Any]"
     _spec_hooks_cwd: "str | None"
-    _spec_hooks_unreadable: "bool"
+    _spec_hooks_unreadable: "bool | str"
     _stall_command: "str"
     _stall_evidence: "str"
     _stall_status: "StructuredStatus | None"
@@ -300,6 +368,7 @@ class _ChatTurn:
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
     _terminal_directive_kind: "str"
+    _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
     _terminal_directive_tcids: "set[str]"
     _terminal_synthetic: "bool"
@@ -312,6 +381,11 @@ class _ChatTurn:
     _ttft_quiet_text: "bool"
     _ttft_t0: "float | None"
     _ttft_visible: "_FirstVisibleClock"
+    # Stream open -> the stream's first event of any kind; never started on a turn
+    # that opens no timed prompt stream.
+    _first_event: "_FirstVisibleClock"
+    # The pending first-event notice (``session_events._arm_first_event_notice``).
+    _first_event_wait: "TimerHandle | None"
     _turn_billed: "bool"
     _turn_cache_rewrite: "bool"
     _turn_cache_likely: "bool"
@@ -340,6 +414,16 @@ class _ChatTurn:
     _turn_thought: "bool"
     _turn_tool_calls: "int"
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
+    # The ``tool.risk`` badges still being decided for this turn's calls, and the
+    # last one scheduled, which the next waits for so they are asked one at a
+    # time in call order (``decisions_hooks._schedule_tool_risk_badge``).
+    _tool_risk_badges: "set[Task[None]]"
+    _tool_risk_tail: "Task[None] | None"
+    #: Set when the turn's terminal event is a model's own end; only then does the
+    #: turn wait for its pending badges (``_settle_tool_risk_badges``).
+    _tool_risk_model_end: bool
+    #: The runner's Stop check (``_stop_pressed``), read when a queued call's turn comes.
+    _tool_risk_stopped: "Callable[[Any], bool]"
     _turn_usage_persisted: "bool"
     _user_msg_for_mirror: "str"
     _user_prepend_offset: "int"
@@ -382,6 +466,7 @@ class _ChatTurn:
     slot_ctx_blocks: "dict[str, int]"
     slot_ctx_omitted: "dict[str, dict[str, Any]]"
     slot_ctx_receipts: "dict[str, dict[str, Any]]"
+    slot_ctx_uses: "dict[int, Any]"
     slot_ctx_phase: "str"
     user_typed_len: "int"
     user_typed_message: "str"
@@ -397,9 +482,13 @@ class _ChatTurn:
         _attachments: "tuple[str, ...] | list[str]",
         _attachment_meta: "dict[str, list[str]] | None",
         _synthetic_payload: "bool",
+        _text_injected: "bool" = False,
+        _typed_beside_mention: "str | None" = None,
+        _carried_user_segment: "str | None" = None,
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
+        _recovery_sender: "str" = "",
         _steer_possibly_delivered: "bool",
         _responsive_human: "bool",
         _responsive_protected: "bool",
@@ -422,12 +511,16 @@ class _ChatTurn:
         _mirror_reply_only: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
+        _sound_automation: "bool | None",
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
         monitor_completion: "MonitorCompletionHook | None",
         _current_message: "dict | None",
         _agent_started: "bool" = False,
+        _queued_entries: "tuple[dict, ...]" = (),
+        _router_marker: bool = False,
+        _message_is_typed: bool = True,
     ) -> None:
         self.state = state
         self.slot = slot
@@ -437,9 +530,15 @@ class _ChatTurn:
         self._attachments = _attachments
         self._attachment_meta = _attachment_meta
         self._synthetic_payload = _synthetic_payload
+        self._text_injected = _text_injected
+        self._mention_typed_words = _typed_beside_mention
+        self._carried_user_segment = _carried_user_segment
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion
+        self._recovery_sender = _recovery_sender
+        self._sender_stamp = ""
+        self._sender_tags = False
         self._steer_possibly_delivered = _steer_possibly_delivered
         self._responsive_human = _responsive_human
         self._responsive_protected = _responsive_protected
@@ -464,6 +563,7 @@ class _ChatTurn:
         self._mirror_reply_only = _mirror_reply_only
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
+        self._sound_automation = _sound_automation
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed
@@ -473,6 +573,8 @@ class _ChatTurn:
         self._agent_turn_stream = None
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
+        self._agent_spawn_context_sent = False
+        self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None
@@ -482,11 +584,20 @@ class _ChatTurn:
         self._drained_subagent_notices = []
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
+        self._first_event = _FirstVisibleClock(None)
+        self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or
         # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.
         self._echo_held = []
         self._refused_segment = None
+        self._queued_entries = _queued_entries
+        self._router_marker = _router_marker
+        self._message_is_typed = _message_is_typed
+        self._tool_risk_badges = set()
+        self._tool_risk_tail = None
+        self._tool_risk_model_end = False
+        self._tool_risk_stopped = _never_stopped
 
     @property
     def assistant_text(self) -> str:

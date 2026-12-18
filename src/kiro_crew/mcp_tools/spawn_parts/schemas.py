@@ -28,19 +28,24 @@ from kiro_crew import subagent_standalone
 from kiro_crew.agent_discovery import (
     SCOPE_GLOBAL,
     _kiro_agents_dir,
-    _read_agent_spec,
     is_internal_agent_spec,
     list_agents,
+    parsed_agent_specs,
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
 from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
-from kiro_crew.validation import MAX_LONG_STRING
+from kiro_crew.validation import (
+    MAX_LONG_STRING,
+    SPAWN_STATUS_LIMIT_MAX,
+    SPAWN_STATUS_OFFSET_MAX,
+)
 
 # Roster carried in the spawn_run parameter descriptions. Kept small on purpose:
 # a tool description is always-on context in every session, so this buys
@@ -116,23 +121,24 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
 
     The spec judged is the one a spawn of that name runs: the declared-name resolver
     with ``agent.spec_pins`` applied (``declared_spec_claim``), not the file a roster
-    row kept, which may be another claimant's. Each file in the user-level folder is
-    read once through the hardened spec reader. A row with no file name, a name the
-    resolver refuses (an ambiguous or broken pin), or a spec that cannot be read, is
-    not tool-less (no mark is the safe answer). A name no file declares falls back to
-    the row's own file. A row of another scope is not judged and stays unmarked: the
-    rosters list the user-level folder only, and the resolver judges only specs in
-    that folder. Blocking: the caller holds the roster's own ``try``.
+    row kept, which may be another claimant's. The user-level specs come from the
+    hardened ``parsed_agent_specs`` snapshot, revalidated by the folder signature
+    ``list_agents`` uses, so a build while no spec changed opens no spec file. A row
+    with no file name, a name the resolver refuses (an ambiguous or broken pin), or a
+    spec that cannot be read, is not tool-less (no mark is the safe answer). A name no
+    file declares falls back to the row's own file. A row of another scope is not
+    judged and stays unmarked: the rosters list the user-level folder only, and the
+    resolver judges only specs in that folder. Blocking: the caller holds the roster's
+    own ``try``.
     """
     from kiro_crew.agent_discovery import (
         AgentSpecPinError,
         AmbiguousAgentSpecError,
         declared_spec_claim,
     )
-    from kiro_crew.agent_spec_format import iter_agent_spec_files
 
     agents_dir = _kiro_agents_dir()
-    parsed: list[tuple[Any, Any]] | None = None
+    parsed: list[tuple[dict[str, Any], Any]] | None = None
     by_file: dict[str, Any] = {}
     names: set[str] = set()
     for row in rows:
@@ -142,10 +148,7 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
         if getattr(row, "scope", SCOPE_GLOBAL) != SCOPE_GLOBAL:
             continue
         if parsed is None:
-            parsed = [
-                (_read_agent_spec(path, operation="spawn_roster", source="subagent"), path)
-                for path in iter_agent_spec_files(agents_dir)
-            ]
+            parsed = parsed_agent_specs(agents_dir, operation="spawn_roster", source="subagent")
             by_file = {path.name: spec for spec, path in parsed}
         try:
             claim = declared_spec_claim(
@@ -339,12 +342,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "include_memory": {
             "type": "boolean",
             "description": (
-                "Default true. Set false when the task is FULLY specified by the text "
-                "you wrote — read these files, run this command, validate this finding, "
-                "summarize this log. This is the normal case for parallel fan-out. If "
-                "the sub-agent needs one fact from your memory, put that fact in the "
-                "task text instead of turning this back on. Keep true when the task is "
-                "open-ended about the user's own work or history."
+                "Unset follows the agent.subagent_memory setting (on by default). Set "
+                "false when your task text fully specifies the work; put any fact the "
+                "child needs from your memory in the task. Keep true for open-ended "
+                "work on the user's own history."
             ),
         },
         "include_lessons": {
@@ -432,6 +433,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 "backend": {"type": "string"},
                                 "label": {"type": "string"},
                                 "light": {"type": "boolean"},
+                                "task_kind": {
+                                    "type": "string",
+                                    "description": "Overrides task_kind for this task.",
+                                },
                             },
                             "required": ["task"],
                             "additionalProperties": False,
@@ -439,7 +444,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "description": (
                             "Multiple tasks to run in parallel as one wave. Each entry is a "
                             "prompt string, or an object {task, model?, "
-                            "reasoning_effort?, backend?, label?, light?} whose fields override the "
+                            "reasoning_effort?, backend?, label?, light?, task_kind?} whose fields override the "
                             "call's batch-wide value for that task only, e.g. the same review "
                             "prompt on two models or two backends, delivered together."
                         ),
@@ -481,9 +486,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "max_turns": {
                         "type": "integer",
+                        "minimum": 0,
+                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
                             "Override tool-call budget for this spawn "
-                            f"(default: config or {DEFAULT_SUBAGENT_MAX_TURNS})"
+                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
+                            f"config default, {DEFAULT_SUBAGENT_MAX_TURNS} when unset)"
                         ),
                     },
                     "cwd": {
@@ -561,6 +569,15 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "tasks[] object's own true or false wins for that task."
                         ),
                     },
+                    "task_kind": {
+                        "type": "string",
+                        "enum": ["coding", "research", "writing", "review"],
+                        "description": (
+                            "Optional. What the work is. Picks the owner's default model "
+                            "and effort for that kind, if set; only this call's own pick "
+                            "outranks it."
+                        ),
+                    },
                     "label": {
                         "type": "string",
                         "description": (
@@ -627,7 +644,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "agent": {"type": "string", "description": "Agent name override"},
                     "max_turns": {
                         "type": "integer",
-                        "description": "Override tool-call budget for this turn",
+                        "minimum": 0,
+                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
+                        "description": (
+                            "Override tool-call budget for this turn "
+                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
+                            "config default)"
+                        ),
                     },
                     "model": {"type": "string", "description": "Model override"},
                 },
@@ -709,6 +732,27 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "spawn_stop",
+            "description": (
+                "Stop a subagent run YOU started that is running or still queued, "
+                "the same stop as the dashboard card's Stop; a queued run never "
+                "starts. The run's completion event carries its outcome. A run "
+                "another session started is refused, a finished run answers "
+                "not_running, and a harness-native sub-agent (native:*) answers "
+                "not_stoppable."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "The run's id (from spawn_run/spawn_list)",
+                    },
+                },
+                "required": ["agent_id"],
+            },
+        },
+        {
             "name": "spawn_list",
             "description": (
                 "List all running, queued (accepted, not yet started) and completed "
@@ -740,13 +784,22 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "offset": {
                         "type": "integer",
-                        "description": "0-based start line for a paged read (default 0)",
+                        "minimum": 0,
+                        "maximum": SPAWN_STATUS_OFFSET_MAX,
+                        "description": (
+                            "0-based start line for a paged read "
+                            f"(0-{SPAWN_STATUS_OFFSET_MAX}, default 0)"
+                        ),
                     },
                     "limit": {
                         "type": "integer",
+                        "minimum": 0,
+                        "maximum": SPAWN_STATUS_LIMIT_MAX,
                         "description": (
-                            "Max lines to return (1-2000). Omit for the full transcript; "
-                            "use with offset to page through a large result."
+                            f"Max lines to return (0-{SPAWN_STATUS_LIMIT_MAX}). 0 or "
+                            "omitted returns the full transcript when offset and grep "
+                            f"are unset, else up to {SPAWN_STATUS_LIMIT_MAX} lines; use "
+                            "with offset to page through a large result."
                         ),
                     },
                     "grep": {
@@ -786,7 +839,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 },
                                 "prompt": {
                                     "type": "string",
-                                    "description": "Task/prompt for the sub-agent",
+                                    # A brief, held to the bound spawn_run's are: the
+                                    # handler refuses a longer prompt (``spawn_sub_agents``
+                                    # in ``wave.py``).
+                                    "maxLength": MAX_LONG_STRING,
+                                    "description": "Task/prompt for the sub-agent." + _BRIEF_LIMIT,
                                 },
                             },
                             "required": ["prompt"],

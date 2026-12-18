@@ -25,11 +25,13 @@ import {
   CardTitle,
   Input,
   SearchInput,
+  Textarea,
 } from '../../components/ui'
 import { isNotFoundError } from '../../api/apiError'
 import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import ErrorDetails from '../../components/ErrorDetails'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { activeLocale, fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
@@ -499,7 +501,15 @@ export default function WorkflowLibraryTab() {
     if (!removeDefinition.isPending) removeDefinition.reset()
   }
 
-  const choose = (definition: WorkflowDefinition) => {
+  // Unsaved source is typed work, so replacing it asks first, with the same
+  // dialog the artifact editor shows before it discards a draft.
+  const askDiscardEdits = () =>
+    confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    })
+
+  const show = (definition: WorkflowDefinition) => {
     resetEditorOutcomes()
     resetSettledRemoval()
     setCreating(false)
@@ -508,7 +518,49 @@ export default function WorkflowLibraryTab() {
     setEditorRevision(definition.revision)
   }
 
-  const beginCreate = () => {
+  // The page stays live while the dialog is open: a save or a refetch can land
+  // before the answer, so what Discard loads is read when it is pressed.
+  const latest = useRef({ definitions, selected })
+  latest.current = { definitions, selected }
+
+  // The leave guard must answer at once, and the themed dialog cannot: so a
+  // rail switch, Back or in-app route change is refused while the dialog asks,
+  // and Discard puts the editor back to the saved text, which lets the next
+  // click through.
+  useSidePanelLeaveGuard(() => {
+    if (!editorDirty) return true
+    void askDiscardEdits().then((discard) => {
+      if (!discard) return
+      const current = latest.current.selected
+      if (current) {
+        show(current)
+      } else {
+        resetEditorOutcomes()
+        setEditor(EMPTY_EDITOR)
+      }
+    })
+    return false
+  }, editorDirty)
+  // A reload or a tab close never passes the guard above.
+  useEffect(() => {
+    if (!editorDirty) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [editorDirty])
+
+  const choose = async (definition: WorkflowDefinition) => {
+    if (!editorDirty) {
+      show(definition)
+      return
+    }
+    if (!(await askDiscardEdits())) return
+    const current = latest.current.definitions.find((d) => d.id === definition.id)
+    if (current) show(current)
+  }
+
+  const beginCreate = async () => {
+    if (editorDirty && !(await askDiscardEdits())) return
     resetEditorOutcomes()
     resetSettledRemoval()
     setCreating(true)
@@ -944,9 +996,11 @@ export default function WorkflowLibraryTab() {
                 message={errorText(error)}
                 askAgent={!creating && !editorDirty && runInput.trim() === ''}
               /> : null}
-              <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
-                {i18nT('pages.overview.workflowLibrary.retry')}
-              </Btn>
+              <HiddenWhileWaiting message={errorText(error)}>
+                <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
+                  {i18nT('pages.overview.workflowLibrary.retry')}
+                </Btn>
+              </HiddenWhileWaiting>
             </div>
           ) : null}
           {mutationError ? (
@@ -1014,7 +1068,7 @@ function WorkflowEditor({
         <span className="block mb-1">
           {i18nT('pages.overview.workflowLibrary.workflow_description')}
         </span>
-        <Input
+        <Textarea
           id="workflow-description"
           className={fieldClass}
           value={editor.description}

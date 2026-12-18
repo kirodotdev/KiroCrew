@@ -31,9 +31,18 @@ counter                                        one increment per
                                                ``duration``)
 ``kirocrew.channel.message.received``          inbound channel message, once
                                                admission has decided
+``kirocrew.approval_mode.turns``               admitted dashboard chat turn
+                                               (``mode``: the approval mode in
+                                               force for it)
 ``kirocrew.ui.control.clicked``                click on an agent-rendered control
+``kirocrew.onboarding.step``                   first-run step a person finished
+                                               (``step``, ``action``)
 ``kirocrew.tips.feedback``                     saved reaction to a feature tip
-                                               (``action``, ``source``, ``feature``)
+                                               (``action``, ``source``, ``feature``,
+                                               ``pick``)
+``kirocrew.tips.context_pick``                 one new tip pick made with the
+                                               contextual-tips setting on
+                                               (``placement``, ``signal``, ``result``)
 ``kirocrew.feature_video.status``              saved feature-video status
                                                (``status``, ``feature``)
 =============================================  ====================================
@@ -57,7 +66,9 @@ gateway fills off the event loop, so labelling with them reads no file either.
 **Recording never changes the result of what it measures.** Every function here
 swallows its own failures after a debug log, and each call site records only
 after the action it measures has committed. Recording is an in-memory add: no
-disk write, no network call, no log line.
+network call, no log line, and no disk write except the feature-day count
+(``kiro_crew.feature_days``), which queues at most one ``milestones.json`` write
+per feature per local day per process, and none while usage data is off.
 """
 
 from __future__ import annotations
@@ -66,6 +77,7 @@ import functools
 import logging
 import math
 import re
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +96,11 @@ APP_PRESENT = "kirocrew.app.present"
 APP_OPENED = "kirocrew.app.opened"
 APP_FOREGROUND_TIME = "kirocrew.app.foreground_time"
 CHANNEL_MESSAGE_RECEIVED = "kirocrew.channel.message.received"
+APPROVAL_MODE_TURNS = "kirocrew.approval_mode.turns"
 UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
+ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
+TIPS_CONTEXT_PICK = "kirocrew.tips.context_pick"
 FEATURE_VIDEO_STATUS = "kirocrew.feature_video.status"
 
 OTHER = "other"
@@ -111,6 +126,16 @@ def _emit(name: str, attrs: dict[str, str | int | bool | float]) -> None:
         logger.debug("feature counter emit failed for %s", name, exc_info=True)
 
 
+def _feature_day(feature: str) -> None:
+    """Count *feature* in ``kirocrew.feature.used`` (``kiro_crew.feature_days``); never raises."""
+    try:
+        from kiro_crew.feature_days import record_feature
+
+        record_feature(feature)
+    except Exception:  # telemetry must never break the measured path
+        logger.debug("feature day failed for %s", feature, exc_info=True)
+
+
 # -- memory.recalled ----------------------------------------------------------
 
 #: ``tool``: an explicit ``memory_recall`` call. ``context``: memory placed into
@@ -127,6 +152,8 @@ def record_memory_recalled(path: str, *, hit: bool) -> None:
         MEMORY_RECALLED,
         {"path": path if path in MEMORY_PATH_VALUES else OTHER, "hit": _bool(hit)},
     )
+    if path == "tool" and hit:
+        _feature_day("memory_recall")
 
 
 def recall_payload_hit(payload: object) -> bool:
@@ -178,7 +205,10 @@ def record_context_composition(blocks: object, receipts: object) -> None:
         tiers = [rec[kind] for kind in LESSON_RECEIPT_KINDS if kind in rec]
         if tiers:
             any_id = any(isinstance(t, dict) and t.get("ids") for t in tiers)
-            _emit(LESSON_INJECTED, {"hit": _bool(any_id or _positive(sizes.get("lessons")))})
+            lesson_hit = bool(any_id or _positive(sizes.get("lessons")))
+            _emit(LESSON_INJECTED, {"hit": _bool(lesson_hit)})
+            if lesson_hit:
+                _feature_day("lesson")
     except Exception:
         logger.debug("context composition counters failed", exc_info=True)
 
@@ -237,15 +267,7 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "living-ui",
     "living-ui-blocks",
     "llm-council",
-    "meetings",
-    "ops-mission-control",
-    "papyrus-diagnose-compilation",
-    "papyrus-latex-comments",
-    "papyrus-latex-suggestions",
-    "papyrus-make-fluent",
-    "papyrus-writing",
     "pipeline-conductor",
-    "pptx-maker",
     "remote-crew-microvm",
     "security-conductor",
     "session-summaries",
@@ -289,6 +311,74 @@ APP_PRIVATE = "private"
 #: first fill.
 _public_app_ids: dict[str, str] = {}
 
+#: Each personal app (installed, no public id) mapped to its ``personal.<16 hex>``
+#: id (:mod:`kiro_crew.metrics.personal_app_ids`). Filled with the public ids, and
+#: only while :func:`personal_ids_wanted`; empty otherwise.
+_personal_app_ids: dict[str, str] = {}
+
+#: Whether the running recorder has a destination that lists the ``personal``
+#: namespace and ``telemetry.personal_app_ids`` is on. Set by the recorder build.
+_personal_ids_wanted = False
+
+#: Whether this process has ever labelled personal apps with ``personal.<id>``.
+_personal_ids_ever_wanted = False
+
+#: Serializes the personal-install scan, record update, and in-memory publication.
+_personal_app_ids_refresh_lock = threading.Lock()
+
+
+def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
+    """Record whether personal apps are labelled ``personal.<id>`` (the recorder build).
+
+    Turning it on from off starts a daemon thread that refills the app ids, since a
+    refresh that ran while it was off left the personal map empty. The recorder
+    install calls this under its lock, maybe on the event loop, so the install
+    records are read on that thread. Returns the thread, or ``None`` when no refresh
+    starts.
+    """
+    global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
+    was_wanted = _personal_ids_wanted
+    _personal_ids_wanted = bool(wanted)
+    if not _personal_ids_wanted:
+        if _personal_app_ids:
+            _personal_app_ids = {}
+        return None
+    _personal_ids_ever_wanted = True
+    if was_wanted:
+        return None
+    thread = threading.Thread(
+        target=refresh_public_app_ids, name="personal-app-ids-refresh", daemon=True
+    )
+    thread.start()
+    return thread
+
+
+def personal_ids_wanted() -> bool:
+    """Whether personal apps are labelled ``personal.<id>`` rather than ``private``."""
+    return _personal_ids_wanted
+
+
+def personal_ids_ever_wanted() -> bool:
+    """Whether this process has ever labelled personal apps with ``personal.<id>``."""
+    return _personal_ids_ever_wanted
+
+
+def _refresh_personal_app_ids(public: dict[str, str]) -> None:
+    """Fill :data:`_personal_app_ids` from the install records. Off the loop; never raises."""
+    global _personal_app_ids
+    with _personal_app_ids_refresh_lock:
+        if not _personal_ids_wanted:
+            # Rebound only when filled: a refresh with ids off leaves the module as it was.
+            if _personal_app_ids:
+                _personal_app_ids = {}
+            return
+        try:
+            from kiro_crew.metrics import personal_app_ids
+
+            _personal_app_ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        except Exception:
+            logger.debug("personal app ids refresh failed", exc_info=True)
+
 
 def refresh_public_app_ids() -> dict[str, str] | None:
     """Re-read which apps have a public id. Reads the install records: call off the loop.
@@ -311,6 +401,7 @@ def refresh_public_app_ids() -> dict[str, str] | None:
         logger.debug("public app ids refresh failed", exc_info=True)
         return None
     _public_app_ids = ids
+    _refresh_personal_app_ids(ids)
     return ids
 
 
@@ -318,7 +409,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
     """*app*'s public id: a shipped built-in's or a store install's name, else ``private``.
 
     An app from a registry the edition named has ``<namespace>.<name>`` instead
-    (``store_origin.PublicAppIds.names``). Not a string is ``other``. Whether an
+    (``store_origin.PublicAppIds.names``). A personal app is ``personal.<16 hex>``
+    instead of ``private`` while :func:`personal_ids_wanted`, once the last refresh
+    read its record. Not a string is ``other``. Whether an
     install came from the store is read from its install record, so an app the
     store later delists keeps its id. Reads only memory. *ids* is a map
     :func:`refresh_public_app_ids` returned; default the last one filled.
@@ -327,7 +420,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
         return OTHER
     known = _public_app_ids if ids is None else ids
     if app not in known:
-        return APP_PRIVATE
+        # A personal app's random id, while a destination asks for them; only a
+        # destination that lists ``personal`` is sent it (``destination_filter``).
+        return _personal_app_ids.get(app, APP_PRIVATE) if _personal_ids_wanted else APP_PRIVATE
     names = getattr(known, "names", None)
     return names.get(app, app) if isinstance(names, dict) else app
 
@@ -375,6 +470,7 @@ def record_app_installed(app: object, via: object, ids: dict[str, str] | None = 
             "entity_version": app_public_version(app, ids),
         },
     )
+    _feature_day("app_install")
 
 
 def record_app_updated(app: object, via: object, ids: dict[str, str] | None = None) -> None:
@@ -585,6 +681,7 @@ def record_app_opened(app: object, surface: object) -> None:
             "surface": _closed(surface, APP_OPENED_SURFACE_VALUES),
         },
     )
+    _feature_day("app_open")
 
 
 def record_app_foreground(app: object, surface: object, seconds: int) -> None:
@@ -649,6 +746,27 @@ def record_channel_message(session_key: object, *, admitted: bool, automation: b
             "automation": _bool(automation),
         },
     )
+    if admitted and not automation:
+        _feature_day("channel_message")
+
+
+# -- approval_mode.turns ------------------------------------------------------
+
+#: The approval mode a dashboard chat turn runs under: the ids the picker and
+#: ``approval_mode_policy`` use. A turn whose mode could not be read is ``other``.
+APPROVAL_MODE_VALUES: tuple[str, ...] = (
+    "normal",
+    "trust_reads",
+    "approve_for_me",
+    "trust",
+    "yolo",
+    OTHER,
+)
+
+
+def record_approval_mode_turn(mode: object) -> None:
+    """One admitted dashboard chat turn that ran under *mode*."""
+    _emit(APPROVAL_MODE_TURNS, {"mode": _closed(mode, APPROVAL_MODE_VALUES)})
 
 
 # -- ui.control.clicked -------------------------------------------------------
@@ -668,12 +786,48 @@ UI_CONTROL_VALUES: tuple[str, ...] = (
 
 def ui_control_label(control: object) -> str:
     """*control* when it is in :data:`UI_CONTROL_VALUES`, else ``other``."""
-    return control if isinstance(control, str) and control in UI_CONTROL_VALUES else OTHER
+    return _closed(control, UI_CONTROL_VALUES)
 
 
 def record_ui_control_clicked(control: object) -> None:
     """One click on an agent-rendered control."""
-    _emit(UI_CONTROL_CLICKED, {"control": ui_control_label(control)})
+    label = ui_control_label(control)
+    _emit(UI_CONTROL_CLICKED, {"control": label})
+    if label != OTHER:
+        _feature_day("followup_card")
+
+
+# -- onboarding.step ----------------------------------------------------------
+
+#: The first-run steps, in the order a new person meets them: the first page
+#: (sign in or skip), Import setup, the Customize tour, the first message sent.
+ONBOARDING_STEP_VALUES: tuple[str, ...] = ("start", "import", "tour", "first_message", OTHER)
+
+#: The steps the dashboard reports (``POST /api/telemetry/onboarding-step``).
+#: ``first_message`` is counted by the gateway itself (``milestones``).
+ONBOARDING_REPORTED_STEP_VALUES: tuple[str, ...] = ("start", "import", "tour")
+
+#: How a step ended. The first page ends with a Kiro sign-in, Kiro CLI, another
+#: harness or a skip; every later step with ``done`` or ``skip``.
+ONBOARDING_ACTION_VALUES: tuple[str, ...] = (
+    "sign_in",
+    "kiro_cli",
+    "own_harness",
+    "skip",
+    "done",
+    OTHER,
+)
+
+
+def record_onboarding_step(step: object, action: object) -> None:
+    """One first-run step a person finished, and how."""
+    _emit(
+        ONBOARDING_STEP,
+        {
+            "step": _closed(step, ONBOARDING_STEP_VALUES),
+            "action": _closed(action, ONBOARDING_ACTION_VALUES),
+        },
+    )
 
 
 # -- tips.feedback ------------------------------------------------------------
@@ -695,6 +849,23 @@ TIP_ACTION_VALUES: tuple[str, ...] = (
 #: shipped in ``tips_exploratory.json``, or ``other`` when the id matches none of
 #: them (an opt-out carries no tip id at all).
 TIP_SOURCE_VALUES: tuple[str, ...] = ("curated", "catalog", "generated", "exploratory", OTHER)
+
+#: How the tip was chosen: ``context`` when a contextual trigger chose it,
+#: ``rotation`` when contextual tips were on and no trigger matched (the usual
+#: random pick), ``other`` when they were off or the pick is not known.
+TIP_PICK_VALUES: tuple[str, ...] = ("context", "rotation", OTHER)
+
+#: Where a contextual pick was made, and what chose it.
+TIP_PLACEMENT_VALUES: tuple[str, ...] = ("card", "thinking", OTHER)
+TIP_SIGNAL_VALUES: tuple[str, ...] = (
+    "first_use",
+    "not_used",
+    "rate_limited",
+    "turn_draft",
+    "none",
+    OTHER,
+)
+TIP_RESULT_VALUES: tuple[str, ...] = ("matched", "no_match", OTHER)
 
 
 @functools.lru_cache(maxsize=1)
@@ -740,6 +911,7 @@ def record_tip_feedback(
     source: object,
     feature: object,
     edition_tip_ids: frozenset[str] = frozenset(),
+    pick: object = OTHER,
 ) -> None:
     """One saved tip reaction. Never raises."""
     try:
@@ -749,10 +921,26 @@ def record_tip_feedback(
                 "action": _closed(action, TIP_ACTION_VALUES),
                 "source": _closed(source, TIP_SOURCE_VALUES),
                 "feature": tip_feature_label(feature, edition_tip_ids),
+                "pick": _closed(pick, TIP_PICK_VALUES),
             },
         )
     except Exception:
         logger.debug("tips feedback counter failed", exc_info=True)
+
+
+def record_tip_context_pick(placement: object, signal: object, result: object) -> None:
+    """One new tip pick made with contextual tips on (not a re-serve). Never raises."""
+    try:
+        _emit(
+            TIPS_CONTEXT_PICK,
+            {
+                "placement": _closed(placement, TIP_PLACEMENT_VALUES),
+                "signal": _closed(signal, TIP_SIGNAL_VALUES),
+                "result": _closed(result, TIP_RESULT_VALUES),
+            },
+        )
+    except Exception:
+        logger.debug("tips context pick counter failed", exc_info=True)
 
 
 # -- feature_video.status -----------------------------------------------------

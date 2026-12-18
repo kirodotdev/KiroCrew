@@ -14,6 +14,7 @@
  * whatwg/html#10327, which stops caching those failures.
  */
 import type { Root, Element, ElementContent } from 'hast'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 type Transform = (tree: Root, file: unknown) => void
 
@@ -29,6 +30,14 @@ let retryCss: string | null = null
 let failedAt = 0
 let generation = 0
 const listeners = new Set<() => void>()
+/** Test seam: forget a failed load, as at load. A loaded KaTeX stays loaded:
+ *  test files load it once in beforeAll. */
+function __resetKatexFailureForTests(): void {
+  failedAt = 0
+  failedCss = null
+  retryCss = null
+}
+registerModuleStateReset(__resetKatexFailureForTests)
 /** After a failure, a new attempt waits this long, so a streaming message does
  *  not fire one request per parse while the network is down. */
 const RETRY_AFTER_MS = 2000

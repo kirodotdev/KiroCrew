@@ -37,6 +37,19 @@ class SpecDeniedGrant:
     every entry, and *web_fetch_trusted* holds the plain-URL ``web_fetch.trusted``
     entries it grants by. ``web_fetch`` in *builtins* grants a fetch no blocked
     entry reaches.
+
+    *asked_commands* are the ``match`` globs of the spec's scoped shell ``ask`` /
+    ``deny`` rules, as ``allowedCommands``-style patterns: a shell grant here holds
+    only for a command none of them may match, so the rest keep prompting.
+    *asked_rules* are such rules that carry an ``exclude``, as ``(match, exclude)``
+    patterns: one covers a command a match pattern may match unless an exclude
+    pattern matches that plain command whole.
+    *kas_unmatched* is set on one request's copy only: the command KAS itself judged
+    on that request and matched to no rule of its own
+    (``kas_spec_denies.with_kas_verdict``); with *hook_shell_ask*, the projection
+    added a PreToolUse hook's unscoped shell ``ask``, and KAS naming that one counts
+    as no rule. With *asked_commands* or *asked_rules*, the shell grant holds for
+    that command alone.
     """
 
     builtins: frozenset[str] = frozenset()
@@ -47,6 +60,10 @@ class SpecDeniedGrant:
     web_fetch_blocked: tuple[str, ...] = ()
     web_fetch_blocked_complete: bool = True
     web_fetch_trusted: tuple[str, ...] = ()
+    asked_commands: tuple[str, ...] = ()
+    asked_rules: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+    hook_shell_ask: bool = False
+    kas_unmatched: str = ""
 
 
 def denies_only(value: Any) -> SpecDeniedGrant | None:

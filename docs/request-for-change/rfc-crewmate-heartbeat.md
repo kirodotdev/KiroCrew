@@ -105,7 +105,9 @@ turn, since the stop would cancel a turn that had already been paid for; the
 cron timer itself stops firing once the event is set. A wake that fires while a
 monitor loop that will fire again is bound to the thread starts no turn either:
 between two loop cycles the thread is idle, and the loop already drives that
-work. That answer is the work ledger's own (`ledger_wake.worker_looping`). A wake never interrupts
+work. That answer is the work ledger's own (`ledger_wake.worker_loop_will_fire`): an active
+bounded loop with budget left counts, but a work-ledger patrol in its person-wait hold does
+not, since a held tick fires no turn and the hold has no bound. A wake never interrupts
 the user or the crewmate.
 
 The prompt carries the goal block (`member_goals.progress_block`). Right under
@@ -317,7 +319,7 @@ before this change reads with `heartbeat` off and the default interval.
 | The wake prompt, with the silent-end line under the goal block | `goal_reminder.heartbeat_prompt` |
 | No new milestones while a milestones card waits on the user | `goal_reminder.milestones_card_waiting` |
 | The stopping skip, once, after the wake's reads | `goal_reminder.gateway_stopping` |
-| The monitor-loop skip | `goal_reminder._monitor_loop_drives`, through `ledger_wake.worker_looping` |
+| The monitor-loop skip | `goal_reminder._monitor_loop_drives`, through `ledger_wake.worker_loop_will_fire` |
 | Worker session or small steps | `goal_reminder.member_has_session_tools`, through `agent_sdk.agent_specs.session_mcp_server_is_disabled` |
 | The credits wording: "Each run uses credits." on the check-ins page; "Heartbeat (each run uses credits)" on the card | `en.json` `goals_heartbeat_credits`; `change_card_catalog.py` |
 | The Heartbeat in the offer after milestones are confirmed (amended 2026-10-29: since #25476 it is offered when a goal is saved, `goal_setup.kickoff_prompt`; the offer after milestones names only the three reminders, `goal_setup.milestones_prompt`) | `goal_setup.py` |

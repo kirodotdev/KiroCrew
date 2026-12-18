@@ -60,12 +60,11 @@ describe('app shell composition', () => {
       'useRailBadges(approvalCount)',
       'useShellKeyboard({',
       'useKiroUsageReadout()',
-      'useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)',
+      'useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)',
       'subscribeNativeNavigate(',
       'dispatch(fetchSlots())',
       'useWebSocket()',
       'useDashboardHealthProbe(forceReconnect)',
-      'useUpdateFlow()',
       'useNativeNotification(botName, avatar)',
       'useRequestFeature(colorTheme)',
       'useRouteActiveModel(',
@@ -94,7 +93,7 @@ describe('app shell composition', () => {
 
   it('keeps the facade exports and their identities', () => {
     expect(Object.keys(AppModule).sort()).toEqual([
-      'MobileNavGlyph', 'NavBadge', 'NavItem', 'RailHeaderGlyph', 'UpdateOverlay', 'WsContext',
+      'MobileNavGlyph', 'NavBadge', 'NavItem', 'RailHeaderGlyph', 'WsContext',
       'default', 'memColorClass', 'metricColor',
     ])
     expect(AppModule.RailHeaderGlyph).toBe(RailHeaderGlyph)

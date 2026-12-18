@@ -19,9 +19,10 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 
+from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, TURN_OPENING_INJECT_KINDS
 from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
 
 #: Bar kinds, in the legend's order.
@@ -92,6 +93,32 @@ _CREATE_TOOLS = frozenset({"session_create"})
 #: The one-call dispatch: it opens the session and seeds it ``via session_send``.
 _DISPATCH_TOOLS = frozenset({"work_dispatch"})
 _QUESTION_TOOLS = frozenset({"ask_question"})
+#: The roles whose row opens a turn, as the transcript groups turns: a person's or
+#: a peer's message, an autonudge or monitor wake, a sub-agent's completion. An
+#: ``inject`` row opens one when its kind dispatched new work.
+_TURN_OPENER_ROLES = frozenset({"user", "nudge", "subagent"})
+#: ``responsive_chat.QUEUED_ROW_META_KEY``: a Bot chat's waiting send, whose row is
+#: written where the person sent it, inside the running turn, so it never opens
+#: one (``opensRunTurn`` in ``website/src/pages/chat/groupDisplayItems.ts`` reads
+#: it the same way). shortcut: the send's own turn reuses that row when it drains,
+#: so it has no opener row: it draws no bar while it runs, or, after a turn that
+#: left no reply, extends that turn's bar. Drawing it needs the drain's start.
+_QUEUED_ROW_KEY = "queuedEntryId"
+
+
+def _opens_turn(role: Any, meta: dict[str, Any]) -> bool:
+    """Whether a row of *role* with *meta* is the row that started a turn.
+
+    A steer (``meta.steer``) lands inside a turn and stays after a take-back, so it
+    opens none, and neither does a waiting send (``_QUEUED_ROW_KEY``). Any other
+    opener starts a new turn even when the last one recorded no end (a turn that
+    ended on tool calls writes no reply row and no stats).
+    """
+    if meta.get("steer") is True or meta.get(_QUEUED_ROW_KEY):
+        return False
+    if role in _TURN_OPENER_ROLES:
+        return True
+    return role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
 
 
 def parse_ts(value: Any) -> datetime | None:
@@ -107,6 +134,16 @@ def parse_ts(value: Any) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _instant(iso: str) -> datetime:
+    """The instant an ``_iso`` start names, to order bars and links by.
+
+    Text order is not time order once a transcript holds two UTC offsets (the clocks
+    went back). Every start is ``_iso`` of an aware datetime, so it always parses; the
+    earliest instant stands in for one that did not, so a sort key never raises.
+    """
+    return parse_ts(iso) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _meta(row: dict[str, Any]) -> dict[str, Any]:
@@ -262,6 +299,20 @@ def derive_lane(
     for index, (ts, row) in enumerate(timed):
         role = row.get("role")
         meta = _meta(row)
+        if _opens_turn(role, meta):
+            turn_open_at = ts
+        elif (
+            turn_open_at is None
+            and role == "inject"
+            and meta.get("injectKind") in _TURN_CONTINUING_INJECT_KINDS
+        ):
+            # A Resume or an automatic retry continues the turn above it. When that
+            # turn already ended (an error row, a recorded reply), the run it
+            # dispatched starts here. shortcut: a turn that left no recorded end (a
+            # hard kill, or one that ended on tool calls) still has its opener set,
+            # so the resumed run extends that bar over the gap; telling them apart
+            # needs a recorded end.
+            turn_open_at = ts
         if role in ("user", "steer"):
             # Only the envelope the server prepends, on a row no person typed: a
             # person's own row carries the human-turn marker, so typing the envelope
@@ -271,10 +322,6 @@ def derive_lane(
                 seeds.append(
                     {"ts": _iso(ts), "from": seed.group("sender"), "via": seed.group("via")}
                 )
-            if turn_open_at is None and role == "user":
-                # A steer row lands inside a turn (and stays after a take-back), so
-                # it never opens one: only the row that started a turn does.
-                turn_open_at = ts
             continue
         if role == "assistant":
             elapsed = _elapsed_ms(row)
@@ -297,7 +344,7 @@ def derive_lane(
                 {"kind": MARK_FAILED, "ts": _iso(ts), "label": _content(row)[:_LABEL_RAW_MAX]}
             )
             if role == "error":
-                # An error row ends the turn it broke; the next user row opens a new one.
+                # An error row ends the turn it broke; the next opener starts a new one.
                 turn_open_at = None
             continue
         if role == "permission":
@@ -356,7 +403,7 @@ def derive_lane(
     if turn_open_at is not None and open_end is not None:
         bars.append(_bar(KIND_TURN, turn_open_at, open_end, END_NOW))
 
-    bars.sort(key=lambda bar: bar["start"])
+    bars.sort(key=lambda bar: _instant(bar["start"]))
     dropped = max(0, len(bars) - MAX_SEGMENTS_PER_LANE)
     if dropped:
         bars = bars[dropped:]
@@ -455,7 +502,7 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "end": _iso(landed),
                 }
             )
-    out.sort(key=lambda link: link["start"])
+    out.sort(key=lambda link: _instant(link["start"]))
     return out
 
 

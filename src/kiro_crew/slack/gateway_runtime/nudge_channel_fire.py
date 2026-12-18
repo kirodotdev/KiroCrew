@@ -54,8 +54,9 @@ if TYPE_CHECKING:
         is_thread_temporary,
         logger,
         nudge_cycle_header,
+        post_reply_text,
         provider_last_turn_usage,
-        render_for_slack,
+        read_effective_agent,
         reset_current_trigger,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
@@ -71,6 +72,28 @@ if TYPE_CHECKING:
 # (Slack/Discord babysit loops). Mirrors HEARTBEAT_TASK_TIMEOUT_SECS / cron's
 # _JOB_TIMEOUT_SECS: no human is present, so the turn MUST be bounded.
 _NUDGE_TURN_TIMEOUT = 1800.0  # 30 min
+
+
+def _error_after_text_notice(stop_reason: str) -> str:
+    """The sentence a plain wake's reply owes after an ``error:`` terminal, else ``""``.
+
+    ``stream_and_collect`` returns what streamed before the engine's ``error:`` as
+    it returns a finished reply, so the posted text would read as the whole answer.
+    It is the channel driver's sentence for an error after work; a failed
+    compaction is left out, as there, because the compaction status already said so.
+    """
+    from kiro_crew.messaging.driver import (
+        _ERROR_STOP_PREFIX,
+        STOP_REASON_COMPACTION_FAILED,
+        empty_turn_notice,
+    )
+
+    if not stop_reason.startswith(_ERROR_STOP_PREFIX) or stop_reason == (
+        STOP_REASON_COMPACTION_FAILED
+    ):
+        return ""
+    notice = empty_turn_notice("", completed=True, stop_reason=stop_reason, productive=True)
+    return "\n\n" + notice
 
 
 def _delivery_result(
@@ -268,6 +291,11 @@ async def _fire_slack_inner_nudge(
             resumed=_resumed,
             skill_trigger_text=trigger_text,
         )
+        from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
+
+        # A wake's text is the runtime's, not the person's words, so the whole prompt
+        # goes out as context and a picture it names stays a path.
+        full_msg = SegmentedPrompt([(SOURCE_INJECTED, full_msg)])
         _completion_hook = self._monitor_completion_hook(loop)
         if wake_message is not None and _completion_hook is None:
             return MonitorDispatchResult.UNAVAILABLE
@@ -277,8 +305,11 @@ async def _fire_slack_inner_nudge(
         _turn_t0 = time.monotonic()
         _turn_started = True
         if wake_message is None:
+            _plain_stop = ""
 
             def _capture_raw_completion(event: LLMEvent) -> None:
+                nonlocal _plain_stop
+                _plain_stop = str(event.stop_reason or "")
                 if is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,
@@ -317,7 +348,7 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
-                    # The thread agent's own spec PreToolUse hooks, asked first.
+                    # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
                 timeout=_NUDGE_TURN_TIMEOUT,
@@ -331,10 +362,14 @@ async def _fire_slack_inner_nudge(
                 # is the reply, not any text the provider streams around it.
                 # Keep both Slack delivery and replay quiet.
                 response = ""
+            elif response.strip():
+                response += _error_after_text_notice(_plain_stop)
         else:
 
             async def _capture_completion(completion: Any) -> None:
                 _raw_dispositions.append(completion.disposition)
+
+            from kiro_crew.wrapper_chain import effective_agent
 
             approval = self._interactive_approval("autonudge", nudge_key=key)
             sessions = self.sessions
@@ -349,6 +384,8 @@ async def _fire_slack_inner_nudge(
                     session_key=key,
                     agent=_get_agent_for_session(key) or "",
                     unattended=True,
+                    # The agent that serves the thread, so a bound grant's launch is checked.
+                    served_agent=effective_agent(client),
                 ),
                 directive_consumer=build_directive_consumer(
                     session_key=key,
@@ -374,7 +411,8 @@ async def _fire_slack_inner_nudge(
                 # other channel constructors.
                 audit_session_key=key,
                 audit_agent=_get_agent_for_session(key) or "kirocrew",
-                hook_agent=_get_agent_for_session(key) or "",
+                # The live session's agent, as the plain wake reads it.
+                hook_agent=read_effective_agent(client) or _get_agent_for_session(key) or "",
                 is_new_session=is_new,
             )
             response = await asyncio.wait_for(
@@ -501,8 +539,7 @@ async def _fire_slack_inner_nudge(
     # turn itself already ran, so failures here don't fail the cycle).
     try:
         if response:
-            for part in render_for_slack(response):
-                await self.slack.post_message(channel, part, thread_ts)
+            await post_reply_text(self.slack, channel, response, thread_ts)
     except Exception:
         logger.exception("AutoNudge: slack posting failed for %s (turn ran)", key)
     # Persist for dashboard replay (mirrors subagent Slack injection).
@@ -555,7 +592,10 @@ async def _fire_dm_nudge(
        find this loop. Retire instead of firing into the wrong generation.
 
     Then a busy session is a SKIP rather than a queue, so a cycle is not
-    counted while the human's own turn is running.
+    counted while the human's own turn is running. A person's turn can take the
+    session after that check, so the dispatcher refuses the nudge where it would
+    steer or queue it (``turn_ceiling.refuse_generated_turn``), and that is a
+    SKIP too: the nudge never joins the person's queued messages.
 
     A retirement only happens for a plain nudge (``wake_message is None``).
     A structured monitor wake reports ``UNAVAILABLE`` and leaves the
@@ -685,6 +725,7 @@ async def _fire_dm_nudge(
                 dispatcher.handle_message(synthetic, **dispatch_kwargs),
                 timeout=_NUDGE_TURN_TIMEOUT,
             )
+            refused = turn_ceiling.generated_turn_refused()
         if wake_message is not None:
             return (
                 dispatch_result
@@ -693,7 +734,9 @@ async def _fire_dm_nudge(
             )
         if completion_hook is not None and isinstance(dispatch_result, MonitorDispatchResult):
             return dispatch_result is MonitorDispatchResult.DISPATCHED
-        return True
+        # A turn took the session after the busy check above, so the dispatcher
+        # refused the nudge at its own: the same skip.
+        return not refused
     except Exception:
         logger.exception(
             "AutoNudge: %s nudge failed for %s (loop %s)",

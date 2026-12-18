@@ -26,7 +26,7 @@ export default function MarkdownWidget({ body, title, slug, messageTs, slotKey, 
   // An empty title falls back to the hook's default artifact name.
   const artifact = useWidgetArtifact({ body, title: title || undefined, slug, messageTs, slotKey })
   return (
-    <section className="group my-2 rounded-lg border border-border bg-bg-elevated/40 px-3 py-2" data-testid="markdown-widget" aria-label={title || undefined}>
+    <section className="group my-2 rounded-lg border border-border bg-bg-elevated/40 px-3 py-2" data-testid="markdown-widget" data-fills-bubble="" aria-label={title || undefined}>
       <div className="mb-1 flex items-center justify-between">
         <WidgetArtifactTitle title={title || ''} artifact={artifact} className="text-[12px] font-semibold text-muted truncate" />
         <IconButtonGroup reveal>

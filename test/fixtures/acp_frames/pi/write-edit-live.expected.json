@@ -16,7 +16,7 @@
         "list": {}
       }
     },
-    "agent_version": "0.0.34",
+    "agent_version": "0.0.35",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -32,7 +32,7 @@
         },
         "title": "write",
         "tool_call_id": "call_1_0",
-        "tool_input": "{\n  \"content\": \"hello\\n\",\n  \"path\": \"probe.txt\"\n}",
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"content\": \"hello\\n\"\n}",
         "tool_kind": "edit",
         "wire_title": "write"
       }
@@ -50,7 +50,7 @@
           "path": "probe.txt"
         },
         "tool_call_id": "call_1_0",
-        "tool_input": "{\n  \"content\": \"hello\\n\",\n  \"path\": \"probe.txt\"\n}"
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"content\": \"hello\\n\"\n}"
       }
     ],
     "frame": "session/update",
@@ -85,7 +85,7 @@
         },
         "title": "edit",
         "tool_call_id": "call_2_0",
-        "tool_input": "{\n  \"edits\": [\n    {\n      \"newText\": \"hello world\",\n      \"oldText\": \"hello\"\n    }\n  ],\n  \"path\": \"probe.txt\"\n}",
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"edits\": [\n    {\n      \"oldText\": \"hello\",\n      \"newText\": \"hello world\"\n    }\n  ]\n}",
         "tool_kind": "edit",
         "wire_title": "edit"
       }
@@ -108,7 +108,7 @@
           "path": "probe.txt"
         },
         "tool_call_id": "call_2_0",
-        "tool_input": "{\n  \"edits\": [\n    {\n      \"newText\": \"hello world\",\n      \"oldText\": \"hello\"\n    }\n  ],\n  \"path\": \"probe.txt\"\n}"
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"edits\": [\n    {\n      \"oldText\": \"hello\",\n      \"newText\": \"hello world\"\n    }\n  ]\n}"
       }
     ],
     "frame": "session/update",

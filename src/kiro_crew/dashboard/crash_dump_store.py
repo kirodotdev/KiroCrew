@@ -462,6 +462,11 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
     One live, identity-matching PID is NOT a live owner: the supervisor an
     in-app restart through a supervising launcher leaves behind. See
     :func:`_is_this_gateways_exec_supervisor`.
+
+    Nor is this process's own PID always one: an exec in place keeps the pid and its
+    start identity, and each image it replaced marked its dump clean just before the
+    exec closed that dump's fd. So an own-PID dump with a marker reads as dead unless
+    it is the dump this image opened; one with no marker keeps the conservative answer.
     """
     owner = _dump_owner(dump_path)
     if owner is None:
@@ -480,7 +485,10 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
         ):
             return False  # PID recycled: live process is not the owner
     if pid == os.getpid():
-        return True
+        active = _active_dump_file
+        if active is not None and active.path == dump_path:
+            return True
+        return not os.path.lexists(_clean_exit_marker(dump_path))
     if not is_pid_alive(pid):
         return False
     if _is_this_gateways_exec_supervisor(pid):
@@ -496,9 +504,40 @@ def _owner_foreign(dump_path: Path) -> bool:
     home, whose faulthandler still holds this file's fd — deleting the path
     would send its future stall evidence to an unreachable inode. Files with
     no attributable owner carry no such risk and stay reapable.
+
+    A foreign domain is also what this machine's own old dumps look like after
+    a host rename; :func:`rotate_dumps` tells the two apart by
+    :data:`FOREIGN_DUMP_KEEP_SECS`.
     """
     owner = _dump_owner(dump_path)
     return owner is not None and owner[1] is not None and owner[1] != _pid_domain()
+
+
+#: How long a dump that names a foreign PID domain stays out of rotation, by its
+#: modification time. A running gateway rewrites its own dump's header whenever
+#: its armed stall alarm's deadline moves (:func:`record_alarm_due`), which every
+#: heartbeat does, so a foreign dump unchanged for this long almost always has no
+#: live owner: it is a host that went away or this machine under an old host name.
+#: Without the limit those dumps would stay in the directory for good.
+#: shortcut: three rare cases read a live other host's dump as old: this host's
+#: clock set more than this far ahead, the other gateway paused (host asleep,
+#: frozen) for longer, or its alarm failing to re-arm (the header is then never
+#: rewritten). What is lost is that gateway's next stall dump, never user data;
+#: upgrade to a liveness file the other host renews if a shared data home hits one.
+FOREIGN_DUMP_KEEP_SECS = 7 * 24 * 3600
+
+
+def _recent(dump_path: Path, now: float) -> bool:
+    """True when *dump_path* was written less than :data:`FOREIGN_DUMP_KEEP_SECS` ago.
+
+    A modification time ahead of *now* (a clock moved back) counts as recent,
+    and so does a file that vanished meanwhile: both keep the file.
+    """
+    try:
+        mtime = dump_path.stat().st_mtime
+    except OSError:
+        return True
+    return now - mtime < FOREIGN_DUMP_KEEP_SECS
 
 
 def sweep_stale_dumps(
@@ -522,7 +561,7 @@ def sweep_stale_dumps(
       (same host and, on Linux, same PID namespace — a PID recorded by a
       gateway on another host sharing the data home, or in another PID
       namespace, cannot be liveness-checked locally and is left alone), and
-    * that PID is confirmed no longer alive (a live PID means a concurrently
+    * its owner is confirmed gone by :func:`_owner_alive` (a live PID means a concurrently
       running gateway on this data home still owns the file — e.g. an
       isolated pod or an overlapping restart — so it is left alone), and
     * its owner left the clean-exit marker (:func:`record_clean_exit`), or its
@@ -569,6 +608,7 @@ def rotate_dumps(
     dumps_dir: Path | None = None,
     *,
     is_pid_alive: Callable[[int], bool] = pid_exists,
+    now: Callable[[], float] = time.time,
 ) -> int:
     """Remove dumps if count exceeds max_dumps.  Returns number removed.
 
@@ -579,21 +619,31 @@ def rotate_dumps(
     stall evidence alive as long as possible when empty startup files share the
     directory. A victim's clean-exit marker goes with it.
 
-    A dump whose ``# PID:`` owner is this process, or is confirmed alive in
+    A dump whose ``# PID:`` owner is this running image, or is confirmed alive in
     this PID domain, is never a victim: faulthandler holds that file's fd for
     the owning session's whole lifetime, so unlinking it would send any later
     stall evidence to an unreachable inode. Every live gateway's active dump
     is header-only until it wedges — exactly the class sacrificed first.
     A dump whose header names a FOREIGN-domain owner (another host or PID
-    namespace sharing the data home) is also never a victim: its owner may be
-    alive with faulthandler holding the fd, and that cannot be checked from
-    here — its own domain's rotation reaps it. Dumps with NO attributable
+    namespace sharing the data home) and that was written within
+    :data:`FOREIGN_DUMP_KEEP_SECS` is never a victim and does not count toward
+    the cap: its owner may be alive with faulthandler holding the fd, and that
+    cannot be checked from here, while counting it would make this host's own
+    newest dumps the ones removed. An older foreign dump has no live owner (this
+    machine under an old host name, or a host that went away) and is ranked
+    like any other dump whose owner is gone. Dumps with NO attributable
     owner (no/corrupt PID line, legacy domain-less headers) stay
     rotation-eligible and are ranked purely by content — under cap pressure
     they are removed just as the pre-sweep rotation removed them, so
     unattributable files cannot pile up unboundedly.
     """
-    dumps = _list_dumps(dumps_dir)
+    current = now()
+    # A recent foreign-domain dump (another host/namespace sharing the data
+    # home) cannot be liveness-checked here, and if its owner IS alive its
+    # faulthandler holds this file's fd: unlinking the path would send its
+    # future stall evidence to an unreachable inode. It is left out of both the
+    # count and the victims, so it cannot push this host's own dumps out either.
+    dumps = [p for p in _list_dumps(dumps_dir) if not (_owner_foreign(p) and _recent(p, current))]
 
     def _sacrifice_order(dumps: list[Path]) -> list[Path]:
         header_only: list[Path] = []
@@ -604,13 +654,6 @@ def rotate_dumps(
             alive = _owner_alive(p, is_pid_alive)
             if alive is True:
                 continue  # a live session still owns this fd — never a victim
-            if _owner_foreign(p):
-                # A foreign-domain owner (another host/namespace sharing the
-                # data home) cannot be liveness-checked here, and if it IS
-                # alive its faulthandler holds this file's fd — unlinking the
-                # path would send its future stall evidence to an unreachable
-                # inode. Its own gateway's rotation reaps it in its domain.
-                continue
             try:
                 if not _is_header_only(p):
                     stacked.append(p)
@@ -716,13 +759,12 @@ def record_alarm_due(dump: object, due_epoch: float | None) -> None:
 
     ``None`` says no alarm is armed. The value has a fixed width, so the
     header keeps its length and line count (``_is_header_only`` counts lines),
-    and ``os.pwrite`` leaves the file offset faulthandler writes at alone.
+    and the write leaves the file offset faulthandler writes at alone.
     The alarm dump that follows a stall then holds both the time the alarm
     was due and, as the file's modification time, the time it fired.
-    Where ``os.pwrite`` does not exist (Windows, which has no process alarm)
-    nothing is written. Never raises.
+    Never raises.
     """
-    if not isinstance(dump, DumpFile) or not hasattr(os, "pwrite"):
+    if not isinstance(dump, DumpFile):
         return
     offset = dump._due_offset
     if offset is None:
@@ -731,9 +773,29 @@ def record_alarm_due(dump: object, due_epoch: float | None) -> None:
     if len(value) != _ALARM_DUE_WIDTH:
         return
     try:
-        os.pwrite(dump.fileno(), value.encode("ascii"), offset)
+        _write_at(dump, value.encode("ascii"), offset)
     except OSError:
         logger.debug("could not record the stall alarm's due time", exc_info=True)
+
+
+def _write_at(dump: DumpFile, data: bytes, offset: int) -> None:
+    """Write *data* at *offset* of *dump* without moving its fd's file position.
+
+    Windows has no ``os.pwrite``, and faulthandler's timer thread arms there
+    too, so the value goes through a second handle on the same path: it has
+    its own position, and the dump's fd keeps the one faulthandler writes at.
+    No ``O_CREAT``: a dump removed meanwhile is not brought back.
+    """
+    if hasattr(os, "pwrite"):
+        os.pwrite(dump.fileno(), data, offset)
+        return
+    flags = os.O_WRONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    fd = os.open(str(dump.path), flags)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, data)
+    finally:
+        os.close(fd)
 
 
 def _alarm_due(dump_path: Path) -> int | None:
@@ -773,7 +835,7 @@ def dump_host_pause_secs(dump_path: Path) -> float | None:
     due time and the file's modification time, is that pause.
 
     None for a dump without stacks, a header that records no due time (an
-    older build, Windows, no alarm armed), or an alarm that fired on time.
+    older build, no alarm armed), or an alarm that fired on time.
     """
     try:
         if _is_header_only(dump_path):
@@ -1285,8 +1347,8 @@ def _healthy_marker_path(dumps_dir: Path | None = None) -> Path:
     return (dumps_dir or get_dumps_dir()) / HEALTHY_MARKER_NAME
 
 
-def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
-    """Read the marker without letting its path decide how long this takes.
+def _read_healthy_marker(dumps_dir: Path | None = None) -> tuple[str, float]:
+    """Read the marker and its mtime without letting its path decide how long it takes.
 
     The marker sits in the data home's dumps directory, which the agent can
     write to. ``read_text`` would FOLLOW a symlink planted at that name and
@@ -1304,9 +1366,10 @@ def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
         _healthy_marker_path(dumps_dir), nonblocking=True, links_only=True
     )
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return ""
-        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace")
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "", 0.0
+        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace"), info.st_mtime
     finally:
         os.close(fd)
 
@@ -1361,7 +1424,7 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         pid, domain, start_id = owner
         if domain is None or start_id is None:
             return False
-        raw = _read_healthy_marker(dumps_dir).strip()
+        raw = _read_healthy_marker(dumps_dir)[0].strip()
         parts = raw.split()
         if len(parts) != 3:
             return False
@@ -1369,5 +1432,26 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         if m_start == "-":
             return False
         return m_pid == str(pid) and m_domain == domain and m_start == start_id
+    except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
+        return False
+
+
+def later_boot_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -> bool:
+    """Did a gateway in the dump's PID domain finish starting up after *dump_path*'s stall?
+
+    The marker holds only the newest gateway that reached a serving state, so
+    once a recovery boot comes up healthy it names that boot, not the dump's
+    own writer. A marker written after the dump's last write (the stall) says a
+    whole startup battery ran in that PID domain since. Same asymmetry as
+    :func:`dump_owner_reached_healthy`: a dump header without a PID domain, a
+    marker from another domain, or a marker not strictly newer answer False.
+    """
+    try:
+        owner = _dump_owner(dump_path)
+        if owner is None or owner[1] is None:
+            return False
+        raw, marker_mtime = _read_healthy_marker(dumps_dir)
+        parts = raw.split()
+        return len(parts) == 3 and parts[1] == owner[1] and marker_mtime > dump_path.stat().st_mtime
     except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
         return False

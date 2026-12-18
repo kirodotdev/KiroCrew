@@ -33,6 +33,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "strands"
 
@@ -217,6 +218,7 @@ async def test_an_approval_before_any_cancel_still_reaches_a_person(tmp_path) ->
 
 class _LiveProcess:
     returncode = None
+    pid = UNALLOCATABLE_PID
     stdin = stdout = stderr = None
 
 

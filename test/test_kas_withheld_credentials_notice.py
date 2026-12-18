@@ -22,6 +22,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_agents import (
     NOT_RUN_INSECURE_URL,
+    NOT_RUN_SCOPE_MUTED,
     WithheldOut,
     build_kas_custom_agents,
     to_client_custom_agent,
@@ -33,7 +34,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.providers.acp import AcpProvider
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 #: Values that must never reach the notice. Long enough to be unique.
 _REFERENCE_VALUE = "${GITLAB_PERSONAL_ACCESS_TOKEN}"
@@ -286,6 +287,36 @@ class TestTheNotice:
         """No key names to judge Share by, so the chat promises nothing."""
         spec = _servers(vendor={"command": "vendor-mcp", "env": ["not", "a", "map"]})
         assert withheld_credentials_notice(_collect(spec)) == ""
+
+    def test_an_app_servers_colon_name_is_named(self):
+        """An app mounts its servers as ``<app>:<server>``, so both the not-run
+        lines and the Share line name such a server instead of hiding it."""
+        withheld: WithheldOut = {
+            "notes:notes": ((), (NOT_RUN_SCOPE_MUTED,), False),
+            "notes:sync": (("GITLAB_API_URL",), ("env",), True),
+        }
+        not_run, share = withheld_credentials_notice(withheld).split("\n\n")
+        assert "• notes:notes\n" in not_run
+        assert share.startswith("ℹ notes:sync may be missing")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "scope/name",
+            "name with space",
+            "1 unnamed",
+            "a:b:c",
+            "notes:",
+            f"notes:{github_classic(seed=407)}",
+            f"password:{synth(16, seed=408)}",
+        ],
+    )
+    def test_any_other_server_name_stays_unnamed(self, name):
+        """Another shape, a credential-shaped part, or a whole name the redactor
+        changes is never printed."""
+        notice = withheld_credentials_notice({name: ((), (NOT_RUN_SCOPE_MUTED,), False)})
+        assert "• (unnamed)\n" in notice
+        assert name not in notice
 
 
 @pytest.fixture

@@ -12,6 +12,8 @@ checked. The host check itself is replaced here: its kernel evidence is
 from __future__ import annotations
 
 import asyncio
+import threading
+from collections.abc import Coroutine
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -19,6 +21,7 @@ import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard import token_auth
+from kiro_crew.testing.wait import finished
 
 SECRET = "internal-secret-sessionless"
 INTERNAL = frozenset({"/api/crons"})
@@ -341,6 +344,118 @@ async def test_log_counts_and_timestamps_evict_the_same_oldest_pair(
         ("kirocrew-crew-log", "/api/crons"): clock.now,
         ("kirocrew-debug", "/api/crons"): clock.now,
     }
+
+
+@pytest.mark.asyncio
+async def test_log_mode_admits_unchecked_while_every_lookup_slot_is_taken(
+    monkeypatch: pytest.MonkeyPatch, sel_rows: list
+) -> None:
+    from kiro_crew.dashboard import token_auth_sessionless as owner
+
+    _mode(monkeypatch, "log")
+    loop = asyncio.get_running_loop()
+    lookups: list[asyncio.Future[bool]] = []
+
+    def _lookup(_executor: Any, _func: Any, _request: Any) -> asyncio.Future[bool]:
+        future: asyncio.Future[bool] = loop.create_future()
+        lookups.append(future)
+        return future
+
+    monkeypatch.setattr(loop, "run_in_executor", _lookup)
+
+    def _check() -> Coroutine[Any, Any, bool]:
+        return token_auth.sessionless_internal_call_refused(
+            _request({"X-Internal-Caller": "kirocrew-dashboard"}),
+            "/api/crons",
+            capability_granted=False,
+        )
+
+    held = [asyncio.ensure_future(_check()) for _ in range(owner._MAX_LOG_LOOKUPS_IN_FLIGHT)]
+    for _ in range(100):
+        if len(lookups) == owner._MAX_LOG_LOOKUPS_IN_FLIGHT:
+            break
+        await asyncio.sleep(0)
+    else:
+        pytest.fail(f"held checks started {len(lookups)} lookups")
+    for _ in range(2):
+        assert await finished(_check(), "a check with every lookup slot taken") is False
+    assert len(lookups) == owner._MAX_LOG_LOOKUPS_IN_FLIGHT
+    assert owner._SESSIONLESS_UNCHECKED == {("kirocrew-dashboard", "/api/crons"): 2}
+    rows = [r for r in sel_rows if r["operation"] == "internal_auth.sessionless_caller"]
+    assert [(r["outcome"], r["caller"], r["resources"]) for r in rows] == [
+        ("unchecked", "kirocrew-dashboard", "/api/crons")
+    ]
+    for pending in lookups:
+        pending.set_result(False)
+    results = await finished(asyncio.gather(*held), "the held checks")
+    assert results == [False] * owner._MAX_LOG_LOOKUPS_IN_FLIGHT
+    assert owner._log_lookups_in_flight == 0
+    assert token_auth._SESSIONLESS_COUNTS[("kirocrew-dashboard", "/api/crons")] == (
+        owner._MAX_LOG_LOOKUPS_IN_FLIGHT
+    )
+
+
+@pytest.mark.asyncio
+async def test_enforce_mode_checks_a_call_even_with_every_log_slot_taken(
+    monkeypatch: pytest.MonkeyPatch, sel_rows: list, host: dict
+) -> None:
+    from kiro_crew.dashboard import token_auth_sessionless as owner
+
+    _mode(monkeypatch, "enforce")
+    monkeypatch.setattr(owner, "_log_lookups_in_flight", owner._MAX_LOG_LOOKUPS_IN_FLIGHT)
+    assert await token_auth.sessionless_internal_call_refused(
+        _request({}), "/api/crons", capability_granted=False
+    )
+    assert host["asked"] == 1
+    assert not owner._SESSIONLESS_UNCHECKED
+
+
+@pytest.mark.asyncio
+async def test_a_failed_log_lookup_gives_its_slot_back(
+    monkeypatch: pytest.MonkeyPatch, sel_rows: list
+) -> None:
+    from kiro_crew.dashboard import token_auth_sessionless as owner
+
+    _mode(monkeypatch, "log")
+
+    def _broken(_request: object) -> bool:
+        raise RuntimeError("process table unreadable")
+
+    monkeypatch.setattr(token_auth, "_caller_on_host", _broken)
+    with pytest.raises(RuntimeError):
+        await token_auth.sessionless_internal_call_refused(
+            _request({}), "/api/crons", capability_granted=False
+        )
+    assert owner._log_lookups_in_flight == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["log", "enforce"])
+async def test_the_check_does_not_wait_behind_a_busy_token_mint_pool(
+    monkeypatch: pytest.MonkeyPatch, sel_rows: list, host: dict, mode: str
+) -> None:
+    # Every mint-pool worker blocked, as a burst of slow peer lookups leaves it: the
+    # internal-call check must still answer, or it queues the mint behind it.
+    from kiro_crew.executors import _MAX_LOCAL_AUTH_WORKERS, local_auth_executor
+
+    _mode(monkeypatch, mode)
+    host["on_host"] = True
+    release = threading.Event()
+    pool = local_auth_executor()
+    blockers = [pool.submit(release.wait) for _ in range(_MAX_LOCAL_AUTH_WORKERS)]
+    try:
+        refused = await finished(
+            token_auth.sessionless_internal_call_refused(
+                _request({}), "/api/crons", capability_granted=False
+            ),
+            "the check with every mint-pool worker blocked",
+        )
+    finally:
+        release.set()
+        for blocker in blockers:
+            blocker.result(timeout=30)
+    assert refused is False
+    assert host["asked"] == 1
 
 
 class TestTheMode:

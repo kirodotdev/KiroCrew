@@ -247,11 +247,16 @@ _FIND_STOPWORDS = frozenset(
 )
 
 
+# shortcut: two texts per registry row keeps 2,048 rows cached; raise the size
+# when the packaged registry outgrows that (test_find_setting_stem_cache.py's
+# packaged case then fails, as a full scan misses every cached text).
+@functools.lru_cache(maxsize=4096)
 def _stems(text: str) -> frozenset[str]:
     """The words of *text* and their stems, split on anything not a letter or digit
     (so ``_``, ``-`` and ``.`` in an id or config key break words too). The raw
     word stays in, so ``providers`` (stem ``provider``) still finds ``provider``
-    (stem ``provid``)."""
+    (stem ``provid``). Cached per text: :func:`find_settings` stems the same
+    packaged registry rows on every call."""
     return frozenset(t for w in re.findall(r"[a-z0-9]+", text.lower()) for t in (w, _stem(w)))
 
 
@@ -486,7 +491,10 @@ def non_default_settings() -> list[dict[str, Any]]:
 
     pairs: dict[str, tuple[Any, Any]] = {}
     _flatten_like(
-        _jsonable(KiroCrewConfig().to_dict()), _jsonable(KiroCrewConfig.load().to_dict()), "", pairs
+        _jsonable(KiroCrewConfig().to_dict()),
+        _jsonable(KiroCrewConfig.load().to_dict(live=True)),
+        "",
+        pairs,
     )
     registry = _registry_by_config_key()
     rows = []

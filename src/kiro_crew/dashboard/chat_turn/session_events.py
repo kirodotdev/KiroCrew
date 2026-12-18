@@ -4,7 +4,8 @@
 (``_on_todo_update``), a model fallback hop (``_on_model_fallback``, whose refusal hop
 drops the refused model's text, put back by the end-of-turn ``_restore_refused_text``)
 and a notice its harness reported (``_on_harness_notice``, with the end-of-turn
-``_finish_harness_notices``)."""
+``_finish_harness_notices``), or that its stream sent nothing for a minute after the
+prompt (``_arm_first_event_notice``)."""
 
 from __future__ import annotations
 
@@ -26,6 +27,9 @@ from kiro_crew.runtime_ownership import is_shared_chat_runtime
 from kiro_crew.security import redact
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from typing import Any
+
     from kiro_crew.dashboard.chat_runner import (
         STOP_REASON_REFUSAL,
         KiroCrewConfig,
@@ -38,10 +42,13 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
         _flush_segment,
+        _redact_segment_unkept,
+        _reset_segment_text,
     )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
         _current_binding,
@@ -61,13 +68,17 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     _compaction_completed = turn._compaction_completed
     _compaction_dropped_leak = turn._compaction_dropped_leak
     _compaction_started = turn._compaction_started
-    _deferred_cut_text = turn._deferred_cut_text
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _wsred = turn._wsred
     saw_compaction = turn.saw_compaction
     slot = turn.slot
     state = turn.state
     logger.debug("Main loop: compaction event text=%r", event.text)
+    # A harness that compacts on its own runs the summary inside this prompt; a
+    # responsive send's cancel would abort it, so the send waits until a terminal.
+    harness = getattr(turn.client, "harness_managed_compaction_backend", None)
+    if isinstance(harness, str) and harness:
+        turn._responsive_turn.harness_compacting = event.text == "started"
     if event.text == "started":
         # Show the compacting state (input disabled, hourglass) for
         # an AUTOMATIC mid-turn compaction too, not only from the
@@ -107,7 +118,7 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         not event.synthesized
         and event.text in ("completed", "failed")
         and turn.assistant_text.strip()
-        and turn.assistant_text.startswith(_deferred_cut_text)
+        and turn.assistant_text.startswith(turn._deferred_cut_text)
     ):
         _compaction_dropped_leak = _compaction_dropped_leak or has_leaked_tool_call(
             turn.assistant_text
@@ -116,8 +127,7 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn.assistant_text = ""
-        _deferred_cut_text = ""
-        turn._deferred_cut_text = _deferred_cut_text
+        turn._deferred_cut_text = ""
         _turn_flushed_visible_text = True
         turn._turn_flushed_visible_text = _turn_flushed_visible_text
         _wsred.reset()
@@ -128,6 +138,10 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
             _compaction_completed = True
             turn._compaction_completed = _compaction_completed
             _restore_skills_context_after_compaction(turn)
+            # The rest of this turn runs on the summary: send the session's
+            # pinned memory now, not only on the next prompt. Scheduled, so this
+            # phase stays free of suspension points.
+            _schedule_pinned_memory(turn, event)
         turn._produced_visible_output = True
         if not event.synthesized:
             # A REAL mid-turn terminal IS a segment boundary: text
@@ -159,6 +173,57 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
             turn._compaction_dropped_leak = _compaction_dropped_leak
             _drop_wire_tail(turn)
             turn.assistant_text = _cleared_segment_text(slot)
+            # Text that did not start with the deferred segment is dropped
+            # here, so that deferral ends here too (see _cut_segment).
+            turn._deferred_cut_text = ""
+
+
+def _schedule_pinned_memory(turn: _ChatTurn, event) -> bool:
+    """Start :func:`_steer_pinned_memory` after a real ``completed`` compaction terminal.
+
+    A synthesized terminal is made once the turn has ended, so there is no running
+    turn to steer into. A person's own ``/compact`` has none either: the turn is
+    the compaction, so the steer waits in the backend and reaches the next prompt
+    as a message from the person. That prompt sends the block anyway. The task is
+    held by the gateway's task set.
+    """
+    if event.text != "completed" or event.synthesized:
+        return False
+    if getattr(getattr(turn, "slot", None), "_compact_command_turn", False) is True:
+        return False
+    task = asyncio.create_task(_steer_pinned_memory(turn))
+    tasks = getattr(turn.state, "_background_tasks", None)
+    if isinstance(tasks, set):
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+    return True
+
+
+async def _steer_pinned_memory(turn: _ChatTurn) -> bool:
+    """Steer the session's pinned memory into the turn a backend compacted mid-turn.
+
+    The host-notice path (``_steer_repeat_loop_notice``, which holds the capability
+    gate): ``client.steer`` with the automation origin, bounded by
+    ``STEER_NOTICE_BOUND_SECS``, and only where the client says it can steer a
+    running turn (``supports_refusal_steer``). Never ``steer_into_running_turn``,
+    which changes the turn's owner flags and writes a ``nudge`` row. Best effort:
+    the next prompt re-sends them either way.
+    """
+    from kiro_crew import pinned_memory
+
+    client = turn.client
+    if not turn.session_key:
+        return False
+    # A temporary session reads nothing; an incognito one reads its set like the
+    # next prompt does, so only the read block withholds it here.
+    if getattr(turn.slot, "blocks_reads", False):
+        return False
+    try:
+        text = await asyncio.to_thread(pinned_memory.midturn_text, turn.session_key)
+    except Exception:
+        logger.debug("pinned memory could not be read", exc_info=True)
+        return False
+    return await _steer_repeat_loop_notice(client, text)
 
 
 def _foreign_shared_clear(turn: _ChatTurn, event) -> bool:
@@ -265,7 +330,11 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     slot._disk_older_count += foreign
     slot._disk_older_durable_count += foreign
     _drop_wire_tail(turn)
-    turn.assistant_text = _cleared_segment_text(slot)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.drop(state, slot.key)
+    _reset_segment_text(turn)
     turn._produced_visible_output = True
     # slot_clear FIRST: it wipes the client's message list, so the
     # confirmation row must be delivered after it on every path
@@ -506,7 +575,11 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
         turn.selected_binding = selected_binding
         _drop_wire_tail(turn)
-        turn.assistant_text = _cleared_segment_text(slot)
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.drop(state, slot.key)
+        _reset_segment_text(turn)
         turn._produced_visible_output = True
         slot.append(
             "assistant",
@@ -575,6 +648,10 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
     slot = turn.slot
     slot.purge_chunks()
     _drop_wire_tail(turn)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.drop(turn.state, slot.key)
     if turn.assistant_text.strip():
         # Kept, so a refusal nothing recovered still shows the provider's own words.
         turn._refused_segment = (
@@ -583,7 +660,7 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
             slot.segment_shown_sha,
             slot.segment_removed,
         )
-    turn.assistant_text = _cleared_segment_text(slot)
+    _reset_segment_text(turn)
 
 
 def _restore_refused_text(turn: _ChatTurn) -> None:
@@ -600,6 +677,17 @@ def _restore_refused_text(turn: _ChatTurn) -> None:
         slot.segment_shown_sha,
         slot.segment_removed,
     ) = turn._refused_segment
+    # The hop withdrew it from the Crew API chat stream too; it is the reply again,
+    # redacted as one text as its saved row will be: per-delta redaction can leave a
+    # value split across two deltas whole. That pass empties the segment's raw copy,
+    # which the turn's final flush still redacts from, so the copy is put back, and
+    # its reveal handles go to a map nobody keeps: the flush mints the row's own.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    copy = slot.segment_raw_text, slot.segment_shown_sha, slot.segment_removed
+    shown, _ = _redact_segment_unkept(slot, turn.assistant_text, _reveal_pending={})
+    slot.segment_raw_text, slot.segment_shown_sha, slot.segment_removed = copy
+    _live_stream.note_text(turn.state, slot.key, shown)
 
 
 #: Harness notice rows a turn holds while a reply segment is open. A notice past it
@@ -678,6 +766,86 @@ def _finish_harness_notices(turn: _ChatTurn) -> None:
         _release_harness_notices(turn)
     except Exception:  # noqa: BLE001 - teardown must not raise
         logger.warning("harness notice rows failed for %s", turn.slot.key, exc_info=True)
+
+
+#: Seconds a prompt's stream may stay without any event before the turn says so.
+FIRST_EVENT_NOTICE_S = 60.0
+
+
+def _arm_first_event_notice(turn: _ChatTurn) -> None:
+    """Start the wait after which a turn whose stream sent nothing gets a notice row.
+
+    Armed when the prompt's stream opens, so admission, a cold start and the prompt
+    build, which come before it, never set it off. Any stream event disarms it
+    (``_disarm_first_event_notice``): a text or thinking chunk, a tool call, a
+    permission request, or a harness notice such as Claude Code's retry row, which
+    already tells the person the harness is alive. Every exit of the turn disarms it
+    too. It fires at most once and only says so: no retry, no cancel. The wait is on
+    ``platform_compat.awake_now()``, which a host sleep does not advance.
+    """
+    from kiro_crew import platform_compat
+
+    turn._first_event_wait = asyncio.get_running_loop().call_later(
+        FIRST_EVENT_NOTICE_S, _post_first_event_notice, turn, platform_compat.awake_now()
+    )
+
+
+async def _disarming_first_event_notice(
+    turn: _ChatTurn, events: AsyncIterator[Any]
+) -> AsyncIterator[Any]:
+    """*events*, with the first-event notice disarmed the moment the stream ends.
+
+    A stream that fails or ends before its first event leaves the loop for a
+    recovery arm that can wait for a backoff longer than the notice's wait. The
+    stream did not stay silent there, so the notice must not land in that wait:
+    this ``finally`` runs before the error or the end reaches the runner.
+    """
+    try:
+        async for event in events:
+            yield event
+    finally:
+        _disarm_first_event_notice(turn)
+
+
+def _disarm_first_event_notice(turn: _ChatTurn) -> None:
+    """Cancel a pending first-event notice; nothing when none is pending."""
+    wait = turn._first_event_wait
+    if wait is not None:
+        turn._first_event_wait = None
+        wait.cancel()
+
+
+def _post_first_event_notice(turn: _ChatTurn, armed_at: float) -> None:
+    """The notice row for a stream that sent nothing for ``FIRST_EVENT_NOTICE_S``.
+
+    Held like a harness notice, so it never lands inside an open reply segment
+    (a recovery turn's slot can still end in one). Its sentence stays true after
+    the model answers, because the row stays in the transcript as the record of
+    the wait. Runs as a loop callback, so it never raises.
+    """
+    from kiro_crew import platform_compat
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    # The loop's timer counts a host sleep on Windows, so it can fire early.
+    left = FIRST_EVENT_NOTICE_S - (platform_compat.awake_now() - armed_at)
+    if left > 0:
+        turn._first_event_wait = asyncio.get_running_loop().call_later(
+            left, _post_first_event_notice, turn, armed_at
+        )
+        return
+    turn._first_event_wait = None
+    seconds = int(FIRST_EVENT_NOTICE_S)
+    try:
+        turn._held_harness_notices.append(
+            (
+                f"ℹ️ The model sent nothing back for {seconds} s after the message was sent.",
+                gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FIRST_EVENT_WAIT, seconds=seconds),
+            )
+        )
+        if not _segment_open(turn):
+            _release_harness_notices(turn)
+    except Exception:  # noqa: BLE001 - a loop callback must not raise
+        logger.warning("first-event notice failed for %s", turn.slot.key, exc_info=True)
 
 
 def _announce_channel_pinned_veto(slot, new_agent: str, pinned: str, gn) -> None:

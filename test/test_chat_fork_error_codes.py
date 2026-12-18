@@ -26,6 +26,7 @@ is the assertion that keeps it that way.
 
 from __future__ import annotations
 
+import asyncio
 import pathlib
 
 import pytest
@@ -243,8 +244,10 @@ async def test_a_parent_with_an_unrecognised_persisted_mode_is_refused(
     slot.append("user", "hello", "msg msg-u")
     slot.append("assistant", "hi", "msg msg-a")
     slot.drain()
-    _save_slot_to_history(state, slot, closed=False)
-    state.conversation_log.update_metadata("dashboard:forkable", {"memory_mode": "off"})
+    await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, "dashboard:forkable", {"memory_mode": "off"}
+    )
     del state._slots["forkable"]
     parent = _rehydrate_slot_from_history(state, "forkable")
     assert parent is not None and parent.memory_mode == "off"
@@ -395,6 +398,30 @@ async def test_the_over_capacity_refusal_names_no_numbers(tmp_path, monkeypatch)
     digits = [ch for ch in body["error"] if ch.isdigit()]
     assert not digits, f"refusal leaks numbers {digits}: {body['error']!r}"
     assert set(body) == {"error", "code"}, f"body grew beyond the contract: {sorted(body)}"
+
+
+@pytest.mark.asyncio
+async def test_a_corpus_whose_markers_push_the_copy_over_capacity_refuses(
+    tmp_path, monkeypatch
+) -> None:
+    """The guard counts the rows the fork COPIES, not only the visible turns.
+
+    A section marker travels with the turns it sits between, so a corpus of turns
+    that fits can still overflow the destination once its markers are added, and the
+    front-trim would drop the oldest copied turns."""
+    from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_fork._MAX_SLOT_MESSAGES", 5)
+    state = _seeded_state(tmp_path)
+    slot = state._slots["forkable"]
+    slot.append("user", "q0", "msg msg-u")
+    slot.append("assistant", "a0", "msg msg-a")
+    slot.append("user", "q1", "msg msg-u")
+    slot.append(SECTION_MARKER_ROLE, "— End of section: item —", "", meta={"label": "item"})
+    status, body = await _fork(state, "forkable", {})
+    assert status == 400, body
+    assert body["code"] == "fork_corpus_too_large"
 
 
 @pytest.mark.asyncio

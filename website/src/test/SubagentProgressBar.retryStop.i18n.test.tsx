@@ -91,7 +91,7 @@ describe('SubagentProgressBar — retry/stop header localisation', () => {
   })
 
   it('keeps the accessible name equal to the visible name in every authored language', async () => {
-    for (const lang of ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'zh-CN']) {
+    for (const lang of ['bn', 'de', 'es', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'ru', 'tr', 'zh-CN']) {
       await i18next.changeLanguage(lang)
       const visible = i18next.t(RETRY_KEY, { count: 2 }) as string
       // Guard the guard: an English fallback would make the checks below pass

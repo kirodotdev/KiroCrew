@@ -10,6 +10,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import (
     _make_command_job,
     _make_gw,
@@ -94,12 +95,16 @@ class TestScriptExecution:
         )
 
     @pytest.mark.asyncio
-    async def test_done_busy_store_defers_removal_not_dropped(self):
+    @pytest.mark.parametrize("refusal", ["busy", "unmoved"])
+    async def test_done_busy_store_defers_removal_not_dropped(self, refusal):
         """A busy store on the Done removal must hand off to defer_removal, not
         silently drop it (Arbiter BLOCK item 1). Otherwise the completed job
-        lingers enabled and re-fires."""
+        lingers enabled and re-fires. An old-location store that cannot move
+        refuses the removal the same way."""
         from kiro_crew.cron import CronStoreBusy
+        from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
+        error = CronStoreBusy("busy") if refusal == "busy" else CronStoreMigrationError("unmoved")
         gw = _make_gw()
         job = _make_script_job()
         captured_cb = None
@@ -111,6 +116,7 @@ class TestScriptExecution:
                 return_value={"status": "done", "message": "CR merged"},
             ),
             patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.sel"),
         ):
 
@@ -120,7 +126,7 @@ class TestScriptExecution:
                 svc = MagicMock()
                 svc.start = AsyncMock()
                 # First removal attempt hits a contended store.
-                svc.remove_job_async = AsyncMock(side_effect=CronStoreBusy("busy"))
+                svc.remove_job_async = AsyncMock(side_effect=error)
                 svc.defer_removal = MagicMock()
                 return svc
 
@@ -469,6 +475,7 @@ class TestFireTimeGatesScriptAndMessage:
             patch("kiro_crew.mcp_cron._vet_cron_capability_governance", return_value=cap),
             patch("kiro_crew.mcp_cron.resolve_script_path", return_value=("/tmp/x.py", "run")),
             patch("kiro_crew.mcp_cron._vet_script_file", return_value=script_vet) as mock_vet_file,
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.sel") as mock_sel,
         ):
 
@@ -557,6 +564,7 @@ class TestFireTimeGatesScriptAndMessage:
         with (
             patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
             patch("kiro_crew.mcp_cron._vet_cron_capability_governance", return_value=cap),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.sel") as mock_sel,
         ):
 
@@ -1251,8 +1259,10 @@ class TestUncapturedTemplateAgentChange:
     async def test_the_next_fire_binds_the_new_template(self, tmp_path):
         from kiro_crew.execution_context import read_session_execution
 
-        job = self._uncaptured_job_with_stable_record(
-            tmp_path, lambda for_store: for_store("", template_id="kirocrew")
+        job = await asyncio.to_thread(
+            self._uncaptured_job_with_stable_record,
+            tmp_path,
+            lambda for_store: for_store("", template_id="kirocrew"),
         )
         assert job.execution_context is None, "the uncaptured shape under test"
         gw = _make_gw_for_llm()
@@ -1270,7 +1280,8 @@ class TestUncapturedTemplateAgentChange:
         from kiro_crew.execution_context import read_session_execution
         from kiro_crew.memory_stores import UnknownMemoryStore
 
-        job = self._uncaptured_job_with_stable_record(
+        job = await asyncio.to_thread(
+            self._uncaptured_job_with_stable_record,
             tmp_path,
             lambda for_store: replace(for_store("", template_id="kirocrew"), app="some-app"),
         )

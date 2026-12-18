@@ -51,7 +51,8 @@ proves it may go, and every doubt keeps it:
    the kernel marks not dumpable (ssh-agent, gpg-agent, a setuid sudo): it is
    skipped like another user's process and named in the output, and only its
    command line, which anyone may read, counts; one that runs with file
-   capabilities stays unprovable. A tree that holds a socket
+   capabilities stays unprovable. A process that has exited, a zombie not
+   reaped yet included, holds nothing and is skipped. A tree that holds a socket
    file is always kept, because nothing in ``/proc`` ties a live socket to its
    file, so a socket such a process bound is covered too. A thread in another
    mount namespace prints its own view of every path: its working directory,
@@ -293,6 +294,22 @@ def _has_capabilities(proc: Path) -> bool:
     return False
 
 
+def _main_thread_exited(proc: Path) -> tuple[bool, int]:
+    """Whether ``/proc/<pid>/status`` shows an exited main thread, and its thread count.
+
+    ``State`` is then ``Z`` for a zombie, or ``X`` for one its parent is reaping
+    right now. ``Threads`` counts the exited main thread until the process is
+    reaped, so it reads 1 once every thread has exited.
+    """
+    fields = {}
+    for line in (proc / "status").read_bytes().split(b"\n"):
+        key, _sep, value = line.partition(b":")
+        fields[key] = value.split()
+    state, threads = fields.get(b"State", [b""]), fields.get(b"Threads", [b"1"])
+    letter = state[0].decode("ascii", "replace") if state else ""
+    return letter in platform_compat._LINUX_EXITED_STATES, int(threads[0])
+
+
 def _leader_exited(proc: Path) -> bool:
     """Whether ``/proc/<pid>/status`` shows a main thread that exited while others run.
 
@@ -301,12 +318,26 @@ def _leader_exited(proc: Path) -> bool:
     exactly as for a not-dumpable process, while the surviving threads still
     work in their own directories.
     """
-    fields = {}
-    for line in (proc / "status").read_bytes().split(b"\n"):
-        key, _sep, value = line.partition(b":")
-        fields[key] = value.split()
-    state, threads = fields.get(b"State", [b""]), fields.get(b"Threads", [b"1"])
-    return state[:1] == [b"Z"] and int(threads[0]) > 1
+    exited, threads = _main_thread_exited(proc)
+    return exited and threads > 1
+
+
+def _exited(proc: Path) -> bool:
+    """Whether every thread of the process at *proc* has exited, so it holds nothing.
+
+    That is so once it is reaped and its entry is gone, and before that too, while
+    it is a zombie its parent has not waited for. Its memory is gone then, so the
+    kernel hands its ``fd`` directory to root exactly as for a not-dumpable
+    process, and that owner alone would name it as one. An entry that cannot be
+    read answers False.
+    """
+    try:
+        exited, threads = _main_thread_exited(proc)
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    except OSError:
+        return False
+    return exited and threads <= 1
 
 
 def _hides_processes(proc_root: Path) -> bool:
@@ -326,7 +357,7 @@ def _hides_processes(proc_root: Path) -> bool:
         parts, described = fields.split(" "), tail.split(" ")
         if len(parts) < 5 or len(described) < 3 or described[0] != "proc":
             continue
-        if parts[4] != str(proc_root):
+        if _unescaped(parts[4]) != str(proc_root):
             continue
         for option in described[2].split(","):
             # Every hidepid mode but the default hides something (1, 2, 4,
@@ -340,6 +371,7 @@ def _hides_processes(proc_root: Path) -> bool:
 def _dir_owner(proc: Path) -> int:
     """The owner of ``/proc/<pid>/fd``: root for a process the kernel marks not dumpable.
 
+    Root as well for a process that has exited (see :func:`_exited`).
     Not ``/proc/<pid>`` itself: the kernel keeps that one directory owned by the
     process's effective uid whatever its dumpable state, so ``ssh-agent`` would
     look readable and then refuse every link.
@@ -550,12 +582,14 @@ def read_processes(proc_root: Path = Path("/proc"), uid: int | None = None) -> P
     user's whose ``/proc/<pid>/fd`` the kernel gave to another owner because it
     is not dumpable; those are listed in ``not_inspected``, and only their
     command line counts. One not dumpable because it runs with file
-    capabilities is counted as unreadable instead. A process that vanishes
-    mid-read is skipped. One of this user's that still cannot be read, which is
-    what another user namespace does, is counted and named, and makes every
-    tree unprovable. A thread in another mount namespace is also matched by
-    file identity (see :func:`_identities`), and every thread's mount table,
-    whatever its uid, is read for a mount of the tree.
+    capabilities is counted as unreadable instead. A process that has exited
+    (see :func:`_exited`) holds nothing and is skipped without being named,
+    whether it is gone or a zombie, and also when it exits mid-read. One of
+    this user's that still cannot be read, which is what another user namespace
+    does, is counted and named, and makes every tree unprovable. A thread in
+    another mount namespace is also matched by file identity (see
+    :func:`_identities`), and every thread's mount table, whatever its uid, is
+    read for a mount of the tree.
     """
     if not (proc_root / "self").exists():
         return ProcessView(uses=(), unreadable=0, available=False)
@@ -594,6 +628,8 @@ def read_processes(proc_root: Path = Path("/proc"), uid: int | None = None) -> P
                 continue
             comm = os.fsdecode((proc / "comm").read_bytes()).removesuffix("\n")
             dir_owner = _dir_owner(proc)
+            if dir_owner != uid and _exited(proc):
+                continue  # a zombie holds nothing, though its fd directory is root's
             capable = dir_owner != uid and uids[1] == uid and _has_capabilities(proc)
             orphaned = dir_owner != uid and _leader_exited(proc)
         except (FileNotFoundError, ProcessLookupError):
@@ -625,7 +661,9 @@ def read_processes(proc_root: Path = Path("/proc"), uid: int | None = None) -> P
         except (FileNotFoundError, ProcessLookupError):
             continue
         except OSError:
-            if dir_owner == uid:
+            # A process that exits after its fd directory was read as this user's
+            # refuses the reads that follow, and then holds nothing.
+            if dir_owner == uid and not _exited(proc):
                 unreadable.append(f"{comm} {name}")
             continue
         for kind, path in paths:
@@ -692,23 +730,23 @@ def _temp_root(resolved: Path, roots: Sequence[str]) -> Path | None:
 _MOUNTINFO = Path("/proc/self/mountinfo")
 
 
-def _mount_table(raw: bytes) -> list[tuple[str, str, str]]:
-    """``(mount point, maj:min, root)`` for each line of a ``mountinfo`` text (fields 5, 3, 4).
+def _unescaped(field: str) -> str:
+    """A ``mountinfo`` path field with its three-digit octal escapes (``\\040``) decoded.
 
-    The kernel writes a space, tab, newline or backslash in a path as a
-    three-digit octal escape (``\\040``), which is decoded here.
+    The kernel writes a space, tab, newline or backslash in a path that way.
     """
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _mount_table(raw: bytes) -> list[tuple[str, str, str]]:
+    """``(mount point, maj:min, root)`` for each line of a ``mountinfo`` text (fields 5, 3, 4)."""
     table: list[tuple[str, str, str]] = []
     # Only at LF: the kernel escapes that one, and str.splitlines would also cut a
     # path at CR, U+2028 or any other line boundary the kernel leaves as is.
     for line in os.fsdecode(raw).split("\n"):
         fields = line.split(" ")
         if len(fields) > 4:
-            point, root = (
-                re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
-                for field in (fields[4], fields[3])
-            )
-            table.append((point, fields[2], root))
+            table.append((_unescaped(fields[4]), fields[2], _unescaped(fields[3])))
     return table
 
 

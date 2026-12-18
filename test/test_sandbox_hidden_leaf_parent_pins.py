@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from adopted_notes_helpers import adopted_notes_lift
 
 from kiro_crew import sandbox, sandbox_plan
 from kiro_crew.apps import credential_masks
@@ -186,7 +187,7 @@ class TestARetiredLeafGuardsOnlyTheFoldersThatExist:
         Rendered for the backend's own spawn, the one that clones vaults there. Once a folder
         exists it is guarded like any parent, so no spawn can rename it.
         """
-        lifted = sandbox.app_declared_mask_targets(MD_NOTEBOOK_APP_NAME, builtin=True)
+        lifted = adopted_notes_lift(home=home)
         assert lifted, "the Notes backend lifted nothing, so this pins nothing"
         chain = ("workspace", f"workspace/{MD_NOTEBOOK_APP_NAME}")
         roots = (home, *(Path.home() / prefix for prefix in _CREW_HOME_PREFIXES))

@@ -57,7 +57,7 @@ _PDF_MAGIC = b"%PDF-"
 #: How long teardown waits for a child that ignored the deadline.
 _KILL_WAIT_SECS = 2.0
 #: Bytes of child stderr kept for the log line.
-_STDERR_TAIL = 512
+_STDERR_TAIL_BYTES = 512
 #: Bytes of fixed frame per stdout line (``{"label": "page NNNNN", "text": ""}``
 #: plus the newline); the read ceiling is sized from it.
 _LINE_FRAME_BYTES = 64
@@ -316,6 +316,6 @@ def _decode(
 
 
 def _protocol(err: bytes, why: str) -> PdfExtraction:
-    tail = err[-_STDERR_TAIL:].decode("utf-8", "replace")
+    tail = err[-_STDERR_TAIL_BYTES:].decode("utf-8", "replace")
     logger.warning("pdf_extract: %s; stderr tail: %r", why, tail)
     return _failed("protocol")

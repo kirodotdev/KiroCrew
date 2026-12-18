@@ -8,6 +8,7 @@ when botocore is absent; the skip reason names the missing piece.
 from __future__ import annotations
 
 import pytest
+from botocore_model_helpers import installed_service_model
 
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.microvm import api
@@ -27,11 +28,8 @@ def model():
     matching, so it fails rather than skips. It happens when a venv also installs
     ``container/requirements.txt``, which pins an older ``boto3``; CI keeps them apart.
     """
-    import botocore.session
-
-    session = botocore.session.get_session()
     try:
-        return session.get_service_model(_SERVICE)
+        return installed_service_model(_SERVICE)
     except Exception as exc:  # noqa: BLE001 - UnknownServiceError and friends
         pytest.fail(
             f"botocore {botocore.__version__} is installed but does not know {_SERVICE}, so "

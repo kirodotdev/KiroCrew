@@ -75,8 +75,11 @@ def _sqlite_logical_size(src: Path) -> int:
     ``st_size`` when the WAL holds committed pages, so the export's pre-pass budgets by
     it and never plans an archive import would refuse. Falls back to ``st_size``.
     """
+    # Imported here so the facade does not serve the name.
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
-        conn = sqlite3.connect(src.absolute().as_uri() + "?mode=ro", uri=True)
+        conn = sqlite3.connect(read_only_uri(src), uri=True)
         try:
             page_count = conn.execute("PRAGMA page_count").fetchone()[0]
             page_size = conn.execute("PRAGMA page_size").fetchone()[0]
@@ -102,7 +105,9 @@ def _backup_sqlite(src: Path, dst: IO[bytes]) -> int:
     memory, not the database. The temp file is removed before this
     returns, whether it succeeds or fails.
     """
-    src_conn = sqlite3.connect(src.absolute().as_uri() + "?mode=ro", uri=True)
+    from kiro_crew.sqlite_uri import read_only_uri
+
+    src_conn = sqlite3.connect(read_only_uri(src), uri=True)
     try:
         fd, tmp_name = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -282,7 +287,7 @@ def _walk_pinned(
 def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> int | None:
     """Open *target* without following a link at its name, and vet the descriptor.
 
-    Split out so :func:`_open_inside` can hold the ancestor pins across the whole
+    Split out so :func:`_open_contained_file` can hold the ancestor pins across the whole
     of it: the descriptor checks below are only worth anything while the path they
     were reached through is still the path that was verified.
 
@@ -384,7 +389,7 @@ def _add_from_fd(zf: zipfile.ZipFile, fd: int, arcname: str) -> None:
     """Stream the bytes behind *fd* into *zf* as *arcname*.
 
     ``ZipFile.write`` takes a NAME and opens it itself, which is the re-open
-    :func:`_open_inside` exists to remove, so the entry is built by hand instead.
+    :func:`_open_contained_file` exists to remove, so the entry is built by hand instead.
     Streaming rather than reading the file whole is deliberate: a workspace file
     has no size bound here, and the export copies one of any size.
 

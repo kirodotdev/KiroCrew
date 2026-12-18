@@ -12,14 +12,11 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_int
 from kiro_crew.config.sections_defaults import SectionReader
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Bounds for every integer knob, ``(lo, hi)``. A value outside is clamped.
 SHARED_CREW_BOUNDS: dict[str, tuple[int, int]] = {
@@ -64,8 +61,8 @@ class SharedCrewConfig:
         default=0,
         metadata=_meta(
             "Active Work Crew-Wide",
-            "Root executions the whole Crew runs at once. 0 uses the session start "
-            "gate's automatic width for this host." + SHARED_CREW_NEEDS_PREVIEW_HELP,
+            "Tasks the whole Crew runs at once. 0 means no Crew-wide limit."
+            + SHARED_CREW_NEEDS_PREVIEW_HELP,
         ),
     )
     containment_enabled: bool = field(
@@ -172,6 +169,10 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
     integer is clamped into :data:`SHARED_CREW_BOUNDS`, so a hand edit can narrow
     or widen a limit but never disable one.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     data = _safe_dict(raw)
     section = SectionReader(SharedCrewConfig, data)
     values: dict[str, Any] = {}
@@ -183,7 +184,7 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
             continue
         raw = data.get(name)
         if not isinstance(raw, bool):
-            logger.warning(
+            _warn_agent_field_once(
                 "config: 'dashboard.shared_crew.%s' is not true or false (got %s); "
                 "reading it as false",
                 name,
@@ -224,11 +225,22 @@ class EffectiveLimits:
         return {name: getattr(self, name) for name in self.__dataclass_fields__}
 
 
-def effective_limits(cfg: SharedCrewConfig, *, auto_crew_concurrency: int) -> EffectiveLimits:
-    """Resolve *cfg* against the host's automatic Crew width.
+#: What ``crew_concurrency == 0`` resolves to: the knob's own ceiling, so no
+#: Crew-wide limit binds before each person's own. A running turn mostly waits on
+#: the model; what a host cannot afford is many runtimes starting at once, and the
+#: session start gate and the subagent memory guard already bound that. Sizing
+#: this from the start gate's width (2 on a laptop) would let the whole Crew run
+#: only two turns, so a third message would wait out the queue expiry behind them.
+NO_CREW_LIMIT = SHARED_CREW_BOUNDS["crew_concurrency"][1]
 
-    ``crew_concurrency == 0`` takes *auto_crew_concurrency* (the session start
-    gate's own automatic value), subagents get twice the resolved Crew width,
+
+def effective_limits(
+    cfg: SharedCrewConfig, *, auto_crew_concurrency: int = NO_CREW_LIMIT
+) -> EffectiveLimits:
+    """Resolve *cfg*'s ``auto`` values.
+
+    ``crew_concurrency == 0`` takes *auto_crew_concurrency* (:data:`NO_CREW_LIMIT`
+    unless a caller sizes it), subagents get twice the resolved Crew width,
     and a per-person limit is never wider than the Crew's. The limits that are
     not knobs come from this module's constants.
     """
@@ -294,6 +306,7 @@ def load_shared_crew_config() -> SharedCrewConfig:
 
 __all__ = [
     "EffectiveLimits",
+    "NO_CREW_LIMIT",
     "SHARED_CREW_BOUNDS",
     "SHARED_CREW_EXPOSURE_FLAGS",
     "SHARED_CREW_FLAGS",

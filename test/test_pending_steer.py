@@ -579,6 +579,30 @@ def test_the_mcp_status_line_shows_steer_receipts():
     )
 
     assert "ab12cd34ef56ab12 pending-steer" in line
+    # A state the send reply already explained carries no gloss.
+    assert "unconfirmed" not in line
+
+
+def test_the_mcp_status_line_says_what_an_unconfirmed_steer_means():
+    """An ``unconfirmed`` receipt is neither delivered nor queued: the row says what to do."""
+    from kiro_crew.mcp_dashboard_session_runs import _status_activity_suffix
+
+    line = _status_activity_suffix(
+        {
+            "steer_receipts": [
+                {"steer_id": "ab12cd34ef56ab12", "state": "unconfirmed@2026-12-11T17:00:00Z"},
+                {"steer_id": "cd34ef56ab12cd34", "state": "unconfirmed@2026-12-11T16:00:00Z"},
+                {"steer_id": "ef56ab12cd34ef56", "state": "delivered@2026-12-11T15:00:00Z"},
+            ]
+        }
+    )
+
+    assert "ab12cd34ef56ab12 unconfirmed@2026-12-11T17:00:00Z" in line
+    assert "may not have run and it is not queued" in line
+    assert "session_read_message" in line
+    assert "send it again if the target did not act on it" in line
+    # Once per row, however many receipts read unconfirmed.
+    assert line.count("may not have run") == 1
 
 
 @pytest.mark.asyncio

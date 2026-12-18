@@ -24,6 +24,7 @@ from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.slack.agent_sessions.fence import note_message, turn_muted
 from kiro_crew.slack.channel_policy import require_channel
 from kiro_crew.slack.team_ids import use_channel_team_store
+from kiro_crew.slack.web_api import SlackRelayModeOff, async_web_client, relay_mode
 
 if TYPE_CHECKING:
     from kiro_crew.slack.agent_sessions.status import AgentSessionStatus
@@ -40,7 +41,8 @@ _HISTORY_PAGE_SIZE = 200
 
 # A Slack file fetch is the one outbound request that carries the bot token in
 # an ``Authorization`` header, and its URL is not ours: it is whatever
-# ``url_private_download`` / ``url_private`` the inbound event envelope carried.
+# ``url_private_download`` / ``url_private`` the inbound event envelope carried,
+# or ``files.info`` returned for a Slack Connect file.
 # So the host is constrained to Slack's own domain, which is the boundary that
 # makes attaching the credential safe at all — anything else is a request to
 # hand bot-level workspace access to a third party. Suffix-matched rather than
@@ -49,10 +51,10 @@ _HISTORY_PAGE_SIZE = 200
 # credential stays inside Slack either way.
 _SLACK_FILE_DOMAIN = "slack.com"
 
-# A download that stalls holds an ingest slot and a temp file. 60s is generous
-# for the 20 MiB document ceiling in ``messaging/attachments.py`` while still
-# bounded, where aiohttp's 5-minute default is not.
-_FILE_DOWNLOAD_TIMEOUT_SECS = 60
+# A stalled download holds an ingest slot and a temp file, so a silent peer is cut
+# at the idle bound; the total fits ``files._LIMITS``' 50 MiB cap at ~0.7 Mbit/s.
+_FILE_DOWNLOAD_TIMEOUT_SECS = 600
+_FILE_DOWNLOAD_IDLE_SECS = 60
 
 # Redirect hops ``download_file`` follows by hand. Slack's file and sign-in
 # redirects take one or two; more than this is a loop.
@@ -229,6 +231,24 @@ class SlackClientOps(ABC):
         """A message's permalink (``chat.getPermalink``), or ``""`` when unavailable."""
         return ""
 
+    async def create_canvas(self, channel: str, title: str, markdown: str) -> str:
+        """Make a canvas of the app's own, shown as a tab of *channel*; its id."""
+        return ""
+
+    async def replace_canvas(self, channel: str, canvas_id: str, markdown: str) -> None:
+        """Replace the whole document of a canvas :meth:`create_canvas` made for *channel*."""
+
+    async def set_canvas_read_only(self, channel: str, canvas_id: str) -> None:
+        """Lower *channel*'s access to the canvas to read."""
+
+    async def canvas_permalink(self, canvas_id: str) -> str:
+        """A canvas's permalink (``files.info``), or ``""`` when unavailable."""
+        return ""
+
+    async def file_info(self, file_id: str) -> dict:
+        """A file's own entry (``files.info``): name, type and download URL; ``{}`` when unavailable."""
+        return {}
+
     @abstractmethod
     async def upload_file(
         self,
@@ -325,6 +345,10 @@ class SlackClientOps(ABC):
         """Append a task_update chunk to a streaming message. Returns True on success."""
         return False
 
+    async def set_plan_title(self, channel: str, ts: str, title: str) -> bool:
+        """Retitle a streaming message's plan (a plan_update chunk). True on success."""
+        return False
+
     async def set_thread_status(self, channel: str, thread_ts: str, status: str) -> bool:
         """Set assistant thread status via assistant.threads.setStatus.
 
@@ -410,6 +434,14 @@ class SlackClientOps(ABC):
         """The newest *limit* messages no bot posted, newest first; errors raise."""
         raise NotImplementedError
 
+    async def fetch_channel_messages(self, channel: str, *, latest: str, limit: int) -> list[dict]:
+        """The channel timeline's newest *limit* messages before *latest* (exclusive),
+        bots' included, newest first. A failed read returns ``[]``.
+
+        Default returns empty list -- subclasses override to hit Slack.
+        """
+        return []
+
     async def conversations_list(self) -> list[dict]:
         """List channels the bot can see. Each dict has at least ``id`` and ``name``.
 
@@ -484,10 +516,16 @@ class RealSlackClient(SlackClientOps):
     #: default so instances built without ``__init__`` read it as off.
     agent_sessions: AgentSessionStatus | None = None
 
-    def __init__(self, bot_token: str):
-        self._web = AsyncWebClient(
-            token=bot_token,
+    def __init__(self, bot_token: str, proxy: str | None = None):
+        # In relay mode this client calls the relay's answer door on the host
+        # token (slack.web_api); *bot_token* is then empty and unused.
+        # *proxy* is ``slack.web_api.system_proxy_off_loop``'s answer from a caller
+        # on the event loop; ``None`` reads the system proxy settings here.
+        self._relay = relay_mode()
+        self._web: AsyncWebClient = async_web_client(
+            bot_token,
             retry_handlers=[_ConnectSetupRetryHandler(max_retry_count=_SLACK_CONNECT_RETRY_COUNT)],
+            proxy=proxy,
         )
         # Channel→workspace team_id cache. Populated ONLY from
         # conversations_info()'s home-workspace answer by
@@ -741,6 +779,51 @@ class RealSlackClient(SlackClientOps):
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_getPermalink(**kwargs)
         return str(resp.get("permalink") or "")
+
+    async def create_canvas(self, channel: str, title: str, markdown: str) -> str:
+        """``canvases.create`` with *channel* as the channel it is tabbed in.
+
+        The canvas is the app's own: no canvas a person made is named here.
+        """
+        require_channel(channel)
+        resp = await self._web.canvases_create(
+            title=title,
+            channel_id=channel,
+            document_content={"type": "markdown", "markdown": markdown},
+        )
+        return str(resp.get("canvas_id") or "")
+
+    async def replace_canvas(self, channel: str, canvas_id: str, markdown: str) -> None:
+        """``canvases.edit`` with one ``replace`` of the whole document.
+
+        Only for a canvas :meth:`create_canvas` made: a whole-document replace
+        of any other canvas would delete what people wrote in it.
+        """
+        require_channel(channel)
+        await self._web.canvases_edit(
+            canvas_id=canvas_id,
+            changes=[
+                {
+                    "operation": "replace",
+                    "document_content": {"type": "markdown", "markdown": markdown},
+                }
+            ],
+        )
+
+    async def set_canvas_read_only(self, channel: str, canvas_id: str) -> None:
+        """``canvases.access.set``: *channel*'s members read the canvas, only the app edits it."""
+        require_channel(channel)
+        await self._web.canvases_access_set(
+            canvas_id=canvas_id, access_level="read", channel_ids=[channel]
+        )
+
+    async def canvas_permalink(self, canvas_id: str) -> str:
+        return str((await self.file_info(canvas_id)).get("permalink") or "")
+
+    async def file_info(self, file_id: str) -> dict:
+        resp = await self._web.files_info(file=file_id)
+        file = resp.get("file")
+        return dict(file) if isinstance(file, dict) else {}
 
     async def views_publish(self, user_id: str, view: dict) -> None:
         await self._web.views_publish(user_id=user_id, view=view)
@@ -1000,6 +1083,24 @@ class RealSlackClient(SlackClientOps):
             return True
         except Exception:
             logger.debug("chat.appendStream task_update failed", exc_info=True)
+            return False
+
+    async def set_plan_title(self, channel: str, ts: str, title: str) -> bool:
+        """Retitle a streaming message's plan with a plan_update chunk."""
+        if turn_muted(channel, ts=ts):
+            return False
+        try:
+            require_channel(channel)
+            body: dict[str, Any] = {
+                "channel": channel,
+                "ts": ts,
+                "chunks": [{"type": "plan_update", "title": title}],
+            }
+            self._inject_team(channel, body)
+            await self._web.api_call("chat.appendStream", json=body)
+            return True
+        except Exception:
+            logger.debug("chat.appendStream plan_update failed", exc_info=True)
             return False
 
     async def stop_stream(
@@ -1300,6 +1401,18 @@ class RealSlackClient(SlackClientOps):
             logger.debug("fetch_thread_replies failed for %s/%s", channel, thread_ts, exc_info=True)
         return []
 
+    async def fetch_channel_messages(self, channel: str, *, latest: str, limit: int) -> list[dict]:
+        """One ``conversations.history`` page before *latest* (exclusive), newest first."""
+        kwargs: dict[str, Any] = {"channel": channel, "latest": latest, "limit": limit}
+        self._inject_team(channel, kwargs)
+        try:
+            resp = await self._web.conversations_history(**kwargs)
+        except (SlackClientError, aiohttp.ClientError, asyncio.TimeoutError):
+            logger.debug("fetch_channel_messages failed for %s", channel, exc_info=True)
+            return []
+        messages: list[dict] = resp.get("messages", [])
+        return messages
+
     async def fetch_history(
         self, channel: str, limit: int, *, thread_ts: str | None = None, oldest: str | None = None
     ) -> list[dict]:
@@ -1397,15 +1510,26 @@ class RealSlackClient(SlackClientOps):
         ``discord/client.py::download_attachment``, which guards its
         (credential-free) CDN fetch the same way.
         """
+        if getattr(self, "_relay", False):
+            # The token here is the relay host token, which must never reach
+            # Slack's file host; relay mode carries no files.
+            raise SlackRelayModeOff("Slack files are not available in relay mode")
         _check_slack_file_url(url, "refusing non-Slack file URL")
 
         headers = {"Authorization": f"Bearer {self._web.token}"}
-        timeout = aiohttp.ClientTimeout(total=_FILE_DOWNLOAD_TIMEOUT_SECS)
+        timeout = aiohttp.ClientTimeout(
+            total=_FILE_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_FILE_DOWNLOAD_IDLE_SECS,
+            sock_read=_FILE_DOWNLOAD_IDLE_SECS,
+        )
         redirected = False
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for _ in range(_FILE_DOWNLOAD_MAX_REDIRECTS + 1):
                 async with session.get(
-                    url, headers=headers, allow_redirects=False, proxy=resolve_proxy(url)
+                    url,
+                    headers=headers,
+                    allow_redirects=False,
+                    proxy=resolve_proxy(url),
                 ) as resp:
                     if 300 <= resp.status < 400:
                         location = resp.headers.get("Location", "")
@@ -1427,11 +1551,11 @@ class RealSlackClient(SlackClientOps):
                             "Slack sent a sign-in page instead of the file: add the"
                             " files:read bot scope to the Slack app and reinstall it"
                         )
-                    # Off-loop: a 20 MiB document is ~2,500 write() calls, and this
+                    # Off-loop: a 20 MiB document is ~320 write() calls, and this
                     # runs on the gateway's single event loop.
                     fh = await asyncio.to_thread(open, dest, "wb")
                     try:
-                        async for chunk in resp.content.iter_chunked(8192):
+                        async for chunk in resp.content.iter_chunked(65536):
                             await asyncio.to_thread(fh.write, chunk)
                     finally:
                         await asyncio.to_thread(fh.close)

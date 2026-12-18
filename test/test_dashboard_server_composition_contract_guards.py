@@ -184,6 +184,10 @@ def test_the_redaction_census_classifies_the_owners() -> None:
     assert rel == {
         "dashboard/server_runtime/owner_notices.py",
         "dashboard/server_runtime/workflow_startup.py",
+        # The CSRF/host deny sink masks the pane-relay capability out of the SEL
+        # audit STORE (redact_capability_in_path); it is a log-only redactor, so
+        # it is allowlisted in NON_EGRESS_REDACTION_MODULES alongside token_auth_paths.
+        "dashboard/server_runtime/security_middleware.py",
     }
     assert rel <= security_posture.NON_EGRESS_REDACTION_MODULES
     assert "dashboard/server.py" not in security_posture.NON_EGRESS_REDACTION_MODULES

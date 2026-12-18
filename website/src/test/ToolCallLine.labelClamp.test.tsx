@@ -68,7 +68,7 @@ const labelClass = () => screen.getByTestId('tool-pill-label').className
 describe('ToolCallLine collapsed label clamp', () => {
   it('clamps a kB-long shell title to one line while folded, and wraps once opened', () => {
     const msg = longToolMsg()
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store: storeFor(msg, false) })
+    renderWithProviders(<ToolCallLine message={msg} />, { store: storeFor(msg, false) })
 
     expect(labelClass()).toContain('truncate')
     expect(labelClass()).not.toContain('break-words')
@@ -85,7 +85,7 @@ describe('ToolCallLine collapsed label clamp', () => {
     // through the motion.span shimmer branch — a different element from the
     // settled span, so the settled test above does not cover it.
     const msg = longToolMsg()
-    renderWithProviders(<ToolCallLine message={msg} running={true} />, { store: storeFor(msg, true) })
+    renderWithProviders(<ToolCallLine message={msg} />, { store: storeFor(msg, true) })
 
     expect(labelClass()).toContain('truncate')
     expect(labelClass()).toContain('bg-clip-text') // proves we are on the shimmer branch

@@ -28,16 +28,11 @@ CREW_RUNTIME_DIR = Path(__file__).resolve().parent / "crew" / "runtime"
 
 
 class _CrewRuntime:
-    """:class:`kiro_crew.apps.seams.CrewRuntime`, from ``crew/``."""
+    """:class:`kiro_crew.apps.seams.CrewRuntime`, from ``crew/runtime/``."""
 
     @property
     def runtime_dir(self) -> Path:
         return CREW_RUNTIME_DIR
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        from kiro_crew.apps.builtins.aws_control.crew.packaging import build
-
-        return build.bundle_digest(bundle_dir)
 
 
 class _AwsAccountPolicy:
@@ -56,7 +51,10 @@ class _AwsAccountPolicy:
     async def is_sso_profile(self, profile: str) -> bool:
         from kiro_crew.apps.builtins.aws_control.backend import accounts
 
-        return await accounts.classify_profile(profile) == accounts.KIND_SSO
+        # Core asks this to tell a sign-in that ran out from a profile that never
+        # resolved. An ``aws login`` session runs out the way an SSO one does.
+        kind = await accounts.classify_profile(profile)
+        return kind in (accounts.KIND_SSO, accounts.KIND_LOGIN)
 
 
 class _TransferStaging:

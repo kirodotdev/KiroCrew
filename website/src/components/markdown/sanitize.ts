@@ -88,8 +88,16 @@ const SVG_ATTRS = new Set([
   'gradienttransform', 'preserveaspectratio', 'markerwidth', 'markerheight',
   'refx', 'refy', 'orient',
 ])
-/** True when `key` is a permitted attribute for element `tag` (both lowercased). */
-function isAllowedAttr(tag: string, key: string): boolean {
+/** The markers the document-wide overlay checks (openModalDialog, paneCovered,
+ *  anotherEscapeOwnerIsOpen, the push-to-talk and open-failed-notice modal
+ *  probes) read as "a dialog is open". Only the product's own dialogs set
+ *  them; one minted in a message would hold those checks true for as long as
+ *  the message is mounted. Keys are normalized like the reservations below. */
+const OVERLAY_MARKER_ATTRS = new Set(['ariamodal', 'datacoverspane', 'dataescapeowner'])
+const OVERLAY_ROLES = new Set(['dialog', 'alertdialog'])
+
+/** True when `key` (with value `val`) is a permitted attribute for element `tag`. */
+function isAllowedAttr(tag: string, key: string, val: unknown): boolean {
   const k = key.toLowerCase()
   // `data-message-*` is reserved for the transcript's own UI hooks — the
   // `data-message-actions` strip, `data-message-edit` pencil and
@@ -117,11 +125,48 @@ function isAllowedAttr(tag: string, key: string): boolean {
   // The guide's own markers (`data-ui-location`, `data-guide-pick`, ...): a
   // message could otherwise draw a control a guide takes for the product's.
   if (isGuideMarkerAttr(k)) return false
+  if (OVERLAY_MARKER_ATTRS.has(k.replace(/-/g, ''))) return false
+  if (k === 'role' && typeof val === 'string' && OVERLAY_ROLES.has(val.trim().toLowerCase())) return false
   if (k.startsWith('aria') || k.startsWith('data')) return true
   if (GLOBAL_ATTRS.has(k)) return true
   if (TAG_ATTRS[tag]?.has(k)) return true
   if (SVG_TAGS.has(tag) && SVG_ATTRS.has(k)) return true
   return false
+}
+
+/** The product's own classes whose rule is `position: fixed` (a pointer
+ *  tooltip, a drag ghost, the Excalidraw scope its modal and tooltip layers
+ *  need, the Wrapped story, share sheet, toast and banner layers). Pinned
+ *  against the shipped stylesheets by markdownPositionClasses.test. */
+export const FIXED_PRODUCT_CLASSES = new Set([
+  'mc-comment-tooltip', 'le-ghost', 'excalidraw', 'excalidraw-tooltip',
+  'kw-overlay', 'kw-close', 'kw-sheet', 'kw-offscreen', 'kw-toast', 'kw-banner',
+])
+
+/** A class token that lifts content out of its message's own box: a fixed,
+ *  sticky or absolute position, a stacking order, or one of the product's
+ *  fixed classes. Variants (`md:`, `[&>*]:`) and important marks (`!fixed`,
+ *  `fixed!`) are judged on their base; a negative `-z-10` on `z-10`. */
+export function escapesFlow(token: string): boolean {
+  const t = token.toLowerCase()
+  if (/\[[_\s]*(position|z-index)[_\s]*:/.test(t)) return true
+  let depth = 0
+  let cut = 0
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === '[' || t[i] === '(') depth++
+    else if (t[i] === ']' || t[i] === ')') depth--
+    else if (t[i] === ':' && depth === 0) cut = i + 1
+  }
+  const base = t.slice(cut).replace(/^[!-]+/, '').replace(/!+$/, '')
+  return /^(fixed|sticky|absolute)$/.test(base) || /^z-/.test(base) || FIXED_PRODUCT_CLASSES.has(base)
+}
+
+/** `className` as hast stores it (an array) or as a string, minus the tokens
+ *  that escape the message box. Every other token is kept in order. */
+function keepInFlow(val: unknown): unknown {
+  if (Array.isArray(val)) return val.filter(t => typeof t !== 'string' || !escapesFlow(t))
+  if (typeof val === 'string') return val.split(/\s+/).filter(t => t && !escapesFlow(t)).join(' ')
+  return val
 }
 
 /** Elements that cannot have children per HTML spec (used by escapedNodeTree). */
@@ -226,8 +271,15 @@ export function rehypeSanitize() {
         // dangerous-protocol check below.
         if (node.properties) {
           for (const [key, val] of Object.entries(node.properties)) {
-            if (!isAllowedAttr(tagLower, key)) {
+            if (!isAllowedAttr(tagLower, key, val)) {
               delete node.properties[key]
+              continue
+            }
+            // Untrusted HTML may style itself, but not out of its own box: a
+            // `fixed inset-0 z-[9999]` layer would cover the whole dashboard.
+            const lower = key.toLowerCase()
+            if (lower === 'classname' || lower === 'class') {
+              node.properties[key] = keepInFlow(val)
               continue
             }
             if (typeof val === 'string') {

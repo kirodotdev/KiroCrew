@@ -29,7 +29,9 @@ memory: the owner does that with ``PUT /api/memory/provider``.
 State lives in :func:`kiro_crew.config.loader_locations.memory_provider_migrations_dir`:
 ``<job>.json`` and ``<job>.ledger.jsonl``, holding counts, ids and text hashes only,
 never memory text. The last 20 jobs are kept. A job found ``running`` when the
-gateway starts was interrupted, and reads as ``paused``.
+gateway starts was interrupted: a real move reads as ``paused`` and resumes from its
+checkpoint, while a dry-run plan or a file import reads as ``cancelled`` (plan again,
+or import the file again), since the resume route refuses both.
 
 The export format is JSONL ``kirocrew-memory/1``: a header line, one item per line
 in the contract's wire form (``revisions`` added when asked for), and a trailer line
@@ -178,6 +180,11 @@ class MigrationJob:
     def from_file(self) -> bool:
         return self.source.startswith("file:")
 
+    @property
+    def resumable(self) -> bool:
+        """What the resume route accepts. A plan and a file import run again instead."""
+        return self.state in RESUMABLE_STATES and not self.dry_run and not self.from_file
+
     def to_record(self) -> dict[str, Any]:
         """The persisted form: no samples, no memory text."""
         return {
@@ -253,7 +260,7 @@ class MigrationJob:
             )
         except (KeyError, TypeError, ValueError):
             return None
-        if job.state not in STATES or not _JOB_ID.match(job.id):
+        if job.state not in STATES or not _JOB_ID.fullmatch(job.id):
             return None
         return job
 
@@ -347,7 +354,7 @@ def _append_ledger(job_id: str, lines: Iterable[dict[str, Any]]) -> None:
 def read_ledger(job_id: str) -> list[dict[str, Any]]:
     """The job's ledger. Only a missing file is empty: a damaged or unreadable one
     raises, so verify and undo never read "nothing written" from it."""
-    if not _JOB_ID.match(job_id):
+    if not _JOB_ID.fullmatch(job_id):
         return []
     try:
         raw = (_dir() / f"{job_id}.ledger.jsonl").read_text(encoding="utf-8")
@@ -376,6 +383,15 @@ def _load(job_id: str) -> MigrationJob | None:
         if job.state == "rolling_back":
             job.state = "rollback_failed"
             job.notes.append("the undo was interrupted by a restart; undo again to finish it")
+        elif job.dry_run:
+            # A plan keeps no checkpoint worth resuming (its samples live in memory and
+            # are gone), and resume refuses it: it reads as stopped, to plan again.
+            job.state = "cancelled"
+            job.notes.append("interrupted by a restart; plan again")
+        elif job.from_file:
+            # The file is not kept, so resume refuses an import: it reads as stopped too.
+            job.state = "cancelled"
+            job.notes.append("interrupted by a restart; import the file again")
         else:
             job.state = "paused"
             job.notes.append("interrupted by a restart; resume to continue")
@@ -383,7 +399,7 @@ def _load(job_id: str) -> MigrationJob | None:
 
 
 def get_job(job_id: str) -> MigrationJob | None:
-    if not _JOB_ID.match(job_id):
+    if not _JOB_ID.fullmatch(job_id):
         return None
     with _live_lock:
         live = _live.get(job_id)
@@ -399,7 +415,7 @@ def get_job(job_id: str) -> MigrationJob | None:
 def list_jobs() -> list[MigrationJob]:
     """Every kept job, newest first."""
     try:
-        names = [p.stem for p in _dir().glob("*.json") if _JOB_ID.match(p.stem)]
+        names = [p.stem for p in _dir().glob("*.json") if _JOB_ID.fullmatch(p.stem)]
     except OSError:
         return []
     jobs = [job for job in (get_job(name) for name in names) if job is not None]
@@ -537,22 +553,43 @@ def redact_model_written(item: NewItem) -> NewItem:
     )
 
 
-def screen_refuses(item: NewItem) -> bool:
+def screen_refuses(item: NewItem, *, new_lesson: bool = True) -> bool:
     """Whether Crew's content screens refuse *item*; they run before every ``put`` Crew makes.
 
     A lesson gets the lesson screens over its rule and its negative clause; any other
     item gets the injection screen Crew's own stores apply to facts and episodes.
+    *new_lesson* adds the length cap every new lesson meets
+    (``oversized_lesson_reason``); a move or an edit of a stored item passes False,
+    as Crew's own stores keep a stored lesson that is longer, and so do the
+    onboarding import (its own paragraph limit) and a writer that redacts first
+    and measures the published item (``published_lesson_reason``).
     """
     from kiro_crew.learn import lesson_contains_injection
-    from kiro_crew.lesson_validation import contains_volatile_lesson_fact
+    from kiro_crew.lesson_validation import contains_volatile_lesson_fact, oversized_lesson_reason
     from kiro_crew.vector_memory_constants import _contains_injection
 
     if item.kind not in LESSON_KINDS:
         return _contains_injection(item.text)
     negative = item.meta.get("negative")
+    if new_lesson and oversized_lesson_reason(item.text, negative) is not None:
+        return True
     return contains_volatile_lesson_fact(item.text, negative) or lesson_contains_injection(
         item.text, negative
     )
+
+
+def published_lesson_reason(item: NewItem) -> str | None:
+    """``rule_too_long`` / ``negative_too_long`` for a NEW lesson item as it is published.
+
+    ``redact_model_written`` runs after the content screens and can lengthen the
+    text (a marker longer than the secret it replaces), so every writer that
+    redacts a new lesson asks this of the redacted item, right before ``put``.
+    """
+    from kiro_crew.lesson_validation import oversized_lesson_reason
+
+    if item.kind not in LESSON_KINDS:
+        return None
+    return oversized_lesson_reason(item.text, item.meta.get("negative"))
 
 
 async def _no_pages() -> AsyncIterator[tuple[list[MemoryItem], str | None]]:
@@ -680,7 +717,7 @@ def _plan_item(job: MigrationJob, item: MemoryItem, target_caps: Any) -> _Planne
         # A source item read past its kind's cap arrives cut; a move never writes a
         # shortened copy as if it were the whole item.
         return _Planned(item, None, "refused:too_long", origin_id)
-    if screen_refuses(write):
+    if screen_refuses(write, new_lesson=False):
         return _Planned(item, None, "refused:content_screen", origin_id)
     return _Planned(item, write, "write", origin_id)
 
@@ -1224,8 +1261,11 @@ async def export_lines(
 def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
     """``(items, errors, warnings)`` from a ``kirocrew-memory/1`` document.
 
-    A trailer that does not match the item lines is an error (the file was cut or
-    changed); a file with no trailer imports with a warning.
+    Each error refuses one line, or the whole file when no items come back. A trailer
+    that does not match the item lines is an error (the file was cut or changed); a
+    file with no trailer imports with a warning. A file of more than ``MAX_ITEMS``
+    items imports its first ``MAX_ITEMS`` with a warning that the read stopped there,
+    and its trailer is never read.
     """
     if len(raw) > MAX_IMPORT_BYTES:
         return [], ["the import is larger than 32 MB; export it in pages"], []
@@ -1246,6 +1286,7 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
     digest = hashlib.sha256()
     item_lines = 0
     trailer: dict[str, Any] | None = None
+    stopped = False
     for number, line in enumerate(lines[1:], start=2):
         if not line.strip():
             continue
@@ -1260,7 +1301,7 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
         digest.update((line if line.endswith("\n") else line + "\n").encode("utf-8"))
         item_lines += 1
         if len(items) >= MAX_ITEMS:
-            errors.append(f"stopped after {MAX_ITEMS} items")
+            stopped = True
             break
         if isinstance(record, dict):
             record.pop("revisions", None)
@@ -1279,7 +1320,9 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
             items.append(item_from_wire(record))
         except ProviderError as exc:
             errors.append(f"line {number}: {exc.message}"[:200])
-    if trailer is None:
+    if stopped:
+        warnings.append(f"stopped after {MAX_ITEMS} items")
+    elif trailer is None:
         warnings.append("the file has no trailer, so a cut-off export cannot be detected")
     elif trailer.get("sha256") != digest.hexdigest() or trailer.get("items") != item_lines:
         return [], ["the file does not match its trailer: it was cut off or changed"], warnings

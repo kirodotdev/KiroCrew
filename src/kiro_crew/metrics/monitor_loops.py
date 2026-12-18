@@ -200,6 +200,10 @@ _PASSED_THROUGH_REASONS = (
     loop_model.STRUCTURAL_TERMINAL_REASON,
     loop_model.MODEL_REFUSED_REASON,
     loop_model.CLAIM_UNSAVED_REASON,
+    # The two stops the boot load stamps itself: a restart caught the loop
+    # mid-delivery, or its row changed outside the gateway since its last save.
+    loop_model.INTERRUPTED_CYCLE_REASON,
+    loop_model.UNVERIFIED_ROW_REASON,
     loop_model.SENTINEL_DROPPED_REASON,
     loop_model.MANUAL_STOP_REASON,
     # The structured monitor stop reasons (``monitoring/models.py``). Each budget
@@ -214,6 +218,7 @@ _PASSED_THROUGH_REASONS = (
     monitor_models.MONITOR_STOP_COMPLETION_UNAVAILABLE,
     monitor_models.MONITOR_STOP_SESSION_UNAVAILABLE,
     monitor_models.MONITOR_STOP_USER,
+    monitor_models.MONITOR_STOP_AGENT,
     monitor_models.MONITOR_STOP_SESSION_CLOSE,
     # ``autonudge_stop_log``'s own defaults: the row was gone with no note, or it
     # went inactive carrying nothing.
@@ -227,9 +232,11 @@ _PASSED_THROUGH_REASONS = (
 #: beside them: the legacy loop reasons, the structured monitor stop reasons, the
 #: terminal :class:`~kiro_crew.monitoring.models.MonitorOutcome` a monitor row
 #: falls back to when it carries no stop reason of its own, and the two defaults
-#: ``autonudge_stop_log`` supplies. A reason added to any of those sources is
-#: reported under its own name without an edit here; a retyped table silently
-#: reported the one it had missed as :data:`OTHER`.
+#: ``autonudge_stop_log`` supplies. A new ``MonitorOutcome`` member is reported
+#: under its own name without an edit here. A new reason constant needs its row in
+#: ``_PASSED_THROUGH_REASONS``, and the tests read every loop ``*_REASON`` and
+#: ``MONITOR_STOP_*`` constant off its module, so one left out fails there rather
+#: than being reported as :data:`OTHER`.
 #:
 #: The one rename is the exception and is spelled out, because a reported value
 #: that differs from the stored string is exactly the thing a reader must be able
@@ -270,6 +277,7 @@ ENDED_BY: dict[str, str] = {
     # The agent declared the goal met.
     "autonudge_stop": "agent_stop",
     "stop_sentinel": "agent_stop",
+    "agent_stop": "agent_stop",
     # A person stopped it, or removed what it ran on.
     "user_stop": "user_stop",
     "manual": "user_stop",
@@ -295,6 +303,8 @@ ENDED_BY: dict[str, str] = {
     "structural_terminal": "error",
     "model_refused": "error",
     "claim_unsaved": "error",
+    "interrupted_cycle": "error",
+    "unverified_row": "error",
     "sentinel_dropped": "error",
     "invalid_monitor_record": "error",
     "unsupported_monitor_version": "error",

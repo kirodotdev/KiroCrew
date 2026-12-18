@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from kiro_crew import memory_v2
 from kiro_crew._sqlite_compat import (
     FTS5_UNAVAILABLE_HINT,
     fts5_available,
@@ -41,7 +42,7 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_recall import recall_terms
+from kiro_crew.memory_recall import recall_spellings, recall_terms
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.metrics.db_metrics import timed, timed_query
@@ -72,6 +73,20 @@ PROJECTS_FILE = "projects.md"
 
 _DEFAULT_PREFERENCES = "# User Preferences\n\n<!-- Learned from conversations -->\n"
 _DEFAULT_PROJECTS = "# Active Projects\n\n<!-- Current work context -->\n"
+
+
+def _entry_starts(content: str) -> list[int]:
+    """Offsets of the ``#### HH:MM %Z`` stamp lines ``append_history`` wrote.
+
+    A ``#### Findings`` line inside an entry is body text, not a boundary.
+    """
+    starts: list[int] = []
+    pos = 0
+    for line in content.splitlines(keepends=True):
+        if is_history_stamp(line.rstrip("\r\n")):
+            starts.append(pos)
+        pos += len(line)
+    return starts
 
 
 # Explicit history readers can stat and read many daily files. The assembled
@@ -151,16 +166,21 @@ def legacy_memory_present() -> bool:
 
     Shared by the /api/memory/stats handler and the gateway's boot-time
     auto-migration so both agree on what "there is something to migrate" means:
-    any ``- `` bullet in preferences.md/projects.md, any ``history/*.md`` file,
-    or a non-trivial ``lessons.jsonl``.
+    any ``- `` bullet in preferences.md/projects.md (read ``utf-8-sig``, so a BOM
+    hides no bullet), either file when it is not UTF-8 text (a UTF-16 save: the
+    migration skips it with a warning naming it), any ``history/*.md`` file, or a
+    non-trivial ``lessons.jsonl``.
     """
     md = memory_dir()
     for name in (PREFERENCES_FILE, PROJECTS_FILE):
         f = md / name
-        if f.is_file() and any(
-            line.strip().startswith("- ")
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines()
-        ):
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return True
+        if any(line.strip().startswith("- ") for line in text.splitlines()):
             return True
     history = md / HISTORY_DIR_NAME
     if history.is_dir() and any(history.glob("*.md")):
@@ -822,18 +842,20 @@ class MemoryStore:
             elif i < 61:
                 parts.append(self._summarize_day(content))
             else:
-                n = content.count("####")
+                n = len(_entry_starts(content))
                 parts.append(f"# {day.strftime('%Y-%m-%d')}\n_{n} conversation(s)_")
         return "\n\n".join(parts)
 
     @staticmethod
     def _summarize_day(content: str) -> str:
         """Extract header + first entry from a daily history file."""
-        sections = content.split("####")
-        header = sections[0].strip()
-        first = sections[1].strip() if len(sections) > 1 else ""
+        starts = _entry_starts(content)
+        if not starts:
+            return content.strip()
+        header = content[: starts[0]].strip()
+        first = content[starts[0] + len("####") : starts[1] if len(starts) > 1 else None].strip()
         result = header + ("\n#### " + first if first else "")
-        n_more = len(sections) - 2
+        n_more = len(starts) - 1
         if n_more > 0:
             result += f"\n_…{n_more} more entries_"
         return result
@@ -1691,6 +1713,44 @@ class MemoryStore:
             if conn is not None:
                 conn.close()
 
+    def notebook_is_empty(self) -> bool:
+        """Whether no notebook source file exists on disk (V1): nothing to index, not a fault."""
+        fixed = (self._preferences_file, self._projects_file)
+        return not any(self._files.exists(path) for path in fixed) and not any(
+            True for _ in self._files.glob(self._history_dir, "*.md")
+        )
+
+    @named_store_operation
+    def catch_up_index(self) -> None:
+        """Bring the notebook index up to date with its files, by the catch-up
+        :meth:`search` runs first, so a file edited on disk is read as it is now.
+
+        Raises when a path is still stale afterwards: its row differs from the file, so
+        reading the index would answer from text the file does not hold. V1 only.
+        """
+        require_memory_ready(self._memory_store_name)
+        if self._memory_version == 2:
+            raise ValueError("The notebook index belongs to a V1 store.")
+        self._mark_ondisk_drift_stale()
+        if self._index_stale:
+            self._catch_up_stale_index()
+        if self._index_stale:
+            raise ValueError("The notebook index is behind its files.")
+
+    def iter_index_documents(self) -> Iterator[tuple[str, str]]:
+        """Every indexed notebook document as ``(path, content)``, read a few at a time on
+        one connection, so only those few are held. Raises when the index cannot be
+        read; no documents is a notebook with no files, never a failed read. Run
+        :meth:`catch_up_index` first. V1 only."""
+        conn = self._get_db()
+        try:
+            cursor = conn.execute("SELECT path, content FROM memory_fts")
+            while batch := cursor.fetchmany(16):
+                for path, content in batch:
+                    yield str(path), str(content)
+        finally:
+            conn.close()
+
     @named_store_operation
     def search(
         self, query: str, limit: int = 5, *, match_any: bool = False, strict: bool = False
@@ -1733,20 +1793,39 @@ class MemoryStore:
                     terms = sorted(recall_terms(query))
                     if not terms:
                         return []
+                    # The terms are NFKC + casefold; unicode61 and lower() are not
+                    # ("Straße" stays "straße", "ｶﾀ" stays half-width), so each term
+                    # also matches the words the question spells it with, as one
+                    # alternative, and a snippet opens at whichever comes first.
+                    spellings = recall_spellings(query)
                     conn = self._get_db()
                     # unicode61 stores original Chinese runs. Query its content
                     # with CJK pairs without rebuilding or adding another index.
+                    # It also cuts an Indic word at each vowel sign, so the word's
+                    # phrase would match any page with its consonants in a row
+                    # ("डेटा" in "डिटेल"), and a text match any word that holds it
+                    # ("दिन" in "दिनों"): an Indic term is matched against the
+                    # page's own terms, as member memory matches a row's.
+                    conn.create_function("holds_term", 2, memory_v2.holds_term, deterministic=True)
                     expressions = []
                     parameters = []
+                    indic = set()
                     for term in terms:
+                        spelled = [term, *sorted(spellings.get(term, ()))]
                         if re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", term):
-                            expressions.append("(instr(lower(content), ?) > 0)")
+                            checks = " OR ".join(["instr(lower(content), ?) > 0"] * len(spelled))
+                            expressions.append(f"({checks})")
+                            parameters.extend(spelled)
+                        elif memory_v2.is_indic_term(term):
+                            indic.add(term)
+                            expressions.append("holds_term(content, ?)")
                             parameters.append(term)
                         else:
                             expressions.append(
                                 "(rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?))"
                             )
-                            parameters.append("content : " + fts5_quote_tokens(term)[0])
+                            words = " OR ".join(fts5_quote_tokens(" ".join(spelled)))
+                            parameters.append(f"content : ({words})")
                     score = " + ".join(expressions)
                     # Majority coverage first. A natural question carries many
                     # task terms ("Why did we pick Terraform for Quartz?
@@ -1768,9 +1847,20 @@ class MemoryStore:
                     matched = cursor.fetchall()
                     if any(hits >= majority for _, _, hits in matched):
                         matched = [row for row in matched if row[2] >= majority]
+                    needles = [
+                        *(term for term in terms if term not in indic),
+                        *(
+                            w.lower()
+                            for t, words in spellings.items()
+                            if t not in indic
+                            for w in words
+                        ),
+                    ]
                     results = []
                     for path, content, hits in matched:
-                        positions = [content.lower().find(term) for term in terms]
+                        positions = [content.lower().find(needle) for needle in needles]
+                        if indic:
+                            positions.append(memory_v2.indic_word_at(content, indic))
                         start = max(0, min((p for p in positions if p >= 0), default=0) - 120)
                         snippet = content[start : start + 1000]
                         results.append(
@@ -1785,6 +1875,9 @@ class MemoryStore:
                     # its file was admitted, so "decided" still counts for "decide".
                     shown = sqlite3.connect(":memory:")
                     try:
+                        shown.create_function(
+                            "holds_term", 2, memory_v2.holds_term, deterministic=True
+                        )
                         shown.execute(
                             "CREATE VIRTUAL TABLE memory_fts USING fts5("
                             "path, content, tokenize='porter unicode61')"

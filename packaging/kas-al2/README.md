@@ -12,11 +12,17 @@ The stock KAS bundle needs glibc 2.27+ in two places: Node 22 and `libonnxruntim
 | Node major (22 leaves maintenance 2027-04-30) | rebuild | rebuild (new Node-API headers) | publish |
 | Every row above | once per architecture (`--arch x64`, `--arch arm64`) | once per architecture | publish with every architecture's pieces |
 
+The weekly KAS Node Watch (`.github/workflows/kas-node-watch.yml`) keeps one issue open while nodejs.org lists a newer Node of the pin's major than the `-node<N>` part of `KAS_PIN_VERSION`, and closes it once the pin moves.
+
 ## Architectures
 
 Both scripts take `--arch x64` (the default) or `--arch arm64` on `build` and `verify`. The container runs as that architecture (`docker run --platform`), so run each build on a host of that architecture: an x64 host for x64, an arm64 (Graviton) host for arm64. Elsewhere it runs under emulation, if at all. The pinned `amazonlinux:2` and `amazonlinux:2023` digests are multi-architecture indexes, so the same pins serve both. Every output name carries the architecture (`node-v<N>-linux-<arch>.tar.xz`, `onnxruntime-node-1.21.0-al2-<arch>.tar.xz`). On arm64 the x64-only assembler probes (`vpcompressb`, `vpdpbusds`) are skipped, and CMake is fetched as Kitware's `linux-aarch64` build. The default `--work` and `--out` end in `-<arch>`; give each architecture its own `--work` when you pass one, because the cached toolchain is native binaries.
 
 The stock linux-arm64 engine has the same two blockers as linux-x64: the nodejs.org Node needs glibc 2.28, and `libonnxruntime.so.1` needs 2.27 (for `expf`, `powf` and `logf`). Its `onnxruntime_binding.node` (glibc 2.17, `GLIBCXX_3.4.21`) and the static `rg` already load on AL2.
+
+## Building in CI
+
+The **KAS AL2 Build** workflow (`.github/workflows/kas-al2-build.yml`, manual dispatch only) runs both scripts for both architectures on GitHub-hosted runners (`ubuntu-24.04` and `ubuntu-24.04-arm`), then both `verify` checks. The onnxruntime check uses the run's own AL2 Node and the stock engine and Node of the release `KAS_PIN_VERSION` pins, each checked against its pinned sha256. Each leg uploads its `--out` directory as a run artifact, with `timing.txt` (build and verify wall time, and whether the toolchain cache was restored). It is build only: no credentials, no upload, no pin change.
 
 ## Node
 
@@ -72,11 +78,25 @@ python3 scripts/kas_bundle_publish.py --kas-dir <KAS build drop> --version 0.66.
 - `provenance.json` beside `manifest.json` records where each piece came from.
 - Name it `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`, or `-al2.<n>` for a later republish of the same engine and Node release); a published version is never overwritten.
 
+## New engine releases
+
+Packaging a new engine release and uploading it to the KAS CDN happen outside this repository, in the team's own infrastructure: the engine's package registry is not reachable from GitHub. That publisher uses `scripts/kas_al2_reuse.py` and `scripts/kas_bundle_publish.py` from this repository, and always uploads `manifest.json` last, so a served manifest is a finished release.
+
+Moving the pin is an agent's job, not a scheduled workflow's: a bump needs a live test on the new engine, fix-ups and review rounds. No scheduled workflow publishes or bumps KAS. The agent runs the helper:
+
+```bash
+python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev --find-newest --open-pr
+```
+
+`--find-newest` probes the CDN for the newest engine release past the pin, on the pin's Node, whose `<release>-node<N>` and `<release>-node<N>-al2[.<n>]` manifests are both served (the CDN cannot be listed; it looks 100 patch releases ahead and into the next minor). It then reads both releases back, requires every file each manifest lists to serve its sha256, rewrites the four constants and pushes `chore/kas-pin-<al2-version>`. Every step is decided from the remote, so a rerun resumes: a PR for that branch in any state (a closed one is a person's answer) or a base that already pins the target ends it, a pushed branch without a PR gets one, and anything else builds the branch afresh from the base. The PR stays red until the agent re-captures the bundle-route live fixtures under `test/fixtures/acp_frames/kas/` on its branch (`test/test_real_adapter_fixture_pins.py` holds them to the pin's engine release) and runs a chat on the new engine; a person merges.
+
+A release on a new Node or `onnxruntime-node` needs its AL2 pieces rebuilt (the **KAS AL2 Build** workflow) and is published and pinned by hand.
+
 ## Which host runs which pin
 
 | Host | Pin | glibc floor |
 |---|---|---|
-| Linux, glibc below 2.28, Node key the AL2 pin lists below 2.28 | `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2.2`) | 2.26 |
+| Linux, glibc below 2.28, Node key the AL2 pin lists below 2.28 | `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`) | 2.26 |
 | Linux, any other key, or glibc 2.28+ or unreadable | `KAS_PIN_VERSION` | 2.28 |
 | macOS, Windows | `KAS_PIN_VERSION` | none |
 

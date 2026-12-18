@@ -46,12 +46,57 @@ def _relative_of_length(length: int) -> str:
 
 
 def test_budget_arithmetic() -> None:
-    # 259 usable characters, minus C:\Users\<20-character profile>\AppData\Local\Temp
-    # (48), minus \nsaXXXX.tmp\old-install\ (25: NSIS's three-letter temp prefix,
+    # 259 usable characters, minus C:\Users\<32-character profile>\AppData\Local\Temp
+    # (60), minus \nsaXXXX.tmp\old-install\ (25: NSIS's three-letter temp prefix,
     # up to four hex digits and .tmp).
-    assert MODULE.TEMP_ALLOWANCE == 48
+    assert MODULE.TEMP_ALLOWANCE == 60
     assert MODULE.MOVE_DIRECTORY == 25
-    assert MODULE.RELATIVE_PATH_BUDGET == 186
+    assert MODULE.RELATIVE_PATH_BUDGET == 174
+    # A directory: 247 (CreateDirectoryW's 248 less the NUL, KIRO_MAX_MOVE_DIR),
+    # less the same 60 and 25.
+    assert MODULE.MAX_USABLE_DIRECTORY == 247
+    assert MODULE.DIRECTORY_BUDGET == 162
+
+
+def _directory_of_length(length: int) -> str:
+    """A directory below PREFIX whose full install-relative length is ``length``."""
+
+    head = "Lib\\site-packages\\"
+    stem_length = length - len(PREFIX) - 1 - len(head)
+    assert stem_length > 0
+    return head + "d" * stem_length
+
+
+def test_a_file_in_a_directory_over_the_directory_budget_fails_and_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = _directory_of_length(MODULE.DIRECTORY_BUDGET + 1)
+    deep = directory + "\\m.py"
+    assert len(f"{PREFIX}\\{deep}") <= MODULE.RELATIVE_PATH_BUDGET
+    _file_at(tmp_path, deep)
+    assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX]) == 1
+    err = capsys.readouterr().err
+    assert "1 path(s) exceed" in err
+    assert f"{len(PREFIX) + 1 + len(deep)}: {PREFIX}\\{deep}" in err
+
+
+def test_a_file_in_a_directory_at_the_directory_budget_passes(tmp_path: Path) -> None:
+    _file_at(tmp_path, _directory_of_length(MODULE.DIRECTORY_BUDGET) + "\\m.py")
+    assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX]) == 0
+
+
+def test_prune_caches_drops_a_cache_in_a_directory_over_the_directory_budget(
+    tmp_path: Path,
+) -> None:
+    # The cache's own path is within the file budget; its directory is not, so
+    # the uninstaller cannot create it and the installer deletes the cache.
+    cache_dir = _directory_of_length(MODULE.DIRECTORY_BUDGET + 1 - len("\\__pycache__"))
+    cache = _file_at(tmp_path, cache_dir + "\\__pycache__\\m.pyc")
+    source = _file_at(tmp_path, cache_dir + "\\m.py")
+    assert len(f"{PREFIX}\\{cache_dir}\\__pycache__\\m.pyc") <= MODULE.RELATIVE_PATH_BUDGET
+    assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX, "--prune-caches"]) == 0
+    assert not cache.exists()
+    assert source.exists()
 
 
 def test_a_path_at_the_budget_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -72,7 +117,7 @@ def test_a_path_over_the_budget_fails_and_is_named(
     _file_at(tmp_path, deep)
     assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX]) == 1
     err = capsys.readouterr().err
-    assert "1 path(s) exceed the 186-character budget" in err
+    assert "1 path(s) exceed the 174-character budget" in err
     assert f"{MODULE.RELATIVE_PATH_BUDGET + 1}: {PREFIX}\\{deep}" in err
 
 
@@ -102,12 +147,9 @@ def test_an_empty_root_fails(tmp_path: Path) -> None:
     assert MODULE.main(["--root", str(tmp_path)]) == 1
 
 
-# The cache from the field report, which the release build's precompile pass
-# wrote and 0.12.1 and 0.12.2 shipped: 201 characters below the install root.
-LARK_MODEL = ntpath.join(
-    "Lib", "site-packages", "lark_oapi", "api", "security_and_compliance", "v2", "model"
-)
-LARK_STEM = "p2_security_and_compliance_device_apply_record_device_apply_event_v2"
+# A cache 0.13.0 installs: 181 characters below the install root, its source 156.
+LARK_MODEL = ntpath.join("Lib", "site-packages", "lark_oapi", "api", "application", "v6", "model")
+LARK_STEM = "contacts_range_suggest_application_app_version_response_body"
 LARK_CACHE = ntpath.join(LARK_MODEL, "__pycache__", f"{LARK_STEM}.cpython-312.pyc")
 LARK_SOURCE = ntpath.join(LARK_MODEL, f"{LARK_STEM}.py")
 
@@ -115,7 +157,7 @@ LARK_SOURCE = ntpath.join(LARK_MODEL, f"{LARK_STEM}.py")
 def test_prune_caches_drops_an_over_budget_cache_and_keeps_its_source(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert len(ntpath.join(PREFIX, LARK_CACHE)) == 201
+    assert len(ntpath.join(PREFIX, LARK_CACHE)) == 181
     assert len(ntpath.join(PREFIX, LARK_SOURCE)) <= MODULE.RELATIVE_PATH_BUDGET
     deep_cache = _file_at(tmp_path, LARK_CACHE)
     source = _file_at(tmp_path, LARK_SOURCE)
@@ -127,7 +169,7 @@ def test_prune_caches_drops_an_over_budget_cache_and_keeps_its_source(
     assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX, "--prune-caches"]) == 0
     assert not deep_cache.exists()
     assert source.exists() and shallow_cache.exists()
-    assert f"201: {PREFIX}\\{LARK_CACHE}" in capsys.readouterr().out
+    assert f"181: {PREFIX}\\{LARK_CACHE}" in capsys.readouterr().out
 
 
 def test_prune_caches_still_fails_on_any_other_over_budget_file(tmp_path: Path) -> None:
@@ -164,6 +206,23 @@ def test_the_release_build_prunes_and_checks_after_precompiling() -> None:
         "    --root \"$out\" --prefix 'resources\\backend-dist\\kirocrew-backend' --prune-caches"
     )
     assert release.index("precompile_windows.py") < check
+
+
+def test_the_windows_kas_stage_is_trimmed_and_checked() -> None:
+    # Every Windows release before this one shipped Node's whole distribution,
+    # and npm's deepest file there refused an update under a 53-character %TEMP%.
+    release = BUILD_DESKTOP.read_text(encoding="utf-8")
+    start = release.index("stage_kas_bundle() {")
+    stage = release[start : release.index("\n}\n", start)]
+    assert (
+        'if universal or system == "Windows":\n'
+        "    freed = kas_bundle.trim_for_shipping(installed)"
+    ) in stage
+    windows = stage.index('if [ "$system" = "Windows" ]; then')
+    check = stage.index(
+        'check_windows_path_budget.py" --root "$dest" --prefix \'resources\\backend-dist\\kas\''
+    )
+    assert stage.index("kas_notices.py") < windows < check
 
 
 def test_the_windows_jobs_run_the_gate() -> None:

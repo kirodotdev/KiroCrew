@@ -459,6 +459,19 @@ class TestFollowUpDelivery:
         assert "r12" not in mgr._followup_watchers
 
     @pytest.mark.asyncio
+    async def test_follow_up_refused_while_a_restart_holds_admission(self) -> None:
+        """A restart's admission pause has taken its last count of the work it may
+        not cut: a follow-up accepted then would be lost with the process."""
+        mgr = _manager()
+        mgr._sessions.admission_closed = True
+        info = SubagentInfo(id="r13", task="t")
+        mgr._agents["r13"] = info
+        ok, detail = await mgr.follow_up_run("r13", "msg")
+        assert ok is False and detail.startswith("shutting_down")
+        assert info.pending_followups == []
+        assert "r13" not in mgr._followup_watchers
+
+    @pytest.mark.asyncio
     async def test_shutdown_during_busy_retry_still_announces_the_message(
         self, monkeypatch
     ) -> None:

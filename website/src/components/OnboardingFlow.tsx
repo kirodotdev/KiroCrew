@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, Monitor, Sun, Moon } from 'lucide-react'
 import { useTheme, type ModePreference, type ColorTheme } from '../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../hooks/themeSheetsPrewarm'
 import { GhostWithArm } from '../assets/onboarding/GhostIcons'
 import { Btn, SendBtn } from './ui'
 import { SettingsToggle } from './settings'
@@ -12,6 +13,7 @@ import { LIQUID_GLASS_STORAGE_KEY, liquidGlassSeeded, markLiquidGlassSeeded } fr
 import { LookPreview } from './LookPreview'
 import ErrorNotice from './ErrorNotice'
 import OnboardingChapterShell, { OnboardingShellContext } from './OnboardingChapterShell'
+import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableAnswersMessage, saveFailureText } from '../api/apiError'
 import { api, type KasBundleStatus } from '../api/client'
 import { capRoleOther, clampRoleOther } from '../lib/userProfile'
 import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
@@ -19,6 +21,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 import { builtInEngineOn } from './FirstRunSignInHold'
 /**
@@ -239,9 +243,12 @@ export default function OnboardingFlow({
     preference: modePref,
     setTheme: setModePref,
     onboarded,
+    prewarmThemeSheets,
   } = useTheme()
   const [open, setOpen] = useState(initialOpen)
   const [step, setStep] = useState(() => (initialOpen ? resumedStep() : 1))
+  // Step 1 is the look picker: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(open && step === 1 ? prewarmThemeSheets : undefined)
   // The gateway's word, the one the chat's sign-in prompt reads, read only for the
   // tour's last card: "your agent is ready" is untrue while it says a new chat
   // would fail for lack of a Kiro sign-in.
@@ -284,6 +291,9 @@ export default function OnboardingFlow({
   const [techLevel, setTechLevel] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileSaveError, setProfileSaveError] = useState(false)
+  // The first refusal of the last failed save: its code picks the notice's
+  // sentence (a config.json that does not parse says so and links the note).
+  const profileSaveFailure = useRef<unknown>(null)
   // Armed after a dismissal-save fails; the next Skip/Escape discards
   // explicitly. Reset on reopen and on any successful save.
   const skipDiscardArmed = useRef(false)
@@ -362,10 +372,12 @@ export default function OnboardingFlow({
     if (jobs.length === 0) return true
     const results = await Promise.allSettled(jobs.map(j => j.p))
     let ok = true
+    profileSaveFailure.current = null
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
         initialProfile.current = { ...initialProfile.current, [jobs[i].key]: jobs[i].value }
       } else {
+        if (ok) profileSaveFailure.current = r.reason
         ok = false
       }
     })
@@ -513,30 +525,32 @@ export default function OnboardingFlow({
     return () => window.removeEventListener('resize', onResize)
   }, [open, step, positionFor])
 
-  // Escape on the ANCHORED popover steps (3-5). Those steps are non-modal, so
-  // they are exempt from the Tab trap below — but Escape still has to mean
-  // "skip all", because the rule is global: one keystroke abandons the rest of
-  // first run from any point. Split out rather than folded into the trap effect
-  // so the popovers gain the key binding without gaining a focus trap.
-  // Neither key binding applies while its Crew is hidden behind a remote one
+  // Escape means "skip all" on every step, because the rule is global: one
+  // keystroke abandons the rest of first run from any point. It answers through
+  // the page-wide Escape stack (#25202), so one press skips the tour and does
+  // not also close a flyout or menu open beside it. The centered Customize
+  // modals (steps 1-2) rank as dialogs, so the newer of a modal and a menu
+  // answers; the anchored popovers (steps 3-5) are non-modal and rank with
+  // flyouts, as the Explore sheet does. A press is frozen while a save is in flight (same
+  // reason the Skip button is disabled): `finish` awaits a profile PATCH, so a
+  // second Escape would re-enter it and report the skip twice. Neither key
+  // binding applies while its Crew is hidden behind a remote one
   // (components/overlayRoot): "skip all" would abandon first run unseen.
   const crewHidden = useLocalCrewHidden()
-  useEffect(() => {
-    if (!open || crewHidden || step <= 2) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      // Same freeze as the modal steps: `finish` awaits a profile PATCH, so a
-      // second Escape mid-flight would re-enter it and report the skip twice.
-      if (!savingProfile) skipAll()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open, crewHidden, step, skipAll, savingProfile])
+  // The page stays usable beside a tour popover, so a modal the user opens
+  // from it is in front of the tour: its Escape is the modal's, not a skip.
+  // So is a press from inside another dialog in front, and an Escape that
+  // ends IME composition.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, step <= 2 ? dialogRef.current : null)) return 'yield'
+    if (step > 2 && document.querySelector('[aria-modal="true"]')) return 'yield'
+    if (!savingProfile) skipAll()
+    return 'take'
+  }, step <= 2 ? ESCAPE_PRIORITY.dialog : ESCAPE_PRIORITY.flyout)
 
-  // Modal-step a11y (website/AGENTS.md): move focus into the dialog, trap Tab,
-  // and dismiss on Escape. Applies to the centered Customize modals (steps 1-2);
-  // the anchored popovers (steps 3-5) are non-modal and exempt.
+  // Modal-step a11y (website/AGENTS.md): move focus into the dialog and trap
+  // Tab (Escape is the layer above). Applies to the centered Customize modals
+  // (steps 1-2); the anchored popovers (steps 3-5) are non-modal and exempt.
   useEffect(() => {
     if (!open || crewHidden || step > 2) return
     const node = dialogRef.current
@@ -568,13 +582,6 @@ export default function OnboardingFlow({
       getFocusable()[0]?.focus()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        // Dismissal is frozen while a save is in flight (same reason the
-        // Skip button is disabled): the PATCH payload is already snapshotted.
-        if (!savingProfile) skipAll()
-        return
-      }
       if (e.key !== 'Tab') return
       const items = getFocusable()
       if (items.length === 0) return
@@ -618,6 +625,9 @@ export default function OnboardingFlow({
       const ok = await persistProfile()
       setSavingProfile(false)
       if (!ok) {
+        // The notice now on screen says Continue retries and Skip all leaves
+        // without saving, so one Skip all must leave, as after a failed Skip.
+        skipDiscardArmed.current = true
         setProfileSaveError(true)
         return
       }
@@ -695,6 +705,8 @@ export default function OnboardingFlow({
               type="button"
               onClick={() => setColorTheme(t.value as ColorTheme)}
               {...radioChip(colorTheme === t.value)}
+              translate={t.translated ? undefined : 'no'}
+              data-i18n-opaque={t.translated ? undefined : ''}
               className={`focus-ring-accent flex min-w-0 items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-1.5 text-[13px] cursor-pointer transition-colors ${
                 colorTheme === t.value
                   ? 'border-accent font-medium'
@@ -849,7 +861,12 @@ export default function OnboardingFlow({
         {profileSaveError && (
           <ErrorNotice
             className="mt-3 text-[12.5px]"
-            message={i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o').replace(/\s+/g, ' ')}
+            message={apiErrorCode(profileSaveFailure.current) === CONFIG_UNREADABLE_CODE
+              ? configUnreadableAnswersMessage()
+              : saveFailureText(
+                profileSaveFailure.current,
+                i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o').replace(/\s+/g, ' '),
+              )}
             testId="onboarding-profile-save-error"
           />
         )}

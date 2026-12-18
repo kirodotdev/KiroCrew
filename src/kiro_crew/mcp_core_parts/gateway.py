@@ -460,6 +460,22 @@ def _session_token_header() -> dict[str, str]:
     return session_token_header(ctx.session_token if ctx is not None and ctx.from_gateway else "")
 
 
+def session_identity_headers(session_key: str) -> dict[str, str]:
+    """``X-Session-Key`` plus this caller's ``X-Session-Token``, for a direct sender.
+
+    For an in-sandbox sender that builds its own request rather than going
+    through :func:`_send`: it names the session the request acts for the same
+    way the verbs here do, so the gateway attributes it to that session and not
+    to the person. *session_key* is one the caller already resolved strictly.
+
+    Empty when there is no key, or the key cannot travel in a header, so such a
+    caller sends exactly the request it always sent.
+    """
+    if not session_key or _session_key_header_error(session_key):
+        return {}
+    return {"X-Session-Key": session_key, **_session_token_header()}
+
+
 def _transport_failure(message: str, mark: bool) -> dict:
     """Error payload for a request whose outcome is unknown.
 
@@ -504,6 +520,8 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     on the backend's actual message), then the raw body text, then
     ``str(exc)`` — so a non-JSON or empty error response still yields a usable
     ``{"error": ...}`` payload instead of an opaque ``"HTTP Error 400"``.
+    A 5xx without that JSON body also carries ``server_fault``: aiohttp's page for
+    a route that raised, among others, so the route may have acted before it failed.
 
     An HTTP response body is content originating outside Kiro Crew, so the
     decoded message is redacted (``redact_exfiltration_urls`` +
@@ -522,10 +540,12 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     replay = ""
     replay_attempt: int | None = None
     hints: dict[str, str] = {}
+    answered = False
     if raw:
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, dict) and "error" in parsed:
+                answered = True
                 message = str(parsed["error"])
                 # Keep api_spawn's "already counted" marker, or spawn_run
                 # double-reconciles in-process rejections and closes waves early.
@@ -576,6 +596,10 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
         # this explanation. The CLI reads the same table.
         message = explained
     out: dict = {"error": message}
+    if not answered and exc.code >= 500:
+        # The replay table keeps a route that raised as an unknown outcome, and
+        # ``mcp_session_once`` reads this mark the same way.
+        out["server_fault"] = True
     if counted:
         out["counted"] = True
     if code:
@@ -878,11 +902,18 @@ def _put(path: str, body: dict | None = None, session_key: str | None = None) ->
     return _send(path, data=data, headers=headers, method="PUT")
 
 
-def _delete(path: str, body: dict | None = None, *, session_key: str | None = None) -> dict:
+def _delete(
+    path: str,
+    body: dict | None = None,
+    *,
+    session_key: str | None = None,
+    mark_transport_error: bool = False,
+) -> dict:
     """DELETE a loopback gateway path with the internal-secret handshake.
 
     ``session_key``: as in :func:`_patch`. A caller gated on
     :func:`_resolve_session_key_strict` must send the key it verified.
+    ``mark_transport_error``: as in :func:`_post`, opt-in per verb.
     """
     data = json.dumps(body or {}).encode() if body else None
     headers = {
@@ -898,4 +929,11 @@ def _delete(path: str, body: dict | None = None, *, session_key: str | None = No
         headers["X-Session-Key"] = sk
     if data:
         headers["Content-Type"] = "application/json"
-    return _send(path, data=data, headers=headers, method="DELETE", timeout=10)
+    return _send(
+        path,
+        data=data,
+        headers=headers,
+        method="DELETE",
+        timeout=10,
+        mark_transport_error=mark_transport_error,
+    )

@@ -391,6 +391,23 @@ def _keep_last_valid(
     )
 
 
+def load_last_valid(prev: "KiroCrewConfig | None") -> "KiroCrewConfig":
+    """Load the config files now, keeping *prev*'s values while one of them is torn.
+
+    For a caller that loads the files itself rather than reading
+    :func:`snapshot` (the MCP broker's applies, which must see a stub change
+    saved a moment ago): the watcher's own reload rule, :func:`_keep_last_valid`,
+    so a torn file never hands such a caller the loader's defaults. BLOCKING.
+
+    The load's own per-read flags count as torn too: a save that lands between
+    the load and the probe leaves the probe reading a whole file while the load
+    holds the defaults it answered for the torn one.
+    """
+    cfg = ConfigWatch._load()
+    torn = cfg._base_unreadable or cfg._overlay_unreadable or ConfigWatch._document_is_torn()
+    return _keep_last_valid(prev, cfg, torn_now=torn)
+
+
 class ConfigWatch:
     """The process's config poller and hot-apply dispatcher.
 
@@ -1032,6 +1049,22 @@ class ConfigWatch:
             return
         self._tear_sent, self._tear_failed = tear, None
 
+    async def report_tear_again(self) -> bool:
+        """Tell :attr:`tear_reporter` the current tear even when it was told; never raises.
+
+        For a refused save whose notice links the note after the person dismissed it:
+        the reporter picks the note that matches what this process loaded. False when
+        no reporter is wired, so the caller picks the note itself.
+        """
+        if self.tear_reporter is None:
+            return False
+        if self._cycle_lock is None:
+            self._cycle_lock = asyncio.Lock()
+        async with self._cycle_lock:
+            self._tear_sent = None
+            await self._report_tear()
+        return True
+
     async def _dispatch(self, change: ConfigChange) -> None:
         for sub in self._live_subscriptions():
             stale = self._stale.get(id(sub))
@@ -1558,6 +1591,7 @@ __all__ = [
     "current",
     "diff_config_docs",
     "flatten_config",
+    "load_last_valid",
     "notify_config_written",
     "reset_for_tests",
     "snapshot",

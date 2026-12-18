@@ -282,6 +282,39 @@ def test_a_hard_linked_install_source_keeps_its_scripts(tmp_path, app_home):
     assert (protected_app_ui.copy_root("test-app") / "index.mjs").read_bytes() == INSTALLED
 
 
+def test_a_copy_held_for_a_moment_is_still_replaced(tmp_path, app_home, monkeypatch):
+    """Windows refuses to move a folder while a file in it is open elsewhere (a
+    scanner touching the fresh copy). A hold that lets go within the shared retry
+    window must not fail an install or update: each move is refused once, then lands."""
+    from kiro_crew import atomic_write, platform_compat
+    from kiro_crew.apps import protected_app_ui
+
+    assert install_app(_source_with_ui(tmp_path)).ok
+    update = _source_with_ui(tmp_path, version="2.0.0", body=CHANGED)
+    kind = str(protected_app_ui.copy_root("test-app").parent)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    real_replace = os.replace
+    refused: list[str] = []
+
+    def _held_once(src, dst):
+        if os.path.dirname(dst) == kind and str(dst) not in refused:
+            refused.append(str(dst))
+            raise PermissionError(13, "Access is denied", str(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _held_once)
+    try:
+        previous = protected_app_ui.record("test-app", update / "ui", update)
+    except PermissionError as exc:
+        pytest.fail(f"a hold shorter than the retry window failed the copy: {exc}")
+
+    assert len(refused) == 2  # the old copy moved aside, then the new one moved in
+    assert (protected_app_ui.copy_root("test-app") / "index.mjs").read_bytes() == CHANGED
+    assert previous is not None and (previous / "index.mjs").read_bytes() == INSTALLED
+    protected_app_ui.discard(previous)
+
+
 def test_the_start_up_boundary_is_written_before_any_tree_is_read(app_home, monkeypatch):
     """No boundary, no copy: a pass that cannot record it reads no app tree."""
     from kiro_crew.apps import protected_app_ui

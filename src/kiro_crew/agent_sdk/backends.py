@@ -43,8 +43,9 @@ rather than copying them, so ``register_selectable_backend`` and
 they were imported.
 
 The leaf property is preserved and it is load-bearing. Nothing on the import
-chain this module now sits behind (``agent_sdk/__init__`` ->
-``backend_install`` + ``native_commands`` -> ``agent_sdk.drivers.acp``) imports
+chain this module now sits behind (``agent_sdk/__init__``, whose re-exports load
+on first use, and ``backend_install`` + ``native_commands`` ->
+``agent_sdk.drivers.acp`` once they do) imports
 ``kiro_crew.config``, ``kiro_crew.platform`` or ``kiro_crew.acp`` at module
 scope — the driver defers every ACP import into a function body — so
 ``config.loader`` can still reach the registry from inside
@@ -175,9 +176,9 @@ with no row here.
        can serve N sessions on one process and still have no verb that frees one
    * - ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION``
      - driver-internal (whether ``AcpClient.new_conversation`` starts a fresh
-       conversation on the live process with a second ``session/new`` and a
-       ``session/close`` of the old id, rather than raising so the caller kills
-       and respawns it)
+       conversation on the live process with a second ``session/new`` and the
+       harness's teardown verb for the old id, rather than raising so the caller
+       kills and respawns it)
    * - ``host_auth.backends_retired_by_host_logout()``
      - pre-session registry query (whether a kiro-cli logout retires the child).
        Declared per harness in :mod:`kiro_crew.agent_sdk.host_auth`, not here, and a
@@ -230,6 +231,9 @@ with no row here.
        and the dashboard's approve-for-me route)
    * - ``ACP_BACKENDS_ADVERTISED_MODEL_SELECTION``
      - semantic question (``SessionCapabilities.resolves_model_from_advertised_list``)
+   * - ``ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE``
+     - driver-internal (whether a session's advertised list that drops ids replaces
+       the saved cross-session model list at once rather than after a second read)
    * - ``ACP_BACKENDS_SEED_LOCAL_SETTINGS``
      - driver-internal (whether ``settings.local.json`` is re-seeded on switch)
    * - ``ACP_BACKENDS_AGENT_STARTED_TURNS``
@@ -248,7 +252,8 @@ with no row here.
        sends such a harness no ``todo_list`` sync or recovery block), and
        driver-internal everywhere else (whether ``AcpClient`` reads an ACP ``plan``
        update as the agent's read-only checklist, ``EVENT_TODO_UPDATE``, and whether
-       the claude launch asks Claude Code for its checklist tools)
+       the claude launch asks Claude Code for its checklist tools and the codex
+       launch turns on Codex's ``update_plan`` tool)
    * - ``ACP_BACKENDS_HARNESS_NOTICES``
      - driver-internal (whether ``AcpClient`` declares ``session.notices``, reads
        the harness's ``notice`` and ``current_mode_update`` updates as notice rows,
@@ -273,12 +278,20 @@ with no row here.
      - driver-internal (whether ``AcpClient`` carries a native compaction's
        summary, streamed or on its ``completed`` update, on the compaction event
        the dashboard's compaction card folds)
+   * - ``ACP_BACKENDS_SETTLED_TOOL_CALL``
+     - driver-internal (whether ``AcpClient`` and the shared ``parse_session_update``
+       read a ``tool_call`` that already carries a terminal status as the call's
+       result)
    * - ``ACP_BACKENDS_TOOL_TITLE_REFINEMENT``
      - semantic question (``SessionCapabilities.refines_tool_call_titles``: whether
        a Crew-spawned subagent's card, or a channel turn's task card, takes a
        ``tool_call_update``'s title)
    * - ``ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS``
      - semantic question (``SessionCapabilities.runs_own_slash_commands``)
+   * - ``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``
+     - live-session query (whether ``AcpClient`` and the KAS session handle keep
+       the advertised command list, and the slash gate forwards a message that is
+       only an advertised prompt's ``/<name>`` raw)
    * - ``ACP_BACKENDS_NATIVE_WORKFLOWS``
      - semantic question (``SessionCapabilities.native_workflows``)
    * - ``ACP_BACKENDS_LOCAL_CLEAR``
@@ -321,6 +334,9 @@ with no row here.
    * - ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
      - driver-internal (whether an adapter-authored text chunk that ends a turn
        is the turn's provider failure rather than an answer)
+   * - ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``
+     - driver-internal (whether the text chunk just before a credential error is
+       that error's text rather than an answer)
    * - ``ACP_BACKENDS_REPORT_USAGE``
      - semantic question (whether a turn that reports no usage billed nothing,
        read through the provider's ``reports_turn_usage``)
@@ -330,17 +346,22 @@ with no row here.
    * - ``ACP_BACKENDS_TOOL_SILENCE_TIMER``
      - driver-internal (whether the session handle gives each non-shell tool call
        its own silence bound, read once per dispatched call)
+   * - ``ACP_BACKENDS_SPAWN_CALL_RECEIPTS``
+     - semantic question (``SessionCapabilities.reports_spawn_call_receipts``:
+       whether ``mark-collected`` holds a brokered ``spawn_sub_agents`` reply's
+       relayed mark for the parent; the shared ACP parser reads the set to note
+       that call's report)
    * - ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED``,
        ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED``
      - driver-internal (whether that transport's permission events say
-       ``child_calls_marked``, which a deny-rule override card and a session
-       waiver require; read per frame by each transport's permission builder)
+       ``child_calls_marked``, which "Trust all tools" answering a deny-rule
+       override card requires; read per frame by each transport's permission builder)
    * - ``ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD``
      - semantic question (``SessionCapabilities.permission_requests_name_child``:
        whether the dashboard's native-crew auto-approve rung may treat a request
        raised while a native sub-agent card is open as that sub-agent's. Not the
        two ``..._CHILD_CALLS_MARKED`` sets above: those let a transport mark one
-       request for a deny-rule override, and claude is in them but not here)
+       request as the agent's own, and claude is in them but not here)
    * - ``ACP_BACKENDS_HOOKS_LIST``
      - driver-internal (whether this harness's agent asks its client for the hooks
        matching a trigger and to run one, read by the session dispatch loop that
@@ -361,7 +382,9 @@ with no row here.
    * - ``ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD``
      - context assembly (whether that steering load leaves out the project's
        ``AGENTS.md`` because the harness reads it from its working directory,
-       asked through ``drivers.acp.reads_project_agents_md``)
+       asked through ``drivers.acp.reads_project_agents_md``; claude is out of the
+       set and leaves it out per session instead, through
+       ``context_assembly.agent_spec.harness_reads_agents_md``)
    * - ``ACP_BACKENDS_HOST_AUTH_CALLBACK``
      - driver-internal (whether the reader loop may answer the engine's
        ``_kiro/auth/getAccessToken`` from Crew's own vault)
@@ -471,7 +494,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.50.x (1.50.1 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.62.x (1.62.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #
@@ -518,9 +541,9 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.2.4 over strands-harness 0.3.3 /
-# strands-agents 1.63.0. The captures (``test/fixtures/acp_frames/strands/``) were
-# taken on 0.2.3; the published 0.2.4 package differs from it only in its version.
+# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
+# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
 # (``mimo acp``). It keeps OpenCode's permission rule algebra and its
@@ -1061,6 +1084,17 @@ def kiro_cli_offers_kas() -> bool:
     return _kiro_cli_offers_kas
 
 
+def kiro_cli_kas_started() -> bool:
+    """Whether this process recorded one v3 start this host's kiro-cli did not refuse.
+
+    The fact itself, read apart from :data:`KIRO_SELECTION_BACKEND`, which an edition
+    may point elsewhere: for an edition's background backend policy
+    (``kiro_crew.background_backend``), which decides on this fact rather than on the
+    chats' remap.
+    """
+    return _kiro_cli_kas_started
+
+
 def kiro_cli_pick_verdict_open() -> bool:
     """Whether a Kiro CLI pick could still move onto KAS: no v3 start confirmed, KAS still selectable.
 
@@ -1308,12 +1342,17 @@ def resolve_selected_backend(value: object) -> str:
     # config load would bury that notice under copies of a vaguer one.
     if isinstance(value, str) and value in _host_unservable:
         return floor
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` and run-time callers repeat it.
+    # Imported here (circular import): the config sections import this module.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "Ignoring agent.acp_backend %r (not selectable in this build); using "
         "the %s floor. Selectable values: %s",
         value,
         floor_label(),
         ", ".join(repr(b) for b in selectable_stored_backend_values()),
+        log=logger.warning,
     )
     return floor
 
@@ -1429,11 +1468,19 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     ACP_BACKENDS_POD_HOME_REMAP,
     ACP_BACKENDS_RELAY_INTERNAL_SANDBOX,
     ACP_BACKENDS_SELF_SERVED_ACP,
+    CODEX_ACP_TESTED_INSTALL,
+    CODEX_ACP_TESTED_RANGE,
+    CODEX_ACP_TESTED_VERSION,
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
     COPILOT_VERIFIED_VERSION,
+    GOOSE_TESTED_RANGE,
+    GOOSE_TESTED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    PI_ACP_TESTED_RANGE,
+    PI_ACP_TESTED_VERSION,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
@@ -1482,6 +1529,7 @@ from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-export
     _MODEL_REFUSAL_PHRASE_BY_BACKEND,
     _MODEL_REGISTRY_NAMESPACE_BY_BACKEND,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
+    ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE,
     ACP_BACKENDS_APPROVE_FOR_ME,
     ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL,
     ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
@@ -1543,11 +1591,13 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
     ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED,
     ACP_BACKENDS_SIDE_READONLY,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     ACP_BACKENDS_TOOL_SILENCE_TIMER,
     KNOWN_LIMITATIONS,
     KnownLimitation,
     Readback,
     Routing,
+    codex_external_sandbox_enabled,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,
@@ -1579,11 +1629,13 @@ from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-expo
 )
 from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exported vocabulary
     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
+    ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_AGENT_STARTED_TURNS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_COMPACTION_REPORTED,
     ACP_BACKENDS_COMPACTION_SUMMARY,
     ACP_BACKENDS_CONTEXT_RECYCLE,
+    ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_HARNESS_MANAGED_COMPACTION,
     ACP_BACKENDS_HARNESS_NOTICES,
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
@@ -1600,6 +1652,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_READ_PATH_ARG,
     ACP_BACKENDS_REPORT_USAGE,
     ACP_BACKENDS_SENT_IMAGE_RECORD,
+    ACP_BACKENDS_SETTLED_TOOL_CALL,
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,
     ACP_BACKENDS_STEER_RETRACT,
@@ -1609,6 +1662,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
+    ADVERTISED_PROMPT_TYPE,
     CLAUDE_PROMPT_CACHE_TTL_ENV,
     CLAUDE_PROMPT_CACHE_TTLS,
     PROMPT_CACHE_LIFETIMES,

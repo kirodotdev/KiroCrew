@@ -368,8 +368,11 @@ async def test_scope_keeps_captured_member_when_parent_record_changes(world):
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
 
     scope = await WorkflowScope.admit("wf_test", world.builder, "dashboard:alice")
-    bind_session_execution(
-        "dashboard:alice", read_session_execution("dashboard:bob"), replace_existing=True
+    await asyncio.to_thread(
+        bind_session_execution,
+        "dashboard:alice",
+        read_session_execution("dashboard:bob"),
+        replace_existing=True,
     )
     key = scope.worker_key("later")
     await scope.prepare(world.builder, key)

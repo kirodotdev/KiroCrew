@@ -20,6 +20,7 @@ from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
 from kiro_crew.acp.harness import mimocode as mimocode_mod
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # Copied from test_acp_mimocode_backend.py: a test module never imports a sibling.
 _HOST_MIMO_ENV = (
@@ -117,11 +118,11 @@ class _MimoCodeLaunchRig:
             _record(name, list(argv), kwargs)
             return [*self.SANDBOX, *argv], self.LAUNCHERS[name]
 
-        def _verify(session, backend, argv, config_content):
+        def _verify(session, backend, argv, config_content, disable_project_config=True):
             _record("verify", list(argv), json.loads(config_content))
             if readback_stdout is None:
                 return routing
-            return real_verify(session, backend, argv, config_content)
+            return real_verify(session, backend, argv, config_content, disable_project_config)
 
         def _run(argv, **kwargs):
             if "--version" in argv:
@@ -510,7 +511,7 @@ def _live_client(tmp_path, monkeypatch, mounted: list[str], backend: str = ACP_B
     client._session_key = "dashboard:mimo-live"
     client._session_mcp_cache = [{"name": name} for name in mounted]
     client._kill_process = AsyncMock(return_value=None)
-    client._process = SimpleNamespace(stdin=object(), returncode=None)
+    client._process = SimpleNamespace(stdin=object(), returncode=None, pid=UNALLOCATABLE_PID)
     written: list[dict] = []
 
     async def _write(data, request_id, *, before_write=None):

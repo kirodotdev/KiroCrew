@@ -208,7 +208,9 @@ class TestAddDocument:
         assert any(r.levelno == logging.WARNING
                    and "Skipping oversized file" in r.getMessage()
                    for r in caplog.records)
-        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        assert [r for r in caplog.records
+                if r.name in (agent_source_mod.logger.name, "kiro_crew.knowledge.ingestion")
+                and r.levelno >= logging.ERROR] == []
 
     @pytest.mark.asyncio
     async def test_second_identical_add_ingests_once(self, pipeline, kstore):

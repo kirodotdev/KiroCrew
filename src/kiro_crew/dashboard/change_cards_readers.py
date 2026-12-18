@@ -20,10 +20,8 @@ import copy
 import hashlib
 import hmac
 import json
-import os
 import re
 import time
-import urllib.parse
 from collections.abc import Iterator
 from typing import Any
 
@@ -40,30 +38,6 @@ from kiro_crew.dashboard.change_cards_settings import (
     read_setting_value,
     resolve_setting,
 )
-
-
-def template_auto_approved_servers(template: str) -> list[str]:
-    """The user-installed MCP servers *template* runs without asking, sorted.
-
-    A new crewmate is bound to the template, so it inherits each bare
-    ``@server`` grant in the template's ``allowedTools`` (already narrowed by the
-    governance ceiling when the spec was written). Kiro Crew's own managed
-    servers are left out: they are the product's own tools, not a connection
-    the user installed. Unreadable specs report none.
-    """
-    from kiro_crew.config.paths import kiro_agents_dir
-
-    try:
-        spec = json.loads((kiro_agents_dir() / f"{template}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    allowed = spec.get("allowedTools") if isinstance(spec, dict) else None
-    servers = {
-        ref[1:]
-        for ref in allowed or ()
-        if isinstance(ref, str) and ref.startswith("@") and "/" not in ref and len(ref) > 1
-    }
-    return sorted(s for s in servers if not s.startswith("kirocrew"))
 
 
 def _crewmate_key(name: str) -> str:
@@ -121,6 +95,9 @@ def _cron_job_revision(job: Any) -> str:
     for key in ("channel_type", "target_id"):
         if getattr(job, key, None):
             fields[key] = getattr(job, key)
+    # Default-valued jobs keep revisions recorded before this switch existed.
+    if getattr(job, "wait_for_host_sign_in", True) is False:
+        fields["wait_for_host_sign_in"] = False
     return _revision_digest(fields)
 
 
@@ -165,20 +142,47 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     record carries so the dashboard can say "Runs once" with the local time.
     """
     from datetime import datetime
+    from datetime import timezone as dt_timezone
+    from datetime import tzinfo
     from zoneinfo import ZoneInfo
 
     from kiro_crew.cron_service.schedule import (
         _wall_clock_resolution_error,
         get_local_tz,
+        is_local_timezone,
         is_valid_timezone,
         resolve_timezone_name,
     )
 
+    def _zone_data_available() -> bool:
+        # UTC loads wherever any zone data exists.
+        try:
+            ZoneInfo("UTC")
+        except Exception:
+            return False
+        return True
+
+    follows_default = not timezone or timezone == "UTC" or is_local_timezone(timezone)
     tz = timezone or get_local_tz()[0]
-    if not is_valid_timezone(tz):
+    zone: tzinfo | None = None
+    if is_valid_timezone(tz):
+        tz = resolve_timezone_name(tz) or "UTC"
+        try:
+            zone = ZoneInfo(tz)
+        except Exception:
+            zone = None
+    if zone is None and _zone_data_available():
         raise catalog.CardCatalogError("invalid_timezone", f"unknown timezone '{tz[:64]}'")
-    tz = resolve_timezone_name(tz) or "UTC"
-    zone = ZoneInfo(tz)
+    if zone is None and follows_default:
+        # No zone data on this host (no system tree, no ``tzdata``): no zone
+        # loads, UTC included. The default and the host's zone are read in fixed
+        # UTC, as ``get_local_tz`` reads them; a named zone cannot be read.
+        tz, zone = "UTC", dt_timezone.utc
+    if zone is None:
+        raise catalog.CardCatalogError(
+            "invalid_timezone",
+            f"cannot read timezone '{tz[:64]}': this host has no time-zone data for it",
+        )
     local = datetime.fromisoformat(at).replace(tzinfo=zone)
     skipped = _wall_clock_resolution_error(local, zone, tz)
     if skipped is not None:
@@ -186,20 +190,26 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     at_ts = local.timestamp()
     if at_ts <= time.time():
         raise catalog.CardCatalogError("at_in_past", "that time has already passed")
-    return {
+    ctx = {
         "next_run_at": at_ts,
         "timezone": tz,
         "once": True,
         "run_at_local": at,
         "at_ts": at_ts,
     }
+    if zone is dt_timezone.utc:
+        # ``POST /api/crons`` refuses the name "UTC" on such a host, so the plan
+        # sends no zone: the route then stores the default, which is UTC here.
+        ctx["fixed_utc"] = True
+    return ctx
 
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.user_json import loads_user_json
 
     try:
-        data = json.loads(mcp_handlers._GLOBAL_MCP_JSON.read_text(encoding="utf-8"))
+        data = loads_user_json(mcp_handlers._global_mcp_json().read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError):
@@ -216,18 +226,6 @@ def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
 
     known = {s.name for s in list_servers()}
     return (name in known), None
-
-
-def _server_reach(name: str) -> dict[str, str]:
-    """What MCP server *name* reaches, for a card row: a URL's host or a command's name."""
-    _exists, entry = _mcp_global_entry(name)
-    entry = entry or {}
-    if isinstance(entry.get("url"), str):
-        host = urllib.parse.urlsplit(entry["url"]).hostname or ""
-        return {"name": name, "host": host} if host else {"name": name}
-    if isinstance(entry.get("command"), str) and entry["command"].strip():
-        return {"name": name, "command": os.path.basename(entry["command"].strip())}
-    return {"name": name}
 
 
 def _mcp_exists(name: str) -> bool:
@@ -258,6 +256,7 @@ def _mcp_scopes(name: str) -> dict[str, str]:
     the name is absent; one that cannot be read is :data:`_MCP_SCOPE_UNREADABLE`.
     """
     from kiro_crew.dashboard.handlers.mcp import _config_entry_for, _uninstall_scope_files
+    from kiro_crew.user_json import strip_utf8_bom
 
     key: bytes | None = None
     out: dict[str, str] = {}
@@ -267,7 +266,7 @@ def _mcp_scopes(name: str) -> dict[str, str]:
             # on every rebuild; the uninstall strips it with the scopes above.
             continue
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = strip_utf8_bom(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, UnicodeDecodeError):
@@ -426,7 +425,7 @@ def after_shows_the_write(
         from kiro_crew.dashboard.handlers.member_capability_catalog import mask_settings
 
         # Undo removes the record this card wrote: the same card id and entry,
-        # read as the card shows it (the snapshot masks env and header values).
+        # read as the card shows it (the snapshot masks what the card masks).
         written = ev[0].get("card_id") if ev else None
         return (
             bool(written)
@@ -459,6 +458,10 @@ def comparable_state(kind: str, state: Any) -> Any:
     their readings: a fresh reading between preview, apply and Undo is not a
     conflict, but new ids or changed goal links are.
     """
+    if kind == catalog.KIND_HOOK_CREATE:
+        # The offered bot's label is what the preview showed: a rename since is no
+        # conflict, and a bot deleted since is refused by the create route itself.
+        return None
     if kind == catalog.KIND_CREWMATE_GOAL and isinstance(state, dict):
         # The Heartbeat a goal card may offer is not the goal it writes: a switch
         # flipped since is no conflict for the goal, and the card's own Heartbeat
@@ -477,6 +480,12 @@ def comparable_state(kind: str, state: Any) -> Any:
             # Which goals each one serves is part of what a card changes.
             out["links"] = [sorted(r.get("goal_ids") or []) for r in records if isinstance(r, dict)]
         return out
+    if kind in catalog.CREWMATE_CREATING_KINDS and isinstance(state, dict):
+        # A card saved by an earlier build recorded the template's grants. The
+        # state read reports none, so a difference in them is no conflict.
+        return {
+            k: v for k, v in state.items() if k not in ("inherited_auto_approve", "inherited_reach")
+        }
     return state
 
 
@@ -488,6 +497,10 @@ def undo_snapshot_changed(kind: str, current: Any, after: Any) -> bool:
     holding the server must hold what the card left there, and an unreadable or
     newly added scope is a change.
     """
+    if kind == catalog.KIND_MEMORY_SEND:
+        # The Undo is the copy job's own, which keeps each copy the receiver
+        # changed since; an edit at the source since the Send is no conflict.
+        return False
     if kind not in (catalog.KIND_MCP_INSTALL, catalog.KIND_MCP_ADD_CUSTOM):
         return canonical(comparable_state(kind, current)) != canonical(
             comparable_state(kind, after)
@@ -735,11 +748,10 @@ def _sync_read_state(
             taken = taken or any(
                 getattr(a, "display_name", "") == p["name"] for a in agents.values()
             )
-            inherited = template_auto_approved_servers(catalog.DEFAULT_CREWMATE_TEMPLATE)
-            out = {"exists": bool(taken), "inherited_auto_approve": inherited}
-            if kind == catalog.KIND_CREWMATE_IMPORT:
-                out["inherited_reach"] = [_server_reach(name) for name in inherited]
-            return out
+            # No template grant is read: the press writes the new Bot its own
+            # file with empty additions (``mate_config.write_mate_config``), so
+            # nothing it would run without asking comes from a template.
+            return {"exists": bool(taken)}
         agent = agents.get(p["name"])
         if agent is None:
             return {"exists": False}
@@ -778,6 +790,10 @@ def _sync_read_state(
         from kiro_crew.dashboard.handlers.request_server_page import server_state
 
         return server_state(p["server"], p)
+    if kind == catalog.KIND_HOOK_CREATE:
+        from kiro_crew.dashboard.handlers.request_hook import hook_snapshot
+
+        return hook_snapshot(p)
     if kind == catalog.KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import server_snapshot
 
@@ -795,7 +811,11 @@ def _sync_read_state(
             raw_disabled = entry.get("disabledTools")
             disabled = raw_disabled if isinstance(raw_disabled, list) else []
             return {"exists": exists, "enabled": p["tool"] not in disabled}
-        return {"exists": exists, "enabled": not bool(entry.get("disabled"))}
+        from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+        from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+        store_off = mcp_handlers._kirocrew_entry_is_muted(server)
+        return {"exists": exists, "enabled": not (mcp_entry_is_muted(entry) or store_off)}
     if kind == catalog.KIND_SECRET_SAVE:
         from kiro_crew.config.loader import config_dir
         from kiro_crew.secrets import SecretVault
@@ -1095,6 +1115,15 @@ async def read_state(
         from kiro_crew.dashboard.member_memory_records import memory_state
 
         return await memory_state(params, state)
+    if kind == catalog.KIND_MEMORY_SEND:
+        from kiro_crew.dashboard.memory_send_records import memory_send_state
+
+        if evidence:
+            # What the Send made is a copy job in the target, and its Undo is that
+            # job's own: the source and the sender's binding are not this read's
+            # business any more (a sender rebound or deleted since still undoes).
+            return {}
+        return await memory_send_state(params, state)
     if kind == catalog.KIND_FOLDER_STEERING:
         folder = await _folder(state, params["folder"])
         if folder is None:
@@ -1286,6 +1315,8 @@ async def read_context(
         catalog.KIND_CREWMATE_MEMORY,
     ):
         return {"label": await asyncio.to_thread(_crewmate_label, p["member"])}
+    if kind == catalog.KIND_MEMORY_SEND:
+        return {"to_label": await asyncio.to_thread(_crewmate_label, p["to"])}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = await asyncio.to_thread(resolve_setting, p)
         check_target_params(target, p)

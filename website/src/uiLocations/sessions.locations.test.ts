@@ -94,7 +94,7 @@ const EXPECTED: Record<string, Expect> = {
     placements: [[['page.chat'], 'sidebar', [...DESKTOP, cond('has_open_sessions'), cond('session_open')]]],
   },
   'sessions.row-menu.rename': {
-    kind: 'menu-item', labelKey: 'components.sessionActionsMenu.rename',
+    kind: 'menu-item', labelKey: 'components.sessionActionsMenu.title_menu',
     placements: [[['page.chat', 'sessions.row-menu'], 'menu', [...DESKTOP, cond('has_open_sessions'), cond('session_open')]]],
   },
   'sessions.row-menu.pin': {

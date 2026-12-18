@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 SRC_DIR = "src/kiro_crew"
-TEST_DIRS = ("test", "src/kiro_crew/apps/builtins")
+TEST_DIRS = ("test", "src/kiro_crew/apps/builtins", "src/kiro_crew/crew_image")
 STORED_TIERS = ("W1", "W2")
 COLLECT_IGNORE = "test/windows-collect-ignore.txt"
 

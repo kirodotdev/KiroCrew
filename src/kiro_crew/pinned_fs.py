@@ -1083,6 +1083,7 @@ def remove_tree_pinned(
     approve: Callable[[int, PinnedTree], str | None],
     refusal: type[Exception] = PinnedPathRefusal,
     keep_until_empty: str | None = None,
+    before_unlink: Callable[[int, tuple[str, ...]], str | None] | None = None,
 ) -> TreeRemoval:
     """Remove the directory *resolved_path* and everything in it, by descriptor throughout.
 
@@ -1111,6 +1112,12 @@ def remove_tree_pinned(
     asking it of the descriptor rather than of the path. A removal that asks nothing is the
     weaker mode, and there is no caller that wants it: leaving the parameter optional would
     only make the weak mode available to a future caller by omission.
+
+    *before_unlink*, when supplied, is called with the pinned holder descriptor and
+    root-relative entry key immediately before each link/file unlink (or before staging
+    the deferred file). A reason string stops removal, retaining that entry and everything
+    not yet removed; None permits it. Without the hook, only the scanned identity is checked.
+    POSIX cannot make the hook's metadata read and the unlink atomic, so that window remains.
 
     *keep_until_empty* names a top-level FILE to remove LAST, and it exists because the
     order is load-bearing rather than tidy. Some trees are only DISCOVERABLE through one
@@ -1184,6 +1191,10 @@ def remove_tree_pinned(
                         )
                     except OSError:
                         continue
+                    if before_unlink is not None:
+                        withheld = before_unlink(holder, key)
+                        if withheld is not None:
+                            return TreeRemoval(removed=False, reason=withheld)
                     unlink_verified(holder, key[-1], (device, ino))
                 for key, ino in tree.files.items():
                     if key == deferred_key:
@@ -1197,6 +1208,10 @@ def remove_tree_pinned(
                         )
                     except OSError:
                         continue
+                    if before_unlink is not None:
+                        withheld = before_unlink(holder, key)
+                        if withheld is not None:
+                            return TreeRemoval(removed=False, reason=withheld)
                     unlink_verified(holder, key[-1], (device, ino))
                 # Dropped FIRST, so the directory phase re-opens every directory and
                 # re-checks its inode. Reusing a descriptor cached during the file phase
@@ -1271,6 +1286,10 @@ def remove_tree_pinned(
                     reason=outcome.reason,
                     staged_name=outcome.staged_name,
                 )
+            if before_unlink is not None:
+                withheld = before_unlink(root_fd, deferred_key)
+                if withheld is not None:
+                    return TreeRemoval(removed=False, survivors=1, reason=withheld)
             return _remove_with_deferred_entry(
                 parent_fd,
                 root_fd,
@@ -1379,4 +1398,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREATE_ATTEMPTS,
         _NEVER_ARCHIVED,
         _OMITS_WANTED_DATA,
+        _REPLACED_OPENS,
     )

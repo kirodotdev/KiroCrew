@@ -72,7 +72,6 @@ function botSpec(cfg: BotChannelConfigData): BotChannelSpec {
     queryKey: `pseudo-status-${Math.random()}`,
     namespace: 'telegram',
     logo: <span />,
-    description: 'desc',
     host: 'api.telegram.org',
     setupGuide: 'https://example.invalid/guide',
     guideBody: 'guide',

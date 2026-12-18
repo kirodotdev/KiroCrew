@@ -376,20 +376,47 @@ async def release_mate_home(state: Any, principal: str) -> bool:
     return bool(await state.mutate_folders(_mutate))
 
 
-async def follow_display_name(state: Any, memory_store: str, display_name: str) -> None:
-    """Rename the mate's home folder after a saved display-name change.
+async def follow_display_name(
+    state: Any, member: str, memory_store: str, display_name: str
+) -> None:
+    """Rename the mate's home folder and its loaded own thread after a display-name change.
 
     Best-effort: the rename is already saved, and the next chat the mate opens
-    renames the folder anyway (:func:`ensure_mate_home`).
+    renames the folder anyway (:func:`ensure_mate_home`), as opening the thread
+    renames it. The thread's new title reaches disk with that slot's next save.
     """
     if state is None:
         return
+    _retitle_own_threads(state, member, memory_store, display_name)
     try:
         await rename_mate_home(state, mate_principal(memory_store), display_name)
     except Exception:  # noqa: BLE001 - a folder-store failure must not fail the save
         logger.warning("mate home folder rename failed", exc_info=True)
     else:
         state.push_slots_update()
+
+
+def _retitle_own_threads(state: Any, member: str, memory_store: str, display_name: str) -> None:
+    """Give each loaded own thread of *member* on *memory_store* its new name.
+
+    Matched by key AND store: Bots on a shared legacy store share a store name,
+    and a Bot recreated under a deleted one's key leaves that one's thread loaded.
+    """
+    from kiro_crew.dashboard.chat_title import _is_member_thread, name_member_thread
+
+    if not member:
+        return
+    store = memory_store or "default"
+    try:
+        for slot in list(getattr(state, "_slots", {}).values()):
+            if (
+                _is_member_thread(slot)
+                and getattr(slot, "agent", "") == member
+                and (getattr(slot, "memory_store", "") or "default") == store
+            ):
+                name_member_thread(state, slot, display_name)
+    except Exception:  # noqa: BLE001 - a title push failure must not fail the save
+        logger.warning("mate thread retitle failed", exc_info=True)
 
 
 async def hand_back_home(state: Any, memory_store: str) -> None:

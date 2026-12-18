@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from conftest import requires_symlinks
 from kiro_crew import agent_scratch
@@ -72,7 +73,7 @@ class TestOwnScratchIsAdmitted:
         cwd, mine, _ = layout
         shot = _png(mine, "repro-1.png")
         result = extract_local_refs(
-            f"![shot]({shot})", within_root=str(cwd), scratch_root=str(mine)
+            f"![shot]({md_image_dest(shot)})", within_root=str(cwd), scratch_root=str(mine)
         )
         assert result.rejections == []
         assert [f.path for f in result.files] == [str(shot)]
@@ -83,7 +84,9 @@ class TestOwnScratchIsAdmitted:
     ) -> None:
         cwd, mine, _ = layout
         shot = _png(mine / "shots" / "a", "b.png")
-        result = extract_local_refs(f"![x]({shot})", within_root=str(cwd), scratch_root=str(mine))
+        result = extract_local_refs(
+            f"![x]({md_image_dest(shot)})", within_root=str(cwd), scratch_root=str(mine)
+        )
         assert [f.path for f in result.files] == [str(shot)]
 
     def test_the_scratch_root_is_pinned_canonically_and_listed_last(
@@ -102,7 +105,7 @@ class TestOwnScratchIsAdmitted:
         cwd, mine, _ = layout
         shot = _png(mine)
         result = await extract_local_refs_off_loop(
-            f"![x]({shot})", within_root=str(cwd), scratch_root=str(mine)
+            f"![x]({md_image_dest(shot)})", within_root=str(cwd), scratch_root=str(mine)
         )
         assert [f.path for f in result.files] == [str(shot)]
 
@@ -114,7 +117,9 @@ class TestNothingWiderIsAdmitted:
         """The pre-existing behaviour for callers that hand no scratch root."""
         cwd, mine, _ = layout
         shot = _png(mine)
-        _refused_as_outside(extract_local_refs(f"![x]({shot})", within_root=str(cwd)))
+        _refused_as_outside(
+            extract_local_refs(f"![x]({md_image_dest(shot)})", within_root=str(cwd))
+        )
 
     def test_no_authorized_cwd_means_no_roots_even_with_scratch(
         self, layout: tuple[Path, Path, Path]
@@ -129,7 +134,9 @@ class TestNothingWiderIsAdmitted:
         theirs = _png(other, "secret.png")
         assert containing_root(theirs, str(cwd), scratch_root=str(mine)) is None
         _refused_as_outside(
-            extract_local_refs(f"![x]({theirs})", within_root=str(cwd), scratch_root=str(mine))
+            extract_local_refs(
+                f"![x]({md_image_dest(theirs)})", within_root=str(cwd), scratch_root=str(mine)
+            )
         )
 
     def test_a_traversal_out_of_own_scratch_is_refused(
@@ -141,7 +148,9 @@ class TestNothingWiderIsAdmitted:
         spelled = mine / ".." / other.name / theirs.name
         assert containing_root(spelled, str(cwd), scratch_root=str(mine)) is None
         _refused_as_outside(
-            extract_local_refs(f"![x]({spelled})", within_root=str(cwd), scratch_root=str(mine))
+            extract_local_refs(
+                f"![x]({md_image_dest(spelled)})", within_root=str(cwd), scratch_root=str(mine)
+            )
         )
 
     def test_the_managed_scratch_root_itself_is_refused(
@@ -151,7 +160,9 @@ class TestNothingWiderIsAdmitted:
         cwd, mine, _ = layout
         loose = _png(mine.parent, "loose.png")
         _refused_as_outside(
-            extract_local_refs(f"![x]({loose})", within_root=str(cwd), scratch_root=str(mine))
+            extract_local_refs(
+                f"![x]({md_image_dest(loose)})", within_root=str(cwd), scratch_root=str(mine)
+            )
         )
 
     @pytest.mark.parametrize("which", ["managed-root", "data-home", "filesystem-root"])
@@ -169,7 +180,9 @@ class TestNothingWiderIsAdmitted:
         assert [r.lexical for r in roots if r.lexical == str(wide)] == []
         theirs = _png(other, "secret.png")
         _refused_as_outside(
-            extract_local_refs(f"![x]({theirs})", within_root=str(cwd), scratch_root=str(wide))
+            extract_local_refs(
+                f"![x]({md_image_dest(theirs)})", within_root=str(cwd), scratch_root=str(wide)
+            )
         )
 
     def test_a_directory_outside_the_managed_root_admits_nothing(
@@ -179,14 +192,18 @@ class TestNothingWiderIsAdmitted:
         fake = tmp_path / "not-scratch"
         shot = _png(fake)
         _refused_as_outside(
-            extract_local_refs(f"![x]({shot})", within_root=str(cwd), scratch_root=str(fake))
+            extract_local_refs(
+                f"![x]({md_image_dest(shot)})", within_root=str(cwd), scratch_root=str(fake)
+            )
         )
 
     def test_a_relative_scratch_root_admits_nothing(self, layout: tuple[Path, Path, Path]) -> None:
         cwd, mine, _ = layout
         shot = _png(mine)
         _refused_as_outside(
-            extract_local_refs(f"![x]({shot})", within_root=str(cwd), scratch_root=mine.name)
+            extract_local_refs(
+                f"![x]({md_image_dest(shot)})", within_root=str(cwd), scratch_root=mine.name
+            )
         )
 
     @requires_symlinks
@@ -197,7 +214,9 @@ class TestNothingWiderIsAdmitted:
         real = _png(tmp_path / "elsewhere", "secret.png")
         link = mine / "shot.png"
         link.symlink_to(real)
-        result = extract_local_refs(f"![x]({link})", within_root=str(cwd), scratch_root=str(mine))
+        result = extract_local_refs(
+            f"![x]({md_image_dest(link)})", within_root=str(cwd), scratch_root=str(mine)
+        )
         assert result.files == [] and result.rejections[0].reason == REASON_SYMLINK
 
     @requires_symlinks
@@ -212,7 +231,7 @@ class TestNothingWiderIsAdmitted:
         admitted = containing_root(through, str(cwd), scratch_root=str(mine))
         assert admitted is not None and admitted.lexical == str(mine)
         result = extract_local_refs(
-            f"![x]({through})", within_root=str(cwd), scratch_root=str(mine)
+            f"![x]({md_image_dest(through)})", within_root=str(cwd), scratch_root=str(mine)
         )
         assert result.files == []
         assert result.rejections[0].reason == _LINKED_ANCESTOR_REASON
@@ -230,7 +249,9 @@ class TestNothingWiderIsAdmitted:
         spelled = planted / shot.name
         assert containing_root(spelled, str(cwd), scratch_root=str(planted)) is None
         _refused_as_outside(
-            extract_local_refs(f"![x]({spelled})", within_root=str(cwd), scratch_root=str(planted))
+            extract_local_refs(
+                f"![x]({md_image_dest(spelled)})", within_root=str(cwd), scratch_root=str(planted)
+            )
         )
 
 
@@ -254,10 +275,10 @@ class TestSlackWiring:
         renderer = self._renderer()
         renderer.authorize_upload_root(str(cwd), scratch_root=str(mine))  # type: ignore[attr-defined]
         body, files, notes = await renderer._extract_uploads(  # type: ignore[attr-defined]
-            f"see:\n\n![x]({shot})\n"
+            f"see:\n\n![x]({md_image_dest(shot)})\n"
         )
         assert [f.path for f in files] == [str(shot)]
-        assert notes == "" and str(shot) not in body
+        assert notes == "" and md_image_dest(shot, angle_wrapped=True) not in body
 
     @pytest.mark.asyncio
     async def test_another_sessions_scratch_is_still_refused_visibly(
@@ -267,7 +288,7 @@ class TestSlackWiring:
         theirs = _png(other, "secret.png")
         renderer = self._renderer()
         renderer.authorize_upload_root(str(cwd), scratch_root=str(mine))  # type: ignore[attr-defined]
-        _, files, notes = await renderer._extract_uploads(f"![x]({theirs})")  # type: ignore[attr-defined]
+        _, files, notes = await renderer._extract_uploads(f"![x]({md_image_dest(theirs)})")  # type: ignore[attr-defined]
         assert files == [] and "outside the approved workspace" in notes
 
     def test_scratch_is_dropped_when_the_cwd_is_not_authorized(

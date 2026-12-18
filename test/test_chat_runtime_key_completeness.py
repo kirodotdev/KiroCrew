@@ -94,6 +94,18 @@ _SPAWN_INPUT_NOT_KEYED = {
         "The canonical crew identity for telemetry context and watchdog settings. "
         "Per session, not per process, and it selects no spawn behaviour."
     ),
+    "founder_hosts_other_sessions": (
+        "Whether the provider starts a process other sessions run on (a task run's), "
+        "read only by the KAS handshake's deferral gate (``kas_engine_loader``), which "
+        "then pins. A task run's process is never a chat slot, so it selects no shared "
+        "process."
+    ),
+    "founder_session_key": (
+        "The chat the process is started for, read only by the KAS handshake's deferral "
+        "gate (``kas_engine_loader``). A process that defers through it is published "
+        "closed to joins (``chat_joinable``), so no joiner runs under the founder's "
+        "``neverDefer``; one that pins sends what it sends without the key."
+    ),
     "governance_scope": (
         "The (session key, app) pair whose governance app the KAS projection sends. "
         "Per session, not per process: only the session whose key matches gets the "
@@ -214,9 +226,7 @@ _CLI_JSON_WRITERS = {
 }
 
 #: Modules scanned for workspace ``cli.json`` writers: the ones the chat spawn
-#: path itself goes through. The Code Review Sage pool holds the same lock for a
-#: work directory of its own and never founds or joins a chat runtime, so it is
-#: deliberately out of scope rather than silently missing.
+#: path itself goes through.
 _SCANNED_MODULES = (
     "src/kiro_crew/providers/acp_cli_overlay.py",
     "src/kiro_crew/acp/skill_projection_parts/preparation.py",

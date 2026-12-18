@@ -19,6 +19,8 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _LOGGER = "kiro_crew.dashboard.stale_bundle_guard"
 
 
@@ -175,6 +177,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

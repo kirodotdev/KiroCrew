@@ -126,7 +126,7 @@ describe('a reply that is only a steering note after a policy block', () => {
     expect(screen.getByTestId('turn-stats')).toBeInTheDocument()
   })
 
-  it("reads hidden turn stats from a Bot chat's unfiltered transcript", () => {
+  it("draws no stats in a Bot's chat even when a hidden row of the turn carries them (the old transfer path)", () => {
     const visible = row('assistant', 'Checked the docs.')
     const unfiltered = [...POLICY_STEER_ONLY.slice(0, 4), visible, POLICY_STEER_ONLY[4]]
     const filtered = filterCrewmateChat(unfiltered)
@@ -136,7 +136,8 @@ describe('a reply that is only a steering note after a policy block', () => {
     expect(index).toBeGreaterThanOrEqual(0)
     expect(filtered).not.toContain(POLICY_STEER_ONLY[4])
     render(<>{entry?.render(visible, ctx(filtered, index))}</>)
-    expect(screen.getByTestId('turn-stats')).toBeInTheDocument()
+    expect(screen.getByTestId('message-bubble')).toBeInTheDocument()
+    expect(screen.queryByTestId('turn-stats')).toBeNull()
   })
 
   it('classifies a deferred visible reply instead of the shifted live row', () => {

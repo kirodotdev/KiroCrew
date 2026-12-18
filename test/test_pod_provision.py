@@ -243,8 +243,9 @@ class TestProvisionBuildPaths:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Pod provisioning resolves uv through ``kiro_crew.env.resolve_uv`` — the
-        one ladder pptx-maker also consumes — so the declared wheel wins over
-        PATH and a systemd/launchd gateway with a minimal PATH still finds it."""
+        one ladder the backend SDK's ``uv_executable`` also answers — so the declared
+        wheel wins over PATH and a systemd/launchd gateway with a minimal PATH still
+        finds it."""
         monkeypatch.setenv(prov.USE_UV_ENV, "1")
         wheel_uv = tmp_path / "site" / "uv"
         wheel_uv.parent.mkdir()
@@ -288,7 +289,7 @@ class TestProvisionBuildPaths:
     ) -> None:
         """A DANGLING link at `static/dist` must be replaced, not tripped over.
 
-        `frontend._ensure_tree_dist` makes it with `platform_compat.symlink_or_junction`,
+        `frontend._point_static_dist_at` makes it with `platform_compat.symlink_or_junction`,
         a junction on unelevated Windows. A dangling junction is False for
         `is_symlink()`, `is_file()` and `is_dir()`, so `shutil.copytree` would raise
         `FileExistsError [WinError 183]`. The test uses the same helper.

@@ -25,5 +25,6 @@ class MimocodeAcpClient(AcpClient, serves=ACP_BACKEND_MIMOCODE):
     # The facade is the class's import path, so pickles and reprs keep naming it.
     __module__ = "kiro_crew.acp.client"
 
-    # The ``AcpClient`` hook this class fills, bound from the MiMo Code owner.
+    # The ``AcpClient`` hooks this class fills, bound from the MiMo Code owner.
     _refuse_harness_default_model = _client_mimocode_session._refuse_harness_default_model
+    _unasked_call_tripwire_remedy = _client_mimocode_session.MIMOCODE_UNASKED_CALL_TRIPWIRE_REMEDY

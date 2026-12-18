@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.dashboard.chat_persistence import (
@@ -25,7 +26,7 @@ PNG_BYTES = bytes.fromhex(
 
 
 def _dest(path):
-    """A stored path as a persisted markdown destination spells it.
+    """A stored path as the text a persisted destination holds inside any ``<...>``.
 
     Identity on POSIX; forward slashes on Windows, because the native spelling
     is not a fixed point of the markdown parser that reads the row back. The
@@ -50,13 +51,13 @@ def sessions(tmp_path):
 
 
 def test_entry_names_the_stored_copy(sessions, png):
-    message = {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"}
+    message = {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"}
 
     entry = _build_message_entry_uncached(message, attachments=(sessions, "tab1"))
 
     stored = next(attachments_dir(sessions, "tab1").iterdir())
     assert _dest(stored) in entry["content"]
-    assert str(png) not in entry["content"]
+    assert md_image_dest(png, angle_wrapped=True) not in entry["content"]
     # The live row now names the durable copy too, so the next flush of this
     # window has nothing to resolve from scratch.
     assert message["content"] == entry["content"]
@@ -64,20 +65,20 @@ def test_entry_names_the_stored_copy(sessions, png):
 
 def test_without_a_session_target_nothing_is_copied(sessions, png):
     """A caller with no session context (a preview, a test) opts out."""
-    message = {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"}
+    message = {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"}
 
     entry = _build_message_entry_uncached(message)
 
-    assert entry["content"] == f"![shot]({png})"
+    assert entry["content"] == f"![shot]({md_image_dest(png)})"
     assert not attachments_dir(sessions, "tab1").exists()
 
 
 def test_user_rows_are_left_alone(sessions, png):
-    message = {"role": "user", "content": f"![mine]({png})", "ts": "t0"}
+    message = {"role": "user", "content": f"![mine]({md_image_dest(png)})", "ts": "t0"}
 
     entry = _build_message_entry_uncached(message, attachments=(sessions, "tab1"))
 
-    assert entry["content"] == f"![mine]({png})"
+    assert entry["content"] == f"![mine]({md_image_dest(png)})"
     assert not attachments_dir(sessions, "tab1").exists()
 
 
@@ -87,7 +88,7 @@ def test_the_memo_does_not_share_an_entry_across_sessions(sessions, png):
     The cached entry names a path inside ONE session's attachment directory, so
     the session target has to be part of the cache key.
     """
-    message = {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"}
+    message = {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"}
 
     first = _build_message_entry(message, attachments=(sessions, "tab1"))
     second = _build_message_entry(message, attachments=(sessions, "tab2"))
@@ -99,7 +100,7 @@ def test_the_memo_does_not_share_an_entry_across_sessions(sessions, png):
 
 def test_reserializing_the_same_row_does_not_recopy(sessions, png):
     """The save re-serializes its whole window on every flush."""
-    message = {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"}
+    message = {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"}
 
     first = _build_message_entry_uncached(message, attachments=(sessions, "tab1"))
     stored = sorted(p.name for p in attachments_dir(sessions, "tab1").iterdir())
@@ -112,7 +113,7 @@ def test_reserializing_the_same_row_does_not_recopy(sessions, png):
 def test_an_already_rewritten_row_is_stable(sessions, png):
     """Re-persisting a row that already names storage changes nothing."""
     first = _build_message_entry_uncached(
-        {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"},
+        {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"},
         attachments=(sessions, "tab1"),
     )
     again = _build_message_entry_uncached(
@@ -134,7 +135,7 @@ def test_variant_content_is_rewritten_too(sessions, png):
         "role": "assistant",
         "content": "primary",
         "ts": "t0",
-        "variants": [{"content": f"![shot]({png})"}],
+        "variants": [{"content": f"![shot]({md_image_dest(png)})"}],
         "variant_idx": 0,
     }
 
@@ -142,7 +143,7 @@ def test_variant_content_is_rewritten_too(sessions, png):
 
     stored = next(attachments_dir(sessions, "tab1").iterdir())
     assert _dest(stored) in entry["variants"][0]["content"]
-    assert str(png) not in entry["variants"][0]["content"]
+    assert md_image_dest(png, angle_wrapped=True) not in entry["variants"][0]["content"]
     # The live variant is updated too, like the primary content.
     assert message["variants"][0]["content"] == entry["variants"][0]["content"]
 
@@ -158,9 +159,9 @@ def test_variants_share_the_primary_content_budget(sessions, png, tmp_path, monk
         others.append(q)
     message = {
         "role": "assistant",
-        "content": f"![p]({png})",
+        "content": f"![p]({md_image_dest(png)})",
         "ts": "t0",
-        "variants": [{"content": f"![v]({q})"} for q in others],
+        "variants": [{"content": f"![v]({md_image_dest(q)})"} for q in others],
         "variant_idx": 0,
     }
 
@@ -168,24 +169,24 @@ def test_variants_share_the_primary_content_budget(sessions, png, tmp_path, monk
 
     # Two distinct destinations in all: the primary picture and the first variant's.
     assert len(list(attachments_dir(sessions, "tab1").iterdir())) == 2
-    assert str(png) not in entry["content"]
-    assert str(others[0]) not in entry["variants"][0]["content"]
-    assert str(others[1]) in entry["variants"][1]["content"]
-    assert str(others[2]) in entry["variants"][2]["content"]
+    assert md_image_dest(png, angle_wrapped=True) not in entry["content"]
+    assert md_image_dest(others[0], angle_wrapped=True) not in entry["variants"][0]["content"]
+    assert md_image_dest(others[1], angle_wrapped=True) in entry["variants"][1]["content"]
+    assert md_image_dest(others[2], angle_wrapped=True) in entry["variants"][2]["content"]
 
 
 def test_a_reflush_after_the_scratch_file_is_gone_keeps_the_stored_path(sessions, png):
     """The defining case: the agent's scratch is reclaimed between two flushes of
     the same window. The second flush must not resolve the row from scratch
     (which now fails) and overwrite the good persisted path with the dead one."""
-    message = {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"}
+    message = {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"}
     first = _build_message_entry_uncached(message, attachments=(sessions, "tab1"))
     png.unlink()
 
     second = _build_message_entry_uncached(message, attachments=(sessions, "tab1"))
 
     assert second["content"] == first["content"]
-    assert str(png) not in second["content"]
+    assert md_image_dest(png, angle_wrapped=True) not in second["content"]
 
 
 def test_a_row_that_moved_on_during_the_copy_is_not_overwritten(sessions, png, monkeypatch):
@@ -195,7 +196,7 @@ def test_a_row_that_moved_on_during_the_copy_is_not_overwritten(sessions, png, m
     reply the user chose, and the next flush rewrites that one."""
     import kiro_crew.dashboard.chat_persistence as cp
 
-    message = {"role": "assistant", "content": f"![shot]({png})", "ts": "t0"}
+    message = {"role": "assistant", "content": f"![shot]({md_image_dest(png)})", "ts": "t0"}
     real = cp.persist_inline_images
 
     def switching(content, **kw):
@@ -206,7 +207,9 @@ def test_a_row_that_moved_on_during_the_copy_is_not_overwritten(sessions, png, m
     monkeypatch.setattr(cp, "persist_inline_images", switching)
     entry = _build_message_entry_uncached(message, attachments=(sessions, "tab1"))
 
-    assert str(png) not in entry["content"]  # this flush persisted the rewrite
+    assert (
+        md_image_dest(png, angle_wrapped=True) not in entry["content"]
+    )  # this flush persisted the rewrite
     assert message["content"] == "the reply the user switched to"  # the switch won
 
 

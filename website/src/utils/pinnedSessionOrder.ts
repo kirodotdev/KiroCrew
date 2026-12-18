@@ -77,6 +77,21 @@ export function reconcilePinnedSessionOrder(
   return out
 }
 
+/** Seat a newly pinned key just before or after a pinned key. Returns `order`
+ *  unchanged when *overKey* is not in it or *key* already is. */
+export function insertPinnedSession(
+  order: readonly string[],
+  key: string,
+  overKey: string,
+  place: 'before' | 'after',
+): string[] {
+  const at = order.indexOf(overKey)
+  if (at < 0 || order.includes(key)) return [...order]
+  const next = [...order]
+  next.splice(place === 'after' ? at + 1 : at, 0, key)
+  return next
+}
+
 /** Move one pinned key to another key's position. Unknown/equal keys are inert. */
 export function movePinnedSession(
   order: readonly string[],

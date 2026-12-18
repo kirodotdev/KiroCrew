@@ -1,4 +1,4 @@
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useIsMobile } from '../hooks/useIsMobile'
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
@@ -114,7 +114,7 @@ export default function DetailPanel({ title, icon, onClose, footer, headerAction
     // cap (Infinity row); the layout effect re-clamps against the real row
     // width once measurable, before paint.
     if (storageKey) {
-      const v = parseInt(localStorage.getItem(storageKey) || '', 10)
+      const v = parseInt(safeGetItem(storageKey) || '', 10)
       if (!isNaN(v) && v >= minWidth) return clampPanelWidth(v, minWidth, Infinity, reserveWidth)
     }
     return clampPanelWidth(initialWidth, minWidth, Infinity, reserveWidth)

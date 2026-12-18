@@ -71,7 +71,8 @@ describe('Feature previews: Kiro Managed Environments', () => {
     renderSection(true)
     const toggle = await screen.findByRole('switch', { name: NAME })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByText('Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. Turning this on opens none until you launch one.')).toBeInTheDocument()
+    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] [title]')?.getAttribute('title')
+    expect(tip).toMatch(/^Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew\./)
   })
 
   it('shows on a plain install while the stored switch is on, and turning it off hides it', async () => {

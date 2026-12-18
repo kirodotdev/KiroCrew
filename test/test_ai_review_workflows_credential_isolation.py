@@ -354,7 +354,7 @@ class TestForkGptLaneKeepsCredentialsOutOfTheModelShell:
         # codex talks to a loopback signing proxy running as a DIFFERENT UID that
         # holds the credentials, so the config names a custom 127.0.0.1 provider.
         config = self._config(tmp_path)
-        assert config["model"] == "openai.gpt-6.1-sol"
+        assert config["model"] == "openai.gpt-6.2-sol"
         assert config["model_provider"] == "bedrock-signer", (
             "the fork GPT lane must route the model through the loopback signing "
             "proxy, not the amazon-bedrock provider that reads credentials from "
@@ -779,7 +779,10 @@ class TestReviewSandboxFailsClosed:
             env={
                 **os.environ,
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                "CODEX_BIN": str(codex),
+                # The step keeps `$CODEX_BIN` in a command string it expands unquoted,
+                # so the value must be one word: the stub's name, first on PATH. A path
+                # under tmp_path would split wherever the temp folder holds a space.
+                "CODEX_BIN": codex.name,
                 "CRED_FILE": str(tmp_path / "absent"),
             },
             cwd=str(tmp_path),

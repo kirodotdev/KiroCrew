@@ -10,6 +10,7 @@ is reached only through members vouched by the spawn's instance token.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import time
 from typing import Any
@@ -92,6 +93,53 @@ def _signal_backend_tree(
                 exc,
             )
     platform_compat.kill_process_tree(proc.pid, sig)
+
+
+def _own_spawned_tree(app_name: str, proc: subprocess.Popen, root_start_time: str | None) -> bool:
+    """Give a just-spawned, SUSPENDED Windows backend a tree Job, then resume it.
+
+    The exact-handle drain walks parent PIDs from the pinned root, so it cannot
+    reach a process whose own parent exited first. A venv's ``Scripts\\python.exe``
+    is a redirector that runs the base interpreter as its child: a launcher that
+    starts its server and exits leaves that server hanging off a parent already
+    gone, and without a Job every enable or restart leaves one more running. The
+    Job holds every descendant, and the drain's tree ends it
+    (``assign_windows_tree_job``). The child is created suspended so nothing
+    escapes before it joins.
+
+    Without an identity, a pin or a Job the backend runs as before: the drain
+    alone. Returns False only when the child could not be resumed and was killed
+    instead of being left frozen; the spawn then fails. POSIX returns True: the
+    backend leads its own process group there and nothing was suspended.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return True
+    pinned = root_start_time is not None and platform_compat.pin_windows_process_tree(
+        proc.pid, root_start_time
+    )
+    if pinned and not platform_compat.assign_windows_tree_job(proc.pid):
+        logger.warning(
+            "App %s: pid %d has no tree Job; processes whose parent exits first "
+            "may outlive its stop",
+            app_name,
+            proc.pid,
+        )
+    if platform_compat.resume_process_main_thread(proc.pid) or proc.poll() is not None:
+        return True
+    if platform_compat.get_ppid(proc.pid) != os.getpid():
+        # Not confirmed as our child, so not ours to kill: the survival check that
+        # follows reports whatever it is, as acp.client_spawn_env.finish_suspended_spawn does.
+        return True
+    logger.error("App %s: could not resume suspended pid %d; killing it", app_name, proc.pid)
+    try:
+        _signal_backend_tree(app_name, proc, root_start_time, platform_compat.SIGKILL)
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    return False
 
 
 def _drain_exited_root_tree(

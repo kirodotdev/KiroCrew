@@ -3,13 +3,14 @@
  * ThinkingTip.tsx). Loaded with ThinkingTip.tsx, after the first paint, so it
  * stays out of the dashboard's first load.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useTipShortcutCaps } from '../../hooks/useTipShortcutCaps'
 import type { ExploratoryTip } from './ThinkingTip'
 
 /** Split a tip body into plain, bold and code runs. Shipped copy only, so a
@@ -27,10 +28,10 @@ export function tipRuns(body: string): { kind: 'text' | 'bold' | 'code'; text: s
   return out
 }
 
-/** The divider and the tip line, placed after "Thinking…" in ChatFooter. */
+/** The tip line, placed after "Thinking…" in ChatFooter. */
 export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
   tip: ExploratoryTip
-  onShown: () => void
+  onShown: () => boolean
   onDismiss: () => void
   /** Why the last dismiss did not save; the tip stays so it can be tried again. */
   dismissError?: string | null
@@ -41,12 +42,12 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
   // wraps or ends in an ellipsis there. A tip that does not fit is not shown
   // (and not counted as shown) until a wider screen makes room.
   const phone = useIsMobile()
-  const [fits, setFits] = useState(!phone)
-  useEffect(() => { if (!phone || fits) onShown() }, [onShown, tip.id, phone, fits])
+  const [fit, setFit] = useState({ tipId: tip.id, phone, fits: !phone })
+  const fits = !phone || (fit.tipId === tip.id && fit.phone && fit.fits)
+  const [claim, setClaim] = useState<{ tipId: string; won: boolean } | null>(null)
+  const won = claim?.tipId === tip.id && claim.won
   // Desktop: the row wraps (ChatFooter), so a tip too long for the space after
-  // "Thinking..." drops to its own line and wraps there. The divider separates
-  // the two only while they share a line; on its own line it is hidden but
-  // keeps its space, so hiding it cannot change the width that decided the wrap.
+  // "Thinking..." drops to its own line and wraps there.
   const ref = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [ownLine, setOwnLine] = useState(false)
@@ -57,9 +58,15 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
     const measure = phone
       ? () => {
           const content = contentRef.current
-          setFits(!!content && content.offsetWidth <= el.clientWidth)
+          const next = !!content && content.offsetWidth <= el.clientWidth
+          setFit(cur => cur.tipId === tip.id && cur.phone && cur.fits === next
+            ? cur
+            : { tipId: tip.id, phone: true, fits: next })
         }
       : () => {
+          setFit(cur => cur.tipId === tip.id && !cur.phone && cur.fits
+            ? cur
+            : { tipId: tip.id, phone: false, fits: true })
           const status = el.previousElementSibling as HTMLElement | null
           setOwnLine(!!status && el.offsetTop > status.offsetTop + status.offsetHeight / 2)
         }
@@ -69,14 +76,31 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
     ro.observe(row)
     return () => ro.disconnect()
   }, [tip.id, phone])
+  const caps = useTipShortcutCaps(tip.shortcut)
+  // Claim only once the placement can really render. The layout effect runs
+  // before paint, so a losing placement and an overlong phone candidate never
+  // flash or consume the turn.
+  useLayoutEffect(() => {
+    if ((!phone || fits) && claim?.tipId !== tip.id) {
+      setClaim({ tipId: tip.id, won: onShown() })
+    }
+  }, [claim?.tipId, fits, onShown, phone, tip.id])
   const text = (
     <span className={phone ? 'whitespace-nowrap' : 'min-w-0 break-words'} data-testid="thinking-tip-text">
-      {i18nT('components.markdownPanel.tip')}{' '}
+      <span className="text-accent" data-testid="thinking-tip-label">{i18nT('components.markdownPanel.tip')}</span>{' '}
       {tipRuns(tip.body).map((run, i) => run.kind === 'bold'
         ? <strong key={i} className="font-semibold text-text">{run.text}</strong>
         : run.kind === 'code'
-          ? <code key={i} className="font-mono text-[12px] px-1 py-px rounded border border-border">{run.text}</code>
+          ? <kbd key={i} className="font-mono text-[12px] px-1 py-px rounded bg-bg-hover border border-border">{run.text}</kbd>
           : <span key={i}>{run.text}</span>)}
+      {caps && (
+        <>
+          {' '}
+          <span className="inline-flex items-center gap-0.5 align-middle" data-testid="thinking-tip-shortcut">
+            {caps.map((cap, i) => <kbd key={i} className="font-mono text-[12px] px-1 py-px rounded bg-bg-hover border border-border">{cap}</kbd>)}
+          </span>
+        </>
+      )}
     </span>
   )
   const dismissButton = (
@@ -102,20 +126,20 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
       <motion.div
         ref={ref}
         data-testid="thinking-tip"
-        data-fits={fits}
-        className="group relative basis-full w-full min-w-0 overflow-hidden text-[13px] text-muted"
+        data-fits={fits && won}
+        className={`group relative basis-full w-full min-w-0 overflow-hidden text-[13px] text-muted${won ? '' : ' invisible'}`}
         {...motionProps}
       >
         {/* Measured at its natural width; out of the flow and unseen until it fits. */}
         <div
           ref={contentRef}
-          className={`inline-flex items-center gap-2${fits ? '' : ' absolute left-0 top-0 invisible'}`}
-          aria-hidden={fits ? undefined : true}
+          className={`inline-flex items-center gap-2${fits && won ? '' : ' absolute left-0 top-0 invisible'}`}
+          aria-hidden={fits && won ? undefined : true}
         >
           {text}
           {dismissButton}
         </div>
-        {fits && errorNotice}
+        {fits && won && errorNotice}
       </motion.div>
     )
   }
@@ -124,10 +148,9 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
       ref={ref}
       data-testid="thinking-tip"
       data-own-line={ownLine || undefined}
-      className="group flex items-start gap-2 min-w-0 max-w-full text-[13px] text-muted"
+      className={`group flex items-start gap-2 min-w-0 max-w-full text-[13px] text-muted${won ? '' : ' invisible'}`}
       {...motionProps}
     >
-      <span className={`w-px h-3.5 mt-[3px] bg-border shrink-0${ownLine ? ' invisible' : ''}`} aria-hidden="true" />
       {text}
       {dismissButton}
       {errorNotice}
@@ -142,12 +165,12 @@ export function ThinkingTipRow({ statusRow, tip, loadError, onShown, onDismiss, 
   tip: ExploratoryTip | null
   /** Why a tips read failed this turn; named beside a tip already shown too. */
   loadError: string | null
-  onShown: () => void
+  onShown: () => boolean
   onDismiss: () => void
   dismissError: string | null
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 max-w-full">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 max-w-full">
       {statusRow}
       {tip && <ThinkingTip tip={tip} onShown={onShown} onDismiss={onDismiss} dismissError={dismissError} />}
       {/* No hand-off: this row sits above the chat composer, whose draft is

@@ -62,7 +62,8 @@ from kiro_crew.computer_use.types import (
     CLICK_PULSE_DEPTH,
     CLICK_PULSE_MS,
     CURSOR_GLYPH_HEIGHT,
-    CURSOR_GLYPH_WIDTH,
+    CURSOR_HOTSPOT_X,
+    CURSOR_HOTSPOT_Y,
     FALLBACK_SCREEN_HEIGHT,
     FALLBACK_SCREEN_WIDTH,
     MAX_CLICK_COUNT,
@@ -70,7 +71,8 @@ from kiro_crew.computer_use.types import (
     MIN_MOVE_DURATION_MS,
     NS_ACTIVATION_POLICY_ACCESSORY,
     NS_COLLECTION_BEHAVIOR,
-    NS_STATUS_WINDOW_LEVEL,
+    NS_NORMAL_WINDOW_LEVEL,
+    NS_WINDOW_ABOVE,
     NS_WINDOW_SHARING_NONE,
     OVERLAY_CMD_CLICK,
     OVERLAY_CMD_HIDE,
@@ -80,20 +82,23 @@ from kiro_crew.computer_use.types import (
     OVERLAY_KEY_COUNT,
     OVERLAY_KEY_MS,
     OVERLAY_KEY_POINTS,
+    OVERLAY_KEY_WINDOW,
     OVERLAY_KEY_X,
     OVERLAY_KEY_Y,
     OVERLAY_MAX_FAILURES,
     OVERLAY_MODULE,
     OVERLAY_READY_LINE,
 )
+from kiro_crew.testing.wait import default_timeout
 
 _SCREEN_W = 3008.0
 _SCREEN_H = 1692.0
+# The window an action addresses, and the overlay child's own window number.
+_TARGET = 7301
+_OWN_WINDOW = 9902
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fakes
-# ──────────────────────────────────────────────────────────────────────────
 class _FakeStdin:
     """An ``asyncio`` StreamWriter stand-in that records what was written."""
 
@@ -126,7 +131,9 @@ class _FakeStdout:
     """Serves one readiness line, then blocks forever (like a live child)."""
 
     def __init__(self, line: "bytes | None" = None, *, hang: bool = False) -> None:
-        self._line = line if line is not None else f"{OVERLAY_READY_LINE} 1\n".encode()
+        self._line = (
+            line if line is not None else f"{OVERLAY_READY_LINE} 1 {_OWN_WINDOW}\n".encode()
+        )
         self._hang = hang
         self._served = False
 
@@ -180,9 +187,21 @@ class _FakeRuntime:
     become assertable facts.
     """
 
-    def __init__(self, *, glyph: bool = True, fail_on: "set[str] | None" = None) -> None:
+    def __init__(
+        self,
+        *,
+        glyph: bool = True,
+        fail_on: "set[str] | None" = None,
+        on_screen: "set[int] | None" = None,
+        number: int = _OWN_WINDOW,
+    ) -> None:
         self.sends: list[tuple[str, tuple]] = []
         self._glyph = glyph
+        # The window numbers ``windowNumbersWithOptions:`` reports as visible.
+        self.on_screen = {_TARGET} if on_screen is None else on_screen
+        self._number = number
+        self.paths: list[tuple] = []
+        self.released: list[int] = []
         self._fail_on = fail_on or set()
         self._handles: dict[str, int] = {}
         self._next = 0x1000
@@ -201,15 +220,27 @@ class _FakeRuntime:
         self.sends.append((selector, args))
         if selector in self._fail_on:
             raise OSError(f"fake AppKit refused {selector}")
-        if selector == "arrowCursor":
-            return self._handle("cursor") if self._glyph else None
-        if selector == "image":
-            return self._handle("image") if self._glyph else None
-        if selector == "size":
-            return proc_mod.CGSize(CURSOR_GLYPH_WIDTH, CURSOR_GLYPH_HEIGHT)
-        if selector == "hotSpot":
-            return proc_mod.CGPoint(5.0, 5.0)
-        if selector in ("alloc", "sharedApplication", "clearColor", "contentView"):
+        if selector == "windowNumber":
+            return self._number
+        if selector == "numberWithInteger:":
+            return self._handle(f"number:{args[0]}")
+        if selector == "containsObject:":
+            return any(self._handle(f"number:{n}") == args[0] for n in self.on_screen)
+        if selector == "backingScaleFactor":
+            return 2.0
+        if selector in (
+            "alloc",
+            "init",
+            "new",
+            "sharedApplication",
+            "clearColor",
+            "whiteColor",
+            "contentView",
+            "layer",
+            "CGColor",
+            "windowNumbersWithOptions:",
+            "colorWithSRGBRed:green:blue:alpha:",
+        ):
             return self._handle(f"obj:{selector}")
         if selector.startswith("initWith"):
             return self._handle(f"obj:{selector}")
@@ -219,6 +250,15 @@ class _FakeRuntime:
 
     def screen_size(self) -> tuple[float, float]:
         return (_SCREEN_W, _SCREEN_H)
+
+    def closed_path(self, points):
+        if not self._glyph:
+            return None
+        self.paths.append(tuple(points))
+        return self._handle(f"path:{len(self.paths)}")
+
+    def release_path(self, path) -> None:
+        self.released.append(path)
 
     # ── helpers ──
 
@@ -272,17 +312,18 @@ def spawned(monkeypatch):
     return {"procs": created, "kwargs": kwargs_log, "argv": argv_log, "configure": _factory}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Enable gate
-# ──────────────────────────────────────────────────────────────────────────
 class TestEnableGate:
-    def test_disabled_off_macos_even_when_config_says_yes(self, monkeypatch):
-        """No cross-platform equivalent exists, so the answer is no, not a try."""
+    @pytest.mark.parametrize("linux", [True, False], ids=["linux", "unknown-os"])
+    def test_disabled_off_macos_and_windows_even_when_config_says_yes(self, monkeypatch, linux):
+        """No other platform has a child that draws, so the answer is no, not a try."""
 
         class _Cfg:
             computer_use = type("S", (), {"cursor_motion": True})()
 
         monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(platform_compat, "IS_LINUX", linux)
         monkeypatch.setattr(
             "kiro_crew.config.loader.KiroCrewConfig.load", classmethod(lambda cls: _Cfg())
         )
@@ -291,7 +332,7 @@ class TestEnableGate:
     def test_default_off_when_the_config_field_is_absent(self, monkeypatch):
         """A build whose dataclass predates the field must not start drawing.
 
-        The field is owned by ``config/integration_sections.py``, so this module reads it through
+        The field is owned by ``config/sections_computer_use.py``, so this module reads it through
         ``getattr``; a missing field can only ever mean "no decoration".
         """
 
@@ -325,24 +366,24 @@ class TestEnableGate:
         assert cursor_motion_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: the no-op contract
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoOpWhenDisabled:
     @pytest.mark.asyncio
-    async def test_nothing_is_spawned_off_macos(self, monkeypatch):
+    async def test_nothing_is_spawned_off_macos_and_windows(self, monkeypatch):
         """The whole point of the Linux CI assertion: no child, no exception."""
         monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(platform_compat, "IS_LINUX", True)
         spawns: list[tuple] = []
 
         async def _spawn(*argv, **kwargs):
             spawns.append(argv)
-            raise AssertionError("must not spawn off macOS")
+            raise AssertionError("must not spawn off macOS and Windows")
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
         overlay = CursorOverlay()
-        assert await overlay.move_to(100.0, 100.0) is False
-        assert await overlay.pulse_click(100.0, 100.0) is False
+        assert await overlay.move_to(100.0, 100.0, window_id=_TARGET) is False
+        assert await overlay.pulse_click(100.0, 100.0, window_id=_TARGET) is False
         assert await overlay.hide() is False
         await overlay.stop()
         assert spawns == []
@@ -358,8 +399,8 @@ class TestNoOpWhenDisabled:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
         overlay = CursorOverlay()
-        assert await overlay.move_to(10.0, 10.0) is False
-        assert await overlay.pulse_click(10.0, 10.0, 2) is False
+        assert await overlay.move_to(10.0, 10.0, window_id=_TARGET) is False
+        assert await overlay.pulse_click(10.0, 10.0, 2, window_id=_TARGET) is False
 
     @pytest.mark.asyncio
     async def test_stop_is_safe_before_anything_ran(self, monkeypatch):
@@ -369,14 +410,12 @@ class TestNoOpWhenDisabled:
         await overlay.stop()  # idempotent
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: spawn / write / reap
-# ──────────────────────────────────────────────────────────────────────────
 class TestSupervisorLifecycle:
     @pytest.mark.asyncio
     async def test_first_move_spawns_once_and_ships_the_sampled_path(self, enabled, spawned):
         overlay = CursorOverlay()
-        assert await overlay.move_to(1200.0, 700.0) is True
+        assert await overlay.move_to(1200.0, 700.0, window_id=_TARGET) is True
         assert len(spawned["procs"]) == 1
         command = spawned["procs"][0].stdin.commands[0]
         assert command[OVERLAY_CMD_KEY] == OVERLAY_CMD_MOVE
@@ -390,8 +429,8 @@ class TestSupervisorLifecycle:
     @pytest.mark.asyncio
     async def test_second_move_reuses_the_child(self, enabled, spawned):
         overlay = CursorOverlay()
-        await overlay.move_to(100.0, 100.0)
-        await overlay.move_to(900.0, 500.0)
+        await overlay.move_to(100.0, 100.0, window_id=_TARGET)
+        await overlay.move_to(900.0, 500.0, window_id=_TARGET)
         assert len(spawned["procs"]) == 1
         assert len(spawned["procs"][0].stdin.commands) == 2
 
@@ -399,8 +438,8 @@ class TestSupervisorLifecycle:
     async def test_a_move_starts_from_the_last_drawn_point(self, enabled, spawned):
         """Otherwise every move would teleport from a fixed corner first."""
         overlay = CursorOverlay()
-        await overlay.move_to(200.0, 200.0)
-        await overlay.move_to(1400.0, 800.0)
+        await overlay.move_to(200.0, 200.0, window_id=_TARGET)
+        await overlay.move_to(1400.0, 800.0, window_id=_TARGET)
         second = spawned["procs"][0].stdin.commands[1]
         assert second[OVERLAY_KEY_POINTS][0] == [200.0, 200.0]
         assert second[OVERLAY_KEY_POINTS][-1] == [1400.0, 800.0]
@@ -415,7 +454,7 @@ class TestSupervisorLifecycle:
         and they travel as JSON on stdin — never as a command-line argument.
         """
         overlay = CursorOverlay()
-        await overlay.move_to(1.0, 1.0)
+        await overlay.move_to(1.0, 1.0, window_id=_TARGET)
         argv = spawned["argv"][0]
         assert argv[1:] == ("-s", "-P", "-m", OVERLAY_MODULE)
         assert "kiro_crew.computer_use" in argv[4]
@@ -424,10 +463,14 @@ class TestSupervisorLifecycle:
     async def test_spawn_uses_the_platform_compat_isolation_flags(self, enabled, spawned):
         """Per the repo contract: the two kwargs passed EXPLICITLY, not unpacked."""
         overlay = CursorOverlay()
-        await overlay.move_to(1.0, 1.0)
+        await overlay.move_to(1.0, 1.0, window_id=_TARGET)
         kwargs = spawned["kwargs"][0]
         assert kwargs["start_new_session"] is platform_compat.IS_POSIX
-        assert kwargs["creationflags"] == platform_compat.CREATE_NEW_PROCESS_GROUP
+        # On Windows the child also gets a hidden console of its own, so it opens no
+        # window; both flags are 0 on POSIX.
+        assert kwargs["creationflags"] == (
+            platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat._SUBPROCESS_NO_WINDOW
+        )
         assert kwargs["stdin"] is asyncio.subprocess.PIPE
         # stderr is discarded: a renderer's debug chatter must not fill the
         # gateway's pipe buffer and block a cosmetic subsystem's child.
@@ -436,7 +479,7 @@ class TestSupervisorLifecycle:
     @pytest.mark.asyncio
     async def test_click_command_carries_a_clamped_count(self, enabled, spawned):
         overlay = CursorOverlay()
-        assert await overlay.pulse_click(400.0, 300.0, 99) is True
+        assert await overlay.pulse_click(400.0, 300.0, 99, window_id=_TARGET) is True
         command = spawned["procs"][0].stdin.commands[0]
         assert command[OVERLAY_CMD_KEY] == OVERLAY_CMD_CLICK
         assert command[OVERLAY_KEY_X] == 400.0
@@ -449,7 +492,7 @@ class TestSupervisorLifecycle:
         overlay = CursorOverlay()
         assert await overlay.hide() is False
         assert spawned["procs"] == []
-        await overlay.move_to(5.0, 5.0)
+        await overlay.move_to(5.0, 5.0, window_id=_TARGET)
         assert await overlay.hide() is True
         assert spawned["procs"][0].stdin.commands[-1][OVERLAY_CMD_KEY] == OVERLAY_CMD_HIDE
 
@@ -459,7 +502,7 @@ class TestSupervisorLifecycle:
         monkeypatch.setattr(overlay_mod, "OVERLAY_SPAWN_TIMEOUT_SECS", 0.05)
         spawned["configure"](hang=True)
         overlay = CursorOverlay()
-        assert await overlay.move_to(1.0, 1.0) is False
+        assert await overlay.move_to(1.0, 1.0, window_id=_TARGET) is False
         # The wedged child is abandoned, not leaked: stdin closed and reaped.
         assert spawned["procs"][0].stdin.closed is True
         assert spawned["procs"][0].waits >= 1
@@ -470,21 +513,21 @@ class TestSupervisorLifecycle:
         """The child started but could not build a window — do not ship commands."""
         spawned["configure"](ready=f"{OVERLAY_READY_LINE} 0\n".encode())
         overlay = CursorOverlay()
-        assert await overlay.move_to(1.0, 1.0) is False
+        assert await overlay.move_to(1.0, 1.0, window_id=_TARGET) is False
         assert spawned["procs"][0].stdin.closed is True
 
     @pytest.mark.asyncio
     async def test_garbage_instead_of_a_ready_line_is_a_failure(self, enabled, spawned):
         spawned["configure"](ready=b"Traceback (most recent call last):\n")
         overlay = CursorOverlay()
-        assert await overlay.move_to(1.0, 1.0) is False
+        assert await overlay.move_to(1.0, 1.0, window_id=_TARGET) is False
 
     @pytest.mark.asyncio
     async def test_a_dead_child_is_replaced_not_written_to(self, enabled, spawned):
         overlay = CursorOverlay()
-        await overlay.move_to(1.0, 1.0)
+        await overlay.move_to(1.0, 1.0, window_id=_TARGET)
         spawned["procs"][0].returncode = 1  # crashed between commands
-        await overlay.move_to(2.0, 2.0)
+        await overlay.move_to(2.0, 2.0, window_id=_TARGET)
         assert len(spawned["procs"]) == 2
         assert len(spawned["procs"][1].stdin.commands) == 1
 
@@ -500,14 +543,14 @@ class TestSupervisorLifecycle:
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
         overlay = CursorOverlay()
         for _ in range(10):
-            assert await overlay.move_to(1.0, 1.0) is False
+            assert await overlay.move_to(1.0, 1.0, window_id=_TARGET) is False
         assert len(attempts) == OVERLAY_MAX_FAILURES
 
     @pytest.mark.asyncio
     async def test_a_write_failure_drops_and_reaps_the_child(self, enabled, spawned):
         spawned["configure"](write_fails=True)
         overlay = CursorOverlay()
-        assert await overlay.move_to(1.0, 1.0) is False
+        assert await overlay.move_to(1.0, 1.0, window_id=_TARGET) is False
         assert spawned["procs"][0].stdin.closed is True
         assert spawned["procs"][0].waits >= 1
         assert overlay.running is False
@@ -517,7 +560,7 @@ class TestSupervisorStop:
     @pytest.mark.asyncio
     async def test_stop_quits_closes_stdin_and_reaps(self, enabled, spawned):
         overlay = CursorOverlay()
-        await overlay.move_to(1.0, 1.0)
+        await overlay.move_to(1.0, 1.0, window_id=_TARGET)
         proc = spawned["procs"][0]
         await overlay.stop()
         assert proc.stdin.commands[-1][OVERLAY_CMD_KEY] == OVERLAY_CMD_QUIT
@@ -541,7 +584,7 @@ class TestSupervisorStop:
         monkeypatch.setattr(overlay_mod, "OVERLAY_STOP_TIMEOUT_SECS", 0.05)
         spawned["configure"](ignore_eof=True)
         overlay = CursorOverlay()
-        await overlay.move_to(1.0, 1.0)
+        await overlay.move_to(1.0, 1.0, window_id=_TARGET)
         await overlay.stop()
         # Routed through platform_compat, never a raw os.killpg: os.kill(pid, 0)
         # TERMINATES on Windows and killpg does not exist there at all.
@@ -550,7 +593,7 @@ class TestSupervisorStop:
     @pytest.mark.asyncio
     async def test_stop_is_idempotent_and_forgets_the_child(self, enabled, spawned):
         overlay = CursorOverlay()
-        await overlay.move_to(1.0, 1.0)
+        await overlay.move_to(1.0, 1.0, window_id=_TARGET)
         await overlay.stop()
         await overlay.stop()
         assert len(spawned["procs"][0].stdin.commands) == 2  # move + one quit
@@ -576,7 +619,7 @@ class TestNeverRaises:
             class stdout:
                 @staticmethod
                 async def readline():
-                    return f"{OVERLAY_READY_LINE} 1\n".encode()
+                    return f"{OVERLAY_READY_LINE} 1 {_OWN_WINDOW}\n".encode()
 
             @staticmethod
             async def wait():
@@ -587,7 +630,7 @@ class TestNeverRaises:
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
         overlay = CursorOverlay()
-        assert await getattr(overlay, method)(*args) is False
+        assert await getattr(overlay, method)(*args, window_id=_TARGET) is False
 
     @pytest.mark.asyncio
     async def test_a_non_serializable_command_is_dropped_not_raised(self, enabled, spawned):
@@ -607,7 +650,7 @@ class TestNeverRaises:
             raise ZeroDivisionError("planner bug")
 
         monkeypatch.setattr(overlay_mod, "plan_motion", _boom)
-        assert await CursorOverlay().move_to(1.0, 1.0) is False
+        assert await CursorOverlay().move_to(1.0, 1.0, window_id=_TARGET) is False
 
 
 class TestSharedSingleton:
@@ -652,14 +695,14 @@ class TestShowPointerMotion:
         monkeypatch.setattr(overlay_mod, "cursor_motion_enabled", lambda: False)
         calls: list = []
         monkeypatch.setattr(overlay_mod, "get_shared_overlay", lambda: calls.append(1))
-        overlay_mod.show_pointer_motion(1.0, 2.0)
+        overlay_mod.show_pointer_motion(1.0, 2.0, window_id=_TARGET)
         assert calls == []
 
     def test_it_is_a_no_op_with_no_bound_loop(self, enabled, monkeypatch):
         """A coroutine scheduled onto a loop nobody runs would never execute."""
         calls: list = []
         monkeypatch.setattr(overlay_mod, "get_shared_overlay", lambda: calls.append(1))
-        overlay_mod.show_pointer_motion(1.0, 2.0)
+        overlay_mod.show_pointer_motion(1.0, 2.0, window_id=_TARGET)
         assert calls == []
 
     @pytest.mark.asyncio
@@ -668,20 +711,23 @@ class TestShowPointerMotion:
 
         class _Fake:
             async def move_to(self, x, y, **kw):
-                seen.append(("move", x, y))
+                seen.append(("move", x, y, kw))
                 return True
 
-            async def pulse_click(self, x, y, count=1):
-                seen.append(("click", x, y, count))
+            async def pulse_click(self, x, y, count=1, **kw):
+                seen.append(("click", x, y, count, kw))
                 return True
 
         overlay_mod._shared_overlay = _Fake()
         overlay_mod.bind_gateway_loop()
-        overlay_mod.show_pointer_motion(12.0, 34.0, 2)
+        overlay_mod.show_pointer_motion(12.0, 34.0, 2, window_id=_TARGET)
         # The call itself does NOT await: yield once so the scheduled task runs.
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        assert seen == [("move", 12.0, 34.0), ("click", 12.0, 34.0, 2)]
+        assert seen == [
+            ("move", 12.0, 34.0, {"window_id": _TARGET}),
+            ("click", 12.0, 34.0, 2, {"window_id": _TARGET}),
+        ]
 
     @pytest.mark.asyncio
     async def test_it_never_raises_when_the_overlay_explodes(self, enabled):
@@ -689,13 +735,13 @@ class TestShowPointerMotion:
             async def move_to(self, x, y, **kw):
                 raise RuntimeError("appkit is on fire")
 
-            async def pulse_click(self, x, y, count=1):
+            async def pulse_click(self, x, y, count=1, **kw):
                 raise RuntimeError("still on fire")
 
         overlay_mod._shared_overlay = _Boom()
         overlay_mod.bind_gateway_loop()
         # No exception here, and none surfacing from the loop either.
-        overlay_mod.show_pointer_motion(1.0, 2.0)
+        overlay_mod.show_pointer_motion(1.0, 2.0, window_id=_TARGET)
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
@@ -714,17 +760,17 @@ class TestShowPointerMotion:
         loop.close()
         calls: list = []
         monkeypatch.setattr(overlay_mod, "get_shared_overlay", lambda: calls.append(1))
-        overlay_mod.show_pointer_motion(1.0, 2.0)
+        overlay_mod.show_pointer_motion(1.0, 2.0, window_id=_TARGET)
         assert calls == []
 
     def test_the_shared_overlay_is_one_instance_under_thread_contention(self):
         """The singleton must hold on the pool the pointer path actually runs on.
 
         ``show_pointer_motion`` is SYNC and is called from ``tools._perform`` inside
-        ``dispatch_tool``, which the gateway offloads onto ``subprocess_executor()``
-        — an 8-worker pool — so ``get_shared_overlay`` is reached concurrently from
-        real threads. Without a lock two callers both saw ``None``, built two
-        ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
+        ``dispatch_tool``, which the gateway offloads onto computer use's dispatch
+        pool, which runs several calls at once, so ``get_shared_overlay`` is reached
+        concurrently from real threads. Without a lock two callers both saw ``None``,
+        built two ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
         and ``reset_shared_overlay`` both go through the global), so its
         ``overlay_proc`` child leaks for the gateway's life, and the two fake cursors
         fight over the screen — the exact thing the singleton exists to prevent.
@@ -752,9 +798,7 @@ class TestShowPointerMotion:
             overlay_mod.reset_shared_overlay()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: window construction against a fake ObjC runtime
-# ──────────────────────────────────────────────────────────────────────────
 class TestWindowConstruction:
     def test_the_load_bearing_selectors_are_all_sent(self):
         runtime = _FakeRuntime()
@@ -778,9 +822,11 @@ class TestWindowConstruction:
         """THE one that must never regress.
 
         With ``setSharingType: 0`` the overlay is invisible to ``screencapture``
-        and ``CGWindowList`` (A/B verified live). Without it the agent's own fake
-        cursor lands in the screenshots the agent takes — feeding a decoration back
-        into the model's observations as though it were part of the target UI.
+        (A/B verified live); the window list still names it, which is why the
+        gateway's window-list readers leave its number out. Without it the agent's
+        own fake cursor lands in the screenshots the agent takes, feeding a
+        decoration back into the model's observations as though it were part of the
+        target UI.
         """
         runtime = _FakeRuntime()
         proc_mod.CursorOverlayWindow(runtime).ensure()
@@ -796,7 +842,7 @@ class TestWindowConstruction:
     def test_window_level_and_collection_behavior(self):
         runtime = _FakeRuntime()
         proc_mod.CursorOverlayWindow(runtime).ensure()
-        assert runtime.args_for("setLevel:") == [(NS_STATUS_WINDOW_LEVEL,)]
+        assert runtime.args_for("setLevel:") == [(NS_NORMAL_WINDOW_LEVEL,)]
         assert runtime.args_for("setCollectionBehavior:") == [(NS_COLLECTION_BEHAVIOR,)]
 
     def test_activation_policy_is_accessory_so_focus_is_never_stolen(self):
@@ -805,12 +851,14 @@ class TestWindowConstruction:
         proc_mod.CursorOverlayWindow(runtime).ensure()
         assert runtime.args_for("setActivationPolicy:") == [(NS_ACTIVATION_POLICY_ACCESSORY,)]
 
-    def test_show_orders_front_regardless_and_never_makes_key(self):
+    def test_it_orders_directly_above_the_target_and_never_makes_key(self):
         runtime = _FakeRuntime()
         window = proc_mod.CursorOverlayWindow(runtime)
-        window.show()
-        assert "orderFrontRegardless" in runtime.selectors()
-        # makeKeyAndOrderFront: would activate the overlay process and pull focus.
+        window.pulse_click(400.0, 400.0, 1, _TARGET)
+        assert (NS_WINDOW_ABOVE, _TARGET) in runtime.args_for("orderWindow:relativeTo:")
+        # Ordered front, it would sit above every window of its level, the user's
+        # front app included; made key, it would activate and pull focus.
+        assert "orderFrontRegardless" not in runtime.selectors()
         assert "makeKeyAndOrderFront:" not in runtime.selectors()
         assert window.visible is True
 
@@ -827,9 +875,9 @@ class TestWindowConstruction:
         runtime = _FakeRuntime(fail_on={"initWithContentRect:styleMask:backing:defer:"})
         window = proc_mod.CursorOverlayWindow(runtime)
         assert window.ensure() is False
-        window.show()
-        window.move_along([(1.0, 1.0)], 100)
-        window.pulse_click(1.0, 1.0, 1)
+        window.keep_pinned()
+        window.move_along([(1.0, 1.0)], 100, _TARGET)
+        window.pulse_click(1.0, 1.0, 1, _TARGET)
         window.hide()
         window.close()
 
@@ -837,7 +885,7 @@ class TestWindowConstruction:
         runtime = _FakeRuntime(glyph=False)
         window = proc_mod.CursorOverlayWindow(runtime)
         assert window.ensure() is True
-        assert "setImage:" not in runtime.selectors()
+        assert "addSublayer:" not in runtime.selectors()
 
     def test_hide_and_close_are_safe_before_construction(self):
         runtime = _FakeRuntime()
@@ -860,9 +908,11 @@ class TestCoordinateFlip:
         window.ensure()
         window._place(1000.0, 400.0)
         origin_x, origin_y = runtime.origins()[-1]
-        assert origin_x == pytest.approx(1000.0 - 5.0)
+        assert origin_x == pytest.approx(1000.0 - CURSOR_HOTSPOT_X)
         # y_bottom = screen_h - y_top, then down by (glyph_h - hotspot_y).
-        assert origin_y == pytest.approx((_SCREEN_H - 400.0) - (CURSOR_GLYPH_HEIGHT - 5.0))
+        assert origin_y == pytest.approx(
+            (_SCREEN_H - 400.0) - (CURSOR_GLYPH_HEIGHT - CURSOR_HOTSPOT_Y)
+        )
 
     def test_points_are_clamped_onto_the_measured_display(self):
         runtime = _FakeRuntime()
@@ -870,8 +920,8 @@ class TestCoordinateFlip:
         window.ensure()
         window._place(99999.0, -5000.0)
         origin_x, origin_y = runtime.origins()[-1]
-        assert origin_x == pytest.approx(_SCREEN_W - 1.0 - 5.0)
-        assert origin_y == pytest.approx(_SCREEN_H - (CURSOR_GLYPH_HEIGHT - 5.0))
+        assert origin_x == pytest.approx(_SCREEN_W - 1.0 - CURSOR_HOTSPOT_X)
+        assert origin_y == pytest.approx(_SCREEN_H - (CURSOR_GLYPH_HEIGHT - CURSOR_HOTSPOT_Y))
 
     def test_a_nan_point_is_dropped_rather_than_placed(self):
         """A NaN reaches AppKit as an un-placeable window, not as an error."""
@@ -901,14 +951,16 @@ class TestAnimation:
         runtime = _FakeRuntime()
         window = proc_mod.CursorOverlayWindow(runtime)
         points = [(100.0, 100.0), (500.0, 300.0), (900.0, 700.0)]
-        window.move_along(points, 100)
+        window.move_along(points, 100, _TARGET)
         last_x, last_y = runtime.origins()[-1]
-        assert last_x == pytest.approx(900.0 - 5.0)
-        assert last_y == pytest.approx((_SCREEN_H - 700.0) - (CURSOR_GLYPH_HEIGHT - 5.0))
+        assert last_x == pytest.approx(900.0 - CURSOR_HOTSPOT_X)
+        assert last_y == pytest.approx(
+            (_SCREEN_H - 700.0) - (CURSOR_GLYPH_HEIGHT - CURSOR_HOTSPOT_Y)
+        )
 
     def test_move_along_is_a_no_op_for_an_empty_path(self):
         runtime = _FakeRuntime()
-        proc_mod.CursorOverlayWindow(runtime).move_along([], 100)
+        proc_mod.CursorOverlayWindow(runtime).move_along([], 100, _TARGET)
         assert runtime.args_for("setFrameOrigin:") == []
 
     def test_move_along_duration_is_clamped(self, monkeypatch):
@@ -928,7 +980,7 @@ class TestAnimation:
             lambda self, seconds: clock.__setitem__(0, clock[0] + max(seconds, 0.0001)),
         )
         window = proc_mod.CursorOverlayWindow(_FakeRuntime())
-        window.move_along([(0.0, 0.0), (10.0, 10.0)], 10**9)
+        window.move_along([(0.0, 0.0), (10.0, 10.0)], 10**9, _TARGET)
         # A caller asking for a 12-day move gets at most MAX_MOVE_DURATION_MS.
         assert clock[0] <= (MAX_MOVE_DURATION_MS / 1000.0) + 0.05
 
@@ -941,14 +993,14 @@ class TestAnimation:
             lambda self, seconds: clock.__setitem__(0, clock[0] + max(seconds, 0.0001)),
         )
         window = proc_mod.CursorOverlayWindow(_FakeRuntime())
-        window.move_along([(0.0, 0.0), (10.0, 10.0)], 1)
+        window.move_along([(0.0, 0.0), (10.0, 10.0)], 1, _TARGET)
         # Below the floor a move reads as a teleport, so 1ms becomes MIN_MOVE_DURATION_MS.
         assert clock[0] >= (MIN_MOVE_DURATION_MS / 1000.0) - 0.05
 
     def test_pulse_click_dips_alpha_and_restores_it(self):
         runtime = _FakeRuntime()
         window = proc_mod.CursorOverlayWindow(runtime)
-        window.pulse_click(400.0, 400.0, 1)
+        window.pulse_click(400.0, 400.0, 1, _TARGET)
         alphas = runtime.alphas()
         assert min(alphas) < 1.0  # the dip happened
         assert alphas[-1] == pytest.approx(1.0)  # and it was restored
@@ -961,9 +1013,9 @@ class TestAnimation:
         matter what the caller asked for.
         """
         many = _FakeRuntime()
-        proc_mod.CursorOverlayWindow(many).pulse_click(400.0, 400.0, 500)
+        proc_mod.CursorOverlayWindow(many).pulse_click(400.0, 400.0, 500, _TARGET)
         one = _FakeRuntime()
-        proc_mod.CursorOverlayWindow(one).pulse_click(400.0, 400.0, 1)
+        proc_mod.CursorOverlayWindow(one).pulse_click(400.0, 400.0, 1, _TARGET)
 
         def _dip_runs(runtime) -> int:
             """Count transitions from alpha 1.0 into a dip — i.e. pulse starts."""
@@ -979,9 +1031,7 @@ class TestAnimation:
         assert _dip_runs(one) == 1
         assert _dip_runs(many) == MAX_CLICK_COUNT
 
-    def test_every_pulse_dips_even_when_the_clock_jumps_the_whole_pulse(
-        self, monkeypatch
-    ):
+    def test_every_pulse_dips_even_when_the_clock_jumps_the_whole_pulse(self, monkeypatch):
         """A stall must not swallow the click.
 
         The dip IS the click, drawn as ``sin(progress * pi)`` -- zero at BOTH
@@ -1002,7 +1052,7 @@ class TestAnimation:
         )
 
         runtime = _FakeRuntime()
-        proc_mod.CursorOverlayWindow(runtime).pulse_click(400.0, 400.0, MAX_CLICK_COUNT)
+        proc_mod.CursorOverlayWindow(runtime).pulse_click(400.0, 400.0, MAX_CLICK_COUNT, _TARGET)
 
         alphas = runtime.alphas()
         runs, was_dipped = 0, False
@@ -1031,9 +1081,7 @@ class TestAnimation:
         assert slept == [0.01]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: the stdin command protocol
-# ──────────────────────────────────────────────────────────────────────────
 class TestCommandParsing:
     @pytest.mark.parametrize(
         "line",
@@ -1131,9 +1179,10 @@ class TestCommandHandling:
                 OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE,
                 OVERLAY_KEY_POINTS: [[10.0, 10.0], [200.0, 150.0]],
                 OVERLAY_KEY_MS: 100,
+                OVERLAY_KEY_WINDOW: _TARGET,
             },
         )
-        assert runtime.origins()[-1][0] == pytest.approx(200.0 - 5.0)
+        assert runtime.origins()[-1][0] == pytest.approx(200.0 - CURSOR_HOTSPOT_X)
 
     def test_a_bare_xy_move_parks_the_cursor(self):
         """The supervisor's one-point form: place with no animation."""
@@ -1142,7 +1191,7 @@ class TestCommandHandling:
         proc_mod._handle(
             window, {OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE, OVERLAY_KEY_X: 60.0, OVERLAY_KEY_Y: 70.0}
         )
-        assert runtime.origins()[-1][0] == pytest.approx(60.0 - 5.0)
+        assert runtime.origins()[-1][0] == pytest.approx(60.0 - CURSOR_HOTSPOT_X)
 
     def test_a_move_with_no_usable_point_draws_nothing(self):
         runtime = _FakeRuntime()
@@ -1191,7 +1240,7 @@ class TestRendererEntryPoint:
         monkeypatch.setattr(proc_mod.sys, "stdin", io.StringIO(""))
         assert proc_mod.main([]) == 0
         assert "close" in runtime.selectors()
-        assert f"{OVERLAY_READY_LINE} 1" in capsys.readouterr().out
+        assert f"{OVERLAY_READY_LINE} 1 {_OWN_WINDOW}" in capsys.readouterr().out
 
     def test_main_processes_commands_then_quits(self, monkeypatch):
         import io
@@ -1204,7 +1253,12 @@ class TestRendererEntryPoint:
             "stdin",
             io.StringIO(
                 json.dumps(
-                    {OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE, OVERLAY_KEY_X: 42.0, OVERLAY_KEY_Y: 84.0}
+                    {
+                        OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE,
+                        OVERLAY_KEY_X: 42.0,
+                        OVERLAY_KEY_Y: 84.0,
+                        OVERLAY_KEY_WINDOW: _TARGET,
+                    }
                 )
                 + "\n"
                 + json.dumps({OVERLAY_CMD_KEY: OVERLAY_CMD_QUIT})
@@ -1212,7 +1266,78 @@ class TestRendererEntryPoint:
             ),
         )
         assert proc_mod.main([]) == 0
-        assert runtime.origins()[-1][0] == pytest.approx(42.0 - 5.0)
+        assert runtime.origins()[-1][0] == pytest.approx(42.0 - CURSOR_HOTSPOT_X)
+        assert "close" in runtime.selectors()
+
+    def test_main_runs_commands_the_reader_queued_right_after_an_empty_drain(self, monkeypatch):
+        """The reader can queue every command AND set ``stop`` between the main
+        loop's drain and its ``stop`` check.
+
+        That order is forced here: stdin blocks until the loop's first ``stop``
+        read, which then lets the reader run to EOF before it answers. The loop
+        must still run the queued move and quit, not return with them pending.
+        The gate rides on the loop-top read being ``main``'s first ``is_set``
+        call; an earlier read would open it before the drain it targets.
+        """
+        import io
+
+        runtime = _FakeRuntime()
+        reader_may_read = threading.Event()
+        gate_timed_out: list[bool] = []
+
+        class _Stdin(io.StringIO):
+            def readline(self, *args):
+                # A gate that never opens in time is EOF, not a reader-thread
+                # exception: the main thread asserts on it, so a harness failure
+                # reads as one instead of as the bug itself.
+                if not reader_may_read.wait(default_timeout()):
+                    gate_timed_out.append(True)
+                    return ""
+                return super().readline(*args)
+
+        class _StopReadAfterTheReaderFinishes(threading.Event):
+            def __init__(self) -> None:
+                super().__init__()
+                self._first_read = True
+
+            def is_set(self) -> bool:
+                if self._first_read:
+                    self._first_read = False
+                    reader_may_read.set()
+                    assert super().wait(default_timeout()), "the reader never reached EOF"
+                return super().is_set()
+
+        class _Threading:
+            Event = _StopReadAfterTheReaderFinishes
+
+            def __getattr__(self, name):
+                return getattr(threading, name)
+
+        monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(proc_mod, "ObjCRuntime", lambda: runtime)
+        monkeypatch.setattr(proc_mod, "threading", _Threading())
+        monkeypatch.setattr(
+            proc_mod.sys,
+            "stdin",
+            _Stdin(
+                json.dumps(
+                    {
+                        OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE,
+                        OVERLAY_KEY_X: 42.0,
+                        OVERLAY_KEY_Y: 84.0,
+                        OVERLAY_KEY_WINDOW: _TARGET,
+                    }
+                )
+                + "\n"
+                + json.dumps({OVERLAY_CMD_KEY: OVERLAY_CMD_QUIT})
+                + "\n"
+            ),
+        )
+        assert proc_mod.main([]) == 0
+        assert reader_may_read.is_set(), "the loop never read stop, so the race was not forced"
+        assert not gate_timed_out, "the reader hit EOF before the loop read stop"
+        assert runtime.origins(), "the queued move was dropped"
+        assert runtime.origins()[-1][0] == pytest.approx(42.0 - CURSOR_HOTSPOT_X)
         assert "close" in runtime.selectors()
 
     def test_idle_pump_auto_hides_after_the_timeout(self, monkeypatch):
@@ -1221,7 +1346,7 @@ class TestRendererEntryPoint:
 
         runtime = _FakeRuntime()
         window = proc_mod.CursorOverlayWindow(runtime)
-        window.show()
+        window.pulse_click(400.0, 400.0, 1, _TARGET)
         assert window.visible is True
         monkeypatch.setattr(proc_mod, "OVERLAY_IDLE_HIDE_SECS", 0.0)
         proc_mod._idle_pump(window, threading.Event(), [proc_mod.time.monotonic() - 5.0])

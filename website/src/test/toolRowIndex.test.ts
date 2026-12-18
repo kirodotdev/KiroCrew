@@ -92,3 +92,19 @@ describe('toolRowIndex — lookup semantics', () => {
     expect(index.lastToolMsg).toBe(b)
   })
 })
+
+describe('toolRowIndex — trailing tool rows', () => {
+  const user: ChatMessage = { role: 'user', content: 'go', ts: '0', meta: {} }
+
+  it('keeps a running call in the trailing rows when the person typed into the turn after it', () => {
+    const call = toolMsg('a', '🔧 one', 1)
+    const steer: ChatMessage = { role: 'user', content: 'also this', ts: '2', meta: { steer: true, steerState: 'written' } }
+    expect(selectToolRowIndex([user, call, steer], []).trailingToolRows.has(call)).toBe(true)
+  })
+
+  it('leaves a call out of the trailing rows once text follows it', () => {
+    const call = toolMsg('a', '🔧 one', 1)
+    const text: ChatMessage = { role: 'assistant', content: 'done', ts: '2', meta: {} }
+    expect(selectToolRowIndex([user, call, text], []).trailingToolRows.has(call)).toBe(false)
+  })
+})

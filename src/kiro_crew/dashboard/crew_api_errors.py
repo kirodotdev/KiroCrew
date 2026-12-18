@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Mapping
 
 from aiohttp import web
 
@@ -36,7 +37,7 @@ _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{1,64}$")
 #: One fixed sentence, the same for every caller, naming no port and no value.
 CREDENTIAL_HINT = "On this machine, `kirocrew token --bearer` prints a credential for the owner."
 
-# shortcut: only the statuses a route answers today (401, 403, 404, 409, 429; 5xx is
+# shortcut: only the statuses a route answers today (401, 403, 404, 409, 410, 429; 5xx is
 # handled below). Any other status gets ``invalid_request_error`` / ``invalid_request``.
 # Add a row with the first endpoint that can answer that status.
 _ERROR_TYPES = {
@@ -44,6 +45,7 @@ _ERROR_TYPES = {
     403: "permission_error",
     404: "not_found_error",
     409: "conflict_error",
+    410: "resync_required_error",
     429: "rate_limit_error",
 }
 # A code whose type is its own, whatever its status says: 422 is shared with
@@ -54,6 +56,8 @@ _REQUEST_ID_KEY = "crew_api_request_id"
 _DEFAULT_CODES = {
     401: "invalid_token",
     403: "owner_only",
+    # A wrapped ``/api/*`` handler's flat 404 names no code (an artifact's twins).
+    404: "not_found",
 }
 
 
@@ -102,12 +106,13 @@ def contract_error(
     message: str,
     request_id: str,
     headers: dict[str, str] | None = None,
-    extra: dict[str, str] | None = None,
+    extra: Mapping[str, str | int] | None = None,
 ) -> web.Response:
     """A Crew API error response, with its request id and version headers set.
 
     *extra* holds the fields the contract adds to one code's body, such as
-    ``entitlement`` on ``entitlement_required``. It never replaces a fixed field.
+    ``entitlement`` on ``entitlement_required`` and the two ``seq`` numbers on
+    ``resync_required``. It never replaces a fixed field.
     """
     if status == 401:
         message = f"{message} {CREDENTIAL_HINT}".strip()

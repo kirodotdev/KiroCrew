@@ -13,7 +13,7 @@
  * ships neither, so the "no button" case is also the environment every other
  * banner test runs in.
  */
-import { createElement } from 'react'
+import { createElement, Fragment, useEffect, type ReactElement } from 'react'
 import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -23,7 +23,7 @@ import {
   __resetAuthRecoveryStateForTests,
 } from '../api/client'
 import { qrScanSupported } from '../api/qrScan'
-import { ConfirmDialog } from '../apps/md-notebook/ConfirmDialog'
+import { useConfirm } from '../components/ConfirmDialog'
 import { res, fetchMock } from './ApiClient.coverageTestUtils'
 
 const banner = (): HTMLElement | null => document.getElementById('mc-session-expired')
@@ -38,6 +38,18 @@ const cancelScanButton = (): HTMLButtonElement | null =>
 const failureText = (): string => banner()?.querySelector('[role="status"]')?.textContent ?? ''
 const videoStream = (): unknown =>
   (overlay()?.querySelector('video') as HTMLVideoElement | null)?.srcObject
+
+/**
+ * The shared confirm (`useConfirm`), asked on mount, as a page would leave it open
+ * under the banner. Its dismissal paths answer `false` through *onAnswer*.
+ */
+function OpenConfirm({ onAnswer }: { onAnswer: (confirmed: boolean) => void }): ReactElement {
+  const { confirm, confirmDialog } = useConfirm()
+  useEffect(() => {
+    void confirm({ title: 'Delete note', body: 'Move this note to trash?', confirmLabel: 'Delete' }).then(onAnswer)
+  }, [confirm, onAnswer])
+  return createElement(Fragment, null, confirmDialog)
+}
 
 /**
  * Settle the banner's own support check. The banner calls `qrScanSupported()` when
@@ -482,23 +494,17 @@ describe('session-expired banner: scan QR code', () => {
   it('closes the scanner without dismissing a ConfirmDialog underneath', async () => {
     installDetector()
     installCamera()
-    const onCancel = vi.fn()
-    const view = render(createElement(ConfirmDialog, {
-      title: 'Delete note',
-      body: 'Move this note to trash?',
-      confirmLabel: 'Delete',
-      cancelLabel: 'Cancel',
-      onConfirm: () => {},
-      onCancel,
-    }))
+    const onAnswer = vi.fn()
+    const view = render(createElement(OpenConfirm, { onAnswer }))
     try {
+      await view.findByRole('dialog')
       await raiseBanner()
       await scan(null)
       cancelScanButton()!.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
       await vi.waitFor(() => expect(overlay()).toBeNull())
-      expect(onCancel).not.toHaveBeenCalled()
+      expect(onAnswer).not.toHaveBeenCalled()
     } finally {
       cancelScanButton()?.click()
       view.unmount()

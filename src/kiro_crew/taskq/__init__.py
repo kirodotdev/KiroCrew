@@ -18,6 +18,8 @@ Public surface:
   turns an adapter-known exception into a signal, :func:`shared_retry_at` lets
   a caller with no task row read a scope's cooldown.
 * :func:`open_default_store`: the gateway's one-call boot sequence.
+* :func:`journal_network_fs` / :func:`gateway_network_fs`: the ``network_fs`` the
+  openers of ``tasks.db`` pass for ``agent.task_store_journal_mode``.
 
 Specification: ``docs/system-specs/modules/taskq.md``.
 """
@@ -25,6 +27,7 @@ Specification: ``docs/system-specs/modules/taskq.md``.
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 from .dependency import (
@@ -93,6 +96,10 @@ from .waits import (
 )
 
 logger = logging.getLogger(__name__)
+#: Per file, the ``network_fs`` the gateway's store (:func:`open_default_store`) chose for
+#: its latest open, failed or not, and whether :func:`gateway_network_fs` has fixed it.
+_JOURNAL_CHOICES: dict[Path, tuple[bool | None, bool]] = {}
+_JOURNAL_CHOICES_LOCK = threading.Lock()
 
 __all__ = [
     "ACTIVE",
@@ -147,13 +154,16 @@ __all__ = [
     "coordinator_from_config",
     "current_coordinator",
     "detect_network_filesystem",
+    "gateway_network_fs",
     "import_legacy",
     "is_terminal",
+    "journal_network_fs",
     "on_child_failure_policy",
     "open_default_store",
     "reconcile_on_boot",
     "register_coordinator",
     "shared_retry_at",
+    "start_writer",
     "steps_to",
 ]
 
@@ -172,8 +182,9 @@ def open_default_store(
     This is the order the RFC fixes: schema, import (keyed, so a second boot
     adds nothing), reconcile (settle dead owners' rows), wait rebuild, and only
     then may the caller dispatch. Raises :class:`TaskStoreUnavailable` when the
-    file cannot be opened; a failure in any of the three later phases is logged,
-    never fatal, because a store that opens can still accept new work.
+    file cannot be opened or the writer thread cannot start (:func:`start_writer`);
+    a failure in any of the three phases between is logged, never fatal, because
+    a store that opens can still accept new work.
 
     The two sweeps run ONCE here and the store this returns carries no record of
     what they could not settle, so the rows they refused are named in the log
@@ -190,8 +201,13 @@ def open_default_store(
     ``agent.task_store_journal_mode``: ``auto`` detects a network filesystem
     and picks DELETE there (WAL otherwise); ``wal`` / ``delete`` force one.
     """
-    network_fs = {"wal": False, "delete": True}.get(str(journal_mode or "auto").lower())
-    store = TaskStore(TaskStore.default_path(home), window=window, network_fs=network_fs).open()
+    path = TaskStore.default_path(home)
+    with _JOURNAL_CHOICES_LOCK:
+        network_fs, fixed = _JOURNAL_CHOICES.get(path, (None, False))
+        if not fixed:
+            network_fs = journal_network_fs(journal_mode)
+            _JOURNAL_CHOICES[path] = (network_fs, False)
+    store = TaskStore(path, window=window, network_fs=network_fs).open()
     if import_legacy_records:
         try:
             import_legacy(
@@ -209,6 +225,49 @@ def open_default_store(
         _log_unsettled("wait rebuild", WaitLedger(store).rebuild().errors)
     except Exception:  # noqa: BLE001 - rebuild is best-effort by contract
         logger.warning("taskq wait rebuild failed", exc_info=True)
+    return start_writer(store)
+
+
+def journal_network_fs(journal_mode: str | None) -> bool | None:
+    """``TaskStore(network_fs=)`` for an ``agent.task_store_journal_mode`` value.
+
+    ``wal`` is False and ``delete`` True, which force that mode and skip the
+    detection; ``auto`` and any other value are None, which detects.
+    """
+    return {"wal": False, "delete": True}.get(str(journal_mode or "auto").lower())
+
+
+def gateway_network_fs(journal_mode: str | None, path: Path) -> bool | None:
+    """:func:`journal_network_fs` for another opener of *path* in the gateway's process.
+
+    One connection's switch into WAL changes the file under another, and leaving WAL is
+    refused while another connection holds it, so the openers of one file in a process
+    must agree. This is the choice the gateway's store made for its latest open, failed
+    or not, or the key's before that store tries one, and it fixes that choice for the
+    process, before this opener's own open succeeds or fails: the gateway's store, which
+    reads the key at each open, reopens in it too, and a value saved since waits for the
+    restart.
+    """
+    with _JOURNAL_CHOICES_LOCK:
+        network_fs, _ = _JOURNAL_CHOICES.get(path, (journal_network_fs(journal_mode), False))
+        _JOURNAL_CHOICES[path] = (network_fs, True)
+    return network_fs
+
+
+def start_writer(store: TaskStore) -> TaskStore:
+    """Start ``store``'s writer thread on this thread, off the loop, and return the store.
+
+    Every opener of a store an event loop reaches through :meth:`TaskStore.run` calls
+    this off the loop, so the writer's ``Thread.start()`` happens there and the loop's
+    calls only enqueue. A start the host refuses closes the store and raises
+    :class:`TaskStoreUnavailable`, which each opener already handles, off the loop, as
+    a store that cannot open, rather than leaving the start to the loop's first call.
+    """
+    try:
+        store._writer_executor()
+    except Exception as exc:  # noqa: BLE001 - RuntimeError or MemoryError
+        store.close()
+        raise TaskStoreUnavailable(f"task store writer thread could not start: {exc}") from exc
     return store
 
 

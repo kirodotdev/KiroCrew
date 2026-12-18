@@ -149,10 +149,10 @@ async def test_card_says_when_this_host_refuses_every_name_grant(monkeypatch):
     event = _perm_event(tool_input=json.dumps({"command": "echo hi"}), is_shell=True)
     # Stubbed, not set through BASH_FUNC_*: Windows never reads that variable,
     # and its own host state (a PowerShell profile) would decide the first read.
-    monkeypatch.setattr(name_grant, "environment_refusal", lambda: None)
+    monkeypatch.setattr(name_grant, "environment_refusal", lambda **_: None)
     assert (await _approval_meta(event)).get("name_grants_refused") == ""
     refusal = name_grant.Refusal(name_grant.AMBIGUOUS_ENV, "an exported shell function")
-    monkeypatch.setattr(name_grant, "environment_refusal", lambda: refusal)
+    monkeypatch.setattr(name_grant, "environment_refusal", lambda **_: refusal)
     meta = await _approval_meta(event)
     assert meta.get("name_grants_refused") == "1"
     assert meta["command_grantable"] == "1"
@@ -162,7 +162,7 @@ async def test_card_says_when_this_host_refuses_every_name_grant(monkeypatch):
 async def test_a_failed_environment_check_still_posts_the_card(monkeypatch):
     """The read must not wedge the turn; an unknown answer reads as refused."""
 
-    def boom():
+    def boom(**_):
         raise RuntimeError("dictionary changed size during iteration")
 
     monkeypatch.setattr(name_grant, "environment_refusal", boom)
@@ -340,9 +340,7 @@ def test_serialize_round_trips_meta_and_tolerates_its_absence():
     assert by_id["m1"].to_dict() == with_meta.to_dict()
 
 
-# --------------------------------------------------------------------------- #
 # How long an unanswered card waits: agent.tool_approval_timeout_secs, capped
-# --------------------------------------------------------------------------- #
 #
 # The window comes out of a real config.json, written the way the gateway writes
 # one. ``KiroCrewConfig.save()`` publishes every field, so a config nobody edited

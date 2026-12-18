@@ -14,6 +14,7 @@ These tests run the shipped ``scrub_env`` stage on a plain dict, as
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def _git_ssh_command(ssh_dir: Path, environ: dict[str, str] | None = None, **pla
 
 
 def _config_arg(command: str) -> str:
-    words = command.split()
+    words = shlex.split(command)
     return words[words.index("-F") + 1]
 
 
@@ -68,10 +69,15 @@ def test_a_named_config_picks_the_keys(tmp_path: Path) -> None:
     for name in ("id_rsa", "id_ed25519", "work"):
         (ssh_dir / name).write_text("key", encoding="utf-8")
     command = _git_ssh_command(ssh_dir, strict_host_key_opt=" -o StrictHostKeyChecking=accept-new")
-    assert command == (
-        "ssh -F %s -o UserKnownHostsFile=~/.ssh/known_hosts -o StrictHostKeyChecking=accept-new"
-        % (ssh_dir / "config")
-    )
+    assert shlex.split(command) == [
+        "ssh",
+        "-F",
+        str(ssh_dir / "config"),
+        "-o",
+        "UserKnownHostsFile=~/.ssh/known_hosts",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+    ]
 
 
 def test_no_config_keeps_dev_null(tmp_path: Path) -> None:
@@ -142,7 +148,9 @@ def test_an_include_outside_the_ssh_dir_keeps_dev_null(tmp_path: Path, include: 
     [
         "Include config.d/*",
         "  include ~/.ssh/work.conf  # per-host keys",
-        "Include={ssh_dir}/hosts",
+        # Quoted: ssh_config ends an unquoted value at the first space, and the
+        # directory sits under tmp_path, which may hold one.
+        'Include="{ssh_dir}/hosts"',
     ],
 )
 def test_an_include_under_the_ssh_dir_keeps_the_config(tmp_path: Path, include: str) -> None:

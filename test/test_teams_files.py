@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 import pytest
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 
 from kiro_crew.teams.attachments import TEAMS_FILE_DOWNLOAD_INFO
@@ -491,7 +492,7 @@ class TestOutboundSeal:
         chart.write_bytes(PNG_BYTES)
         client = _RenderClient()
         renderer = _renderer(client, str(tmp_path))
-        await _seal(renderer, f"Here is the chart:\n\n![revenue]({chart})")
+        await _seal(renderer, f"Here is the chart:\n\n![revenue]({md_image_dest(chart)})")
         assert client.sent == ["Here is the chart:"]
         assert len(client.images) == 1
         attachment = client.images[0]
@@ -499,14 +500,14 @@ class TestOutboundSeal:
         assert attachment["contentUrl"].startswith("data:image/png;base64,")
         assert attachment["name"] == "revenue.png"
         # The raw path never reaches the conversation.
-        assert str(chart) not in client.sent[0]
+        assert md_image_dest(chart, angle_wrapped=True) not in client.sent[0]
 
     @pytest.mark.asyncio
     async def test_an_image_only_reply_sends_no_placeholder_text(self, tmp_path) -> None:
         chart = tmp_path / "c.png"
         chart.write_bytes(PNG_BYTES)
         client = _RenderClient()
-        await _seal(_renderer(client, str(tmp_path)), f"![c]({chart})")
+        await _seal(_renderer(client, str(tmp_path)), f"![c]({md_image_dest(chart)})")
         assert client.sent == []
         assert len(client.images) == 1
 
@@ -517,9 +518,9 @@ class TestOutboundSeal:
         fake = tmp_path / "evil.png"
         fake.write_text("#!/bin/sh\nrm -rf /\n")
         client = _RenderClient()
-        await _seal(_renderer(client, str(tmp_path)), f"look ![x]({fake})")
+        await _seal(_renderer(client, str(tmp_path)), f"look ![x]({md_image_dest(fake)})")
         assert client.images == []
-        assert f"![x]({fake})" in client.sent[0]
+        assert f"![x]({md_image_dest(fake)})" in client.sent[0]
         assert "not sent" in client.sent[0]
 
     @pytest.mark.asyncio
@@ -530,7 +531,7 @@ class TestOutboundSeal:
         webp = tmp_path / "pic.webp"
         webp.write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
         client = _RenderClient()
-        await _seal(_renderer(client, str(tmp_path)), f"see ![p]({webp})")
+        await _seal(_renderer(client, str(tmp_path)), f"see ![p]({md_image_dest(webp)})")
         assert client.images == []
         assert str(webp) in client.sent[0]
         assert "PNG and JPEG" in client.sent[0]
@@ -543,9 +544,9 @@ class TestOutboundSeal:
         root = tmp_path / "workspace"
         root.mkdir()
         client = _RenderClient()
-        await _seal(_renderer(client, str(root)), f"![s]({outside})")
+        await _seal(_renderer(client, str(root)), f"![s]({md_image_dest(outside)})")
         assert client.images == []
-        assert str(outside) in client.sent[0]
+        assert md_image_dest(outside, angle_wrapped=True) in client.sent[0]
 
     @pytest.mark.asyncio
     async def test_no_approved_root_fails_closed_and_keeps_the_markup(self, tmp_path) -> None:
@@ -555,9 +556,9 @@ class TestOutboundSeal:
         chart.write_bytes(PNG_BYTES)
         client = _RenderClient()
         # session_key empty => the persisted lookup is skipped entirely.
-        await _seal(_renderer(client, "", session_key=""), f"![c]({chart})")
+        await _seal(_renderer(client, "", session_key=""), f"![c]({md_image_dest(chart)})")
         assert client.images == []
-        assert f"![c]({chart})" in client.sent[0]
+        assert f"![c]({md_image_dest(chart)})" in client.sent[0]
 
     @pytest.mark.asyncio
     async def test_a_dashboard_keyed_turn_never_uploads(self, tmp_path) -> None:
@@ -567,7 +568,7 @@ class TestOutboundSeal:
         chart.write_bytes(PNG_BYTES)
         client = _RenderClient()
         renderer = _renderer(client, "", session_key="dashboard:abc")
-        await _seal(renderer, f"![c]({chart})")
+        await _seal(renderer, f"![c]({md_image_dest(chart)})")
         assert client.images == []
 
     @pytest.mark.asyncio
@@ -575,7 +576,7 @@ class TestOutboundSeal:
         chart = tmp_path / "c.png"
         chart.write_bytes(PNG_BYTES)
         client = _RenderClient(image_fails=True)
-        await _seal(_renderer(client, str(tmp_path)), f"chart:\n\n![c]({chart})")
+        await _seal(_renderer(client, str(tmp_path)), f"chart:\n\n![c]({md_image_dest(chart)})")
         assert client.images == []
         # The answer landed, then a follow-up named the picture that did not.
         assert client.sent[0] == "chart:"
@@ -588,7 +589,7 @@ class TestOutboundSeal:
         client = _RenderClient()
         await _seal(
             _renderer(client, str(tmp_path)),
-            f"![{_KEY}]({chart})",
+            f"![{_KEY}]({md_image_dest(chart)})",
         )
         assert _KEY not in client.images[0]["name"]
 
@@ -603,7 +604,7 @@ class TestOutboundSeal:
         chart = tmp_path / f"{_KEY}.png"
         chart.write_bytes(PNG_BYTES)
         client = _RenderClient()
-        await _seal(_renderer(client, str(tmp_path)), f"![]({chart})")
+        await _seal(_renderer(client, str(tmp_path)), f"![]({md_image_dest(chart)})")
         assert client.images, "the image must still be delivered"
         assert client.images[0]["name"] == "image.png"
 
@@ -648,14 +649,17 @@ class TestOutboundSeal:
         chart.write_bytes(PNG_BYTES)
         missing = tmp_path / "gone.png"
         client = _RenderClient()
-        await _seal(_renderer(client, str(tmp_path)), f"![a]({chart}) ![b]({missing})")
+        await _seal(
+            _renderer(client, str(tmp_path)),
+            f"![a]({md_image_dest(chart)}) ![b]({md_image_dest(missing)})",
+        )
         uploads = [e for e in fake.events if e["operation"] == "teams_renderer.upload_files"]
         outcomes = {e["outcome"] for e in uploads}
         assert outcomes == {"allowed", "denied"}
         for event in uploads:
             payload = " ".join(str(v) for v in event.values())
-            assert str(chart) not in payload
-            assert str(missing) not in payload
+            assert md_image_dest(chart, angle_wrapped=True) not in payload
+            assert md_image_dest(missing, angle_wrapped=True) not in payload
             assert "chart.png" not in payload
         denied = next(e for e in uploads if e["outcome"] == "denied")
         assert denied["error"] == "missing"

@@ -16,6 +16,79 @@ import type { ClientTransport } from './transport'
 export type AcpBackendInstalled = 'installed' | 'missing' | 'unknown'
 
 /**
+ * Why a Strands provider's Test connection failed (`POST /api/strands-providers/test`).
+ * A code, not text, so the card words the remedy in the reader's language.
+ */
+export type StrandsProviderTestCode =
+  | 'unknown_entry'
+  | 'no_key'
+  | 'header_unusable'
+  | 'url_refused'
+  | 'redirect'
+  | 'auth'
+  | 'model_not_found'
+  | 'field_rejected'
+  | 'no_tool_call'
+  | 'timeout'
+  | 'unreachable'
+  | 'vendor_error'
+
+/**
+ * Why a Strands provider's Fetch models failed (`POST /api/strands-providers/models`).
+ * A code, not text, so the card words the remedy in the reader's language.
+ */
+export type StrandsProviderModelsCode =
+  | 'unknown_entry'
+  | 'no_key'
+  | 'header_unusable'
+  | 'url_refused'
+  | 'redirect'
+  | 'auth'
+  | 'not_listed'
+  | 'bad_reply'
+  | 'no_models'
+  | 'timeout'
+  | 'unreachable'
+  | 'vendor_error'
+
+/** The answer of Fetch models: the vendor's model ids when `ok`, else `code`. */
+export interface StrandsProviderModelsResult {
+  ok: boolean
+  code?: StrandsProviderModelsCode
+  /** The vendor's HTTP status, when it answered. */
+  status?: number
+  /** Model ids that passed the gateway's allowlist, in the vendor's order. */
+  models?: string[]
+}
+
+/** The Strands project's Python environment (`GET /api/strands-python-env`). */
+export interface StrandsPythonEnvStatus {
+  /** The environment's path on the gateway host. */
+  venv: string
+  /** Why a session cannot run on it, `''` when it can. */
+  issue: string
+  /** Each pinned package: the pin and the releases installed, empty when absent. */
+  packages: { name: string; pinned: string; installed: string[] }[]
+  /** A pinned package is installed at another release than its pin. */
+  behind: boolean
+  installing: boolean
+  /** Why the last install failed, `''` when it did not. */
+  error: string
+  /** The known cause of that failure (`no_release`, `unreachable`, `timeout`), `''` otherwise. */
+  error_code: string
+}
+
+/** The answer of a Test connection. `code` is set when `ok` is false. */
+export interface StrandsProviderTestResult {
+  ok: boolean
+  code?: StrandsProviderTestCode
+  /** The vendor's HTTP status, when it answered. */
+  status?: number
+  /** For `field_rejected`: the request field the vendor refused. */
+  field?: string
+}
+
+/**
  * What a Crew bot with no pin of its own runs on (`GET /api/acp-backends`
  * `crewmate_harness`), in the config spelling, and which setting decided it:
  * `legacy` is a stored `agent.member_acp_backend`, `settings` is
@@ -26,6 +99,10 @@ export interface CrewmateHarnessReadout {
   harness: string
   source: 'legacy' | 'settings' | 'fallback'
   settings_harness: string
+  /** Bots with no pin that their own settings keep on KAS, by name. Absent from an older gateway. */
+  kept_on_kas?: string[]
+  /** Whether the Bots on KAS cannot start for want of Kiro Crew's sign-in, as the gateway decides it: the stored one lapsed, or their route has none; false when unknown. Absent from an older gateway. */
+  bots_need_sign_in?: boolean
 }
 
 /**
@@ -50,6 +127,12 @@ export interface AcpBackendProbe {
   missing_components: string[]
   install_command: string
   /**
+   * Install steps as text, set only on a `'missing'` row that no one command
+   * installs (Google Antigravity's archive download). Shown as text, never in the
+   * copy block. OPTIONAL: a gateway that predates it sends none.
+   */
+  install_instructions?: string
+  /**
    * Set only on a `'missing'` row whose binary DOES resolve but runs a release
    * other than the one the gateway verified (GitHub Copilot CLI's pin): the
    * release it found. The row then reads "Wrong version" rather than "Not
@@ -67,10 +150,11 @@ export interface AcpBackendProbe {
   /**
    * Set when every session start refuses this harness on this host: it is
    * enforced and its credential mask cannot apply here. `'host'` = the host has
-   * no OS sandbox backend (native Windows); `'setting'` = `agent.sandbox` leaves
-   * the one it has off. OPTIONAL: a gateway that predates it sends none.
+   * no OS sandbox backend; `'setting'` = `agent.sandbox` leaves the one it has
+   * off; `'platform'` = native Windows, which runs only the harnesses its
+   * harness mask covers. OPTIONAL: a gateway that predates it sends none.
    */
-  sandbox_refusal?: '' | 'host' | 'setting'
+  sandbox_refusal?: '' | 'host' | 'setting' | 'platform'
   /**
    * How this harness gets its credential, and what to tell an operator who has
    * not given it one. OPTIONAL because a gateway that predates this field sends
@@ -200,6 +284,15 @@ export interface AcpBackendProbe {
   }
 }
 
+/** `GET /api/optimizer/instructions`: the two parts of Optimize prompt's system
+ *  prompt and the length cap on `agent.optimizer_instructions`, which replaces
+ *  `default_instructions`. */
+export interface OptimizerInstructions {
+  framing: string
+  default_instructions: string
+  max_chars: number
+}
+
 export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTransport) {
   const settings = {
     // Agent config
@@ -221,6 +314,8 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
       put('/api/agent-spec-pins/' + encodeURIComponent(agent), { file }).then(j) as Promise<{ ok: boolean; agent: string; file: string }>,
     kirocrewConfig: () => fetch('/api/config/kirocrew').then(j),
     saveKirocrewConfig: (agent: object) => put('/api/config/kirocrew', { agent }).then(j) as Promise<{ ok?: boolean; restart_required?: boolean; error?: string }>,
+    /** Owner-only. */
+    optimizerInstructions: () => fetch('/api/optimizer/instructions').then(j) as Promise<OptimizerInstructions>,
     /** `unset` removes the stored value so the default applies (Settings -> Advanced keys only). */
     patchConfig: (path: string, value: unknown, opts?: { ifUnset?: boolean; unset?: boolean }) => fetch('/api/config/kirocrew', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, value, ...(opts?.ifUnset ? { if_unset: true } : {}), ...(opts?.unset ? { unset: true } : {}) }) }).then(j),
     // Owner-only, and absent (404) on an older gateway. Both of those reach the
@@ -242,6 +337,18 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // notion of a row. A POST, because it mutates spawn-path state; the GET above can
     // only report the divergence, which is what `restart_required` says.
     acpBackendRecheck: (backend: string) => post('/api/acp-backends/recheck', { backend }).then(j) as Promise<{ backend: AcpBackendProbe }>,
+    // Owner-only. One small tool-call request on the saved entry's own wire and
+    // model; the answer names a status and a reason code, never the vendor's body.
+    strandsProviderTest: (id: string) =>
+      post('/api/strands-providers/test', { id }).then(j) as Promise<StrandsProviderTestResult>,
+    strandsProviderModels: (id: string) =>
+      post('/api/strands-providers/models', { id }).then(j) as Promise<StrandsProviderModelsResult>,
+    // Owner-only. The Strands project's Python environment, and the background job
+    // that creates it and installs the pinned packages, from one https index if named.
+    strandsPythonEnv: () =>
+      fetch('/api/strands-python-env').then(j) as Promise<StrandsPythonEnvStatus>,
+    strandsPythonEnvInstall: (indexUrl: string) =>
+      post('/api/strands-python-env/install', indexUrl ? { index_url: indexUrl } : {}).then(j) as Promise<StrandsPythonEnvStatus>,
   }
 
   const dashboardRead = {

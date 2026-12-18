@@ -23,8 +23,7 @@ answer is read into memory and handed to the plugin in the environment variable 
 names (``AWS_SSM_START_SESSION_RESPONSE``), never in argv, a file or a log. The answer also
 names the Region the plugin starts in.
 
-Other environment: ``KIROCREW_SSM_PLUGIN`` (default ``session-manager-plugin``, looked up on
-PATH).
+The plugin is ``session-manager-plugin``, found on PATH, then in the AWS tools' install dirs.
 
 Any failure is one ``mint-and-attach:`` line on stderr and exit 255, so ssh reports a failed
 connect and the caller's stderr capture carries the reason. A tuple, token or stream URL is
@@ -42,6 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from kiro_crew import inherited_signal_ignores
 from kiro_crew.managed_env.remote import sandbox_id_from_host
 
 ENV_DASHBOARD = "KIROCREW_SBX_DASHBOARD"
@@ -107,9 +107,9 @@ MINT_TTL = "1m"
 def mint_owner_token(base: str, env, run=subprocess.run) -> str:
     """Mint a fresh owner token the way ``kirocrew token`` does; held in memory, never logged.
 
-    Runs the core CLI (``python -m kiro_crew token --port <port> --ttl 1m``) with this ssh's environment minus
-    any token variable; stdout is the sign-in URL carrying ``token=``. Only a generic reason is
-    raised: no output, URL or token is included.
+    Runs the core CLI (``python -m kiro_crew token --port <port> --ttl 1m``) with this ssh's
+    environment; stdout is the sign-in URL carrying ``token=``. Only a generic reason is raised:
+    no output, URL or token is included.
     """
     port = urllib.parse.urlsplit(base).port
     if not port:
@@ -245,6 +245,7 @@ def main(argv: list[str], *, execvpe=os.execvpe) -> None:
 
     plugin = resolve_aws_tool_bin(PLUGIN)
     args, env = plugin_env_and_argv(tup, plugin, tup["region"])
+    inherited_signal_ignores.default_interpreter_ignores()
     try:
         execvpe(plugin, args, env)
     except OSError as e:

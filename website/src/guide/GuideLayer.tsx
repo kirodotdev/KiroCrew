@@ -33,17 +33,21 @@ import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { memberSlugOfSlot } from '../hooks/unreadOnAttention'
 import { membersRosterQuery } from '../api/membersQuery'
+import { queryReadFailed } from '../utils/queryReadFailed'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
-import { findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
-import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
+import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
+import { isGuideTour, useGuide, useViewedSlot, type GuideView } from './GuideContext'
+import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
+import { isGuideLinkSlot } from './guideLinkHref'
+import { useGuideTitleVars } from './useGuideTitleVars'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
 import { openDialogsNow, watchConfirmDialog } from './guideConfirmWatch'
-import { accessibleName, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
+import { accessibleName, contextOf, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
 import { isCautionTarget } from './findTargetPolicy'
 import { GUIDE_KEEP_CLEAR_ATTR } from './trustRoot'
 import { useFindProbe } from './useFindProbe'
@@ -748,14 +752,15 @@ const toMember = (name: string): GuideReturn => ({ kind: 'chat', to: `/members?m
  * slots: when the roster has no row bound to the slot (it failed to load, or
  * the binding moved on), the crewmate is read from the slot key itself.
  * Otherwise `null` while the roster is still unknown, so the way back never
- * changes under the user's pointer.
+ * changes under the user's pointer. A link guide (`guide-link:<tab>`) was
+ * opened from no chat, so it has no way back.
  */
 export function guideReturnFor(
   slotKey: string,
   rows: readonly MemberRosterRow[] | undefined,
   rosterFailed: boolean,
 ): GuideReturn | null {
-  if (!slotKey) return null
+  if (!slotKey || isGuideLinkSlot(slotKey)) return null
   const bound = rows?.find(r => !!r.slot_key && r.slot_key === slotKey)
   if (bound) return toMember(bound.name)
   const slug = memberSlugOfSlot(slotKey)
@@ -818,6 +823,19 @@ export function isFinalGuideStep(view: GuideView): boolean {
   if (!view.resolved.ok || !view.action) return false
   return view.guide.action_index === view.resolved.actions.length - 1
     && view.guide.step_index === view.action.steps.length - 1
+}
+
+/**
+ * The offering agent's note for a tour's `ui.show` stop, shown in place of
+ * the one-off "is highlighted, press it or Done" line, which reads wrong
+ * beside Next. An empty string for a tour stop with no note (the card then
+ * says only which place is highlighted); null anywhere else.
+ */
+export function tourStopNote(view: GuideView): string | null {
+  if (!isGuideTour(view) || view.action?.id !== 'ui.show' || view.step?.complete.kind !== 'ack') return null
+  if (view.guide.step_index !== view.action.steps.length - 1) return null
+  const note = view.guide.actions[view.guide.action_index]?.note
+  return typeof note === 'string' ? note.trim() : ''
 }
 
 /**
@@ -924,7 +942,10 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   // A `ui.find` target is named as the page names it, not as it was asked for.
   const liveEl = rect && step.target.kind === 'find' ? resolveGuideTarget(step.target) : null
   const liveName = liveEl ? accessibleName(liveEl) : ''
-  const textVars = liveName ? { ...step.textVars, label: liveName } : step.textVars
+  // The row a `container` find landed in, named as the page names it; none read, the plain line.
+  const rowName = liveEl && step.textKey === 'components.guideLayer.step_ui_show_here_in' ? contextOf(liveEl) : ''
+  const textVars = { ...step.textVars, ...(liveName ? { label: liveName } : {}), ...(rowName ? { container: rowName } : {}) }
+  const lineKey = step.textKey === 'components.guideLayer.step_ui_show_here_in' && !rowName ? 'components.guideLayer.step_ui_show_here' : step.textKey
   // A greyed-out control (Forward with no page to go forward to) is pointed
   // at, but "press it" would ask for something it cannot do now.
   const greyedEl = rect && step.complete.kind === 'ack' ? (liveEl ?? resolveGuideTarget(step.target)) : null
@@ -939,14 +960,21 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   const looking = !rect && !pointless && !waiting && !preselected
   // "X is highlighted" is said only once it is: while the control is still
   // being looked for, the status line below is the whole message.
-  const claimsHighlight = step.textKey === 'components.guideLayer.step_ui_show_here'
+  // A tour stop says only the agent's own line about the place.
+  const tourNote = tourStopNote(view)
+  // Said as the step's line only while no other line takes that place (a
+  // wait, a confirm, a greyed control, a list of one, a fact blocker); then
+  // the note goes back under it as an aside, so it is never lost.
+  const otherLine = factBlocked || waiting || !!confirmKey || greyed || !!onlyItem
+  const tourLine = tourNote === null || otherLine ? null : tourNote || t('components.guideLayer.step_tour_stop_here', textVars)
+  const claimsHighlight = !tourNote && (step.textKey === 'components.guideLayer.step_ui_show_here' || step.textKey === 'components.guideLayer.step_ui_show_here_in')
   return (
     <>
       {factBlocked
         ? <FactBlocker step={step} verdict={verdict} />
         : looking && claimsHighlight ? null : (
-          <p className="m-0" aria-live="polite" data-testid="guide-step-text">
-            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : t(step.textKey, textVars)}
+          <p className={tourLine !== null ? 'm-0 break-words' : 'm-0'} aria-live="polite" data-testid="guide-step-text">
+            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : tourLine ?? t(lineKey, textVars)}
           </p>
         )}
       {namedItem && (
@@ -967,8 +995,10 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
       {/* The offering agent's own words, always under the dashboard's line: the
           intro on the guide's first step, an action's note on that action's
           last. A step that is both shows one block, the note when there is one,
-          so a one-step guide never stacks two "From" lines. */}
+          so a one-step guide never stacks two "From" lines. A tour stop
+          already says its note as the step's own line. */}
       {(() => {
+        if (tourLine !== null && tourNote) return null
         const first = view.guide.action_index === 0 && view.guide.step_index === 0
         const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
         const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
@@ -1052,13 +1082,13 @@ function MissingStep({ view }: { view: GuideView }) {
  * not on (it left its page, or its target went missing). The way back is the
  * action's own enter plan; arriving there resumes the step by itself.
  */
-function StepReturnButtons({ back = true }: { back?: boolean }) {
+function StepReturnButtons({ back = true, page = null }: { back?: boolean; page?: string | null }) {
   const { t } = useTranslation()
   const ctx = useGuide()!
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <Btn onClick={() => ctx.cancel()} disabled={ctx.busy}>{t('components.guideLayer.cancel_guide')}</Btn>
-      {back && <Btn primary onClick={ctx.returnToStep} disabled={ctx.busy} data-testid="guide-go-back">{t('components.guideLayer.go_back_to_step')}</Btn>}
+      {back && <Btn primary onClick={ctx.returnToStep} disabled={ctx.busy} data-testid="guide-go-back">{page ? t('components.guideLayer.open_page', { page }) : t('components.guideLayer.go_back_to_step')}</Btn>}
     </div>
   )
 }
@@ -1078,6 +1108,7 @@ export default function GuideLayer() {
   const ctx = useGuide()
   const reduceMotion = !!useReducedMotion()
   const view = ctx?.view ?? null
+  const titleVars = useGuideTitleVars(view?.action)
   const tracking = !!view && view.ownedHere && !view.needsEnter && !view.leftStep && view.guide.status === 'active' && !!view.step
   // A missing target is watched for, not tracked: once the human is back on
   // the step's page and it shows again, the gateway resumes the same step.
@@ -1135,9 +1166,10 @@ export default function GuideLayer() {
   // control (`caution`) is different: its press usually opens a confirm, and
   // the guide must not end on the press alone. It ends once a dialog the press
   // opened has closed again (the person confirmed or backed out), or on Done.
-  const finalShowStep = tracking && !!rect && !!view && (view.action?.id === 'ui.show' || view.action?.id === 'ui.find')
-    && view.step?.complete.kind === 'ack' && isFinalGuideStep(view)
-  const finalStep = finalShowStep ? view?.step ?? null : null
+  // In a tour every stop's control works the same way, moving on as Next does.
+  const pressedShowStep = tracking && !!rect && !!view && (view.action?.id === 'ui.show' || view.action?.id === 'ui.find')
+    && view.step?.complete.kind === 'ack' && (isFinalGuideStep(view) || isGuideTour(view))
+  const pressStep = pressedShowStep ? view?.step ?? null : null
   const reportRef = useRef(ctx?.report)
   reportRef.current = ctx?.report
   // A destructive control's press starts the wait for its confirm. The wait
@@ -1151,10 +1183,10 @@ export default function GuideLayer() {
     setAwaitingStep('')
   }, [stepId])
   useEffect(() => {
-    if (!finalStep) return
-    const el = resolveStepTarget(finalStep)
+    if (!pressStep) return
+    const el = resolveStepTarget(pressStep)
     if (!el) return
-    if (stepCaution(finalStep, el)) {
+    if (stepCaution(pressStep, el)) {
       const owner = stepId
       const onCautionPress = () => {
         confirmWatch.current?.()
@@ -1173,7 +1205,7 @@ export default function GuideLayer() {
     const onPress = () => { reportRef.current?.('observed') }
     el.addEventListener('click', onPress)
     return () => el.removeEventListener('click', onPress)
-  }, [finalStep, stepId])
+  }, [pressStep, stepId])
   // The neighbouring controls the arrow keeps clear of, read from the page as
   // laid out now; the tracker hands back a new rect whenever the target moves.
   // The page can still be moving while the target stays put (a wizard step
@@ -1200,7 +1232,7 @@ export default function GuideLayer() {
   const seenTarget = !!rect && tracking
   // Re-run on arrival too: the target can be found in the render before the
   // address settles, when the page does not yet count as the step's.
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   useEffect(() => { if (seenTarget) notePageSeen?.() }, [seenTarget, stepId, pathname, notePageSeen])
   const [hiddenPendingError, setHiddenPendingError] = useState<string | null>(null)
   // The guide this tab drove has ended. Its result line is in the chat it was
@@ -1343,7 +1375,9 @@ export default function GuideLayer() {
       </>
     )
   } else if (view) {
-    const title = view.action ? t(view.action.titleKey, view.action.titleVars) : t('components.guideLayer.title_generic')
+    // A tour stop is titled by the place alone; "Show “X”" is the one-off guide's.
+    const tourLabel = view.action?.id === 'ui.show' && isGuideTour(view) ? titleVars?.label : undefined
+    const title = view.action ? tourLabel || t(view.action.titleKey, titleVars) : t('components.guideLayer.title_generic')
     const g = view.guide
     if (!view.resolved.ok) {
       body = (
@@ -1355,12 +1389,22 @@ export default function GuideLayer() {
         </>
       )
     } else if (g.status === 'target_missing' && view.ownedHere) {
+      // The way forward names where it goes: the page its click opens (the
+      // action's own enter plan, the one `returnToStep` follows), its query
+      // included (a Customize tab). When that is the page already open (the
+      // step's own page, or a page guide, whose plan never leaves the page),
+      // the click finds nothing new: only Cancel, unless the reports
+      // themselves ran out (then the button re-arms them).
+      const here = { pathname, search }
+      const wayBack = view.action ? view.action.enter.to(here) : null
+      const goesNowhere = !!wayBack && (wayBack === `${pathname}${search}` || alreadyAt(wayBack, here))
+      const missingPage = wayBack && !goesNowhere ? guidePageLabel(wayBack, t) : null
       body = (
         <>
           <PillHead title={title} closeLabel={closeLabel} />
           <MissingStep view={view} />
           {error}
-          <StepReturnButtons back={hasWayBack(view)} />
+          <StepReturnButtons back={hasWayBack(view) && (!goesNowhere || ctx.stalled)} page={missingPage} />
         </>
       )
     } else if (g.status === 'offered') {
@@ -1416,7 +1460,7 @@ export default function GuideLayer() {
   // finished chip waits until it closes instead of sitting on top of it.
   if (!body && showFinished && finished && !modalOpen) {
     announced = finishedText
-    const back = guideReturnFor(finished.slot_key, roster.data, roster.isError)
+    const back = guideReturnFor(finished.slot_key, roster.data, queryReadFailed(roster))
     const backLabel = t('components.meetCrewmatesFlow.back_to_chat')
     body = (
       <PillHead

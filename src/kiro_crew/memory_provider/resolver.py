@@ -153,11 +153,13 @@ def reset_snapshot_cache() -> None:
 
 
 def _load_config(config: Any) -> Any:
+    """*config*, or the live config from ``config.load_memo`` (shared, only read)."""
     if config is not None:
         return config
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    return KiroCrewConfig.load()
+    return load_memo.memoized("memory_provider.resolver.config", KiroCrewConfig.load, lambda c: c)
 
 
 def _chosen(provider: Any) -> tuple[str, str]:

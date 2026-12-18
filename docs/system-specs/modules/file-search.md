@@ -35,6 +35,25 @@ tooltip. With `pathTail` (`ChatEmbed` and a split pane's composer) rows show the
 start instead, and this rule does not apply.
 `website/src/test/FilePickerMenu.sameName.test.tsx` pins the rule.
 
+**An upload is shown by the name it was attached as.** The upload endpoint
+(`dashboard/file_api/uploads.py`) stores a dashboard upload as
+`uploads/<32 hex>_<name>`; the prefix only keeps names unique on disk.
+`uploadDisplayName` (`website/src/utils/pathBasename.ts`) reads `<name>` back
+for a file directly in an `uploads` folder and is null for every other path.
+`buildFileLabels` labels such an upload by that name and never widens it, since
+its parent segments are the host's upload folder; a name another label already
+holds gets a counter (`notes.txt (2)`). The composer tiles and the sent
+message's chips and cards give an upload that label as their tooltip and
+accessible name (`shownPath`), where any other file keeps its full path.
+`displayBasename` (the same file) is `pathBasename` with that one exception; the
+file panel's document tab, the pinned-prompt banner, the prompt stash's file names
+and the spoken text of a sent message use it, and the file panel's tab title,
+file header and image view apply the same check before `pathBasename`. It is
+display only: a click opens the stored path, `meta.files` and the
+`[attached_file N]` markers carry it, a file tab's tooltip keeps the full path,
+and tool and approval titles are shown as the tool reported them.
+`website/src/test/uploadDisplayName.test.tsx` pins the rule.
+
 **A spec pick lists the spec folders, not a fuzzy search.** An `@` query of
 `.kiro/specs/` or `.kiro/specs/<partial>` (`matchSpecQuery` in
 `website/src/components/composerTokens.ts`) asks for a spec, which is a folder
@@ -87,7 +106,7 @@ Response:
 - `kind` is `"file"` or `"dir"`. Directory entries always report `size: 0`.
 - The endpoint returns at most the normalized `limit`; `test_max_results_capped` and `test_limit_param_honoured` pin the default and expansion behavior. The folder panel expands through its fixed tiers while callers that omit `limit` retain the default page.
 - `root` echoes the sole scoped safe root. Unscoped fallback searches return an empty `root`, as `api_file_search` constructs the response.
-- Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`.
+- Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`. A query holding a path separator, `/` or `\` (a folder and a name, with or without the extension, or a folder with a trailing separator), names a path, so an entry whose root-relative path holds it verbatim ranks above every entry that holds its characters only scattered in order. Root-relative paths use the platform's separator, so a query matches a path only when typed with that one. A query without one gives a path match its plain tier, below the exact, prefix and substring name matches, so a folder fragment such as `cfg` does not lift the files of a `cfg` folder above an abbreviation hit like `config.py`. `test_file_search_path_query_rank.py` pins both, on the index and walk paths.
 
 ### `GET /api/path-complete`
 
@@ -292,7 +311,14 @@ profile (`RLIMIT_AS` 1 GiB, `RLIMIT_CPU` 60 s; a Job object with the same memory
 number on Windows, failing closed when it cannot attach; the child's own peak-RSS
 watchdog at the same number on macOS, where `RLIMIT_AS` is not enforced; see
 `docs/architecture/resource-protection.md`) with the request deadline as its
-timeout. The child caps characters and pages itself and labels a hit `page N`. A
+timeout. The child caps characters and pages itself and labels a hit `page N`.
+A page reads only what it shows: a glyph wholly outside its CropBox, clipped to
+its MediaBox, is left out, so each page of a scanned spread split into two pages
+over one content stream reads its own half; a rotated page, one whose MediaBox
+does not start at the origin, and one whose CropBox misses its MediaBox are read
+whole. A glyph painted again in the same font, advance and text matrix, within 0.25 pt of a
+copy already read (fake bold, an OCR text layer written twice), is read once; one that
+advances less than 0.5 pt along its text matrix's shorter axis is never taken for a copy. A
 child stopped by a ceiling — memory, CPU, deadline — is a document SKIPPED
 (counted in `skipped_docs`) and the answer is `truncated`; a document the parser
 refused yields no hit and no flag, like a workbook that is not a zip. The same
@@ -300,6 +326,15 @@ extractor serves `knowledge/readers.py:_read_pdf`, so the two call sites cannot
 drift in what they bound. `test_a_flate_bomb_pdf_is_skipped_and_the_search_still_answers`
 pins the bound with a crafted single-page Flate stream that inflates past the
 ceiling, a `.docx` beside it so the assertion cannot pass by finding nothing.
+
+**A preview is the matching line, redacted whole and then cut around the match.**
+`_GREP_PREVIEW_CHARS` characters of it are kept. When the first occurrence of the
+query in the redacted line ends past that cap (a minified script, a log line, a long
+paragraph), the kept window starts a fifth of the cap before it, behind a leading
+`…`, so the rail can still mark the match; otherwise the head of the line is kept.
+The occurrence is found with `str.lower` and `str.find`, not a pattern, and a line
+whose fold changes its length (`İ`) or whose match the redactor removed keeps the
+head cut.
 
 **Every string a row carries is redacted**, asserted as a rule over the row rather
 than field by field: preview, label and path. The path uses the same
@@ -458,7 +493,7 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/chat-core/composer/pickerSource.ts` | Where the menus read from; a read the host's source does not carry is a menu not mounted |
 | `website/src/components/dashboardPickerSource.ts` | The dashboard's source: its api client, under the query keys the dashboard already uses |
 | `website/src/app-sdk/embedPickerSource.ts` | `ChatEmbed`'s source: the app's scoped client, with a read only for an endpoint the app declared |
-| `website/src/components/chat-input/FilePreviewStrip.tsx` | Pending file/folder preview strip: basename-first folder labels, per-tile remove |
+| `website/src/components/chat-input/FilePreviewStrip.tsx` | The composer's attachment tray: staged files, folder references and uploads in flight in one row of 64px tiles, basename-first labels, per-tile remove |
 | `website/src/utils/fileTokens.ts` | Attachment-marker owner: file AND dir token parse/serialize/resolve |
 | `website/src/utils/chatFileTokenDrafts.ts` | Per-slot persistence of file-chip aliases beside the staged-file drafts |
 | `website/src/chat-core/composer/outgoingTurn.ts` | Send and steer serialization: `[attached_dir N]` + `meta.dirs` on a send, `@rel/` kept on the text-only steer |
@@ -486,9 +521,11 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/test/fileGrep.test.ts` | The wire call: path, URL-encoded `root`/`q`, body returned as-is, transport errors surface |
 | `test/test_file_index.py` | Index build, refresh, registry sharing, LRU eviction and walk-only verdicts |
 | `test/test_file_search_dirs.py` | Directory results, `kinds` filter, independent scan budgets, dirs-visited ceiling, symlink security |
+| `test/test_file_search_path_query_rank.py` | A query naming a path ranks the file that holds it verbatim first on both result paths; a query without a separator keeps name matches first |
 | `website/src/test/FilePickerMenu.dirs.test.tsx` | Folder rows, selection payloads, trailing slash |
 | `website/src/test/FilePickerMenu.specs.test.tsx` | Spec pick: lists `.kiro/specs/` (folders first, a loose file still pickable), names the project on each row, passes the typed prefix, inserts a folder mention, falls back to fuzzy search inside a spec or without a project |
 | `website/src/test/FilePickerMenu.sameName.test.tsx` | Same-named rows: shortest distinguishing parent, head-anchored cut, separator awareness, unique-named rows unchanged |
+| `website/src/test/uploadDisplayName.test.tsx` | An upload named as attached: the name read back, counted labels, the composer tiles, the sent message's chips and cards, the file tab, the pinned-prompt banner, the stash list, the spoken message, and a shell approval left as it runs |
 | `website/src/test/ChatInput.dirStripHeight.test.tsx` | Preview-strip height compensation for a folders-only strip |
 | `website/src/test/fileTokens.dirs.test.ts` | Token parse/serialize/resolve units, label widening, lossless spaced paths |
 | `website/src/chat-core/composer/outgoingTurn.test.ts` | Send and steer serialization at the turn: `[attached_dir N]` + `meta.dirs[N-1]` resolved against the project on a send, `@rel/` kept on a steer |

@@ -16,9 +16,9 @@ import { ChannelBrandIcon } from './ChannelBrandIcon'
  *     ("Open #name in Slack") carry the channel, so no channel text competes
  *     with the agent name and the time for the row's width. An archived or
  *     finished channel adds its state in words beside the mark.
- *   - `header`: beside the session title, the full link: the Slack mark,
- *     "#name" (truncated, the whole name in the tooltip), any state (archived,
- *     task done) and the external-link glyph.
+ *   - `header`: in the session header, right before Pop out, the full link:
+ *     the Slack mark, "#name" (truncated, the whole name in the tooltip), any
+ *     state (archived, task done) and the external-link glyph.
  *
  * A session mirrored to a Slack thread gets the same header link to its
  * thread (`SlackThreadLink`). Every link is Slack's own URL (the backend's

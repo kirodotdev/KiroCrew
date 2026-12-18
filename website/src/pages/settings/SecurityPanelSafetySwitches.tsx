@@ -234,7 +234,7 @@ function SafetySwitchesCard() {
 /** Settings -> Security -> Safety switches. */
 export function SafetySwitchesSection() {
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.safetySwitches.section_title')} description={i18nT('pages.settings.securityPanel.safetySwitches.intro')}>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.safetySwitches.section_title')}>
       <SafetySwitchesCard />
     </SettingsSection>
   )

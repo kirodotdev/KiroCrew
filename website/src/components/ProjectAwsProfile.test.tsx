@@ -44,6 +44,8 @@ describe('ProjectAwsProfileStatus (the pill segment)', () => {
     const seg = container.querySelector('[data-aws-status]')!
     expect(seg.className).toContain('text-warn')
     expect(seg.getAttribute('title')).toContain('aws sso login --profile billing-prod')
+    // The pill is not told which sign-in ran out, so an AWS project's command is named too.
+    expect(seg.getAttribute('title')).toContain('aws login --profile billing-prod')
   })
 
   it('names the ancestor an inherited binding comes from', async () => {
@@ -170,6 +172,19 @@ describe('ProjectAwsProfileSection (the project picker row)', () => {
     await open()
     expect(screen.getByText(PROJECT)).toBeTruthy()
     expect(screen.getByText(/Run aws sso login --profile billing-prod/)).toBeTruthy()
+  })
+
+  it('shows a cut-off project path in the tip on keyboard focus, never in a native title', async () => {
+    read.mockResolvedValue(unbound())
+    renderWithProviders(<ProjectAwsProfileSection project={PROJECT} />)
+    await open()
+    const line = screen.getByText(PROJECT)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(PROJECT)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('binds a picked profile and goes back to the default chain', async () => {

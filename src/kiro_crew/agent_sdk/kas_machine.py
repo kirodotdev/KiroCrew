@@ -178,20 +178,29 @@ def _fence_from(agent: Any, previews_on: bool) -> str:
 
 
 def _fence_from_file() -> str:
-    """:func:`_fence_from` over ``config.json`` read as JSON, never through the loader
-    (which can write the file). Reused while the file's stat is unchanged."""
+    """:func:`_fence_from` over ``config.json`` and ``config.local.json`` read as JSON,
+    as the loader reads each file (``read_merged_config_files``), never through the
+    loader itself. Reused while either file's stat is unchanged.
+
+    Each file reads through ``read_endorsed_config_text``: where the sandbox seals the
+    pair, a file edited, deleted or made unreadable on its name reads as its
+    gateway-endorsed copy, so a hook child or MCP server fences what the loader would.
+    Outside a sandbox that read may adopt a known writer's file, writing the endorsed
+    copy and an audit record, never ``config.json`` itself; off the event loop with
+    no cached verdict, ``enforcement_active`` probes once per process. Off an
+    enforcement host it is the plain read. A changed copy behind an unchanged file
+    keeps the last fence until either file's stat changes.
+    """
     global _fence_config
     from types import SimpleNamespace
 
     from kiro_crew.config.loader_locations import (
         config_local_path,
         config_path,
-        read_config_text,
+        read_merged_config_files,
     )
-    from kiro_crew.config.resolution import _deep_merge
     from kiro_crew.edition_locks import feature_previews
 
-    # config.local.json overlays config.json, as the loader merges them.
     paths = (config_path(), config_local_path())
     stats: list[tuple[str, int, int]] = []
     for path in paths:
@@ -205,13 +214,11 @@ def _fence_from_file() -> str:
     cached = _fence_config
     if cached is not None and cached[0] == key:
         return cached[1]
-    data: dict[str, Any] = {}
     try:
-        for path, (_, mtime, _) in zip(paths, stats):
-            if mtime >= 0:
-                doc = json.loads(read_config_text(path))
-                data = _deep_merge(data, doc) if isinstance(doc, dict) else data
-    except (OSError, ValueError):
+        # config.local.json overlays config.json, as the loader merges them; a file
+        # with neither a copy nor a name contributes nothing.
+        data = read_merged_config_files(*paths, strict=True)
+    except (OSError, ValueError, RecursionError):
         # A file mid-edit or malformed keeps the last fence read: only a config that
         # reads cleanly with machine mode off lifts it.
         logger.debug("KAS machine mode: config unreadable; keeping the last fence")
@@ -379,7 +386,8 @@ def raise_turn_error(
     try:
         _raise_acp_error(error, available_models, backend=backend)
     except AcpError as err:
-        if not runs_machine_auth(runtime):
+        # A KAS model-gateway error is the gateway's, never the machine token's.
+        if not runs_machine_auth(runtime) or err.kas_gateway_error:
             raise
         frame = error if isinstance(error, dict) else {}
         raw = f"{frame.get('data', '')} {frame.get('message', '')}"

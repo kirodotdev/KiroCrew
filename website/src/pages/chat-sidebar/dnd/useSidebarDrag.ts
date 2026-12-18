@@ -18,6 +18,7 @@ import { sessionRefBlockReason } from '../../../utils/sessionRefs'
 import { boardColumnFromDroppableId } from '../../../utils/boardFolderCollapse'
 import { isUntitledSession, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { CHAT_PANE_DROP_TYPE, SPLIT_PANE_DROP_TYPE } from './collision'
+import { dropPinsSession, pinPlaceOf, type PinPlace } from './pinDrop'
 import type { FolderSortModeRead } from '../../../hooks/useFolderSortMode'
 import type { FolderMutations } from '../folders'
 
@@ -275,7 +276,7 @@ export function useNativeSessionDrag() {
 }
 
 /** The DndContext lifecycle handlers shared by every lane. */
-export function useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFolderReorderHint, setActiveDrag, activeDrag, dragFrozen, folderReorderable, folderSortRead, showFolderReorderHint, moveFolderByDrag, reorderFolders, searchRanked, pinned, reorderPinned, reorderManual, localSlots, readOpenSlot, onDropSessionRef, moveByDrag, folders, boardFolderCollapsed, updateFolderMutation, clearBoardCollapse }: {
+export function useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFolderReorderHint, setActiveDrag, activeDrag, dragFrozen, folderReorderable, folderSortRead, showFolderReorderHint, moveFolderByDrag, reorderFolders, searchRanked, pinned, reorderPinned, pinByDrop, reorderManual, localSlots, readOpenSlot, onDropSessionRef, moveByDrag, folders, boardFolderCollapsed, updateFolderMutation, clearBoardCollapse }: {
   releaseHoverPin: () => void
   setDragFrozen: Dispatch<SetStateAction<boolean>>
   hideFolderReorderHint: () => void
@@ -290,6 +291,8 @@ export function useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFol
   searchRanked: Map<string, number> | null
   pinned: Set<string>
   reorderPinned: (activeKey: string, overKey: string) => void
+  /** Pin an unpinned session at *place* beside the pinned row *overKey*. */
+  pinByDrop: (key: string, overKey: string, place: PinPlace) => void
   reorderManual: (activeKey: string, overKey: string) => void
   localSlots: Slot[]
   /** The open session, read at drop time. */
@@ -412,6 +415,13 @@ export function useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFol
         reorderPinned(a.key, o.key)
         return
       }
+      // An unpinned session dropped on a pinned row of its own list joins the
+      // pinned section, above or below that row as the collision layer placed it.
+      if (!searchRanked && o?.key && dropPinsSession(a, o)
+        && !pinned.has(a.key) && pinned.has(o.key)) {
+        pinByDrop(a.key, o.key, pinPlaceOf(event.collisions))
+        return
+      }
       // A drop between two unpinned rows of one container, in any sort: the
       // manual order (which switches the sort to Manual). A search ranks the
       // list by relevance, so there is no between-rows place to drop into.
@@ -449,7 +459,7 @@ export function useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFol
       if (o?.type === 'folder-drop') moveByDrag(a.key, o.folderId ?? null)
       else if (o?.type === 'folder') moveByDrag(a.key, over.id as string)
     }
-  }, [resetSidebarDrag, reorderFolders, reorderPinned, reorderManual, searchRanked, pinned, moveByDrag, moveFolderByDrag, localSlots, readOpenSlot, onDropSessionRef, folderReorderable, folderSortRead.known, showFolderReorderHint])
+  }, [resetSidebarDrag, reorderFolders, reorderPinned, pinByDrop, reorderManual, searchRanked, pinned, moveByDrag, moveFolderByDrag, localSlots, readOpenSlot, onDropSessionRef, folderReorderable, folderSortRead.known, showFolderReorderHint])
   const handleSidebarDragCancel = resetSidebarDrag
   // Auto-expand collapsed folders when a dragged item hovers over them for 500ms.
   const dragExpandTimer = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null)

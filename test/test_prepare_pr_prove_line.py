@@ -21,6 +21,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -83,6 +84,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return out.stdout.strip()
 
@@ -460,6 +462,7 @@ def test_the_inherited_hooks_path_would_have_run_without_the_pins(tmp_path: Path
         env=env,
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     if not marker.exists():
         pytest.skip("this git or shell does not run post-checkout hooks here")
@@ -541,6 +544,7 @@ def test_frontend_only_means_every_production_path_is_under_website() -> None:
     only = prove.is_frontend_only
     assert only(["website/src/a.ts", "website/src/a.test.ts"])
     assert only(["website/src/a.test.ts", "website/package.json", "docs/x.md"])
+    assert only(["website/src/a.test.ts", "temp-screenshots/after.png"])
     assert only(["website/src/a.test.ts"])
     assert not only(["src/kiro_crew/x.py", "website/src/a.test.ts"])
     assert not only(["website/src/a.ts", "website/src/a.test.ts", "scripts/build.sh"])
@@ -619,13 +623,13 @@ def test_a_head_that_moves_during_the_run_does_not_change_what_was_proven(
     real_run_pytest = prove.run_pytest
     moved: list[str] = []
 
-    def commit_then_run(worktree: Path, test_files: list[str], report: Path):
+    def commit_then_run(worktree: Path, test_files: list[str], report: Path, *watched):
         if not moved:  # during the first (baseline) run
             (repo / "later.py").write_text("x = 1\n")
             _git(repo, "add", "later.py")
             _git(repo, "commit", "-qm", "work done while the proof ran")
             moved.append(_git(repo, "rev-parse", "HEAD"))
-        return real_run_pytest(worktree, test_files, report)
+        return real_run_pytest(worktree, test_files, report, *watched)
 
     monkeypatch.setattr(prove, "run_pytest", commit_then_run)
     monkeypatch.setattr(sys, "argv", ["prove.py", "--base", "main"])
@@ -649,16 +653,154 @@ def test_a_head_that_moves_during_the_run_does_not_change_what_was_proven(
     assert check.compare_record(proven, path, _git(repo, "rev-parse", "HEAD^{tree}"))
 
 
-def test_the_proof_runs_on_the_pinned_commit_not_on_head(tmp_path: Path) -> None:
-    """A later commit that breaks the fix must not turn a proven fix into a failure."""
+def test_the_proof_runs_on_the_pinned_commit_not_on_head(tmp_path: Path, monkeypatch) -> None:
+    """Neither a later commit nor a concurrent prune turns a proven fix into a failure.
+
+    The later commit breaks the fix. The ``git worktree prune`` runs during the baseline
+    run from a checkout that cannot see the proof's private temp directory (moving the
+    directory aside stands for that view), and a prune drops the entry of every unlocked
+    worktree whose directory it cannot find. The proof still runs on the pinned commit, and
+    its cleanup leaves no worktree.
+    """
     repo = _repo(tmp_path)
     _fix_with_control_test(repo)
     commit, _ = prove.pin_commit(repo)
     (repo / "mod.py").write_text("def last_char(s):\n    return 'broken'\n")
     _git(repo, "commit", "-aqm", "later work")
-    result = prove.prove(repo, "main", False, commit)
-    assert result["verdict"] == "PROVEN"
+    real_run_pytest = prove.run_pytest
+    pruned: list[Path] = []
+
+    def prune_out_of_sight_then_run(worktree: Path, test_files: list[str], report: Path, *watched):
+        if not pruned:  # during the baseline run
+            aside = worktree.with_name(worktree.name + "-out-of-sight")
+            worktree.rename(aside)
+            try:
+                _git(repo, "worktree", "prune")
+            finally:
+                aside.rename(worktree)
+            pruned.append(worktree)
+        return real_run_pytest(worktree, test_files, report, *watched)
+
+    monkeypatch.setattr(prove, "run_pytest", prune_out_of_sight_then_run)
+    try:
+        result = prove.prove(repo, "main", False, commit)
+    except EnvironmentError as exc:
+        pytest.fail(f"the prune took the proof worktree: {exc}")
+    assert pruned, "the prune ran while the proof worktree existed"
+    assert result["verdict"] == "PROVEN", result
     assert result["named"] == ["test_mod.py::test_last"]
+    listed = _git(repo, "worktree", "list", "--porcelain")
+    assert listed.count("worktree ") == 1, "the cleanup leaves no proof worktree: " + listed
+
+
+# ------------------------------------------- a worktree a killed run left locked
+
+
+def _repo_whose_runs_are_named(tmp_path: Path) -> Path:
+    """The fixture repository, or a skip when this host's runs cannot name themselves."""
+    repo = _repo(tmp_path)
+    if prove._git_version(repo) < prove._LOCK_REASON_GIT:
+        pytest.skip("naming a run in its worktree lock needs git 2.33 (worktree add --reason)")
+    if prove._pid_scope() is None:
+        pytest.skip("this process cannot read its PID namespace, so prove.py names no run")
+    return repo
+
+
+def _lock_by_hand(repo: Path, worktree: Path, reason: str) -> None:
+    _git(repo, "worktree", "add", "-q", "--lock", "--reason", reason, "--detach", str(worktree))
+
+
+def _locks(repo: Path) -> dict[str, str]:
+    """Each linked worktree's real path and its ``locked`` line, ``""`` when it is unlocked."""
+    locks = {}
+    for record in _git(repo, "worktree", "list", "--porcelain").split("\n\n")[1:]:
+        lines = record.split("\n")
+        path = os.path.realpath(lines[0].removeprefix("worktree "))
+        locks[path] = next((line for line in lines if line.startswith("locked")), "")
+    return locks
+
+
+def test_a_killed_runs_locked_worktree_is_cleared_when_the_next_proof_starts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A run killed before its cleanup leaves its worktree locked, and nothing else clears it.
+
+    The next proof removes it once no process has the PID its lock names. A lock taken on
+    another host or platform, or in another PID namespace, names a PID that means nothing
+    here, so each stays even when that PID reads as gone.
+    """
+    repo = _repo_whose_runs_are_named(tmp_path)
+    killed = tmp_path / "killed" / "wt"
+    assert prove._add_locked_worktree(repo, killed, "HEAD").returncode == 0
+    host, platform, namespace = prove._pid_scope().split("/", 2)
+    elsewhere = {}
+    for name, scope in (
+        ("other-host", f"another-host/{platform}/{namespace}"),
+        ("other-platform", f"{host}/another-platform/{namespace}"),
+        ("other-namespace", f"{host}/{platform}/pid:[0]"),
+    ):
+        reason = f"kirocrew-prepare-pr prove.py pid={os.getpid()} at {scope}"
+        _lock_by_hand(repo, tmp_path / name / "wt", reason)
+        elsewhere[os.path.realpath(tmp_path / name / "wt")] = f"locked {reason}"
+    monkeypatch.setattr(prove, "_pid_is_gone", lambda pid: pid == os.getpid())
+
+    result = prove.prove(repo, "main", False)
+
+    assert result["verdict"] == "NOTHING_TO_PROVE", result
+    assert not killed.exists()
+    assert _locks(repo) == elsewhere
+
+
+def test_a_running_proofs_worktree_and_every_other_lock_are_left_alone(tmp_path: Path) -> None:
+    """Only a killed run's lock is cleared; a live run's, an unnamed one and a stranger's stay.
+
+    The live entry names this process, which the real probe finds running. An older git,
+    or a process that cannot read its PID namespace, takes the lock with git's own reason,
+    and another tool's lock carries its own: neither names a PID, so neither is this
+    script's to clear.
+    """
+    repo = _repo_whose_runs_are_named(tmp_path)
+    running = tmp_path / "running" / "wt"
+    older_git = tmp_path / "older-git" / "wt"
+    unscoped = tmp_path / "unscoped" / "wt"
+    stranger = tmp_path / "stranger" / "wt"
+    assert prove._add_locked_worktree(repo, running, "HEAD").returncode == 0
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(prove, "_git_version", lambda _: (2, 32))
+        assert prove._add_locked_worktree(repo, older_git, "HEAD").returncode == 0
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(prove, "_pid_scope", lambda: None)
+        assert prove._add_locked_worktree(repo, unscoped, "HEAD").returncode == 0
+    _lock_by_hand(repo, stranger, "on a removable drive")
+    before = _locks(repo)
+
+    result = prove.prove(repo, "main", False)
+
+    assert result["verdict"] == "NOTHING_TO_PROVE", result
+    assert _locks(repo) == before
+    assert before[os.path.realpath(running)] == f"locked {prove._lock_reason()}"
+    assert before[os.path.realpath(older_git)] == "locked added with --lock"
+    assert before[os.path.realpath(unscoped)] == "locked added with --lock"
+    assert before[os.path.realpath(stranger)] == "locked on a removable drive"
+    if os.name == "posix":
+        # init is alive; a runner that is not root gets EPERM, which must read as alive too
+        assert not prove._pid_is_gone(1)
+
+
+def test_a_run_with_no_kiro_crew_to_import_proves_no_pid_gone() -> None:
+    """Only ``platform_compat`` says a PID is gone; a bare-file run without it clears nothing.
+
+    Both patches end with the block, before any fixture teardown imports ``kiro_crew``
+    or asks whether a process is alive.
+    """
+    from kiro_crew import platform_compat
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(platform_compat, "pid_liveness", lambda pid: platform_compat.PID_DEAD)
+        assert prove._pid_is_gone(UNALLOCATABLE_PID)
+        patched.setitem(sys.modules, "kiro_crew", None)
+        assert not prove._pid_is_gone(UNALLOCATABLE_PID)
 
 
 # ------------------------------------------- ids that look like HTML comments

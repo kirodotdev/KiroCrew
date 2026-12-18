@@ -95,9 +95,18 @@ _SEPARATOR_CHARS = frozenset("-:| \t")
 #: user's choices as a card.
 _PROTOCOL_PREFIXES = ("[OPTIONS", "[STEERING")
 
-#: Zero-width characters that occupy no column. Combining marks are handled
-#: separately via ``unicodedata.combining``.
+#: Zero-width characters that occupy no column. Marks are handled separately,
+#: by combining class and by general category.
 _ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
+
+#: Nonspacing (``Mn``) and enclosing (``Me``) marks are drawn onto the
+#: character before them. Their combining class is often 0 (Thai vowel signs,
+#: many Indic vowel signs, the keycap U+20E3), so the class alone counts them.
+_ZERO_WIDTH_MARKS = frozenset({"Mn", "Me"})
+
+#: VARIATION SELECTOR-16 is an ``Mn`` mark that keeps its column: it turns a
+#: text-default symbol such as U+26A0 into a two-column emoji.
+_EMOJI_PRESENTATION = "\ufe0f"
 
 #: East Asian widths that occupy two columns in a monospace cell.
 _WIDE_EAST_ASIAN = frozenset("WF")
@@ -213,6 +222,8 @@ def display_width(text: str) -> int:
     total = 0
     for ch in text:
         if ch in _ZERO_WIDTH or unicodedata.combining(ch):
+            continue
+        if ch != _EMOJI_PRESENTATION and unicodedata.category(ch) in _ZERO_WIDTH_MARKS:
             continue
         total += 2 if unicodedata.east_asian_width(ch) in _WIDE_EAST_ASIAN else 1
     return total
@@ -351,6 +362,48 @@ def render_tables_with_metadata(
         has_generated_grid = has_generated_grid or generated_grid
         i = end
     return "\n".join(out), has_generated_grid
+
+
+def trailing_run_stays_open(text: str, start: int) -> bool:
+    """Whether a trailing table run open in ``text[:start]`` is still open in *text*.
+
+    ``final=False`` leaves that run raw until a complete line that is not a row
+    follows it, or non-blank text follows a blank line. Neither can happen while
+    every line completed from the last one before *start* on could be a row. The
+    line still open at *start* must not be a separator row: it may be the run's own
+    separator, and its next characters can stop it being one. A streaming caller
+    can skip re-rendering the run for as long as this holds.
+    """
+    before = text.rfind("\n", 0, start)
+    if _is_separator_row(text[before + 1 : start]):
+        return False
+    tail = text[text.rfind("\n", 0, max(before, 0)) + 1 :]
+    return all(_is_row_candidate(line) for line in tail.split("\n")[:-1])
+
+
+def growth_touches_no_run(text: str, start: int) -> bool:
+    """Whether ``final=False`` renders *text* as ``text[:start]`` with the rest appended.
+
+    A run starts, grows or ends only at a line that could be a row: a line the
+    growth completes, or the last non-blank line completed before *start*, whose
+    run ends once what follows it settles. That run has already ended when a blank
+    line follows it and non-blank text follows the blank. While none of these can
+    change, a streaming caller holding the rendering of ``text[:start]`` can skip
+    rendering *text* again.
+    """
+    line_start = text.rfind("\n", 0, start) + 1
+    done = text.rfind("\n", line_start)
+    if done != -1 and any(_is_row_candidate(line) for line in text[line_start:done].split("\n")):
+        return False
+    end, blank = line_start - 1, False
+    while end >= 0:
+        begin = text.rfind("\n", 0, end) + 1
+        line = text[begin:end]
+        if line.strip():
+            settled = blank and bool(text[line_start:start].strip())
+            return settled or not _is_row_candidate(line)
+        blank, end = True, begin - 1
+    return True
 
 
 # -- fence + table grammar -------------------------------------------------
@@ -661,25 +714,11 @@ def _is_separator_row(line: str) -> bool:
 
 def _is_markdown_block_starter(content: str) -> bool:
     """Whether unindented *content* starts a block that cannot be a table row."""
-    if content.startswith(">"):
-        return True
-    if len(content) >= 2 and content[0] in "-+*" and content[1] in " \t":
+    if content.startswith(">") or _list_marker_end(content):
         return True
 
     hashes = len(content) - len(content.lstrip("#"))
-    if 1 <= hashes <= 6 and (hashes == len(content) or content[hashes] in " \t"):
-        return True
-
-    digits = 0
-    while digits < min(9, len(content)) and content[digits].isdigit():
-        digits += 1
-    return (
-        digits > 0
-        and digits < len(content)
-        and content[digits] in ".)"
-        and digits + 1 < len(content)
-        and content[digits + 1] in " \t"
-    )
+    return 1 <= hashes <= 6 and (hashes == len(content) or content[hashes] in " \t")
 
 
 def _is_row_candidate(line: str) -> bool:

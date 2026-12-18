@@ -446,6 +446,7 @@ class TestSendMessageBellFallback:
         await _send_message_fallback(state, worker, options=["Ship it", "Hold"])
         assert state._notification_log[-1]["priority"] == "default"
         assert "silenced" not in state._notification_log[-1]
+        assert state._notification_log[-1]["asks_user"] is True
         assert unread_count(state._notification_log) == 1
 
     @pytest.mark.asyncio
@@ -454,6 +455,7 @@ class TestSendMessageBellFallback:
         worker = _open(state, "chat-2-200")
         await _send_message_fallback(state, worker)
         assert state._notification_log[-1]["priority"] == "default"
+        assert "asks_user" not in state._notification_log[-1]
         assert unread_count(state._notification_log) == 1
 
     @pytest.mark.asyncio
@@ -463,3 +465,36 @@ class TestSendMessageBellFallback:
         await _send_message_fallback(state, "")
         assert state._notification_log[-1]["priority"] == "default"
         assert unread_count(state._notification_log) == 1
+
+    @pytest.mark.asyncio
+    async def test_the_fallback_marks_only_a_question_exempt_from_do_not_disturb(
+        self, monkeypatch, tmp_path
+    ):
+        state = _make_state(monkeypatch, tmp_path)
+        calls: list[dict] = []
+        state.notify = lambda *args, **kwargs: calls.append(kwargs)  # type: ignore[method-assign]
+        worker = _open(state, "chat-2-200")
+        await _send_message_fallback(state, worker, options=["Ship it", "Hold"])
+        await _send_message_fallback(state, worker)
+        assert [call.get("dnd_exempt") for call in calls] == [True, False]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("options", "silenced"),
+        [(["Ship it", "Hold"], False), ([], True)],
+        ids=["question", "plain"],
+    )
+    async def test_do_not_disturb_holds_a_plain_note_but_not_a_question(
+        self, monkeypatch, tmp_path, options, silenced
+    ):
+        monkeypatch.setattr("kiro_crew.notifications.dnd.config_dir", lambda: tmp_path)
+        state = _make_state(monkeypatch, tmp_path)
+        from kiro_crew.notifications import dnd
+
+        state.notification_dnd = dnd.DoNotDisturb()
+        state.notification_dnd.set_manual()
+        worker = _open(state, "chat-2-200")
+        await _send_message_fallback(state, worker, options=options)
+        row = state._notification_log[-1]
+        assert bool(row.get("silenced")) is silenced
+        assert "dnd_exempt" not in row

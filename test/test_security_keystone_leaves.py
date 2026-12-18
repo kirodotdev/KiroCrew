@@ -222,8 +222,9 @@ class TestKiroAgentsDirWriteProtection:
         # ``agents-backup`` shares a prefix but is a different directory.
         assert is_sensitive_write_path("~/.kiro/agents-backup/x.json") is False
         # A kiro-cli settings leaf this entry does not reason about stays writable;
-        # the registry leaf beside it has its own entry and its own test class.
-        assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is False
+        # the registry and the internal-sandbox switch beside it have their own entries
+        # (test_kiro_internal_settings_hardening.py for the switch).
+        assert is_sensitive_write_path("~/.kiro/settings/cli.json") is False
         assert is_sensitive_write_path("~/notes.txt") is False
 
     def test_tool_gate_canonicalizes_relative_writes_into_agents_dir(self) -> None:
@@ -301,7 +302,7 @@ class TestKiroSettingsMcpJsonWriteProtection:
         # A LEAF, not the directory: ``settings`` holds other kiro-cli files whose
         # protection this entry has not reasoned about.
         assert is_sensitive_write_path("~/.kiro/settings") is False
-        assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is False
+        assert is_sensitive_write_path("~/.kiro/settings/cli.json") is False
         # Suffix and prefix neighbours are different files.
         assert is_sensitive_write_path("~/.kiro/settings/mcp.json.bak") is False
         assert is_sensitive_write_path("~/.kiro/settings-backup/mcp.json") is False
@@ -500,7 +501,7 @@ class TestCronStoreProtection:
         # un-fence them.
         from kiro_crew.security import _CREW_SECRET_LEAVES
 
-        assert "crons.json" in _CREW_SECRET_LEAVES
+        assert "cron-store" in _CREW_SECRET_LEAVES
         assert "cron-history" in _CREW_SECRET_LEAVES
         # The in-flight markers are the evidence the boot-time loop-stall breaker
         # pauses a job on, so they are fenced for a sharper reason than the store
@@ -512,13 +513,14 @@ class TestCronStoreProtection:
     def test_store_and_history_sensitive_under_every_home_prefix(self, prefix: str) -> None:
         from kiro_crew.security import is_sensitive_write_path
 
-        assert is_sensitive_path(f"~/{prefix}/crons.json") is True
+        assert is_sensitive_path(f"~/{prefix}/cron-store/crons.json") is True
+        assert is_sensitive_path(f"~/{prefix}/cron-store/tmpab12cd34.tmp") is True
         assert is_sensitive_path(f"~/{prefix}/cron-history/_index.jsonl") is True
         assert is_sensitive_path(f"~/{prefix}/cron-history/job123.jsonl") is True
         assert is_sensitive_path(f"~/{prefix}/cron-running/a1b2c3d4.json") is True
         # The write gate is a superset of the read gate; assert it directly so
         # the file-edit tool path is pinned too.
-        assert is_sensitive_write_path(f"~/{prefix}/crons.json") is True
+        assert is_sensitive_write_path(f"~/{prefix}/cron-store/crons.json") is True
         assert is_sensitive_write_path(f"~/{prefix}/cron-history/_index.jsonl") is True
         assert is_sensitive_write_path(f"~/{prefix}/cron-running/a1b2c3d4.json") is True
         assert (

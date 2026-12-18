@@ -24,7 +24,10 @@ The real private-workflow MCP test runs separately in the
 `e2e-private-namespace` job on a hosted Linux runner (`kirocrew-linux-4-core` in
 this repository, `ubuntu-latest` in a fork). That job enables unprivileged user
 namespaces, requires `unshare --mount --map-root-user true` to succeed, and fails
-if either the precondition or the test fails.
+if either the precondition or the test fails. Before the test it compiles
+`src/kiro_crew` into the bytecode cache the suite's conftest points every
+interpreter at, so its first gateway boot reads the product's bytecode instead of
+compiling it inside the 60 s readiness window.
 
 `setup.py::E2eTestCommand` is the entry point (registered under `cmdclass` as
 `test_e2e`). It runs exactly two pytest files:
@@ -516,6 +519,15 @@ scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.
+It pins `KIROCREW_WORKSPACE` to `<home>-workspace`, a sibling folder removed with
+the home, over any inherited value: a fresh home has no saved workspace root, so
+without the pin `workspace_root()` falls back to `~/workplace/kirocrew-workspace`
+under the real HOME and the gateway's chat and task folders land there. It is not
+inside the home, because the essential-context guard refuses every path under
+`KIROCREW_HOME` outside a memory workspace as managed state.
+`test/test_e2e_smoke.py::test_a_chat_turn_writes_nothing_under_the_real_home`
+runs a chat turn on a real harness gateway with HOME pointed at a test folder and
+checks that no `workplace` folder appears under it.
 It also pins `KIROCREW_SKIP_APP_STORE_FETCH=1`, which no caller can drop: the
 app store answers from the bundled seed, so `GET /api/apps/registry` never pays
 the live catalog's uncached HTTPS round trip (bounded by `FETCH_TIMEOUT`, the
@@ -833,6 +845,19 @@ The fake backend answers the turns, so the cases hold the gateway's side of
 `POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
 what a signed-in engine says.
 
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
+
 ## Real-`kiro-cli` opt-in smoke
 
 `test/e2e/test_real_kiro_smoke.py` is the one test in this gate that uses the
@@ -849,16 +874,38 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
+  (where the vendor installer puts it) included: for any search of the real home,
+  `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
+  directories inside it, `PATH` entries too, unless they sit under the temp
+  directory the run starts with (`$TMPDIR`, else `/tmp`). To run the smoke against
+  that install, link it from a fresh temp directory, put that directory first on
+  `PATH`, and keep the run in one process (`-n0`, as below):
+
+  ```bash
+  link_dir="$(mktemp -d)"
+  ln -s ~/.local/bin/kiro-cli "$link_dir/kiro-cli"
+  PATH="$link_dir:$PATH" KIROCREW_E2E_REAL_KIRO_REQUIRE=1 python -m pytest -v \
+    -p no:cacheprovider -o addopts= -n0 --timeout=600 test/e2e/test_real_kiro_smoke.py
+  ```
 - Every token-bearing dashboard request uses `build_loopback_opener`, which
   disables environment proxies and rejects redirects.
 - The gateway uses `--approval interactive`. The live test accepts hook
   auto-approval of the confined nonce read; the exact allow-once polling verifier
   and rejection of a different path remain independently covered offline.
-- A private project agent is derived with the existing grant-stripping helper,
-  from a minimal test spec rather than a host spec. It mounts only the test's
-  `@real-smoke/read` MCP tool: no native filesystem, shell, network, global MCP,
-  lifecycle hooks, resources, or native automatic grants. No host agent file is
-  created or changed.
+- A private agent is derived with the existing grant-stripping helper, from a
+  minimal test spec rather than a host spec. The preflight writes it into the
+  harness-private `<KIROCREW_HOME>/kiro/agents` before boot, because Kiro Crew
+  drops a folder agent's `mcpServers` and the tool would never start. The tool's
+  server gets that same `KIROCREW_HOME`, so its audit log never lands in the real
+  data home. It mounts only the test's `@real-smoke/read` MCP tool: no native
+  filesystem, shell, network, global MCP, lifecycle hooks, resources, or native
+  automatic grants. No host agent file is created or changed.
+- kiro-cli can load a tool before it calls it, and that loading step is a tool
+  event too. The smoke counts only tool calls whose input names a file (`path` or
+  `operations`); the loading step names a tool `id`, so it is not counted. It
+  counts each call id once: an auto-approved call gets a second tool row with the
+  same call id.
 - A test-only policy confines `filesystem.read` to the exact nonce path and MCP
   access to that one tool. The gateway must report the read ceiling installed.
   The small stdio tool reuses `run_mcp_stdio_loop` and the production
@@ -883,6 +930,13 @@ nonempty guard. This prepared case omits gateway `--seed`; ordinary callers
 without a preflight retain startup seeding. No replacement or preflight-data
 wipe is used.
 
+The smoke's preflight also writes its own project into that `config.json`
+(`dashboard.default_project`, with `session.eager_spawn` off), so the gateway's
+start takes it as the approved config. On a host that seals `config.json`, the
+test process's own write after boot would stay pending review (its data home is
+another one, so nothing endorses it), and the smoke's chat would start in the
+harness workspace instead.
+
 The native CLI documents `KIRO_HOME` as relocating agents, settings, and sessions
 ([native configuration scopes](https://kiro.dev/docs/configuration/#scopes)). This
 is the native writer control, not the Python-only session-reader overrides. A
@@ -893,7 +947,8 @@ settings, credential files, or real-home transcript directories are inspected,
 copied, linked, or modified by this preflight.
 
 After each successful turn the smoke requires nonempty, regular native transcript
-files under the owned `KIRO_HOME/sessions/cli` directory. This observes actual
+files under the owned `KIRO_HOME/sessions` tree: kiro-cli's `cli/<uuid>.jsonl`, or
+the KAS route's per-session `<id>/sess_<uuid>/messages.jsonl`. This observes actual
 native files without reading their contents or depending on a deferred session
 map. The harness owns the entire directory from before native process startup:
 a transcript written before session creation responds or initialization fails is

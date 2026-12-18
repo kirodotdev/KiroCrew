@@ -26,6 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from change_cards_helpers import AGENT, Clock, _card_headers
 from named_cases_helpers import named_cases
 
+from conftest import requires_symlinks
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import crewmate_bundle, crewmate_carried, crewmate_stage
 from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
@@ -161,6 +162,10 @@ def test_a_whole_file_reads_into_one_card_of_every_part():
                 ({"crons/sub/x.py": "x"}, "invalid_path"),
                 ({"crons/x.sh": "x"}, "invalid_path"),
                 ({"skills/.hidden/SKILL.md": "x"}, "invalid_path"),
+                # Windows drops a trailing dot on write.
+                ({"skills/notes./SKILL.md": "x"}, "invalid_path"),
+                ({"skills/notes/a.md.": "x"}, "invalid_path"),
+                ({"crons/x.py.": "x"}, "invalid_path"),
                 ({"page.html": "<script></script>"}, "unknown_entry"),
                 ({"memory.db": b"\0"}, "unknown_entry"),
                 ({".env": "KEY=1"}, "unknown_entry"),
@@ -1092,7 +1097,7 @@ def test_route_tables_register_the_import_routes():
     assert ("POST", "/api/members/{slug}/import-files") not in catalog.MEMORY_ROUTES
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_skills_land_under_the_workspace_and_a_linked_skills_folder_is_refused(tmp_path):
     from kiro_crew.config.loader import WorkspaceConfig
 

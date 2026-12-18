@@ -43,25 +43,55 @@ _SHIPPED_AGENTS = {name[: -len(".json")] for name in OWNED_KIRO_AGENT_FILES}
 #: in every request, made here in the open.
 JOB_TOOL_BUDGETS: dict[str, int] = {
     # 4,673: 3,182 for the sub-agent tools and ``mcp_server_wait``, 1,491 for the six
-    # most used small tools (``_MAIN_CHAT_MOST_USED``); plus 5%, the next 50 up.
-    "kirocrew": 4_950,
+    # most used small tools (``_MAIN_CHAT_MOST_USED``); plus 5%, the next 50 up (4,950);
+    # then +15 for the ``mode`` argument of ``memory_recall``, which names what each of
+    # its five searches takes (46 tokens measured: 4,919 -> 4,965, the row's exact size);
+    # then +18 for its ``open`` mode and the ``id`` that mode takes (74 characters, 35 of
+    # description and 39 of schema: 4,965 -> 4,983, the row's exact size); then +19
+    # for the bound ``spawn_sub_agents`` cuts each ``prompt`` to, served as its
+    # ``maxLength`` and named in its description (4,983 -> 5,002, the row's exact size);
+    # then +61 for ``until_pid`` on ``wait``, so a wait on a background build ends when
+    # the build exits (5,002 -> 5,063, the row's exact size); then +80 for
+    # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
+    # that overrides it (5,063 -> 5,143, the row's exact size).
+    "kirocrew": 5_143,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
+    # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
+    # next 50 up.
+    "kirocrew-mate-conductor": 300,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
     # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``; then +100
     # for the reach sentence on the session_send, session_read_message and
     # session_close ``target`` fields (108 measured: 7,733 -> 7,841, the next 50 up),
     # so a fenced caller learns the rule before a refusal teaches it; then +150 for a
     # worker's trigger list, ``skills`` on ``session_create`` and ``work_dispatch``
-    # (137 measured: 7,841 -> 7,978, the next 50 up).
-    "kirocrew-pipeline-conductor": 8_000,
-    "kirocrew-security-conductor": 8_000,
+    # (137 measured: 7,841 -> 7,978, the next 50 up); then +100 for the recheck time
+    # a ``pending`` verdict names, ``pending_wake_at`` on ``work_ledger_record`` (73
+    # measured: 7,978 -> 8,051, the next 50 up); then +50 for a session's context
+    # scope, ``include_lessons`` and ``include_memory`` on ``session_create`` (95
+    # measured, 8,158 with it on the current base, the next 50 up); then +50 for
+    # ``until_pid`` on ``wait`` (61 measured: 8,158 -> 8,219, the next 50 up); then
+    # +800 for ``resource_status`` and ``session_status`` (815 measured: 8,219 ->
+    # 9,034, the next 50 up): the host check before every dispatch wave and the
+    # read after a dispatch each cost a model step of about 3 seconds for the load;
+    # then +50 for the message limits ``session_create``, ``session_send`` and
+    # ``work_dispatch`` serve, and the ``decision`` and ``goal`` limits of
+    # ``work_ledger_record`` (45 measured: 9,036 -> 9,081, the next 50 up), so a
+    # message over a limit is cut before it is sent and not refused after.
+    "kirocrew-pipeline-conductor": 9_100,
+    "kirocrew-security-conductor": 9_100,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
-    # ``skills`` (7,996 -> 8,133, the next 50 up).
-    "kirocrew-conductor": 8_150,
-    "kirocrew-ledger-conductor": 8_150,
-    "kirocrew-team-lead": 8_150,
+    # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
+    # (8,138 -> 8,211, the next 50 up); then +100 for ``include_lessons`` and
+    # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
+    # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
+    # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
+    # served limits (45 measured: 9,196 -> 9,241, the next 50 up).
+    "kirocrew-conductor": 9_250,
+    "kirocrew-ledger-conductor": 9_250,
+    "kirocrew-team-lead": 9_250,
 }
 
 
@@ -132,8 +162,10 @@ def test_each_row_fits_its_budget(agent_name):
 #: of every custom agent whose Crew servers Crew added. 3,188 measured with
 #: :func:`_engine_tokens` (``spawn_run`` 2,049, ``spawn_sub_agents`` 749,
 #: ``spawn_status`` 327, ``mcp_server_wait`` 63; ``spawn_run``'s description carries
-#: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up.
-CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_350
+#: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up;
+#: then +80 for ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]``
+#: key that overrides it (the same 80 tokens the ``kirocrew`` row grew by).
+CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_430
 
 
 def test_the_custom_agent_row_fits_its_budget():
@@ -184,6 +216,13 @@ class TestJobToolIds:
             "mcpServers": {"kirocrew-work": {}, "my-server": {}},
         }
         assert job_tool_ids("kirocrew-worker", own_spec) == ["kirocrew-work::work_brief"]
+
+    def test_a_bots_chat_keeps_only_its_quiet_end_direct(self):
+        """A Bot's heartbeat wake ends on ``nothing_to_do``; deferred, every quiet
+        wake would pay a load first. Nothing else the Bot's chat mounts joins it."""
+        assert job_tool_ids("kirocrew-mate-conductor", {"tools": _ALL_SERVERS}) == [
+            "kirocrew-core::nothing_to_do"
+        ]
 
     def test_a_spec_under_a_shipped_name_that_mounts_no_row_tool_lists_nothing(self):
         own_spec = {"tools": ["tool_search", "@my-server"], "mcpServers": {"my-server": {}}}

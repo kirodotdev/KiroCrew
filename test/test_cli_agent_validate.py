@@ -63,6 +63,17 @@ def test_each_problem_is_one_line_naming_file_and_field(
     assert out == "Checked 1 agent spec(s): 4 problem(s).\n"
 
 
+def test_a_string_excluded_tools_is_still_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The readers read a string ``excludedTools`` as a list, but the file still holds
+    the wrong shape, so validate reports it as written."""
+    path = _write(tmp_path, "narrow", {"tools": ["*"], "excludedTools": "@kirocrew-core"})
+    out, err = _fails(capsys, str(path))
+    assert err.splitlines() == [f"{path}: excludedTools: must be a list of strings"]
+    assert out == "Checked 1 agent spec(s): 1 problem(s).\n"
+
+
 def test_a_grant_every_tool_spec_and_a_whole_server_ref_are_clean(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -87,6 +98,51 @@ def test_a_directory_checks_json_and_markdown_specs(
     assert f"{tmp_path / 'bad-md.md'}: tools[0]: '' is empty" in err
     assert "good.json" not in err
     assert out == "Checked 3 agent spec(s): 2 problem(s).\n"
+
+
+_PAIR_LINE = (
+    "useLegacyMcpJson: is the older spelling of includeMcpJson, which is also set; "
+    "kiro-cli drops an agent that sets both, so keep only includeMcpJson"
+)
+
+
+@pytest.mark.parametrize("alias", [False, True], ids=["equal", "different"])
+def test_a_json_spec_setting_both_spellings_is_a_problem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], alias: bool
+) -> None:
+    """kiro-cli reads ``useLegacyMcpJson`` as ``includeMcpJson`` and drops an agent whose
+    file sets both, whatever the two values are."""
+    path = _write(tmp_path, "ops", {"useLegacyMcpJson": alias})
+    out, err = _fails(capsys, str(path))
+    assert err.splitlines() == [f"{path}: {_PAIR_LINE}"]
+    assert out == "Checked 1 agent spec(s): 1 problem(s).\n"
+
+
+@pytest.mark.parametrize("key", ["includeMcpJson", "useLegacyMcpJson"])
+def test_either_spelling_alone_is_clean(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    path = tmp_path / "ops.json"
+    path.write_text(json.dumps({"name": "ops", key: True}), encoding="utf-8")
+    _run(str(path))
+    captured = capsys.readouterr()
+    assert captured.out == "Checked 1 agent spec(s): 0 problem(s).\n"
+    assert captured.err == ""
+
+
+def test_a_directory_reports_both_spellings_only_in_a_json_spec(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """kiro-cli reads only the JSON form, and Crew's KAS projection carries one key."""
+    _write(tmp_path, "clean", {})
+    pair = _write(tmp_path, "pair", {"useLegacyMcpJson": False})
+    (tmp_path / "pair-md.md").write_text(
+        "---\nname: pair-md\nincludeMcpJson: false\nuseLegacyMcpJson: false\n---\nPrompt\n",
+        encoding="utf-8",
+    )
+    out, err = _fails(capsys, str(tmp_path))
+    assert err.splitlines() == [f"{pair}: {_PAIR_LINE}"]
+    assert out == "Checked 3 agent spec(s): 1 problem(s).\n"
 
 
 def test_a_directory_skips_plain_markdown_and_macos_sidecars(
@@ -218,7 +274,8 @@ def test_a_file_is_read_through_the_agent_spec_readers_gate(
     path = _write(tmp_path, "linked", {})
     seen: list[tuple[Path, str, str]] = []
 
-    def refuse(target: Path, *, operation: str, source: str) -> None:
+    def refuse(target: Path, *, operation: str, source: str, as_written: bool = False) -> None:
+        assert as_written
         seen.append((target, operation, source))
         raise agent_discovery.SensitiveAgentSpecPathError(f"{target} resolves to a sensitive path")
 

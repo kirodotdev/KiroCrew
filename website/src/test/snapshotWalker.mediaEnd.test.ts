@@ -24,7 +24,18 @@ function walkerSource(): string {
 
 type Media = { ok: boolean; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
 /** One evaluation of the walker per read, as the gateway makes it. */
-const read = () => (new Function(`return (${walkerSource()})`)() as { media: (a: string) => Media }).media('state')
+const read = () => {
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    return (new Function(`return (${walkerSource()})`)() as { media: (a: string) => Media }).media('state')
+  } finally {
+    for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
+    spy.mockRestore()
+  }
+}
+// The listeners the walker put on window. Each test stands for a fresh document, so
+// the earlier test's listeners must not keep counting this test's media events.
+const added: [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][] = []
 
 type Play = { paused: boolean; ended: boolean; currentTime: number; duration: number; readyState: number }
 let play: Play
@@ -76,6 +87,7 @@ afterEach(() => {
   const w = window as unknown as Record<string, unknown>
   delete w.__kcMedia
   delete w.__kcMediaDoc
+  for (const [type, listener, options] of added.splice(0)) window.removeEventListener(type, listener, options)
 })
 
 describe('the walker counts a media ending once', () => {

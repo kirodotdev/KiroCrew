@@ -1,4 +1,5 @@
-"""Per-test reset of the process-global crewmate worker and Bot seat registries.
+"""Per-test reset of the process-global crewmate worker and Bot seat registries,
+and of the harness bell the Bot cold-start notes ring on.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -18,7 +19,8 @@ def _reset_crewmate_worker_slots():
 
     ``_CREWMATE_WORKER_SLOTS``, ``_CREWMATE_WORKER_MEMBERS``,
     ``_CREWMATE_WORKER_PROMPT_IN_CONTEXT`` and ``_SESSION_BACKEND_PICKS`` are
-    process-wide in ``kiro_crew.members_parts.member_sessions``, and so is the
+    process-wide in ``kiro_crew.members_parts.member_sessions``, as is the mark a
+    kiro-cli session spawn sets in ``kiro_crew.crewmate_harness``, and so is the
     thread-born mark in ``kiro_crew.members_parts.worker_conducts`` and the Bot seat
     map in ``kiro_crew.dashboard.state_parts.bot_worker_cap``.
     ``note_crewmate_worker_session`` mutates them directly (not through a
@@ -37,6 +39,9 @@ def _reset_crewmate_worker_slots():
             module._CREWMATE_WORKER_MEMBERS.clear()
             module._CREWMATE_WORKER_PROMPT_IN_CONTEXT.clear()
             module._SESSION_BACKEND_PICKS.clear()
+        harness = sys.modules.get("kiro_crew.crewmate_harness")
+        if harness is not None:
+            harness._KIRO_CLI_SESSION_STARTED.clear()
         marks = sys.modules.get("kiro_crew.members_parts.worker_conducts")
         if marks is not None:
             marks._THREAD_BORN_WORKER_SLOTS.clear()
@@ -44,6 +49,49 @@ def _reset_crewmate_worker_slots():
         seats = sys.modules.get("kiro_crew.dashboard.state_parts.bot_worker_cap")
         for table in ("_BOT_SESSIONS", "_RECORDS_READ"):
             getattr(seats, table, set()).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_roster_goal_facts():
+    """Each test starts with no goal facts announced by the roster refresh.
+
+    ``dashboard.members_roster_goals`` remembers, per slug and member, the facts its
+    last ``agents`` push announced, and skips a write that leaves them as they were.
+    Tests reuse slugs, so a fact one test announced would hide the next test's push.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.members_roster_goals")
+        if module is not None:
+            module._announced.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_bound_harness_bell():
+    """Each test starts and ends with no bell bound in ``crewmate_harness_notice``.
+
+    ``schedule`` keeps the dashboard state the gateway hands it at start, and the
+    Bot cold start rings on it (``bound_state``). A test that drives the dashboard
+    start with a mock state binds that mock for the whole worker, so a later test's
+    cold start would ring a bell it never bound.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.crewmate_harness_notice")
+        if module is not None:
+            module._STATE = None
 
     clear()
     try:

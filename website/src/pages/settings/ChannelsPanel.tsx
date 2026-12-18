@@ -68,8 +68,8 @@ export const CHANNEL_KEYS = CHANNELS.map(c => c.key)
 function statusLine(s: ChannelStatus | undefined, isError: boolean, teammate = false): { text: string; color: string; dot: boolean } {
   if (isError) return { text: i18nT('pages.settings.channelsPanel.status_unavailable'), color: 'var(--muted)', dot: false }
   if (!s) return { text: i18nT('pages.settings.channelsPanel.checking'), color: 'var(--muted)', dot: false }
-  if (s.connected) return { text: i18nT('pages.settings.channelsPanel.connected'), color: 'var(--ok)', dot: true }
-  if (s.configured) return { text: i18nT('pages.settings.channelsPanel.not_connected'), color: 'var(--warn)', dot: true }
+  if (s.connected) return { text: i18nT('pages.settings.channelsPanel.connected'), color: 'var(--ok-text)', dot: true }
+  if (s.configured) return { text: i18nT('pages.settings.channelsPanel.not_connected'), color: 'var(--warn-text)', dot: true }
   if (teammate) return { text: i18nT('pages.settings.channelsPanel.not_set_up'), color: 'var(--muted)', dot: false }
   return { text: i18nT('pages.settings.channelsPanel.needs_setup'), color: 'var(--muted)', dot: false }
 }

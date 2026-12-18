@@ -56,6 +56,15 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 #: The MCP revision every Kiro Crew stdio server answers ``initialize`` with.
 PROTOCOL_VERSION = "2024-11-05"
 
+#: The largest ``maxLength`` any advertised tool schema may state. The OpenAI
+#: Responses API refuses a request whose tool list carries a string ``maxLength``
+#: over 1,000,000 (``'maxLength' must not exceed 1000000``), and the harness turns
+#: that 400 into an empty reply, so one larger hint silences every session on that
+#: provider that mounts the server. A tool whose real cap is higher advertises
+#: ``min(cap, ADVERTISED_MAX_LENGTH_CAP)`` and keeps enforcing the real cap itself;
+#: ``test_mcp_tool_schema_max_length.py`` walks every server's list.
+ADVERTISED_MAX_LENGTH_CAP = 1_000_000
+
 #: Longest :func:`serve_before_handlers` waits for the client's next frame. A client
 #: sends ``initialize`` as it starts the server and lists the tools as soon as that is
 #: answered, so the wait normally ends at once. It bounds the case where the client does
@@ -200,7 +209,7 @@ def within_policy(
     relay (``kiro_crew.mcp_listing_relay``), so the two cannot filter differently.
     """
     if policy.excluded:
-        tools = [t for t in tools if t.get("name") not in policy.excluded]
+        tools = [t for t in tools if not policy.excludes(server_name, t.get("name"))]
     included = policy.include_for(server_name)
     if included is not None:
         tools = [t for t in tools if t.get("name") in included]

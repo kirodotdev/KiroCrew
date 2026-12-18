@@ -13,7 +13,7 @@ leaves the process. These tests close it by driving that live path and reading
 what an exporter actually received.
 
 Two tiers, because the OTLP exporter is an optional extra
-(``pip install "kirocrew[otlp]"``) that a default dev environment does not have
+(``pip install -e ".[otlp]"``) that a default dev environment does not have
 (CI's backend test lanes install it):
 
 * **Tier 1 — serialization (always runs).** The live build's own JSONL exporter
@@ -85,9 +85,7 @@ _REAL = object()
 _LIFETIME_TOTAL_NAMES = pg.LIFETIME_TOTAL_METRICS
 
 
-# ---------------------------------------------------------------------------
 # tier 1 — real live build, real exporter, records read back off disk
-# ---------------------------------------------------------------------------
 
 
 #: Fixed readings installed over the real probes for the duration of a driven
@@ -435,9 +433,7 @@ def test_no_mcp_server_name_appears_anywhere_on_the_wire(tmp_path, monkeypatch):
     assert classes.get(ig.MCP_CLASS_THIRD_PARTY) == 1, "the roster was not actually observed"
 
 
-# ---------------------------------------------------------------------------
 # tier 2 — real OTLP/HTTP export into an in-process receiver
-# ---------------------------------------------------------------------------
 
 
 def _otlp_available():
@@ -454,7 +450,7 @@ def _otlp_available():
 
 requires_otlp = pytest.mark.skipif(
     not _otlp_available(),
-    reason='OTLP wire tier needs the optional extra: pip install "kirocrew[otlp]"',
+    reason='OTLP wire tier needs the optional extra: pip install -e ".[otlp]"',
 )
 
 

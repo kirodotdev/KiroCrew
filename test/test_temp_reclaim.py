@@ -2,12 +2,13 @@
 
 Every tree lives under the test's own ``tmp_path``, which stands in for ``/tmp``
 through the ``roots`` argument, and the process table is injected, so nothing
-here reads or touches the real system temp roots. The one test that reads the
-real ``/proc`` looks only for a child it started and reaps itself.
+here reads or touches the real system temp roots. The tests that read the real
+``/proc`` look only at children they started, and reap them themselves.
 """
 
 from __future__ import annotations
 
+import ast
 import functools
 import os
 import stat
@@ -21,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import temp_reclaim as tr
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="temp_reclaim is Linux only"
@@ -274,11 +276,16 @@ def test_a_tree_holding_a_socket_file_is_kept_and_one_without_is_not(tmp_path):
     assert _run(plain, tmp_path).outcome == tr.REMOVED
 
 
+def _kernel_escaped(path: object) -> str:
+    """*path* as a ``mountinfo`` field: space, tab, LF and backslash as octal escapes."""
+    return "".join(f"\\{ord(c):03o}" if c in " \t\n\\" else c for c in str(path))
+
+
 def _mountinfo(tmp_path: Path, monkeypatch, *points: str) -> Path:
     """Point the module at a fake mount table listing *points* (escaped as the kernel does)."""
     table = tmp_path / "mountinfo"
     lines = [
-        f"{n} 1 0:{n} / {p.replace(' ', chr(92) + '040')} rw - fuse.rclone remote: rw"
+        f"{n} 1 0:{n} / {_kernel_escaped(p)} rw - fuse.rclone remote: rw"
         for n, p in enumerate(points, start=30)
     ]
     table.write_text("".join(f"{line}\n" for line in lines))
@@ -286,10 +293,11 @@ def _mountinfo(tmp_path: Path, monkeypatch, *points: str) -> Path:
     return table
 
 
+@pytest.mark.parametrize("name", ["cloud drive", "cloud\tdrive", "cloud\\drive"])
 @pytest.mark.parametrize("where", ["", "/inner"])
-def test_a_mount_point_at_or_below_the_target_is_kept(tmp_path, monkeypatch, where):
+def test_a_mount_point_at_or_below_the_target_is_kept(tmp_path, monkeypatch, where, name):
     # An rclone or sshfs mount owned by you passes every other check.
-    tree = _home(tmp_path, "cloud drive")
+    tree = _home(tmp_path, name)
     _mountinfo(tmp_path, monkeypatch, "/", f"{tree}{where}")
     outcome = _run(tree, tmp_path)
     assert (outcome.outcome, outcome.reason.split(" ")[0]) == (tr.KEPT, "outside-scope:")
@@ -339,7 +347,8 @@ def test_a_bind_mount_made_during_the_removal_keeps_the_tree(tmp_path, monkeypat
 
     def _mount_then_read() -> tr.ProcessView:
         table.write_text(
-            table.read_text() + f"40 1 8:1 /data {tree}/.cache rw - ext4 /dev/sda1 rw\n"
+            table.read_text()
+            + f"40 1 8:1 /data {_kernel_escaped(tree / '.cache')} rw - ext4 /dev/sda1 rw\n"
         )
         return QUIET
 
@@ -658,7 +667,7 @@ def test_a_mount_of_the_tree_in_another_namespace_is_use(tmp_path):
     # names or holds is a path here, but its mount table shows the tree's source.
     tree = _home(tmp_path, "site")
     device, inside = tr._where(str(tree))
-    line = f"700 600 {device} {inside} /site rw - ext4 /dev/x rw\n".encode()
+    line = f"700 600 {device} {_kernel_escaped(inside)} /site rw - ext4 /dev/x rw\n".encode()
     view = _one_process(tmp_path, b"", namespace="mnt:[1]", mountinfo=line)
     assert _run(tree, tmp_path, view).reason == f"in-use: pid {_FAKE_PIDS[0]} (worker)"
     assert tree.is_dir()
@@ -671,7 +680,7 @@ def test_a_mount_of_the_tree_by_another_uid_is_use(tmp_path):
     device, inside = tr._where(str(tree))
     proc = tmp_path / "proc"
     (proc / "self").mkdir(parents=True)
-    line = f"700 600 {device} {inside} /models ro - ext4 /dev/x ro\n".encode()
+    line = f"700 600 {device} {_kernel_escaped(inside)} /models ro - ext4 /dev/x ro\n".encode()
     _fake_proc(proc, _FAKE_PIDS[0], uid=os.getuid() + 1, comm="server", mountinfo=line)
     view = tr.read_processes(proc, uid=os.getuid())
     assert _run(tree, tmp_path, view).reason == f"in-use: pid {_FAKE_PIDS[0]} (server)"
@@ -730,7 +739,7 @@ def test_a_mount_of_the_tree_in_a_threads_own_namespace_is_use(tmp_path):
     # Only that thread's mount table shows the bind; the leader's shows nothing.
     tree = _home(tmp_path, "site")
     device, inside = tr._where(str(tree))
-    line = f"700 600 {device} {inside} /site rw - ext4 /dev/x rw\n".encode()
+    line = f"700 600 {device} {_kernel_escaped(inside)} /site rw - ext4 /dev/x rw\n".encode()
     away = _Thread(namespace="mnt:[1]", mountinfo=line)
     view = _one_process(tmp_path, b"", threads={_FAKE_PIDS[1]: away})
     assert _run(tree, tmp_path, view).reason == f"in-use: pid {_FAKE_PIDS[0]} (worker)"
@@ -816,11 +825,18 @@ def test_reading_proc_finds_a_child_working_in_the_tree(tmp_path):
     tree = _home(tmp_path)
     # Popen returns only once the child has exec'd, and the chdir happens before
     # exec, so one read already sees the working directory: no wait is needed.
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=tree)
+    # The child lives until its stdin closes, not for a set time: a walk of a busy
+    # host's /proc can reach it later than any such time, and once the child has
+    # exited, /proc shows no working directory for it.
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], cwd=tree, stdin=subprocess.PIPE
+    )
     try:
         view = tr.read_processes()
+        assert child.poll() is None, "the child must outlive the walk that looks for it"
         assert tr._use_of(str(tree), view, frozenset()).startswith(f"in-use: pid {child.pid}")
     finally:
+        child.stdin.close()
         child.kill()
         child.wait(timeout=30)
 
@@ -832,7 +848,8 @@ def test_a_not_dumpable_process_is_skipped_and_named(tmp_path, monkeypatch):
     # the test itself runs as root.
     me = 4_242_424
     agent = _FAKE_PIDS[0]
-    _fake_proc(proc, agent, uid=me, comm="ssh-agent", readable=False)
+    live = "State:\tS (sleeping)\nThreads:\t1\n"
+    _fake_proc(proc, agent, uid=me, comm="ssh-agent", readable=False, status=live)
     # The kernel gives root a not-dumpable process's /proc entry.
     monkeypatch.setattr(tr, "_dir_owner", lambda p: 0 if p.name == str(agent) else me)
     view = tr.read_processes(proc, uid=me)
@@ -971,7 +988,7 @@ def test_a_namespace_that_can_see_the_temp_root_keeps_every_tree(tmp_path, seen)
         table = Path("/proc/self/mountinfo").read_bytes()
     else:
         root = {"temp root": inside, "above it": "/", "elsewhere": f"{inside}/other"}[seen]
-        table = f"700 600 {device} {root} /work rw - ext4 /dev/x rw\n".encode()
+        table = f"700 600 {device} {_kernel_escaped(root)} /work rw - ext4 /dev/x rw\n".encode()
     view = _one_process(tmp_path, b"", namespace="mnt:[1]", mountinfo=table)
     outcome = _run(tree, tmp_path, view)
     if seen in ("elsewhere", "own table"):
@@ -992,7 +1009,7 @@ def test_a_mount_shared_with_this_namespace_counts_only_under_another_root(
     # -v /tmp:/tmp line identical to this one's (a tmpfs /tmp) does not.
     tree = _home(tmp_path, "site")
     rootfs = "1 0 259:1 / / rw - ext4 /dev/x rw"
-    temp = f"2 1 0:33 / {str(tmp_path).replace(' ', chr(92) + '040')} rw - tmpfs tmpfs rw"
+    temp = f"2 1 0:33 / {_kernel_escaped(tmp_path)} rw - tmpfs tmpfs rw"
     own = tmp_path / "mountinfo"
     own.write_text(f"{rootfs}\n{temp}\n")
     monkeypatch.setattr(tr, "_MOUNTINFO", own)
@@ -1025,7 +1042,7 @@ def test_a_second_mount_of_the_temp_root_here_is_a_second_name(
     # A CIS bind of /tmp on /var/tmp, either way round: a process working in
     # /var/tmp/site prints that name for /tmp/site.
     tree = _home(tmp_path, "site")
-    here = str(tmp_path).replace(" ", chr(92) + "040")
+    here = _kernel_escaped(tmp_path)
     lines = ["1 0 259:1 / / rw - ext4 /dev/x rw"]
     if layout == "tmpfs bound on /var/alias":
         lines += [f"2 1 0:33 / {here} rw - tmpfs t rw", "3 1 0:33 / /var/alias rw - tmpfs t rw"]
@@ -1082,11 +1099,11 @@ def test_a_lookup_directory_walked_through_by_dot_dot_is_kept(tmp_path, spelling
 )
 def test_a_proc_that_hides_other_users_processes_proves_nothing(tmp_path, monkeypatch, option):
     # hidepid=2: a rootful container's processes, and their mount of the tree,
-    # are not listed at all.
-    proc = tmp_path / "proc"
+    # are not listed at all. The space shows the mount point is matched decoded.
+    proc = tmp_path / "pod proc"
     (proc / "self").mkdir(parents=True)
     table = tmp_path / "mountinfo"
-    table.write_text(f"22 1 0:21 / {proc} rw,nosuid - proc proc rw,{option}\n")
+    table.write_text(f"22 1 0:21 / {_kernel_escaped(proc)} rw,nosuid - proc proc rw,{option}\n")
     monkeypatch.setattr(tr, "_MOUNTINFO", table)
     view = tr.read_processes(proc, uid=os.getuid())
     tree = _home(tmp_path)
@@ -1111,6 +1128,140 @@ def test_a_process_whose_main_thread_exited_is_unreadable(tmp_path, monkeypatch)
     monkeypatch.setattr(tr, "_dir_owner", lambda p: 0 if p.name == str(pid) else me)
     view = tr.read_processes(proc, uid=me)
     assert (view.unreadable_names, view.not_inspected) == ((f"server {pid}",), ())
+
+
+@pytest.mark.parametrize(
+    ("state", "caps"),
+    [
+        ("Z (zombie)", "0000000000000000"),
+        # A zombie keeps the capabilities it ran with until it is reaped.
+        ("Z (zombie)", "0000000000000400"),
+        ("X (dead)", "0000000000000000"),
+    ],
+)
+def test_a_process_that_has_exited_holds_nothing_and_is_not_named(
+    tmp_path, monkeypatch, state, caps
+):
+    # Every thread exited: root's fd directory and an empty command line, as for a
+    # not-dumpable process, but no file or directory is held any more.
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    me = 4_242_424
+    pid = _FAKE_PIDS[0]
+    _fake_proc(
+        proc,
+        pid,
+        uid=me,
+        comm="python",
+        readable=False,
+        caps=caps,
+        status=f"State:\t{state}\nThreads:\t1\n",
+    )
+    monkeypatch.setattr(tr, "_dir_owner", lambda p: 0 if p.name == str(pid) else me)
+    view = tr.read_processes(proc, uid=me)
+    assert (view.unreadable_names, view.not_inspected) == ((), ())
+    tree = _home(tmp_path)
+    assert _run(tree, tmp_path, view).outcome == tr.REMOVED
+
+
+def test_a_process_whose_entry_is_gone_has_exited(tmp_path):
+    # Reaped between a refused read and this one: nothing is left to hold a tree.
+    assert tr._exited(tmp_path / str(_FAKE_PIDS[0]))
+
+
+def _linked_proc(tmp_path: Path, *pids: int) -> Path:
+    """A proc root that shows only *pids*, each a link to its real ``/proc`` entry."""
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    for pid in pids:
+        (proc / str(pid)).symlink_to(f"/proc/{pid}")
+    return proc
+
+
+def _until_exited_unreaped(child: subprocess.Popen) -> None:
+    """Wait until *child* has exited, and leave it unreaped: ``WNOWAIT`` keeps it a zombie."""
+    wait_until(
+        lambda: os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    )
+
+
+# The real processes below are `true` and `cat`, not interpreters: see
+# test_the_walk_of_the_real_proc_starts_the_one_interpreter_child_here.
+@pytest.mark.skipif(_ROOT, reason="root may read the fd directory the kernel gives to root")
+def test_a_real_zombie_is_neither_named_nor_unreadable(tmp_path):
+    zombie = subprocess.Popen(["true"], cwd=tmp_path)
+    try:
+        _until_exited_unreaped(zombie)
+        view = tr.read_processes(_linked_proc(tmp_path, zombie.pid))
+        assert (view.unreadable_names, view.not_inspected) == ((), ())
+    finally:
+        zombie.wait(timeout=default_timeout())
+
+
+@pytest.mark.skipif(_ROOT, reason="root may read the fd directory the kernel gives to root")
+@pytest.mark.parametrize("reaped", [False, True])
+def test_a_process_that_exits_during_the_read_holds_nothing(tmp_path, monkeypatch, reaped):
+    # It exits once its fd directory was read as this user's, so the reads after
+    # that are refused as another user namespace refuses them, or find it gone.
+    tree = _home(tmp_path)
+    child = subprocess.Popen(["cat"], cwd=tree, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    owner_of = tr._dir_owner
+
+    def _exit_after_the_owner_read(proc: Path) -> int:
+        owner = owner_of(proc)
+        if proc.name == str(child.pid) and not child.stdin.closed:
+            child.stdin.close()
+            if reaped:
+                child.wait(timeout=default_timeout())
+            else:
+                _until_exited_unreaped(child)
+        return owner
+
+    monkeypatch.setattr(tr, "_dir_owner", _exit_after_the_owner_read)
+    try:
+        view = tr.read_processes(_linked_proc(tmp_path, child.pid))
+        assert (view.unreadable_names, view.not_inspected) == ((), ())
+        # It worked in the tree, and holds nothing there any more.
+        assert _run(tree, tmp_path, view).outcome == tr.REMOVED
+    finally:
+        child.stdin.close()
+        child.kill()
+        child.wait(timeout=default_timeout())
+
+
+def _starts_an_interpreter(function: ast.FunctionDef) -> bool:
+    """Whether *function* hands ``sys.executable`` to a ``subprocess`` call."""
+    for call in ast.walk(function):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "subprocess"
+        ):
+            continue
+        for node in ast.walk(call):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "executable"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "sys"
+            ):
+                return True
+    return False
+
+
+def test_the_walk_of_the_real_proc_starts_the_one_interpreter_child_here():
+    # testing-conventions D8: an interpreter child starts once per module, not once per
+    # test, because several cold-starting on several workers at once stalled a whole
+    # shard. A test here that needs another real process starts a small program such
+    # as `true` or `cat`.
+    module = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    starters = sorted(
+        function.name
+        for function in ast.walk(module)
+        if isinstance(function, ast.FunctionDef) and _starts_an_interpreter(function)
+    )
+    assert starters == ["test_reading_proc_finds_a_child_working_in_the_tree"]
 
 
 def test_the_scan_holds_one_descriptor_per_level_however_wide(tmp_path, monkeypatch):

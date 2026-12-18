@@ -1,12 +1,14 @@
-"""The counting logic behind the two session-tree OTel metrics.
+"""The counting logic behind the three session-tree OTel metrics.
 
-This module is the PURE part of the tree counting fold: the two measurements the
+This module is the PURE part of the tree counting: the three measurements the
 exporter reports, written as functions with no OpenTelemetry import, no bus
 subscription, and no instrument of their own. The step/render/registration that
-turns these into a fold on :mod:`kiro_crew.crew_log.bus` lives in the OTel export
-skeleton; this module is split out so the counting is testable and reviewable on
-its own, and so the skeleton wires two named functions rather than carrying the
-logic inline.
+turns the depth and child counts into a fold on :mod:`kiro_crew.crew_log.bus` lives
+in the OTel export skeleton, and the roots gauge
+(:mod:`kiro_crew.crew_log.otel_session_tree_roots`) calls
+:func:`count_roots_with_children` at collect time. This module is split out so the
+counting is testable and reviewable on its own, and so those callers wire named
+functions rather than carrying the logic inline.
 
 THE THREE METRICS, and why each is shaped the way it is.
 
@@ -46,8 +48,9 @@ memory for its other readers, and this function is a read over that -- never a
 second store of slot names in a metric fold, which the dev plan forbids and which
 would put identity in a counter that has no business holding any.
 
-Neither function raises on malformed input: a metric read must never be the thing
-that fails an open or a fold worker.
+The two that take raw input, :func:`depth_observation` and
+:func:`count_roots_with_children`, never raise on malformed input: a metric read must
+never be the thing that fails an open or a fold worker.
 """
 
 from __future__ import annotations

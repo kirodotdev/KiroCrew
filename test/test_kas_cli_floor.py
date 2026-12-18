@@ -13,6 +13,7 @@ import errno
 import logging
 import os
 import select
+import shlex
 import sys
 import threading
 from pathlib import Path
@@ -34,6 +35,13 @@ from kiro_crew.platform import bootstrap
 
 KAS = registry.ACP_BACKEND_KAS
 KIRO = registry.ACP_BACKEND_KIRO
+
+
+def _shell_quoted(path) -> str:
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return shell_quoted(path)
+
 
 _OLD_HELP = "Usage: kiro-cli acp [OPTIONS]\n  --trust-all-tools\n"
 _NEW_HELP = f"Usage: kiro-cli acp [OPTIONS]\n  {KAS_RELAY_ENGINE_FLAG} <ENGINE>  [possible values: v2, {KAS_RELAY_ENGINE}]\n"
@@ -244,7 +252,7 @@ class TestBootFloor:
         monkeypatch.setattr(probe_facade, "_run_process", _runner)
         notice = bootstrap.apply_kas_cli_floor(_cfg())
         assert notice is not None
-        assert f"(read from the help `{pinned_cli} acp --help` printed)" in notice
+        assert f"(read from the help `{_shell_quoted(pinned_cli)} acp --help` printed)" in notice
 
     def test_an_old_kiro_cli_that_exits_nonzero_still_falls_back(
         self, monkeypatch, pinned_cli, kas_selectable
@@ -480,7 +488,7 @@ class TestDefaultNoticeWording:
         _help(monkeypatch, None)
         notice = bootstrap.apply_kas_cli_floor(_cfg(acp_backend=KIRO), kiro_selected=True)
         assert notice is not None
-        assert f"`{pinned_cli} acp --help` did not run" in notice
+        assert f"`{_shell_quoted(pinned_cli)} acp --help` did not run" in notice
 
     def test_a_v3_kiro_cli_that_refuses_the_engine_keeps_the_pick_on_v2(
         self, monkeypatch, pinned_cli, kas_selectable, caplog
@@ -514,7 +522,7 @@ class TestDefaultNoticeWording:
         assert KAS in registry.selectable_backends()
         assert notice is not None
         assert notice.startswith("Kiro CLI is selected, but Kiro Crew could not check ")
-        assert f"`{pinned_cli} acp --agent-engine v3` did not finish" in notice
+        assert f"`{_shell_quoted(pinned_cli)} acp --agent-engine v3` did not finish" in notice
 
     def test_without_a_pick_the_help_alone_decides(
         self, monkeypatch, pinned_cli, kas_selectable, _v3_engine_starts
@@ -1606,7 +1614,10 @@ class TestTheProbeRunsTheSpawnBinary:
         """
         binary = path_only_cli(_NEW_HELP)
         pid_file = tmp_path / "child.pid"
-        binary.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pid_file}\nwait\n", encoding="utf-8")
+        binary.write_text(
+            f"#!/bin/sh\nsleep 300 &\necho $! > {shlex.quote(str(pid_file))}\nwait\n",
+            encoding="utf-8",
+        )
         # The stand-in never answers, so this only bounds the test's length.
         monkeypatch.setattr(kiro_cli, "_KAS_HELP_PROBE_TIMEOUT_SECS", 2)  # flake-ok: hang bound
         assert acp_driver.kas_engine_verdict() == (None, None)
@@ -1663,7 +1674,7 @@ class TestTheProbeRunsTheSpawnBinary:
         binary = path_only_cli(_NEW_HELP)
         pid_file = tmp_path / "child.pid"
         binary.write_text(
-            f"#!/bin/sh\nsleep 300 &\necho $! > {pid_file}\ncat <<'EOF'\n{_NEW_HELP}EOF\nexit 0\n",
+            f"#!/bin/sh\nsleep 300 &\necho $! > {shlex.quote(str(pid_file))}\ncat <<'EOF'\n{_NEW_HELP}EOF\nexit 0\n",
             encoding="utf-8",
         )
         # Without the survivor reap the open pipe runs the probe into this bound.
@@ -1686,7 +1697,7 @@ def test_a_pinned_link_flipped_after_the_check_never_runs_unsandboxed(tmp_path, 
     pinned.chmod(0o755)
     planted = tmp_path / "planted"
     marker = tmp_path / "ran-unsandboxed"
-    planted.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    planted.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n", encoding="utf-8")
     planted.chmod(0o755)
     link = tmp_path / "path-bin" / "kiro-cli"
     link.parent.mkdir()

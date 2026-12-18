@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from types import SimpleNamespace
 from typing import cast
@@ -12,6 +14,7 @@ from aiohttp import web
 
 from kiro_crew.agent_capabilities import CapabilityError, CapabilityService
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
@@ -27,14 +30,50 @@ logger = logging.getLogger(__name__)
 
 _SERVICE = web.AppKey("member_capability_service", CapabilityService)
 
+#: The skill catalogs the change-card step running in this context has walked, by
+#: project, in ``walked`` (:func:`one_catalog_walk`); ``None`` outside a step.
+_STEP_WALKS: ContextVar[SimpleNamespace | None] = ContextVar("capability_step_walks", default=None)
+
 
 def _catalog(project: str) -> dict[str, str]:
+    step = _STEP_WALKS.get()
+    walked = step.walked if step is not None else None
+    if walked is not None and project in walked:
+        return dict(walked[project])
     # The catalog's project is the member's cwd, not an unrelated open chat.
     view = cast(
         DashboardState, SimpleNamespace(_slots={"member": SimpleNamespace(project=project)})
     )
     catalog = enumerate_skill_catalog(view, "member")
-    return {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    found = {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    if walked is not None:
+        walked[project] = dict(found)
+    return found
+
+
+@contextmanager
+def one_catalog_walk() -> Iterator[None]:
+    """Walk each project's skill catalog at most once in this block: one change-card step.
+
+    The card hook opens it around every step, and only a Bot tools card step
+    reads the catalog. Its preview step reads the Bot's tools for the card's check
+    and again in the route; its save step reads them in the route and, on Apply,
+    again for the card's read after the write. The walk is most of what each read
+    costs (thousands of file calls), and that step writes the Bot's own file,
+    never a skill folder, so its reads share one walk. The rest of each read (the
+    Bot's file, its rows, the revision) still runs every time. A step that writes
+    a skill folder must not read the catalog in this block after its write, nor
+    start a task that does. The block ends with the step, so the next step, each
+    Undo step and every other request walk again, and so does a task started in
+    the block once it has ended.
+    """
+    step = SimpleNamespace(walked={})
+    token = _STEP_WALKS.set(step)
+    try:
+        yield
+    finally:
+        step.walked = None
+        _STEP_WALKS.reset(token)
 
 
 def _connections() -> dict[str, dict]:
@@ -184,7 +223,7 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
                 result = await drained_to_thread(service.preview, name, body)
             else:
                 result = await save_and_refresh_overlays(partial(_put_routed, service, name, body))
-                request.app["state"].push_refresh("agents")
+                await agent_folders.announce_written(request.app["state"])
                 if result.get("mode") == "mate":
                     # A crewmate that owns its file: its running workers mount
                     # what it approves, so they are reloaded onto the new file
@@ -321,7 +360,7 @@ async def inherited_template_action(
                 result = {"ok": True, "template": prepared.agents[member].kiro_agent}
             else:
                 result = await drained_to_thread(service.publish, member, target, publish_name)
-        request.app["state"].push_refresh("agents")
+        await agent_folders.announce_written(request.app["state"])
         return web.json_response(result)
     except CapabilityError as exc:
         return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)

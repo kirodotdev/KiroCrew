@@ -11,7 +11,7 @@
  * freezeClock's fake timers only in a file whose afterEach restores real
  * timers.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -27,7 +27,9 @@ import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard
 import { GUIDE_PENDING_QUERY_KEY, type Guide, type GuideAction } from '../api/guide'
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
+import { i18next } from '../i18n/all'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import { dropSelection, reportSelection, useGuideGate, useGuidePredicate, useGuideSelection } from './guidePredicates'
 import GuideLayer, { openModalDialog, pickAlternativeRects, coveredByModal, onlyPickName, namedPickShown } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
@@ -91,6 +93,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
   )
 }
 
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
+
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   vi.setSystemTime(T0)
@@ -129,16 +136,18 @@ function freezeClock() {
 const writes = (path: string) => calls.filter(c => c.path === path)
 
 /** A UI-location control (`data-ui-location`) with a real-looking box. */
-function LocTarget({ id, testId, onClick, rect = { top: 200, left: 40, width: 120, height: 28 } }: {
+function LocTarget({ id, testId, onClick, disabled, rect = { top: 200, left: 40, width: 120, height: 28 } }: {
   id: string
   testId?: string
   onClick?: () => void
+  disabled?: boolean
   rect?: { top: number; left: number; width: number; height: number }
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       data-testid={testId ?? `loc-${id}`} {...marks({ location: id }, (el) => {
         if (!el) return
         el.getBoundingClientRect = () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height, x: rect.left, y: rect.top, toJSON: () => ({}) }) as DOMRect
@@ -970,6 +979,180 @@ function switchableViewport() {
   return { spy, toPhone: () => { mobile = true; listeners.forEach(l => l()) } }
 }
 
+describe('ui.show tour: several stops, each the place and the agent\'s own line', () => {
+  const show = (location_id: string, note?: string): GuideAction => ({ id: 'ui.show', params: { location_id }, build_digest: GUIDE_BUILD_DIGEST, ...(note ? { note } : {}) })
+  /** Next is enabled only once the tracker has measured the target: press it then. */
+  const clickNext = async () => {
+    await waitFor(() => expect((screen.getByTestId('guide-next') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByTestId('guide-next'))
+  }
+  /** Each stop after the first is entered with Continue, as in any multi-action guide. */
+  const clickContinue = async () => { fireEvent.click(await screen.findByTestId('guide-continue')) }
+  const FOCUS = 'This is where you hide everything but the chat.'
+  const BELL = 'This is where I tell you what I finished.'
+  const tour = (over: Partial<Guide> = {}) => guide({ actions: [show('shell.focus-mode', FOCUS), show('shell.notifications', BELL)], ...over })
+  /** Progress walks the two stops: the first moves to the second, the second completes. */
+  const walk = () => {
+    let current = claimed(tour())
+    onWrite = (name) => {
+      if (name === 'progress') {
+        const done = current.action_index >= 1
+        current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0, status: done ? 'completed' : 'active' }
+      }
+      return current
+    }
+  }
+  const stops = (
+    <>
+      <LocTarget id="shell.focus-mode" testId="focus" rect={{ top: 20, left: 300, width: 28, height: 28 }} />
+      <LocTarget id="shell.notifications" testId="bell" rect={{ top: 20, left: 340, width: 28, height: 28 }} />
+    </>
+  )
+
+  it('titles a stop by the place alone and says only the note, with Next until the last stop', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect((await screen.findByTestId('guide-step-text')).textContent).toBe(FOCUS)
+    expect(screen.getByText(i18nT('app.focus_mode'))).toBeTruthy()
+    expect(screen.queryByText(L('title_ui_show', { label: i18nT('app.focus_mode') }))).toBeNull()
+    expect(screen.queryByText(L('step_ui_show_here', { label: i18nT('app.focus_mode') }))).toBeNull()
+    // The note is the line itself, not a second "From" block under it.
+    expect(screen.queryByTestId('guide-step-note')).toBeNull()
+    expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
+    await clickNext()
+    await clickContinue()
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
+    expect(screen.getByText(i18nT('app.notifications'))).toBeTruthy()
+    expect(screen.getByTestId('guide-next').textContent).toBe(i18nT('components.meetCrewmatesFlow.done'))
+  })
+
+  it('pressing the highlighted place moves the tour on at every stop, not only the last', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    await screen.findByTestId('guide-step-text')
+    await untilPressWatched()
+    expect(writes('/api/guide/progress')).toHaveLength(0)
+    fireEvent.click(screen.getByTestId('focus'))
+    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1), { timeout: 4000 })
+    expect(writes('/api/guide/progress')[0].body).toMatchObject({ action_index: 0, step_index: 0, outcome: 'observed' })
+    await clickContinue()
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
+    await untilPressWatched()
+    fireEvent.click(screen.getByTestId('bell'))
+    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(2), { timeout: 4000 })
+    expect((await screen.findByTestId('guide-result')).textContent).toContain(L('finished_completed'))
+  })
+
+  it('a destructive tour stop still waits for its confirm: the press alone never moves on', async () => {
+    const plan = GUIDE_PLANS['shell.focus-mode'] as { placements: { steps: { caution?: true }[] }[] }
+    const lasts = plan.placements.map(p => p.steps[p.steps.length - 1])
+    for (const st of lasts) st.caution = true
+    try {
+      pending = [tour()]
+      walk()
+      renderGuide('/chat/slot-A', stops)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      expect(await screen.findByTestId('guide-step-caution')).toBeTruthy()
+      await untilPressWatched()
+      fireEvent.click(screen.getByTestId('focus'))
+      await act(async () => { await Promise.resolve() })
+      expect(writes('/api/guide/progress')).toHaveLength(0)
+    } finally {
+      for (const st of lasts) delete st.caution
+    }
+  })
+
+  it('a tour stop with no note says only which place is highlighted, never "press it or Done"', async () => {
+    const bare = guide({ actions: [show('shell.focus-mode'), show('shell.notifications', BELL)] })
+    pending = [bare]
+    onWrite = () => claimed(bare)
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const label = i18nT('app.focus_mode')
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(L('step_tour_stop_here', { label })))
+    expect(screen.queryByText(L('step_ui_show_here', { label }))).toBeNull()
+    expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
+  })
+
+  it('a note-less first tour stop keeps the guide\'s intro under its line', async () => {
+    const INTRO = 'Let me show you around my page.'
+    const bare = guide({ intro: INTRO, actions: [show('shell.focus-mode'), show('shell.notifications', BELL)] })
+    pending = [bare]
+    onWrite = () => claimed(bare)
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const label = i18nT('app.focus_mode')
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(L('step_tour_stop_here', { label })))
+    expect(screen.getByTestId('guide-step-intro').textContent).toContain(INTRO)
+  })
+
+  it('reads the same in another language: the place by its translated name, the note, Next then Done', async () => {
+    const ZH_FOCUS = '这里可以隐藏聊天以外的一切。'
+    const ZH_BELL = '我做完的事会在这里告诉你。'
+    const zhTour = guide({ actions: [show('shell.focus-mode', ZH_FOCUS), show('shell.notifications', ZH_BELL)] })
+    await i18next.changeLanguage('zh-CN')
+    try {
+      pending = [zhTour]
+      let current = claimed(zhTour)
+      onWrite = (name) => {
+        if (name === 'progress') current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0, status: current.action_index >= 1 ? 'completed' : 'active' }
+        return current
+      }
+      renderGuide('/chat/slot-A', stops)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      expect((await screen.findByTestId('guide-step-text')).textContent).toBe(ZH_FOCUS)
+      const label = i18next.t('app.focus_mode')
+      expect(label).not.toBe('Focus mode')
+      expect(screen.getByText(label)).toBeTruthy()
+      expect(screen.queryByText(i18next.t('components.guideLayer.title_ui_show', { label }))).toBeNull()
+      expect(screen.queryByText(i18next.t('components.guideLayer.step_ui_show_here', { label }))).toBeNull()
+      expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.guideLayer.next'))
+      await clickNext()
+      await clickContinue()
+      await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(ZH_BELL))
+      expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.meetCrewmatesFlow.done'))
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('a greyed tour stop says the control is disabled and keeps the note under it', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', (
+      <>
+        <LocTarget id="shell.focus-mode" testId="focus" disabled rect={{ top: 20, left: 300, width: 28, height: 28 }} />
+        <LocTarget id="shell.notifications" testId="bell" rect={{ top: 20, left: 340, width: 28, height: 28 }} />
+      </>
+    ))
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const label = i18nT('app.focus_mode')
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(L('step_target_disabled', { label })))
+    expect(screen.getByTestId('guide-step-note').textContent).toContain(FOCUS)
+  })
+
+  it('a tour note shown as the step line wraps a long unbroken token instead of widening the card', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect((await screen.findByTestId('guide-step-text')).className).toContain('break-words')
+  })
+  it('a one-stop guide keeps the one-off title and line, with the note under it', async () => {
+    pending = [guide({ actions: [show('shell.focus-mode', FOCUS)] })]
+    onWrite = () => claimed(guide({ actions: [show('shell.focus-mode', FOCUS)] }))
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect((await screen.findByTestId('guide-step-text')).textContent).toBe(L('step_ui_show_here', { label: i18nT('app.focus_mode') }))
+    expect(screen.getByText(L('title_ui_show', { label: i18nT('app.focus_mode') }))).toBeTruthy()
+    expect(screen.getByTestId('guide-step-note').textContent).toContain(FOCUS)
+  })
+})
+
 describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', () => {
   const show = (location_id: string): GuideAction => ({ id: 'ui.show', params: { location_id }, build_digest: GUIDE_BUILD_DIGEST })
   const planned = (location_id: string, placement: string): Guide => {
@@ -1454,7 +1637,10 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
       const now = gateway(offered)
       renderGuide('/apps/library', <LibraryHost />)
       fireEvent.click(await screen.findByTestId('guide-start'))
-      fireEvent.click(await screen.findByTestId('menu-Command Bar'))
+      // The choice is on screen before the pick: a pick already made when the
+      // step starts is held for a confirm instead of completing it.
+      expect(await screen.findByText(L('select_app'))).toBeTruthy()
+      fireEvent.click(screen.getByTestId('menu-Command Bar'))
       await waitFor(() => expect(outlineTop()).toBe('396px'))
       expect(screen.getByTestId('guide-step-caution')).toBeTruthy()
       // The press closes the menu: the item is gone, the confirm stays open.

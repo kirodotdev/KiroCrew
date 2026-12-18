@@ -138,8 +138,8 @@ export default function CommandPalette({
   const actions = useActionsProvider({ openShortcuts: openShortcuts ?? NOOP })
 
   // Live chat-store/router actions backing the Enter matrix. `usePaletteActions`
-  // exposes the same composer-insert (`setPendingInput`) and new-session
-  // (`createSlot` + `setPendingInput`) paths the inline `$`/`@` pickers use, plus
+  // exposes a composer insert that joins the active chat's draft
+  // (`keepInComposer`) and the new-session (`createSlot` + `setPendingInput`) path, plus
   // the context-aware `enterInsertOrNewSession` helper (insert into the active
   // chat, else open a new seeded session). Token resolution stays server-side on
   // submit (input validation) — the palette only ever emits a plain `$skill` / `@prompt` /
@@ -844,6 +844,11 @@ export default function CommandPalette({
                               <span className="truncate">
                                 <Highlighted text={r.title} indices={r.indices} />
                               </span>
+                              {r.badge && (
+                                <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-muted bg-bg-hover" data-testid="palette-result-badge">
+                                  {r.badge}
+                                </span>
+                              )}
                               {r.folder && (
                                 <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-normal text-muted bg-bg-hover">
                                   {r.folder}

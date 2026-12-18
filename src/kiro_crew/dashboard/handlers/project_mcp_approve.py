@@ -8,7 +8,8 @@ Owner-only: an agent never reaches it, so only the person's press on the card
 writes the record. The record is written only when the file still launches what
 the card showed (``fingerprint``); a file changed since answers 409 and the next
 session in that folder raises a card for the new launch. A record at its bounds
-answers 409 too, before any chat restarts.
+answers 409 too, before any chat restarts. A record that exists but cannot be
+read answers 503 and is left as it is, with no chat restarted.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from kiro_crew.project_mcp_approvals import (
     MAX_SERVER_NAME_CHARS,
     ApprovalStale,
     RecordFull,
+    RecordUnreadable,
     approve,
 )
 from kiro_crew.project_mcp_files import PROJECT_MCP_FILES
@@ -79,6 +81,13 @@ async def api_mcp_project_server_approve(request: web.Request) -> web.Response:
             "record_full",
             "Kiro Crew can't record more approvals. Remove servers you don't use from this "
             "folder's MCP file, or delete project folders you don't use, then try again.",
+        )
+    except RecordUnreadable:
+        return _refuse(
+            503,
+            "record_unreadable",
+            "Kiro Crew couldn't read its record of approved project servers, so it "
+            "didn't change it. Try again in a moment.",
         )
     from kiro_crew.dashboard.handlers.sessions import _reset_all_sessions
 

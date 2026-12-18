@@ -38,6 +38,11 @@ Moved verbatim from the writing-tests `SKILL.md` core.
 - Windows gaps are tracked as burn-down lists, not scattered skips:
   `test/windows-collect-ignore.txt` and `test/windows-expected-failures.txt`. Anything
   NOT listed still fails the job. Delete a line when you fix its test.
+- `test/static-scan-tests.txt` is a different list: tests that read the checkout as
+  text or AST and assert nothing about the host. Windows shards skip them because
+  Linux gives the same verdict, not because they fail there. List a new scan only
+  when it takes no `tmp_path`, `monkeypatch` or process, and never list a test to
+  hide a Windows failure.
 - **Never `--deselect` a whole file for a missing host capability.** Guard the test that
   needs it — `skipif(not userns_available())` for the OS sandbox — so the report names the
   capability. A deselect is invisible in the output, takes the file's other tests with it,

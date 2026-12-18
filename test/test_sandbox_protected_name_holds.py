@@ -57,6 +57,21 @@ TIERS = ("standard", "cc", "strict")
 
 
 @pytest.fixture(autouse=True)
+def _no_host_start_files_or_unit_links(_floor_monkeypatch):
+    """The run-later seal adds the start files the HOST's home has and the files its
+    unit links reach (``sandbox_run_later``), so the population would differ by host
+    (a developer's ``~/.config/fish/config.fish`` or ``~/.config/git/config``). Pinned
+    to none; the run-later folders themselves stay in the plan.
+    """
+    from kiro_crew import sandbox_run_later
+
+    _floor_monkeypatch.setattr(sandbox_run_later, "_present_files", lambda *_a, **_k: [])
+    _floor_monkeypatch.setattr(
+        sandbox_run_later, "run_later_link_folders", lambda *_a, **_k: ([], [], [])
+    )
+
+
+@pytest.fixture(autouse=True)
 def _plain_gateway_checkout(_floor_monkeypatch):
     """Pin the gateway checkout's git layout to one plain checkout.
 
@@ -76,6 +91,19 @@ def _plain_gateway_checkout(_floor_monkeypatch):
     _floor_monkeypatch.setattr(gc, "resolved_git_control_layout", lambda: layout)
 
 
+@pytest.fixture(autouse=True)
+def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
+    """Pin the user's hooks directory to the one spelling a live host gives it.
+
+    Live, Crew's default and kiro-cli's (beside its agents tree) are both
+    ``~/.kiro/hooks``; the suite relocates each to a different isolated folder, so the
+    population would carry two test-only spellings in place of the real one.
+    """
+    _floor_monkeypatch.setattr(
+        sandbox, "_resolved_kiro_hooks_targets", lambda: [str(Path.home() / ".kiro" / "hooks")]
+    )
+
+
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
 #: including after the gateway atomically republishes the index.
@@ -83,7 +111,7 @@ def _plain_gateway_checkout(_floor_monkeypatch):
 #: A fix that gives a name a durable hold adds it here, and the equality
 #: assertion below then locks it: the name can never fall back to leaf-name
 #: holding without this constant being edited in the same diff.
-HELD_BY_ENCLOSING_MASK: frozenset[str] = frozenset({"scratch/.trees.json"})
+HELD_BY_ENCLOSING_MASK: frozenset[str] = frozenset({"scratch/.trees.json", "scratch/.owners.json"})
 
 
 def _launcher_sets(tier: str) -> tuple[list[str], list[str]]:
@@ -342,6 +370,23 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.kiro/crew-auth-staging",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
             "~/.kiro/settings/mcp.json",
+            # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
+            "~/.kiro/hooks",
+            # The folders a program outside the sandbox runs files from later
+            # (``sandbox_run_later``): ``~/.config`` and ``~/.local/share`` hold the
+            # user's other tools' state, which agents write.
+            "~/.config/autostart",
+            "~/.config/environment.d",
+            "~/.config/systemd",
+            "~/.config/user-tmpfiles.d",
+            "~/.local/share/dbus-1",
+            "~/.local/share/systemd",
+            "~/.local/share/user-tmpfiles.d",
+            # Flatpak's exports folder also holds the ``.desktop`` files and icons that
+            # ``flatpak install --user`` writes from an agent shell.
+            "~/.local/share/flatpak/exports/share/dbus-1",
+            "~/.local/share/flatpak/exports/share/systemd",
+            "~/.local/share/flatpak/exports/share/user-tmpfiles.d",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
             # refs that in-sandbox commits write, so no enclosing mask can hold them.
@@ -381,6 +426,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/apps/spec-builder/data/trust": "standard",
         "<crew>/auth-store-staging": "standard",
         "<crew>/aws-control-staging": "standard",
+        "<crew>/aws-handout": "standard",
         "<crew>/aws_service_consent.json": "standard",
         "<crew>/backup": "standard",
         "<crew>/browser-cookies.txt": "standard",
@@ -393,6 +439,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/chat_steering_off.json": "standard",
         "<crew>/cloud.json": "standard",
         "<crew>/cloud_launch_state.json": "standard",
+        "<crew>/computer-use": "standard",
+        "<crew>/computer-use-desktop": "standard",
         "<crew>/computer_use.json": "standard",
         "<crew>/config-provenance": "standard",
         "<crew>/config.json": "standard",
@@ -472,6 +520,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/tasks": "standard",
         "<crew>/template-mcp-additions": "standard",
         "<crew>/token_signing.key": "standard",
+        "<crew>/transfer-staging": "standard",
+        "<crew>/update-approval": "standard",
         "<crew>/update-staging": "standard",
         "<crew>/update_next_start.json": "standard",
         "<crew>/vouched-executions": "standard",
@@ -599,7 +649,7 @@ def _leaf_only_by_design(name: str) -> bool:
 
     True for a name directly under a root token and for an app-declared directory.
     """
-    if os.path.dirname(name) in ("<crew>", "~", "<isolated>"):
+    if os.path.dirname(name) in ("<crew>", "~", "<isolated>", "<xdg-config>"):
         return True
     declared = {
         *agent_readonly_dirs.declared_crew_leaves(),
@@ -643,6 +693,11 @@ def _leaf_only_names(paths: list[str]) -> dict[str, int]:
             (crew, os.path.realpath(crew), home + "/.kiro/crew", home + "/.kirocrew")
         )
     )
+    # Every test runs with ``$XDG_CONFIG_HOME`` redirected to a tmp dir, and the run-later
+    # seals spell their folders there too: a root, like ``$HOME``.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if os.path.isabs(xdg):
+        prefixes += ((os.path.normpath(xdg), "<xdg-config>"),)
     names: Counter[str] = Counter()
     for path in paths:
         key = next(

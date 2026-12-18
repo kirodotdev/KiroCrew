@@ -16,11 +16,14 @@ import signal
 import sys
 import threading
 from collections import deque
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import _process_group_supervisor, platform_compat
+from kiro_crew import _process_group_supervisor
+from kiro_crew import agent_scratch as sc
+from kiro_crew import platform_compat
 from kiro_crew.acp import runtime as rt
 from kiro_crew.process_identity import ProcessHandle, process_survived
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
@@ -743,8 +746,9 @@ async def test_kill_releases_stdin_so_the_tree_a_dead_root_left_reads_eof(monkey
         )
     finally:
         if _still_running(child, child_start):
-            # The child still holds the group the root led, so its number is still ours.
-            os.killpg(proc.pid, signal.SIGKILL)
+            # The child holds the group the root led, unless init reaped it after that read.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
 
 
 #: On SIGTERM, closes its stdio -- the pipes the root's transport waits on -- and
@@ -988,7 +992,8 @@ async def test_kill_ends_a_job_the_root_left_in_its_session_outside_its_group(mo
     finally:
         for root, leftover, leftover_start in started:
             if _still_running(leftover, leftover_start):
-                os.kill(leftover, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(leftover, signal.SIGKILL)
             if root.returncode is None:
                 # The root leads its own group, so its number is still ours to signal.
                 os.killpg(root.pid, signal.SIGKILL)
@@ -1081,3 +1086,185 @@ async def test_an_admitted_kill_marks_the_runtime_dead_before_the_leftover_read(
     await r.kill()
 
     assert dead_at_read == [True]
+
+
+@pytest.fixture
+def scratch_root(monkeypatch, tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(sc, "config_dir", lambda: home)
+    return home / "scratch"
+
+
+async def _start_eof_bound_root() -> asyncio.subprocess.Process:
+    """A runtime root leading its own session, blocked on stdin until the kill ends it."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _EOF_BOUND_CHILD,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdout is not None
+    await asyncio.wait_for(proc.stdout.readline(), timeout=60)
+    return proc
+
+
+def _runtime_killing_for_real(monkeypatch, proc: asyncio.subprocess.Process) -> rt.AcpRuntime:
+    """A bare runtime around *proc* whose kill signals and reaps it for real."""
+    r = _bare_runtime(pid=proc.pid)
+    r._process = proc
+    r._start_time = platform_compat.get_process_start_id(proc.pid)
+    for name in ("kill_process_tree", "kill_process_tree_pinned", "pid_exists"):
+        monkeypatch.setattr(rt.platform_compat, name, getattr(platform_compat, name))
+    # Lost-run bounds only: the root exits on the SIGTERM at once.
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_REAP_TIMEOUT", FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(rt, "_untrack_pid", lambda pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda pid: None)
+    return r
+
+
+async def _end(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is None:
+        # It leads its own group, so the number is still ours to signal.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    await await_until(asyncio.ensure_future(proc.wait()), what=f"pid {proc.pid}'s exit")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the leftover read is Linux-only")
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_a_kill_reads_the_process_table_once_before_its_sigterm(monkeypatch):
+    """A median 21 s from a kill's decision to its reap, on roots that exit on the SIGTERM.
+
+    The kill reads the root's session before it signals, and on a gateway whose other
+    threads keep the GIL busy every file of a pass over ``/proc`` waits to retake it,
+    so each pass took seconds and the SIGTERM waited for four of them. A root whose
+    session holds nothing outside its tree is signalled after one.
+
+    Only the leftover read's own listings are counted, on the executor thread that
+    runs it and through the compatibility layer's ``os`` name, never the stdlib
+    module: another thread of the worker may list ``/proc`` at the same time.
+    """
+    from kiro_crew.acp import runtime_tree_kill
+
+    proc = await _start_eof_bound_root()
+    try:
+        r = _runtime_killing_for_real(monkeypatch, proc)
+        listings: list[str] = []
+        reading = threading.local()
+        real_os = os
+        real_find = runtime_tree_kill.find_session_leftovers
+
+        class _CountingOs:
+            def listdir(self, path: str | os.PathLike[str] = ".") -> list[str]:
+                if getattr(reading, "on", False) and os.fspath(path) == "/proc":
+                    listings.append("/proc")
+                return real_os.listdir(path)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real_os, name)
+
+        def _find(root: int) -> object:
+            reading.on = True
+            try:
+                return real_find(root)
+            finally:
+                reading.on = False
+
+        passes_at_signal: list[int] = []
+        real_pinned = platform_compat.kill_process_tree_pinned
+
+        def _pinned(pid: int, expected_start_time: str, sig: int) -> bool:
+            passes_at_signal.append(len(listings))
+            return real_pinned(pid, expected_start_time, sig)
+
+        monkeypatch.setattr(platform_compat, "os", _CountingOs())
+        monkeypatch.setattr(runtime_tree_kill, "find_session_leftovers", _find)
+        monkeypatch.setattr(rt.platform_compat, "kill_process_tree_pinned", _pinned)
+
+        await r.kill(expected=True, reason="provider shutdown")
+
+        assert proc.returncode == -signal.SIGTERM
+        assert passes_at_signal == [1], "passes over /proc in the leftover read before the SIGTERM"
+    finally:
+        await _end(proc)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_a_kill_that_confirms_the_tree_dead_removes_its_private_state_dir(
+    scratch_root, monkeypatch
+):
+    """A Codex runtime's private SQLite home goes with the kill, not an hour later."""
+    private = sc.allocate_scratch("private-state")
+    proc = await _start_eof_bound_root()
+    try:
+        assert sc.record_owner(private, proc.pid) == "recorded"
+        r = _runtime_killing_for_real(monkeypatch, proc)
+        r._private_state_dir = private
+
+        await r.kill(expected=True, reason="provider shutdown")
+
+        assert r._process_tree_confirmed_dead is True
+        assert not private.exists(), "the kill left the private-state dir to the hourly sweep"
+        assert r._private_state_dir is None
+    finally:
+        await _end(proc)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_the_kill_keeps_a_private_state_dir_whose_owner_group_lives(
+    scratch_root, monkeypatch
+):
+    """The reclaim's own owner-group check decides, whatever the kill confirmed."""
+    private = sc.allocate_scratch("private-state")
+    proc = await _start_eof_bound_root()
+    owner = await _start_eof_bound_root()
+    try:
+        assert sc.record_owner(private, owner.pid) == "recorded"
+        r = _runtime_killing_for_real(monkeypatch, proc)
+        r._private_state_dir = private
+
+        await r.kill(expected=True, reason="provider shutdown")
+
+        assert r._process_tree_confirmed_dead is True
+        assert private.is_dir(), "a dir whose recorded owner group is alive was deleted"
+        assert (private / sc.OWNER_FILENAME).read_text().strip() == str(owner.pid)
+    finally:
+        await _end(proc)
+        await _end(owner)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_a_kill_with_a_tracked_survivor_leaves_the_private_state_dir(
+    scratch_root, monkeypatch
+):
+    """An unconfirmed death is the hourly sweep's, even with the owner's group gone."""
+    private = sc.allocate_scratch("private-state")
+    proc = await _start_eof_bound_root()
+    try:
+        assert sc.record_owner(private, proc.pid) == "recorded"
+        r = _runtime_killing_for_real(monkeypatch, proc)
+        r._private_state_dir = private
+        # 700 escaped the group kill (its own setsid), so the kill cannot confirm the tree.
+        r._child_pids = {700: ("s700", b"node")}
+        monkeypatch.setattr(rt, "_pid_gone_or_unmanaged", lambda pid: pid != 700)
+        monkeypatch.setattr(rt, "_untrack_child_pids", lambda d, **k: None)
+
+        await r.kill(expected=True, reason="provider shutdown")
+
+        assert proc.returncode is not None
+        assert r._process_tree_confirmed_dead is False
+        assert private.is_dir(), "the kill reclaimed a dir its tree may still be using"
+        assert r._private_state_dir == private
+    finally:
+        await _end(proc)

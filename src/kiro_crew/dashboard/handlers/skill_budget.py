@@ -31,6 +31,7 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skill_usage import SkillUsageLedger
 from kiro_crew.skills_discovery import _within_any
+from kiro_crew.skills_selection import _SHIPPED_ROOT_MEMO_MAX
 
 from ._shared import _get_skills
 
@@ -67,23 +68,60 @@ def _safe_description(meta: dict[str, str]) -> str:
     return _redacted(meta.get("description", "").strip())
 
 
-def _origin(skills_loader: Any, key: str, skill_file: Path, confine_root: Any) -> str:
+def _apps_root() -> str | None:
+    """The resolved ``<data home>/apps``, or ``None`` when the data home cannot resolve."""
+    try:
+        return os.path.realpath(config_dir() / "apps")
+    except Exception:  # noqa: BLE001 — an unresolvable data home has no installed apps
+        return None
+
+
+def _origin(
+    skills_loader: Any,
+    key: str,
+    skill_file: Path,
+    confine_root: Any,
+    fingerprint: str = "",
+    apps_root: str | None = None,
+) -> str:
     """Where this skill came from: ``"builtin"``, ``"app"`` or ``"user"``.
 
     The loader's own ``_is_user_authored`` decides the user's skills from the
     rest, so the tag never disagrees with it. Of the rest, a skill resolving
     into ``<data home>/apps`` was registered by an app the user installed, not
     shipped with Kiro Crew, so it gets its own answer instead of "builtin".
+
+    *fingerprint* is the file's stat in the spelling ``list_skills()`` rows
+    carry. With it, ``_is_user_authored`` answers from the loader's ``(path,
+    fingerprint)`` memo and the apps test from ``_budget_realpath_memo`` beside
+    it, so an unchanged skill costs no path resolution on a repeat request;
+    without it, both resolve every time. Both memos are emptied on every catalog
+    invalidation, and both share the shortcut ``_is_user_authored`` documents.
+    *apps_root* is resolved once per request by the caller; left out, it is
+    resolved here.
     """
-    if skills_loader._is_user_authored(
-        {"key": key, "path": str(skill_file), "confine_root": confine_root}
-    ):
+    row: dict[str, Any] = {"key": key, "path": str(skill_file), "confine_root": confine_root}
+    if fingerprint:
+        row["fingerprint"] = fingerprint
+    if skills_loader._is_user_authored(row):
         return "user"
-    try:
-        apps_root = os.path.realpath(config_dir() / "apps")
-    except Exception:  # noqa: BLE001 — an unresolvable data home has no installed apps
-        return "builtin"
-    if _within_any(os.path.realpath(skill_file), (apps_root,)):
+    if apps_root is None:
+        apps_root = _apps_root()
+        if apps_root is None:
+            return "builtin"
+    path = str(skill_file)
+    if not fingerprint:
+        resolved = os.path.realpath(path)
+    else:
+        memo = skills_loader._budget_realpath_memo
+        cached = memo.get((path, fingerprint))
+        if cached is None:
+            cached = os.path.realpath(path)
+            if len(memo) >= _SHIPPED_ROOT_MEMO_MAX:
+                memo.clear()
+            memo[(path, fingerprint)] = cached
+        resolved = cached
+    if _within_any(resolved, (apps_root,)):
         return "app"
     return "builtin"
 
@@ -134,6 +172,7 @@ def _compute_budget(
             logger.warning("skill-budget: alias map build failed", exc_info=True)
 
     now = time.time()
+    apps_root = _apps_root()
     rows: list[dict[str, Any]] = []
     total_chars = 0
 
@@ -146,10 +185,13 @@ def _compute_budget(
     for key, skill_file in skill_pairs:
         if key in folded_away:
             continue
-        # Size
+        # Size, and the stat fingerprint in ``skill_runtime.listing``'s spelling,
+        # which ``_origin`` keys its memos on. A failed stat leaves it empty.
+        fingerprint = ""
         try:
             st = skill_file.stat()
             size_bytes = st.st_size
+            fingerprint = f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
         except OSError:
             size_bytes = 0
 
@@ -224,7 +266,9 @@ def _compute_budget(
             "key": key,
             "name": _safe_display_name(meta, key),
             "description": _safe_description(meta),
-            "origin": _origin(skills_loader, key, skill_file, confine_by_key.get(key)),
+            "origin": _origin(
+                skills_loader, key, skill_file, confine_by_key.get(key), fingerprint, apps_root
+            ),
             "size_bytes": size_bytes,
             "deliveries": deliveries,
             "chars": chars,
@@ -252,8 +296,10 @@ def _compute_budget(
 def _startup_index(skills_loader: Any) -> dict[str, Any]:
     """How many on-demand skills the startup ``[Skills:]`` index names, of how many.
 
-    ``index_budget_chars`` is the index's own allowance (``caps.skills``, a
-    window-independent constant); ``index_listed`` / ``index_total`` come from the
+    ``index_budget_chars`` is the index's own allowance (``caps.skills``) and
+    ``project_always_budget_chars`` the project ``always: true`` budget, each with
+    its ``*_source`` (``"policy"``, ``"config"`` or ``"default"``, from
+    ``skill_allowances``); ``index_listed`` / ``index_total`` come from the
     loader's own render through ``index_counts_out``, so the screen reports the
     admission arithmetic that builds the block rather than a second estimate.
     Computed for the DEFAULT agent at session start with no project open and the
@@ -263,10 +309,29 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
     session the same way, which the log already names).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports handlers
+    from kiro_crew.config.loader import resolve_effective_model
+    from kiro_crew.context_assembly.budget import resolve_model_window, skill_allowances
     from kiro_crew.skills import SkillContextCapacityError
 
     cfg = ctx.KiroCrewConfig.load()
-    budget = ctx._resolve_caps(None).skills
+    # The model a new default-agent session starts with, from the one resolver the
+    # model chip and the provider factory share; its window sizes both allowances.
+    # An unpinned or unknown model keeps the 1M reference window. A live session
+    # can still learn a smaller served window after its first turn; this cannot.
+    try:
+        model = resolve_effective_model(cfg)
+    except Exception:
+        model = ""
+    window = resolve_model_window(model if isinstance(model, str) and model else None)
+    caps = ctx._resolve_caps(window)
+    budget = caps.skills
+    index_allowance, project_allowance = skill_allowances(window)
+    allowances = {
+        "index_budget_chars": budget,
+        "index_budget_source": index_allowance.source,
+        "project_always_budget_chars": caps.project_skill_bodies,
+        "project_always_budget_source": project_allowance.source,
+    }
     counts: dict[str, int] = {"listed": 0, "total": 0}
     try:
         # The same call ``inclusion.skill_parts`` makes for a default-agent
@@ -278,16 +343,16 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
             budget=budget,
             only=None,
             project_dir=None,
-            project_body_budget=ctx._PINNED_PROJECT_BODY_CAP,
+            project_body_budget=caps.project_skill_bodies,
             discovery_only=not bool(getattr(cfg.skills, "lazy_load", False)),
             required_parts_out=[],
             index_counts_out=counts,
         )
     except SkillContextCapacityError:
         logger.warning("skill-budget: startup index render failed", exc_info=True)
-        return {"index_budget_chars": budget, "index_listed": None, "index_total": None}
+        return {**allowances, "index_listed": None, "index_total": None}
     return {
-        "index_budget_chars": budget,
+        **allowances,
         "index_listed": counts["listed"],
         "index_total": counts["total"],
     }

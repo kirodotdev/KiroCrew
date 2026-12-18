@@ -1153,7 +1153,6 @@ def test_a_run_of_slow_but_completing_waits_still_exhausts_the_allowance(monkeyp
     assert pool.waits[6] < 2.0, "the seventh's budget must be clamped by the exhausted allowance"
 
 
-# ---------------------------------------------------------------------------
 # The TARGET anchors -- $HOME, the override roots and the keystone leaves --
 # are the other half of every gate, and until the change these tests pin they
 # were still ``realpath``'d inline on the event loop.  Field report (Windows,
@@ -1167,7 +1166,6 @@ def test_a_run_of_slow_but_completing_waits_still_exhausts_the_allowance(monkeyp
 # canonically, within the budget; anything else refuses.  Three weaker
 # fallbacks each leave the fence open -- lexical spellings, a UNC skip, and
 # serving the previous canonical resolution -- and are pinned shut below.
-# ---------------------------------------------------------------------------
 
 
 class _StalledRealpath:

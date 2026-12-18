@@ -84,7 +84,7 @@ export function createCrewWindowRenderers(o: {
           meta={m.meta}
           timestamp={formatTs(m.ts)}
           timestampTitle={fmtMessageTimeFull(m.ts)}
-          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt })}
+          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, remoteFiles: true })}
           canEdit={o.canRewind(m)}
           slotRunning={ctx.running}
           messageIndex={ctx.index}
@@ -93,6 +93,7 @@ export function createCrewWindowRenderers(o: {
           onEditResend={(_i, ts, content) => o.onRewind(ts, content)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
           onJumpToQuote={ctx.onJumpToQuote}
+          onJumpToQuotedText={ctx.onJumpToQuotedText}
         />,
         true,
       ),

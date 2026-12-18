@@ -504,17 +504,33 @@ def bridge_url(url: str) -> str:
 def refuses_plain_http_headers() -> bool:
     """Whether ``agent.kas_refuse_plain_http_mcp_headers`` is a JSON ``true``.
 
-    Off by default, and off when the config cannot be loaded, so a header-bearing
-    ``http://`` server on another host keeps connecting through the bridge.
+    Off by default and when absent, so a header-bearing ``http://`` server on another
+    host keeps connecting through the bridge. Read from the gateway's last applied
+    config when there is one, else from disk. On when that read cannot establish the
+    owner's choice (``config.json`` or ``config.local.json`` present but unreadable,
+    or the ``agent`` section discarded), so a broken config never drops the opt-in.
     """
     try:
         # Call-time: the config loader pulls in the config plane this leaf stays off.
+        from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return KiroCrewConfig.load().agent.kas_refuse_plain_http_mcp_headers is True
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        if cfg._base_unreadable or cfg._overlay_unreadable or "agent" in cfg.degraded_sections:
+            logger.warning(
+                "could not establish agent.kas_refuse_plain_http_mcp_headers from degraded "
+                "config; refusing plain-http MCP headers"
+            )
+            return True
+        return cfg.agent.kas_refuse_plain_http_mcp_headers is True
     except Exception:
-        logger.debug("config unavailable; relaying plain-http MCP headers", exc_info=True)
-        return False
+        # An unreadable config must not drop an opted-in refusal.
+        logger.warning(
+            "could not read agent.kas_refuse_plain_http_mcp_headers; refusing plain-http "
+            "MCP headers",
+            exc_info=True,
+        )
+        return True
 
 
 def bridgeable(entry: Mapping[str, Any]) -> bool:

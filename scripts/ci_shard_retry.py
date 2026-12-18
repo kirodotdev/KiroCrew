@@ -9,10 +9,11 @@ only on that retry to a record file, so the flaky test is named, not forgotten.
         $CI_SHARD_RETRY_EVENT is ``pull_request``.
 
     python3 scripts/ci_shard_retry.py summary
-        A later step, as the runner identity: how many retried tests passed
-        and how many failed again, then one job summary line per retried
-        test in the record (Linux shards run pytest as a user that cannot write
-        $GITHUB_STEP_SUMMARY).
+        A later step of a Windows shard: how many retried tests passed and how
+        many failed again, then one job summary line per retried test in the
+        record. A Linux shard runs no summary: only the runner identity can
+        write $GITHUB_STEP_SUMMARY, and after the tests none of its steps runs
+        a file from the checkout, which the tests' user owns.
 
 Rules (each is pinned by `test/test_ci_shard_retry.py`):
 
@@ -24,16 +25,35 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    xdist worker (a report with no setup/call/teardown phase), a collection
    error, a session `-x` / `--maxfail` stopped early, or a failure a plugin
    counted beside the tests (a `--cov-fail-under` miss) retries nothing.
+   Nor does a session in which a failed test is the pull request's own: its
+   file is among the paths the pull request changed, or a ``conftest.py`` in
+   its folder or a folder above it is, or any Python file under ``test/`` that
+   is not a test module is (a shared helper or fixture; imports are not
+   traced). A pull request's own test must pass without a retry.
+   $CI_SHARD_RETRY_CHANGED_FILES names a file with ``CHANGED_MARKER`` on its
+   first line and one changed path per line after it. When the variable is
+   unset, or the file cannot be read or does not start with the marker,
+   nothing is retried.
 3. The retry is one fresh pytest pass with the session's own arguments and
    ``-n 0``: it collects what the session collected, wherever the selection
    came from (command line, ini ``addopts`` or $PYTEST_ADDOPTS), and
    deselects every test but the failed ones. A failed id with the xdist
    ``@group`` suffix matches the plain id the serial pass collects, whatever
    the group's name. Report-writing options are dropped from all three
-   sources, so the first session's reports stay whole. Its command line is
-   built from the session's command line and ini file alone: $PYTEST_ADDOPTS
-   reaches the pass through its environment, never as arguments. It never
-   retries again.
+   sources, so the first session's reports stay whole. A session that measured
+   coverage gives the pass its coverage sources and settings by a separate
+   input, rebuilt from the session's parsed options: the pass adds what the
+   retried tests cover to the session's coverage data and writes no report,
+   so a test that passes on its retry counts its lines the way a first-try
+   pass does. Its command line is built from the session's command line, ini
+   file and coverage settings alone: $PYTEST_ADDOPTS reaches the pass through
+   its environment and none of its tokens is copied into its arguments (a
+   coverage source given there comes back only as rebuilt). It is given
+   the session's config file, or with none its rootdir: pytest picks both
+   before it loads a plugin, so a plugin option's value given as its own token
+   counts as a test path there, and once that value names a folder the session
+   made (the CI progress folder, outside the checkout) a pass left to pick
+   again places its rootdir above the checkout. It never retries again.
 4. The job turns green only when every retried test passed, the retry pass
    exited 0 and the record was written. A test that fails again keeps the job
    red.
@@ -44,7 +64,8 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    a test that did not pass its retry: it failed again, the retry pass did not
    run it, or the pass did not report. The record never changes what the job
    does; a line with no ``outcome`` is a flaky pass, as every line was before
-   the field existed.
+   the field existed. The format is `scripts/ci_shard_retry_record.py`'s, which
+   the nightly test-selection ledger reads too.
 """
 
 from __future__ import annotations
@@ -62,11 +83,23 @@ from typing import Any
 
 import pytest
 
+try:  # loaded as `-p scripts.ci_shard_retry`, or imported by a test
+    from scripts import ci_shard_retry_record as record
+    from scripts import git_names
+except ImportError:  # run as `python scripts/ci_shard_retry.py summary`: its folder is on sys.path
+    import ci_shard_retry_record as record  # type: ignore[no-redef]
+    import git_names  # type: ignore[no-redef]
+
 ENV_ON = "CI_SHARD_RETRY"
 ENV_EVENT = "CI_SHARD_RETRY_EVENT"
 ENV_RECORD = "CI_SHARD_RETRY_RECORD"
 ENV_SHARD = "CI_SHARD_RETRY_SHARD"
 ENV_HEAD_SHA = "CI_SHARD_RETRY_HEAD_SHA"
+# A file naming the paths this pull request changed, one per line.
+ENV_CHANGED = "CI_SHARD_RETRY_CHANGED_FILES"
+# The first line of that file: what tells a written list, an empty one
+# included, from a file that was never written or was cut short at its start.
+CHANGED_MARKER = "# files this pull request changed"
 # Set only on the retry pass: where it writes each node id's outcome.
 ENV_RESULTS = "CI_SHARD_RETRY_RESULTS"
 # Set only on the retry pass: the JSON list of failed node ids it runs.
@@ -74,8 +107,8 @@ ENV_TARGETS = "CI_SHARD_RETRY_TARGETS"
 PLUGIN = "scripts.ci_shard_retry"
 MAX_RETRY = 5
 # The record's `outcome` for a retried test.
-PASSED_ON_RETRY = "passed"
-FAILED_AGAIN = "failed"
+PASSED_ON_RETRY = record.PASSED_ON_RETRY
+FAILED_AGAIN = record.FAILED_AGAIN
 SUMMARY_CHARS = 200
 # Bounds the retry pass; far above five tests' worth of pytest-timeout.
 RETRY_TIMEOUT_SECONDS = 1800
@@ -121,10 +154,83 @@ def enabled(env: dict[str, str]) -> bool:
     return env.get(ENV_ON) == "1" and env.get(ENV_EVENT) == "pull_request"
 
 
+def repo_path(text: str) -> str:
+    """A path as git and pytest both spell it: forward slashes, no leading ``./``."""
+    path = text.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def file_of(nodeid: str) -> str:
+    """The file a node id belongs to: what precedes its first ``::``."""
+    return repo_path(nodeid.split("::", 1)[0])
+
+
+def changed_files(env: dict[str, str]) -> frozenset[str] | None:
+    """The paths this pull request changed, or ``None`` when they are not known.
+
+    Read from the file $CI_SHARD_RETRY_CHANGED_FILES names: ``CHANGED_MARKER``
+    on its first line, then one path per line. The marker alone is a pull
+    request that changed no file. ``None`` (the variable unset or empty, a file
+    that cannot be read, or one that does not start with the marker) means the
+    caller cannot tell a changed test from any other, and retries nothing.
+    """
+    name = env.get(ENV_CHANGED)
+    if not name:
+        return None
+    try:
+        lines = Path(name).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not lines or lines[0].strip() != CHANGED_MARKER:
+        return None
+    return frozenset(path for path in (repo_path(git_unquoted(line)) for line in lines[1:]) if path)
+
+
+def git_unquoted(line: str) -> str:
+    """The name git lists as *line*: a C-quoted spelling decoded, any other as it is.
+
+    Even with ``core.quotePath`` off, ``git diff --name-only`` quotes a name that
+    holds a control character, a double quote or a backslash
+    (``"test/test_say\\"hi\\".py"``), and the quoted spelling names no test file.
+    A quoted spelling git never writes is kept as listed: it names no test file
+    either way, and the other paths in the list still count.
+    """
+    try:
+        return git_names.unquote(line.strip())
+    except ValueError:
+        return line
+
+
+def _is_test_module(name: str) -> bool:
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
+def changed_for(test_path: str, changed: frozenset[str]) -> str | None:
+    """The changed path that makes the test file ``test_path`` the pull request's own.
+
+    Its own file; a ``conftest.py`` in its folder or in a folder above it; or
+    any other Python file under ``test/`` that is not a test module, which is a
+    shared helper or fixture module any test may import (imports are not
+    traced). ``None`` when the pull request changed none of these.
+    """
+    if test_path in changed:
+        return test_path
+    for path in sorted(changed):
+        folder, _, name = path.rpartition("/")
+        if name == "conftest.py":
+            if not folder or test_path.startswith(folder + "/"):
+                return path
+        elif path.startswith("test/") and name.endswith(".py") and not _is_test_module(name):
+            return path
+    return None
+
+
 def record_path(env: dict[str, str]) -> Path:
     if env.get(ENV_RECORD):
         return Path(env[ENV_RECORD])
-    return Path(env.get("RUNNER_TEMP") or tempfile.gettempdir()) / "ci-shard-retry.jsonl"
+    return Path(env.get("RUNNER_TEMP") or tempfile.gettempdir()) / record.NAME
 
 
 def failure_summary(report: Any) -> str:
@@ -193,7 +299,40 @@ def split_terminator(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:at], args[at:]
 
 
-def retry_argv(args: list[str], xdist: bool, addopts: list[str] | None = None) -> list[str]:
+def coverage_options(config: Any) -> list[str]:
+    """The session's coverage sources and settings as retry-pass options; none if it measured none.
+
+    Rebuilt from the parsed options, never from the session's own `--cov*`
+    tokens, which `drop_report_options` drops. ``--cov-append`` keeps the
+    session's data, which pytest-cov erases when a run starts without it, and
+    ``--cov-report=`` writes no report. ``--dist=no`` comes with them when the
+    session ran a distribution mode, such as the ini's ``--dist loadgroup``:
+    pytest-cov reads any mode as distributed, even under ``-n 0``, and then
+    measures with a controller that records no ``--cov-context``.
+    """
+    # pytest-cov registers `_cov` only for a session given a coverage source.
+    if config.pluginmanager.get_plugin("_cov") is None or config.option.no_cov:
+        return []
+    option = config.option
+    args = ["--cov" if source is True else f"--cov={source}" for source in option.cov_source]
+    args.append(f"--cov-config={option.cov_config}")
+    if option.cov_branch:
+        args.append("--cov-branch")
+    if option.cov_context:
+        args.append(f"--cov-context={option.cov_context}")
+    if getattr(option, "dist", "no") != "no":
+        args.append("--dist=no")
+    return [*args, "--cov-report=", "--cov-append"]
+
+
+def retry_argv(
+    args: list[str],
+    xdist: bool,
+    addopts: list[str] | None = None,
+    rootdir: Path | None = None,
+    inifile: Path | None = None,
+    coverage: list[str] | None = None,
+) -> list[str]:
     """The session's own arguments, serial, for a pass that deselects all but the failed tests.
 
     Report-writing options are dropped from the command line and from the ini
@@ -201,17 +340,29 @@ def retry_argv(args: list[str], xdist: bool, addopts: list[str] | None = None) -
     ini file and any earlier override). What this adds goes before a ``--``
     terminator, where pytest still reads options.
 
-    Built from the session's command line and ini file only. $PYTEST_ADDOPTS is
-    not read here: the retry pass inherits it (`retry_env`) and pytest parses
-    it there, so no environment text is ever placed on a command line. When
-    only $PYTEST_ADDOPTS loads this plugin, the ``-p`` added here names it a
-    second time, which pytest takes as one load.
+    The session's config file, or with none its rootdir, is added as one token
+    (rule 3 of the module docstring). With a config file the rootdir is that
+    file's folder, as the session's was, unless the session's own
+    ``--rootdir``, kept among its arguments, names another. ``coverage``
+    (`coverage_options`) is added as given.
+
+    Built from the session's command line and ini file only, beside
+    ``coverage``. $PYTEST_ADDOPTS is not read here: the retry pass inherits it
+    (`retry_env`) and pytest parses it there, so none of its tokens is copied
+    onto a command line; ``coverage`` rebuilds a coverage source it gave from
+    the parsed options. When only $PYTEST_ADDOPTS loads this plugin, the ``-p``
+    added here names it a second time, which pytest takes as one load.
     """
     head, positional = split_terminator(args)
     options = drop_report_options(head)
     ini = drop_report_options(list(addopts or []))
     loaded = names_plugin(options) or names_plugin(ini)
     extra = ([] if loaded else ["-p", PLUGIN]) + (["-n", "0"] if xdist else [])
+    extra += coverage or []
+    if inifile is not None:
+        extra.append(f"--config-file={inifile}")
+    elif rootdir is not None:
+        extra.append(f"--rootdir={rootdir}")
     override = ["-o", "addopts=" + shlex.join(ini)]
     return [sys.executable, "-m", "pytest", *options, *extra, *override, *positional]
 
@@ -279,6 +430,25 @@ class _Retry:
             # a green retry would clear that failure too.
             self._say(session, "shard-retry: a failure beside the tests; no retry.")
             return
+        changed = changed_files(dict(os.environ))
+        if changed is None:
+            # Without the list a changed test cannot be told from any other.
+            self._say(
+                session,
+                "shard-retry: the files this pull request changed are not known; no retry.",
+            )
+            return
+        failed_files = sorted({file_of(nodeid) for nodeid in self.failures})
+        own = sorted({hit for hit in (changed_for(path, changed) for path in failed_files) if hit})
+        if own:
+            # A pull request's own test must pass without help: a retry would
+            # let a flaky new test, fixture or flake fix that does not work go green.
+            self._say(
+                session,
+                "shard-retry: a failed test is in, or is set up by, a file this pull "
+                f"request changed ({printable(', '.join(own))}); no retry.",
+            )
+            return
         if len(self.failures) > MAX_RETRY:
             self._say(
                 session,
@@ -291,19 +461,19 @@ class _Retry:
         flaky = [nodeid for nodeid in nodeids if nodeid in passed]
         env = dict(os.environ)
         path = record_path(env)
+        rows = [
+            record.row(
+                # The plain id the pass ran; the reported one when it ran none.
+                passed.get(nodeid) or ran.get(nodeid) or nodeid,
+                self.failures[nodeid],
+                nodeid in passed,
+                env.get(ENV_SHARD),
+                env.get(ENV_HEAD_SHA),
+            )
+            for nodeid in nodeids
+        ]
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                for nodeid in nodeids:
-                    row = {
-                        # The plain id the pass ran; the reported one when it ran none.
-                        "nodeid": passed.get(nodeid) or ran.get(nodeid) or nodeid,
-                        "first_failure": self.failures[nodeid],
-                        "outcome": PASSED_ON_RETRY if nodeid in passed else FAILED_AGAIN,
-                        "shard": env.get(ENV_SHARD) or None,
-                        "head_sha": env.get(ENV_HEAD_SHA) or None,
-                    }
-                    handle.write(json.dumps(row, sort_keys=True) + "\n")
+            record.append(path, rows)
         except OSError as exc:
             self._say(
                 session, f"::warning::shard-retry: cannot write {path} ({exc}); job stays red."
@@ -332,6 +502,9 @@ class _Retry:
             list(config.invocation_params.args),
             config.pluginmanager.hasplugin("xdist"),
             [str(arg) for arg in config.getini("addopts")],
+            config.rootpath,
+            config.inipath,
+            coverage_options(config),
         )
         self._say(session, f"shard-retry: retrying {len(nodeids)} failed test(s) once.")
         with tempfile.TemporaryDirectory(prefix="ci-shard-retry-") as scratch:
@@ -430,22 +603,7 @@ def read_record(path: Path) -> list[dict[str, Any]]:
     A row with no ``outcome`` is a flaky pass: every row was one before the
     field existed.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    rows = []
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or not isinstance(row.get("nodeid"), str):
-            continue
-        row.setdefault("outcome", PASSED_ON_RETRY)
-        if row["outcome"] in (PASSED_ON_RETRY, FAILED_AGAIN):
-            rows.append(row)
-    return rows
+    return record.read(path)
 
 
 def count_outcomes(rows: list[dict[str, Any]]) -> tuple[int, int]:

@@ -17,8 +17,6 @@
  *   <mode>-06-prefilled       the picked session ("Release prep") with the reference in its composer
  *   <mode>-07-historical      a historical version: Revert takes Edit's place in the row
  *   <mode>-08-popped-out      popped out: More offers Focus + Bring back instead of Pop out
- *   <mode>-09-mdnb-medium     the Notes app's reading-width toggle (icon, medium) with its tip
- *   <mode>-10-mdnb-full       the same toggle at full width, pressed, with its tip
  *
  * Usage: node scripts/capture-artifact-toolbar-more.mjs [outDir]
  */
@@ -26,7 +24,6 @@ import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import { serveDist } from './lib/serve-dist.mjs'
 import { logPageProblems, stubDashboardApi, json } from './lib/stub-dashboard-api.mjs'
-import { MDNB_VAULT_ID, mdnbApiStub, mdnbNoteDoc, mdnbNotesList, notePaneClip } from './lib/mdnb-fixtures.mjs'
 
 const OUT = process.argv[2] || '../temp-screenshots/artifact-toolbar-more'
 mkdirSync(OUT, { recursive: true })
@@ -174,46 +171,11 @@ async function shoot(browser, base, theme) {
   await context.close()
 }
 
-const NOTE_PATH = 'release-notes.md'
-const NOTE_TITLE = 'Release notes'
-const NOTE_CONTENT = `# ${NOTE_TITLE}\n\n| Area | Change | Owner |\n|---|---|---|\n| Artifacts | Toolbar keeps two actions, the rest in More | web |\n`
-
-async function shootNotebook(browser, base, theme) {
-  const context = await browser.newContext({ viewport: { width: 1400, height: 760 }, deviceScaleFactor: 2, locale: 'en-US' })
-  const page = await context.newPage()
-  await stubDashboardApi(page, {
-    theme,
-    extra: mdnbApiStub({ notes: mdnbNotesList(NOTE_PATH, NOTE_TITLE), doc: mdnbNoteDoc(NOTE_PATH, NOTE_CONTENT) }),
-    localStorageEntries: { 'mdnb-active-vault': MDNB_VAULT_ID },
-  })
-  logPageProblems(page)
-  await page.goto(base + '/md-notebook', { waitUntil: 'domcontentloaded' })
-  await page.getByText(NOTE_TITLE).first().waitFor({ timeout: 15000 })
-  await page.getByText(NOTE_TITLE).first().click()
-  await page.getByText('Toolbar keeps two actions').waitFor({ timeout: 15000 })
-  for (const [name, label] of [['09-mdnb-medium', 'Medium width'], ['10-mdnb-full', 'Full width']]) {
-    const toggle = page.getByRole('button', { name: label })
-    await toggle.hover()
-    await page.waitForTimeout(500)
-    const clip = await notePaneClip(page)
-    const path = `${OUT}/${theme}-${name}.png`
-    await page.screenshot({ path, clip: { ...clip, height: Math.min(clip.height, 260) } })
-    console.log('wrote', path)
-    if (label === 'Medium width') {
-      await toggle.click()
-      await page.mouse.move(5, 700)
-      await page.waitForTimeout(400)
-    }
-  }
-  await context.close()
-}
-
 async function main() {
   const { srv, base } = await serveDist()
   const browser = await chromium.launch()
   for (const theme of ['light', 'dark']) {
     await shoot(browser, base, theme)
-    await shootNotebook(browser, base, theme)
   }
   await browser.close()
   srv.close()

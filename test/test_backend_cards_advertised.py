@@ -48,7 +48,7 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("acp/client_model_selection.py", "ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION"): 2,
     ("acp/client_permissions.py", "ACP_BACKENDS_SESSION_MCP_ARRAY"): 1,
     # Moved out of client_start.py with the fork, which only the claude client makes.
-    ("acp/client_claude_session.py", "ACP_BACKENDS_FORK_AT_MESSAGE"): 1,
+    ("acp/client_claude_session_reissue.py", "ACP_BACKENDS_FORK_AT_MESSAGE"): 1,
     ("acp/client_start.py", "ACP_BACKENDS_RESUME_WITHOUT_LOAD"): 1,
     # The shared runtime's restore verb, read from the same set as the client's
     # above so the two drivers cannot pick different verbs. The advertised fields
@@ -70,6 +70,10 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("dashboard/channel_handoff.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_delivery.py", "ACP_BACKENDS_STEERING_REQUEST"): 1,
     ("dashboard/chat_turn/deny_chokepoints.py", "ACP_BACKENDS_STEER"): 2,
+    # A batch guard refusal is taken over only where no refusal steer told the model,
+    # the capability deny_chokepoints.py reads above. No handshake field states it:
+    # the mid-turn steer line's field is the steering request (claude, codex), not this one.
+    ("dashboard/chat_turn/tool_approval.py", "ACP_BACKENDS_STEER"): 1,
     ("dashboard/chat_turn/slash_commands.py", "ACP_BACKENDS_COMPACT"): 1,
     ("deny_notice.py", "ACP_BACKENDS_STEER"): 1,
     ("providers/acp.py", "ACP_BACKENDS_COMPACT"): 2,
@@ -89,12 +93,16 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("acp/launch_tuning.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("config/loader_config.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("dashboard/handlers/agents.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 2,
+    # The spawn route takes a provider-qualified id from the backends whose models
+    # the picker lists, by the models route's own test above. That is a fact of
+    # the id's spelling; no handshake field states it, and Strands advertises none.
+    ("dashboard/messaging_api/spawn.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("llm_helpers_parts/model_fallback.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("providers/acp_lifecycle.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("providers/acp.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("providers/acp.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("providers/acp_model_effort.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 5,
-    ("session_allocation_parts/get_or_create.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
+    ("session_allocation_parts/pool_claim.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
 }
 
 _SET_METHODS = frozenset(

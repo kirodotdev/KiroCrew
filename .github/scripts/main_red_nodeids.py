@@ -22,7 +22,9 @@ log is only the fallback for a job whose annotations could not be read or name
 no test, and a job whose annotations name a test is read from them.
 
 A run that names no failing test (a Fast Gate barrier timeout, a cancelled run,
-a Coverage Gate failure) gives `{}`, and the workflow then writes nothing.
+a Coverage Gate failure, a lint or bundle job) gives `{}`; the workflow then
+writes nothing unless a job of `main_red_previous.RED_JOBS` failed, which it files
+by job name instead.
 
 Log and annotation text is untrusted. It is read from files, never placed in a shell command,
 and everything that reaches an issue is cut to printable ASCII, has its
@@ -371,12 +373,12 @@ def render_body(
     output = [f"{nodeid} - {message}" if message else nodeid for nodeid, message in listed]
     context = [
         f"Main's `CI` push run [{state['last_sha']}]({state['last_url']}) ended red with "
-        f"{len(failures)} failing test(s). First red: [{state['first_sha']}]({state['first_url']}). "
-        f"Streak: {state['streak']} red main run(s) that named a failing test.",
+        f"{len(failures)} failing test(s) or job(s). First red: [{state['first_sha']}]({state['first_url']}). "
+        f"Streak: {state['streak']} red main run(s) that named a failing test or job.",
         "",
         fix_line(prs, issue_number),
         "",
-        "Failing tests, with the first 80 characters of each message:",
+        "Failing tests or jobs, with the first 80 characters of each message:",
         "",
     ]
     context += [
@@ -386,8 +388,10 @@ def render_body(
         context.append(f"- and {more} more in the run's job logs")
     context += [
         "",
-        "A push to `main` that runs the tests green closes this issue. A run that names "
-        "no failing test (a Fast Gate timeout, a cancelled run) changes nothing here.",
+        "A push to `main` that runs the listed tests or jobs green closes this issue. A red "
+        "run that names a failing test, or one red on a listed job while this lists jobs "
+        "only, updates it; any other run (a Fast Gate timeout, a cancelled run) changes "
+        "nothing here.",
         "",
         "<sub>Filed by `.github/workflows/main-red-watch.yml`. It never assigns anyone.</sub>",
     ]

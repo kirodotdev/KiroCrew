@@ -4,6 +4,7 @@ import { Bot, X, AlertTriangle, Loader2, CheckCircle, AlertCircle, Square, Rotat
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, selectSubagent, sseSubagentDone, isActiveSubagent, isChipSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, reconcileSubagentApprovalGone } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { isBenignSupersededRetry } from '../../api/apiError'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -15,7 +16,11 @@ import { fmtElapsed } from '../../i18n/format'
 import { queuedWaitText } from './subagentQueuedReason'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useSecondClock } from '../../hooks/useSecondClock'
+import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
+/** The streamed-text fields a sub-agent chunk appends to on every frame. The chip
+ *  draws neither; it does draw `retrying`, which the same chunk can settle. */
+const sameApartFromStreamedText = sameSubagentsApartFrom(new Set(['streaming', 'thinking']))
 
 /** Max agent rows rendered in the chip — exceptions (stalled/retrying) sort
  *  first, the healthy remainder collapses into a summary row. Bounds chip DOM
@@ -136,11 +141,10 @@ function RowElapsed({ startedAt, assumed, toolCount }: { startedAt: number; assu
 }
 
 /** Active subagent summary above the chat input. */
-const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: string | null }) {
+const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded = false, onShown }: { slot: string | null; embedded?: boolean; onShown?: (shown: boolean) => void }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // chatSlice.subagents, populated by the subagent_spawn/tool/done WS events.
   const dispatch = useAppDispatch()
-  const subagents = useAppSelector(s => slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS)
   // Aggregate "waiting to start" count for this slot — agents accepted but
   // queued behind the concurrency cap / stagger gate (no individual card yet).
   const queued = useAppSelector(s => s.chat.subagentQueued?.[slot ?? ''] ?? 0)
@@ -159,7 +163,12 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
   // They remain fully visible in the Subagents activity sidebar.
   // The one native card the chip does list is a KAS engine sub-agent (`engine`):
   // the chat's own turn started it, and the chat shows nothing else for it.
-  const all = useMemo(() => Object.values(subagents).filter(isChipSubagent), [subagents])
+  // Every streamed chunk replaces the slot's map; the equality keeps the chip
+  // still while only an agent's streamed text moves.
+  const all = useAppSelector(
+    s => Object.values(slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS).filter(isChipSubagent),
+    sameApartFromStreamedText,
+  )
   // Exception-first ordering: retrying/stalled agents need eyes; the healthy
   // majority collapses behind the summary row at scale.
   const activeList = useMemo(() => {
@@ -287,12 +296,13 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
     dispatch(selectSubagent(id))
     dispatch(openActivityToTab('subagents'))
   }, [dispatch])
-  // 30s reconciliation to clear phantom agents. The elapsed and idle figures
+  // 30s reconciliation to clear phantom agents. The read runs only while the page
+  // is on screen, and once when it is shown again. The elapsed and idle figures
   // tick in their own leaves (RowElapsed, StallText), not here.
   useEffect(() => {
     if (!hasActive || !slot) return
     let cancelled = false
-    const reconcile = setInterval(() => {
+    const stopPolling = pollWhileVisible(() => {
       const read = api.spawnList()
       read.then(d => {
         if (cancelled) return
@@ -330,28 +340,17 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
         )
       }
     }, 30_000)
-    return () => { cancelled = true; clearInterval(reconcile) }
+    return () => { cancelled = true; stopPolling() }
   }, [hasActive, slot, dispatch])
+  // The merged pane hides itself while the chip and its own sections are empty.
+  useEffect(() => { onShown?.(hasActive) }, [hasActive, onShown])
   if (!hasActive) return null
-  return (
-    // `relative z-[46]` lifts the wave chip above every theme-experience
-    // overlay. Overlays portal into the shell's decor slot, which is pinned at
-    // OVERLAY_Z_MAX (lib/themeDecorLayer.ts — do not restate the number here);
-    // the chip renders in the same shell stacking context, so 46 is a real
-    // in-context comparison against that ceiling (the test pins 46 >
-    // OVERLAY_Z_MAX). The mute button (z=50) and consent modal (z=120) live at
-    // the document root and outrank the whole shell regardless; the chip also
-    // stays under modal backdrops (z-[46], later in DOM).
-    // Without this the chip sits at auto z-index and a fullscreen overlay (e.g.
-    // an activate-time transition wipe) covers it for the overlay's lifetime.
-    <div className="px-4 mx-auto w-full relative z-[46]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
-      {/* The same glass as every other pane in the composer dock
-          (components/Glass.tsx), on the accent tint step: the old
-          `bg-accent/10` wash had no blur and no body, so the transcript
-          scrolling under it showed through as if the bar were a hole. `thick`:
-          the progress panes above the composer carry dense rows that must stay
-          readable while the transcript passes under them (maintainer, #16299). */}
-      <Glass variant="chip" thickness="thick" radius={8} className="mb-1 glass-accent animate-slide-up">
+  // In the merged pane a second Stop all (the tasks') sits below: name what this one stops.
+  const stopAllLabel = i18nT(embedded ? 'pages.chat.backgroundTasks.stop_all_subagents' : 'pages.chat.subagentProgressBar.stop_all')
+  // Inside the merged background panel (`ActivityDock`) the chip draws no pane
+  // of its own: it is the panel's first section, ruled off from the next.
+  const body = (
+    <>
         {/* The clip lives one level in, not on the pane: the pane's hairlines sit
             half a pixel OUTSIDE its top and bottom edges, and `overflow: hidden`
             on the pane itself would cut them (see QuestionCard). The inner box
@@ -408,10 +407,10 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
               <button
                 className="shrink-0 flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border border-danger/40 text-danger/70 hover:bg-danger-subtle hover:text-danger-text cursor-pointer transition-all bg-transparent"
                 onClick={stopAll}
-                aria-label={engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? i18nT('pages.chat.subagentProgressBar.stop_all') : i18nT('pages.chat.subagentProgressBar.stop_running_subagent')}
+                aria-label={engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? stopAllLabel : i18nT('pages.chat.subagentProgressBar.stop_running_subagent')}
                 data-testid="subagent-stop-all"
               >
-                <X size={11} /> {engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? i18nT('pages.chat.subagentProgressBar.stop_all') : i18nT('pages.chat.subagentProgressBar.stop')}
+                <X size={11} /> {engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? stopAllLabel : i18nT('pages.chat.subagentProgressBar.stop')}
               </button>
             )}
           </span>
@@ -590,6 +589,30 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
         </div>
         )}
         </div>
+    </>
+  )
+  // Ruled off only from a section below it: alone, the pane's own edge does it.
+  if (embedded) return <div className="border-b last:border-b-0 border-border/60" data-testid="subagent-section">{body}</div>
+  return (
+    // `relative z-[46]` lifts the wave chip above every theme-experience
+    // overlay. Overlays portal into the shell's decor slot, which is pinned at
+    // OVERLAY_Z_MAX (lib/themeDecorLayer.ts — do not restate the number here);
+    // the chip renders in the same shell stacking context, so 46 is a real
+    // in-context comparison against that ceiling (the test pins 46 >
+    // OVERLAY_Z_MAX). The mute button (z=50) and consent modal (z=120) live at
+    // the document root and outrank the whole shell regardless; the chip also
+    // stays under modal backdrops (z-[46], later in DOM).
+    // Without this the chip sits at auto z-index and a fullscreen overlay (e.g.
+    // an activate-time transition wipe) covers it for the overlay's lifetime.
+    <div className="px-4 mx-auto w-full relative z-[46]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      {/* The same glass as every other pane in the composer dock
+          (components/Glass.tsx), on the accent tint step: the old
+          `bg-accent/10` wash had no blur and no body, so the transcript
+          scrolling under it showed through as if the bar were a hole. `thick`:
+          the progress panes above the composer carry dense rows that must stay
+          readable while the transcript passes under them (maintainer, #16299). */}
+      <Glass variant="chip" thickness="thick" radius={8} className="mb-1 glass-accent animate-slide-up">
+        {body}
       </Glass>
     </div>
   )

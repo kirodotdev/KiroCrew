@@ -58,7 +58,9 @@ async def test_turn_start_folds_temporary_line_over_live_incognito(tmp_path, mon
         "incognito",
     )
     execution_context.bind_session_execution(session_key, live)
-    state.conversation_log.update_metadata(session_key, {"memory_mode": "temporary"})
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, session_key, {"memory_mode": "temporary"}
+    )
     assert (
         execution_context.read_session_execution(session_key) == live
     ), "the fixture no longer reproduces the live-first premise"

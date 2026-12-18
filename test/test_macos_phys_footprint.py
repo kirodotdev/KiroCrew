@@ -31,9 +31,7 @@ from kiro_crew.acp import runtime as rt
 # so the shared macOS handle caches are put back after each one (see conftest.py).
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
-# --------------------------------------------------------------------------- #
 # The reader
-# --------------------------------------------------------------------------- #
 
 
 def _rusage_lib(footprint: int, rc: int = 0):
@@ -163,9 +161,7 @@ class TestTheRealDarwinAbi:
         assert pc.proc_phys_footprint_bytes_for_pid(2_000_000_000) is None
 
 
-# --------------------------------------------------------------------------- #
 # The macOS tree sum
-# --------------------------------------------------------------------------- #
 
 #: pid ppid rss(KiB): runtime 100 (120 MiB resident) with child 101 (8 MiB).
 _PS_OUTPUT = b"\n".join(

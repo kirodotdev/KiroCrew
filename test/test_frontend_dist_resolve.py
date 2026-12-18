@@ -1550,7 +1550,7 @@ def test_an_overlay_removal_that_fails_part_way_is_undone(tmp_path):
         return real_replace(src, dst)
 
     def _fails_part_way(path, *args, **kwargs):
-        if Path(path) == served:
+        if Path(platform_compat.strip_extended_length_prefix(str(path))) == served:
             (served / "assets" / "old-1.js").unlink()
             raise OSError(errno.EIO, "Input/output error", str(served / "assets"))
         return real_rmtree(path, *args, **kwargs)
@@ -1579,7 +1579,7 @@ def test_an_overlay_removal_interrupted_part_way_is_undone(tmp_path):
         return real_replace(src, dst)
 
     def _interrupted_part_way(path, *args, **kwargs):
-        if Path(path) == served:
+        if Path(platform_compat.strip_extended_length_prefix(str(path))) == served:
             (served / "assets" / "old-1.js").unlink()
             raise KeyboardInterrupt
         return real_rmtree(path, *args, **kwargs)
@@ -1696,29 +1696,6 @@ def test_build_timeout_clears_a_measured_cold_build():
     assert frontend._BUILD_TIMEOUT >= 600, (
         "the build budget no longer clears a measured cold build (~420s) on a busy "
         "machine; a build that overruns it is killed and the dashboard goes stale"
-    )
-
-
-def test_build_budget_leaves_room_under_dev_fleet_s_run_deadline():
-    """A budget that never fires cannot report anything.
-
-    dev_fleet's stream watchdog kills the whole sync run at ``_RUN_DEADLINE_S``,
-    counted from fetch -- before preflight, merge, pip and `npm ci` have reached
-    the build. A build budget at or near that deadline is dead code on the very
-    caller this change exists for: the watchdog kills the tree first, so the
-    actionable timeout warning is never emitted and the stale bundle stays served
-    with no reason given. The build may therefore claim at most HALF the run,
-    leaving the other half for everything before it.
-    """
-    runtime = pytest.importorskip(
-        "kiro_crew.apps.builtins.dev_fleet.runtime",
-        reason="dev_fleet app backend not importable in this environment",
-    )
-    assert frontend._BUILD_TIMEOUT * 2 <= runtime._RUN_DEADLINE_S, (
-        f"the build budget ({frontend._BUILD_TIMEOUT}s) leaves under half of "
-        f"dev_fleet's {runtime._RUN_DEADLINE_S}s run deadline for fetch, preflight, "
-        "merge, pip and npm ci -- the watchdog pre-empts the build and its warning "
-        "is never emitted"
     )
 
 

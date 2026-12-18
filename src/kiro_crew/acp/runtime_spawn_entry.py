@@ -1,23 +1,24 @@
 """The runtime's spawn entry point.
 
 ``spawn`` under the cold-start admission, the one re-derive retry after a stale spawn
-spec, the one retry after moving a broken kiro-cli KAS extract aside, and the revive of a
-runtime whose start failed before either retry.
+spec or a launcher refusal its own classification calls transient, the one retry after
+moving a broken kiro-cli KAS extract aside, and the revive of a runtime whose start failed
+before either retry.
 
 Each function here whose first parameter is ``self`` is an ``AcpRuntime`` method: the class
 binds it by name, so it reads and writes the runtime's own state on the instance, and a patch
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
-``_death_reason``, ``_death_summary``, ``_death_tail``, ``_process_tree_confirmed_dead``,
-``_kas_extract_broken_message``, ``_kas_extract_server_path``, ``_saw_auth_failure``,
-``_saw_delegate_launch_failure``, ``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
-``_scratch_dir``, ``_stall_turn_sessions``, ``_stderr_lines``, ``_stdin_stall_death``,
-``chat_joinable``.
+``_death_reason``, ``_death_summary``, ``_death_tail``, ``_private_state_dir``,
+``_process_tree_confirmed_dead``, ``_kas_extract_broken_message``, ``_kas_extract_server_path``,
+``_launcher_transient_refusal``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
+``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``, ``_scratch_dir``, ``_spawn_steps``,
+``_stall_turn_sessions``, ``_stderr_lines``, ``_stdin_stall_death``, ``chat_joinable``.
 
 Instance fields read: ``_acp_backend``, ``_answer_tasks``, ``_broken_kas_server_path``,
 ``_initialized``, ``_process``, ``_remote_workspace``, ``_session_queues``,
-``_spawn_admitted_repairing_kas_extract``.
+``_spawn_admitted_repairing_kas_extract``, ``defers_mcp_tools``.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import runtime_death
 from kiro_crew.acp import kas_extract_repair, runtime_start
+from kiro_crew.acp.runtime_spawn_launch import _add_spawn_step
 from kiro_crew.acp.session_handle import (
     AcpRequestTimeout,
     AcpRuntimeDead,
@@ -68,6 +70,8 @@ async def spawn(
     notify_start_queue(logger, on_gate_queued, START_QUEUE_ADMISSION)
     wait_ms = await admission.acquire(start_priority)
     started = time.monotonic()
+    # Each step's ms, in the order first timed (``_add_spawn_step``): where the span went.
+    self._spawn_steps = {}
     outcome = "error"
     try:
         # Inside the try: the permit is released below whatever the callback does.
@@ -90,7 +94,11 @@ async def spawn(
             # it closed, so absence of evidence keeps one process per chat, at any
             # cap (``RuntimeOwnership.acquire``).
             verdict = getattr(self._harness, "spawn_engine_shares_chats", None)
-            self.chat_joinable = verdict is True
+            # A process deferring MCP tools for its own chat (``defers_mcp_tools``)
+            # takes no other.
+            self.chat_joinable = (
+                verdict is True and getattr(self, "defers_mcp_tools", False) is not True
+            )
         else:
             await self._spawn_admitted_rederiving_once()
         outcome = "ready"
@@ -107,13 +115,14 @@ async def spawn(
             process_state = "exited"
         logger.info(
             "acp_cold_start stage=spawn outcome=%s duration_ms=%.1f backend=%s "
-            "active_starts=%d queued_starts=%d process_state=%s",
+            "active_starts=%d queued_starts=%d process_state=%s steps=%s",
             outcome,
             (time.monotonic() - started) * 1000.0,
             self._acp_backend or "kiro",
             admission.active,
             admission.queued,
             process_state,
+            ",".join(f"{name}:{ms:.0f}" for name, ms in self._spawn_steps.items()),
         )
         admission.release(start_priority)
 
@@ -147,12 +156,16 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
 
     A start whose kiro-cli exits with ``failed to canonicalize KAS server path``
     found its unpacked engine incomplete, and kiro-cli fails that way on every respawn
-    until the directory is moved (:mod:`kiro_crew.acp.kas_extract_repair`). When the
+    until the directory is moved (:mod:`kiro_crew.acp.kas_extract_repair`). The
+    kiro-cli start a failed engine start falls back to
+    (:func:`_fell_back_from_preview_bundle`) reads the same extract and takes the
+    same repair. When the
     guards allow, the directory is moved aside and a local-workspace handle starts once
     more, through the same :meth:`_revive_after_failed_start` the re-derive retry uses.
-    A remote-workspace handle propagates the first error because its relay is closed.
-    When they do not, or the second start fails the same way, the original error propagates
-    with :attr:`_kas_extract_broken_message` set, which the provider turns into one
+    A remote-workspace handle propagates the failing start's error because its relay is
+    closed. When they do not, or the second start fails the same way, the failing start's
+    error (on a fallback, the relay start's) propagates with
+    :attr:`_kas_extract_broken_message` set, which the provider turns into one
     message naming the directory and the command, and the broken extract is recorded so
     the warm pool stops respawning against it. Every other failure propagates untouched.
     """
@@ -162,12 +175,27 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
         return
     except AcpRuntimeError as first:
         server_path = self._broken_kas_server_path()
-        if server_path is None:
-            if not await _fell_back_from_preview_bundle(self, first):
-                raise
-            return
         failure: AcpRuntimeError = first
+        relay_fallback = ""
+        if server_path is None:
+            # Read before the fallback: its respawn re-resolves the route.
+            reason = getattr(getattr(self, "_harness", None), "spawn_route_reason", "")
+            try:
+                fell_back = await _fell_back_from_preview_bundle(self, first)
+            except AcpRuntimeError as relay_failure:
+                # The fallback start runs on kiro-cli's relay, which reads the same
+                # extract: a broken one there takes the same repair.
+                server_path = self._broken_kas_server_path()
+                if server_path is None:
+                    raise
+                failure, relay_fallback = relay_failure, reason
+            else:
+                if not fell_back:
+                    raise
+                return
+    step_t0 = time.monotonic()
     verdict = await asyncio.to_thread(kas_extract_repair.repair, server_path)
+    _add_spawn_step(self, "kas_repair", step_t0)
     if verdict.retry:
         if getattr(self, "_remote_workspace", None):
             # The failed start closed this handle's relay, so the next handle must retry.
@@ -178,6 +206,8 @@ async def _spawn_admitted_repairing_kas_extract(self: AcpRuntime) -> None:
             raise failure
         try:
             await self._spawn_admitted_rederiving_once()
+            if relay_fallback:
+                _note_relay_fallback(self, relay_fallback)
             return
         except AcpRuntimeError as second:
             again = self._broken_kas_server_path()
@@ -272,10 +302,14 @@ async def _spawn_retrying_engine_in_place(runtime: AcpRuntime) -> None:
             if attempt >= ENGINE_RETRIES or not await runtime._revive_after_failed_start():
                 raise AcpRuntimeError(ENGINE_DID_NOT_START) from exc
             attempt += 1
+            step_t0 = time.monotonic()
             await _retry_wait(ENGINE_RETRY_DELAY_SECS)
+            _add_spawn_step(runtime, "retry_wait", step_t0)
             continue
         if _bundle_start(runtime):
+            step_t0 = time.monotonic()
             await asyncio.to_thread(kas_build_default.remember_engine_ran)
+            _add_spawn_step(runtime, "engine_note", step_t0)
         return
 
 
@@ -284,7 +318,7 @@ async def _fell_back_from_preview_bundle(runtime: AcpRuntime, failure: AcpRuntim
     build default chose the bundle on a host the engine never ran on.
 
     The ``chat_runtime_sharing`` preview puts KAS on Crew's own engine
-    (``kas_route.REASON_SHARING_PREVIEW``), and so does a packaged build's preference
+    (``kas_route.REASON_SHARING_PREVIEW``), and so does the build's preference
     (``kas_route.REASON_BUILD_DEFAULT``). A plan that built but whose engine
     then died or left ``initialize`` unanswered must not cost the chat: the
     failure is recorded (``kas_route.note_preview_bundle_failed``, or
@@ -329,12 +363,24 @@ async def _fell_back_from_preview_bundle(runtime: AcpRuntime, failure: AcpRuntim
     ):
         return False
     await runtime._spawn_admitted_rederiving_once()
-    # The notice names kiro-cli, so it is set only when the respawn ran on the relay.
+    _note_relay_fallback(runtime, reason)
+    return True
+
+
+def _note_relay_fallback(runtime: AcpRuntime, reason: str) -> None:
+    """Set the build default's chat notice once its fallback start is up on the relay.
+
+    *reason* is the route reason of the start that fell back, read before the respawn
+    re-resolved the route. The notice names kiro-cli, so it is set only when the
+    respawn ran on the relay, whether at once or after the extract repair.
+    """
+    from kiro_crew.acp import kas_build_default, kas_route
+
+    harness = getattr(runtime, "_harness", None)
     respawned = getattr(harness, "spawn_route", None)
     on_relay = respawned is not None and not getattr(respawned, "bundle", True)
     if reason == kas_route.REASON_BUILD_DEFAULT and harness is not None and on_relay:
         harness.engine_fallback_notice = kas_build_default.ENGINE_FALLBACK_NOTICE
-    return True
 
 
 async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
@@ -368,12 +414,25 @@ async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
     task the first child started would not stop -- the stale spec is reported as
     the failure, unretried: a second child beside a first one this handle still
     holds is exactly the leak the failed-start guard exists to prevent.
+
+    A start the Linux launcher refused with a ``transient`` verdict
+    (``sandbox.launcher_refusal``) takes the same one retry. The common one is the pin's
+    refusal of a config file another process saved (``kirocrew config set``) between the
+    pass and the pin, which the next pass and pin admit. The verdict is the stderr
+    drain's latch, which a temporary or incognito session that keeps no stderr ring
+    still sets. A second refusal propagates.
+
+    A remote-workspace handle takes neither retry: the failed start closed its relay, as
+    the KAS extract repair says, so a second child on this handle would serve no workspace.
     """
     from kiro_crew.agent import DerivedSpecStale
 
     try:
         await self._spawn_admitted()
     except DerivedSpecStale as first:
+        if getattr(self, "_remote_workspace", None):
+            # The failed start closed this handle's relay, so the next handle must retry.
+            raise AcpRuntimeError(str(first)) from first
         if not await self._revive_after_failed_start():
             logger.warning(
                 "acp_cold_start stage=rederive outcome=not_retried backend=%s reason=%s: "
@@ -387,6 +446,26 @@ async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
             "acp_cold_start stage=rederive outcome=retry backend=%s reason=%s",
             self._acp_backend or "kiro",
             first,
+        )
+        try:
+            await self._spawn_admitted()
+        except DerivedSpecStale as second:
+            raise AcpRuntimeError(str(second)) from second
+    except AcpRuntimeError:
+        # Read before the revive, which clears the latch. The failed start's cleanup
+        # settled the stderr drain before its kill, so the latch has seen every line
+        # the drain read.
+        if not getattr(self, "_launcher_transient_refusal", "") or getattr(
+            self, "_remote_workspace", None
+        ):
+            raise
+        if not await self._revive_after_failed_start():
+            raise
+        # No child text at INFO: the drain logs stderr at debug, and only when recording.
+        logger.info(
+            "acp_cold_start stage=launcher outcome=retry backend=%s: the launcher refused "
+            "the start with a transient verdict",
+            self._acp_backend or "kiro",
         )
         try:
             await self._spawn_admitted()
@@ -441,6 +520,7 @@ async def _revive_after_failed_start(self: AcpRuntime) -> bool:
         if still_running:
             return False
     self._scratch_dir = None
+    self._private_state_dir = None
     self._dead = False
     self._process_tree_confirmed_dead = False
     self._death_summary = None
@@ -455,6 +535,7 @@ async def _revive_after_failed_start(self: AcpRuntime) -> bool:
     self._saw_sandbox_init_failure = False
     self._saw_delegate_launch_failure = False
     self._kas_extract_server_path = ""
+    self._launcher_transient_refusal = ""
     self._saw_kas_engine_refusal = False
     runtime_death.retract(self)
     return True

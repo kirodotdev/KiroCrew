@@ -745,6 +745,7 @@ class TestAbnormalExitNotification:
         assert note["body"] == "The shell exited with code 137."
         assert note["group_key"] == "terminal-exit"
         assert note["status"] == 137
+        assert note["i18n"] == {"id": "terminal_exited_code", "params": {"code": 137}}
 
     @pytest.mark.asyncio
     async def test_the_note_names_nothing_about_the_session(self):
@@ -767,6 +768,26 @@ class TestAbnormalExitNotification:
         """asyncio reports a child killed by a signal as a negative code."""
         assert terminal._shell_failure_note(-9)[1] == ("The shell was killed by SIGKILL.")
         assert terminal._shell_failure_note(-250)[1] == ("The shell was killed by signal 250.")
+
+    @pytest.mark.parametrize(
+        ("status", "copy_id"),
+        [
+            (137, "terminal_exited_code"),
+            (-9, "terminal_exited_signal"),
+            (-250, "terminal_exited_signal_number"),
+        ],
+    )
+    def test_each_body_names_its_dashboard_copy(self, status, copy_id):
+        """The copy's English, filled with its params, is what the note stores."""
+        title, body, copy = terminal._shell_failure_note(status)
+        assert copy["id"] == copy_id
+        catalog = pathlib.Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        english = notes["systemNote"][f"{copy_id}_body"]
+        for name, value in copy["params"].items():
+            english = english.replace("{{%s}}" % name, str(value))
+        assert notes["systemNote"]["terminal_exited_title"] == title
+        assert english == body
 
     @pytest.mark.asyncio
     async def test_a_clean_exit_publishes_nothing(self):

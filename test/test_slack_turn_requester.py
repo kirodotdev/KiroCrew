@@ -27,6 +27,7 @@ def _slot(running: bool) -> MagicMock:
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=running)
     slot.key = "slot1"
+    slot.linked_session_key = "slack:t1"
     slot._queue = []
     slot.queue_append = MagicMock(return_value="q1")
     return slot
@@ -315,6 +316,7 @@ async def test_an_answered_question_card_takes_the_turn_back_from_its_requester(
     slot.task = asyncio.get_running_loop().create_future()
     note_turn_requester(slot.task, FRIEND)
     state = MagicMock(_slots={"chat-1": slot}, _agent_asks={})
+    state.get_slot = state._slots.get
     state.wait_agent_ask = AsyncMock(return_value={"status": status, "answers": {}})
     monkeypatch.setattr(ask_routes, "_attested_session", AsyncMock(return_value="dashboard:chat-1"))
     app = web.Application()

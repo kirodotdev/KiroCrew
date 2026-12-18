@@ -9,6 +9,7 @@ publication boundary. Shared links, slots and request builders live in
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -339,7 +340,9 @@ class TestAwaitBindingRegressions:
         req = _request("s1", key, {"s1": primary})
         state = req.app["state"]
         state.conversation_log = ConversationLog(tmp_path / "sessions")
-        state.conversation_log.update_metadata("dashboard:s1", {"title": "keep me"})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, "dashboard:s1", {"title": "keep me"}
+        )
         with patch("kiro_crew.dashboard.chat_handlers.sel"):
             response = await api_chat_slot_source_link_unlink(req)
         assert response.status == 200

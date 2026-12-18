@@ -24,6 +24,9 @@ export interface ConnectionMintState {
    *  the backend could reduce the URL to a string the oauth_endpoints.json
    *  loader would accept (query, fragment, port and userinfo are never sent). */
   rejected_endpoint?: string
+  /** The loopback port a Kiro Crew sign-in could not bind. Present only beside
+   *  reason === 'crew_oauth_callback_port_busy'. */
+  port?: number
   /** Opaque id of the backend row, unique across gateway restarts as well as
    *  within one process. Reported so a row can be told apart from its
    *  successor for the same provider. */
@@ -71,6 +74,10 @@ export interface ConnectionStatus {
    *  backend that drops a remote MCP entry's `oauth` block (KAS today). Present
    *  only when true. A caveat only: Connect stays, the mint runs on Kiro CLI. */
   backendLacksOauth?: boolean
+  /** True on a `backendLacksOauth` row that turning MCP sign-in by Kiro Crew on
+   *  would serve: its preview is off and can be turned on, and chats run on a
+   *  backend that reaches it. Present only when true. */
+  crewSignInOffered?: boolean
   /** True on a connected row while chats run on KAS. Present only when true. */
   signInInChat?: boolean
   /** True while Crew holds this sign-in: `dashboard.feature_previews.crew_oauth` on
@@ -92,6 +99,21 @@ export interface ConnectionStatus {
    *  `grantSharedWith` means "could not confirm sole ownership", not "unshared".
    *  Present only when true and the grant is present. */
   grantSharedUnconfirmed?: boolean
+  /** Why the last Connect ended: the mint's `reason`, else `failed` / `expired`.
+   *  Present while the mint table holds that failed or expired row, beside grant
+   *  files a failed check left on disk too. A tab that reloaded during the
+   *  Connect reads it here, since its own wait for the mint is gone. */
+  mintFailure?: string
+  /** The mint's `port`, beside `mintFailure` 'crew_oauth_callback_port_busy'. */
+  mintFailurePort?: number
+  /** True while this provider's mint is `minting` or `waiting`, whatever `status`
+   *  says: over grant files already on disk the row reads `connected` while it
+   *  runs. Present only when true. */
+  mintInFlight?: boolean
+  /** True while this provider's mint ended `granted`: a Connect proved a new grant.
+   *  The page ends a failed check's fence on it, from a read fetched after that
+   *  failure only. Present only when true. */
+  mintGranted?: boolean
 }
 
 /** Where a client-record half came from; `null` means not set anywhere. */

@@ -43,7 +43,7 @@ export function AgentStatusBadge({
   /** This build never offers the harness (Settings only). */
   notOffered?: boolean
   /** Every session start refuses this harness on this host, and whose fix it is (Settings only). */
-  refused?: '' | 'host' | 'setting'
+  refused?: AcpBackendProbe['sandbox_refusal']
 }) {
   if (notOffered) {
     return <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.word_not_offered')}</Badge>

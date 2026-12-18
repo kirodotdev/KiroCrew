@@ -43,6 +43,7 @@
  */
 
 import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export interface RouteHistoryPosition {
   canGoBack: boolean
@@ -272,6 +273,7 @@ export function _simulateReloadForTest(): void {
   maxIdx = loadMaxIdx()
   snapshot = { canGoBack: false, canGoForward: false }
 }
+registerModuleStateReset(_simulateReloadForTest)
 
 /** Test-only: reset module state between cases. */
 export function _resetRouteHistoryPositionForTest(): void {

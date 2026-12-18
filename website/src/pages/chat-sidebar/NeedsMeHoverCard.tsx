@@ -13,10 +13,11 @@
  *  row shown or answers 404/409, and the reply goes through `sendTurn`, the
  *  composer's own send. There is no approve-all and no standing grant. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useImeGuard } from '../../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { ArrowUp, Check, FileText, MessageCircleQuestionMark, Reply, ShieldCheck, X } from 'lucide-react'
 import { store, useAppDispatch, useAppSelector } from '../../store'
 import { capturePendingAskId, resolveApprovalRow } from '../../store/chatSlice'
@@ -35,12 +36,14 @@ import { ROW_META_CLS, ROW_STATUS_CLS } from '../../components/listShell'
 import { alreadyResolvedDecision, decisionVerdict, mintResponseId } from '../../components/chat-input/sharedDecision'
 import { toApiDecision } from '../../utils/approvalDecision'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import type { ChatSlot } from '../../types'
 import { crewApprovalDecidableHere } from '../../lib/crewMode'
 import { offeredReplyOptions } from '../chat/command-center/model'
 import { parseOptions } from '../../app-sdk/protocol'
-import { approvalKey, collectAsks, lastAssistantText, pickRecap, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
+import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
+import { pickRecap } from '../../types/sessionSummary'
 
 /** The pointer must rest this long on a row before the card opens. */
 export const OPEN_DELAY_MS = 350
@@ -162,43 +165,51 @@ export default function NeedsMeHoverLayer({ rootRef }: { rootRef: RefObject<HTML
 
   // Stand down when the local Crew is hidden, as every overlay layer does.
   useCloseWhenCrewHidden(!!target, close)
+  // Escape answers through the Escape stack (issue #25202), ranked with the
+  // flyouts: the card opens from a sidebar row, often inside the sidebar
+  // flyout, so as the newer layer it closes first and the flyout stays. From
+  // inside the card, Escape also hands focus back to its row.
+  useEscapeLayer(!!target, e => {
+    if (e.isComposing) return 'yield'
+    const inCard = !!cardRef.current?.contains(document.activeElement)
+    // A row that needs nothing renders no card: close quietly, and let the
+    // press reach the layer below.
+    if (!cardRef.current) { close(); return 'pass' }
+    close(inCard)
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   useEffect(() => {
     if (!target) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !cardRef.current?.contains(document.activeElement)) close() }
     // A press anywhere outside the card closes it, even with a draft (the draft is kept
     // per row). A press on non-focusable space blurs to nothing, so `onBlur` never sees it.
     // Bubble phase: the card's capture handler has marked a press inside it by then.
     const onDown = (e: PointerEvent) => { if (e !== pressInCard.current) close() }
-    window.addEventListener('keydown', onKey)
     window.addEventListener('pointerdown', onDown)
     return () => {
-      window.removeEventListener('keydown', onKey)
       window.removeEventListener('pointerdown', onDown)
     }
   }, [target, close])
 
   return (
     <OverlayPortal>
-      {/* `wait`: the exiting card unmounts before the next mounts, so only one holds `cardRef`. */}
-      <AnimatePresence mode="wait">
-        {target && (
-          <NeedsMeCard
-            key={target.key}
-            identity={target.key}
-            drafts={drafts.current}
-            inFlight={inFlight.current}
-            row={target.row}
-            focusReply={target.focusReply}
-            cardRef={cardRef}
-            draftRef={draftRef}
-            // Resting on the card also cancels a swap armed by a row the pointer crossed on the way.
-            onPointerEnter={clearTimers}
-            onPointerLeave={scheduleClose}
-            onPointerDownCapture={e => { pressInCard.current = e.nativeEvent }}
-            onClose={close}
-          />
-        )}
-      </AnimatePresence>
+      {/* The card exists exactly while `target` is set: no exit animation holds it on screen. */}
+      {target && (
+        <NeedsMeCard
+          key={target.key}
+          identity={target.key}
+          drafts={drafts.current}
+          inFlight={inFlight.current}
+          row={target.row}
+          focusReply={target.focusReply}
+          cardRef={cardRef}
+          draftRef={draftRef}
+          // Resting on the card also cancels a swap armed by a row the pointer crossed on the way.
+          onPointerEnter={clearTimers}
+          onPointerLeave={scheduleClose}
+          onPointerDownCapture={e => { pressInCard.current = e.nativeEvent }}
+          onClose={close}
+        />
+      )}
     </OverlayPortal>
   )
 }
@@ -315,19 +326,25 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
       style={{ width: CARD_WIDTH, left: pos?.left ?? -9999, top: pos?.top ?? 0 }}
       initial={{ opacity: 0, x: -4 }}
       animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0, x: -4 }}
       transition={{ duration: 0.12 }}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       onPointerDownCapture={onPointerDownCapture}
-      onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(true) } }}
       // Close only when focus lands on a real element elsewhere. A click on the card's
       // own text (no tabIndex) blurs to nothing, and must not throw away a half-typed reply.
       onBlur={e => { const to = e.relatedTarget as Node | null; if (to && !e.currentTarget.contains(to) && to !== row) onClose() }}
     >
       <span aria-hidden className="absolute -left-[6px] w-[10px] h-[10px] rotate-45 bg-card border-l border-b border-border" style={{ top: pos?.nub ?? 22 }} />
-      <div className="px-3.5 pt-3 pb-2.5 border-b border-border shrink-0">
-        <div className="text-[13px] leading-[18px] font-semibold text-text-strong truncate">{title}</div>
+      <div className="px-3.5 pt-3 pb-2.5 border-b border-border shrink-0 flex items-center gap-2">
+        <div className="min-w-0 flex-1 text-[13px] leading-[18px] font-semibold text-text-strong truncate">{title}</div>
+        <button
+          type="button"
+          aria-label={t('pages.chatSidebar.needsMeCard.close')}
+          className="shrink-0 -mr-1 p-1 rounded text-muted hover:text-text hover:bg-bg-hover"
+          onClick={() => onClose(true)}
+        >
+          <X size={14} aria-hidden />
+        </button>
       </div>
 
       <section className="px-3.5 py-2.5 border-b border-border shrink-0" aria-labelledby="needs-me-recap">
@@ -384,14 +401,14 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
   const { t } = useTranslation()
   const box = 'rounded-lg bg-bg-hover px-2 py-[7px] text-[12px] leading-[16px]'
   if (ask.kind === 'approval') {
-    const tool = ask.tool || t('pages.chatSidebar.needsMeCard.unknown_tool')
+    const tool = showInvisible(ask.tool || t('pages.chatSidebar.needsMeCard.unknown_tool'))
     const done = outcome && outcome !== 'pending' && outcome !== 'error' ? outcome
       : ask.resolved ? (ask.resolved === 'stale' ? 'expired' : ask.resolved.startsWith('approved') ? 'elsewhere_approved' : 'elsewhere_denied') : undefined
     return (
       <li className={box} data-testid="needs-me-ask" data-kind="approval">
         <div className="flex items-center gap-2 min-w-0"><KindPill kind="approval" muted={!!done} /><span className="font-medium text-text-strong truncate">{tool}</span></div>
-        {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{ask.purpose}</div>}
-        <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{ask.command || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
+        {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{showInvisible(ask.purpose)}</div>}
+        <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{showInvisible(ask.command) || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5 min-h-6" aria-live="polite">
           {done === 'approved' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ok-text"><Check size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.approved')}</span>}
           {done === 'denied' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-danger-text"><X size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.denied')}</span>}

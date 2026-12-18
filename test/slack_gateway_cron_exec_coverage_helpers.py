@@ -13,6 +13,8 @@ from contextlib import ExitStack, asynccontextmanager
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from cron_gate_pool_stub import inline_cron_gate_pool
+
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cron import CronJob
 from kiro_crew.slack import gateway as gw
@@ -129,11 +131,8 @@ async def _cron_cb(
     with ExitStack() as stack:
         for patcher in (
             patch.object(gw.CronService, "create", AsyncMock(side_effect=_create)),
-            # No executor patch: the fire-time gate does not resolve a pool from
-            # this module -- it goes through run_in_cron_gate_pool, which owns its
-            # own bounded pool. `vet_job_at_fire_time` is still patched below, so the
-            # gate submits a trivial callable and returns immediately.
             patch.object(gw, "vet_job_at_fire_time", _vet),
+            inline_cron_gate_pool(),
             patch.object(gw, "sel", lambda: _sel),
             patch.object(gw, "run_command_sandboxed", _sandboxed(command_result)),
             patch.object(gw, "run_script_sandboxed", _sandboxed(script_result)),

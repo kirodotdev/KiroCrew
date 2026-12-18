@@ -58,12 +58,13 @@ vi.mock('../components/settings', async importOriginal => {
 })
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
 
 function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=transcript']}><Provider store={createTestStore()}><QueryClientProvider client={qc}>{ui}</QueryClientProvider></Provider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=transcript']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider>{ui}</UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
 }
 
 async function rowAfterLoad(persisted: unknown) {
@@ -84,7 +85,7 @@ describe('ChatPanel settings – Preferred Reply Language', () => {
   // The backend accepts exactly '' plus these codes (config.sections.PREFERRED_LANGUAGES).
   it('offers auto first, then every shipped UI language by its own name', async () => {
     const row = await rowAfterLoad('')
-    expect(row.options).toEqual(['', 'en', 'zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'ko', 'it'])
+    expect(row.options).toEqual(['', 'en', 'zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'tr', 'ko', 'it'])
     expect(row.optionLabels?.[0]).toBe('Auto (match my message)')
     expect(row.optionLabels?.[2]).toBe('简体中文')
     expect(row.optionLabels).toHaveLength(row.options!.length)

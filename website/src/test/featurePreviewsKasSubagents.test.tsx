@@ -17,7 +17,8 @@ import { PREVIEW_KAS_SUBAGENTS, previewFlagConfigPath } from '../utils/previewFl
 import { applyLockedControls, LOCKED_FEATURE_PREVIEWS } from '../utils/editionLocks'
 
 // One sentence: the info tip beside it carries what each part means.
-const LINE = 'On KAS, the default agent runs quick sub-agents inside the engine, and some agent permissions are read the way kiro-cli reads them, in chats and sub-agents started after you switch this.'
+/** The row's one visible line: the permission change a click makes. The rest is in its tip. */
+const LINE = "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved."
 
 function WithSync() {
   usePreviewFlagServerSync()

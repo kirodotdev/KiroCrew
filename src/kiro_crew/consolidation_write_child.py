@@ -464,7 +464,12 @@ class _ChildState:
             log = self.logs[sessions_dir] = ConversationLog(Path(sessions_dir))
         return log
 
-    def store_for(self, db_path: str, embedding_dim: int | None) -> Any:
+    def store_for(self, db_path: str, embedding_dim: int | None, *, follower: bool = False) -> Any:
+        """The kept store for *db_path*, opened on first use.
+
+        *follower* opens it with a read-only memory index
+        (``memory_index.store_index``, "Follower"): a recall-pool child's.
+        """
         store = self.stores.pop(db_path, None)
         if (
             store is not None
@@ -492,6 +497,8 @@ class _ChildState:
                 store = declared_store(path, store_id=name, config=cfg, embedding_dim=dim)
             else:
                 store = VectorMemoryStore(path, config=cfg, embedding_dim=dim)
+            if follower:
+                store._index_follower = True
             store.init()
             self._route_embeds(store)
         else:
@@ -613,6 +620,7 @@ def _run_job(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
     args = job.get("args") or {}
     # Lesson rows the job changed, by kind; the gateway announces them.
     lesson_changes: dict[str, int] = {}
+    frame: dict[str, Any]
     try:
         if job["kind"] == "structured":
             visible = args.get("visible_keys")
@@ -640,32 +648,23 @@ def _run_job(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
         else:
             return {"ok": False, "kind": "error", "message": f"unknown job kind {job['kind']!r}"}
     except _LeaseLostMidRun:
-        return {"ok": False, "kind": "lease_lost", "committed": commit_state.committed}
+        frame = {"ok": False, "kind": "lease_lost"}
     except _PersistenceDisabledMidRun:
-        return {"ok": False, "kind": "persistence_disabled", "committed": commit_state.committed}
+        frame = {"ok": False, "kind": "persistence_disabled"}
     except TranscriptBusy as exc:  # before its base class
-        return {
-            "ok": False,
-            "kind": "busy",
-            "message": str(exc),
-            "committed": commit_state.committed,
-        }
+        frame = {"ok": False, "kind": "busy", "message": str(exc)}
     except TranscriptWithheld as exc:
-        return {
-            "ok": False,
-            "kind": "withheld",
-            "message": str(exc),
-            "committed": commit_state.committed,
-        }
+        frame = {"ok": False, "kind": "withheld", "message": str(exc)}
     except Exception as exc:  # noqa: BLE001 - relayed; the gateway reruns the job itself
         logger.warning("Consolidation write job failed", exc_info=True)
-        return {
-            "ok": False,
-            "kind": "error",
-            "message": f"{type(exc).__name__}: {exc}",
-            "committed": commit_state.committed,
-        }
-    return {"ok": True, "committed": commit_state.committed, "lesson_changes": lesson_changes}
+        frame = {"ok": False, "kind": "error", "message": f"{type(exc).__name__}: {exc}"}
+    else:
+        frame = {"ok": True}
+    frame["committed"] = commit_state.committed
+    # A fence or an error after a lesson change still reports it, for the gateway to announce.
+    if frame["ok"] or lesson_changes:
+        frame["lesson_changes"] = lesson_changes
+    return frame
 
 
 def facets_to_json(facets: Any) -> dict[str, Any] | None:

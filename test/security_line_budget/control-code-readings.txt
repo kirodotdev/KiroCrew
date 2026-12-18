@@ -1,0 +1,2 @@
++101
+The credential plan in redaction.py reads a whole text holding a control character once more for each reader of terminal control codes (a terminal, a renderer of the marked seven-bit codes, a page), beside its default-ignorable reading. One helper there builds a reader's view of the text, with the offset map and the struck-out pairs that come from the same read. text_redaction.py marks a stream's calls so the plan gives a stream's windows none of those readings. The patterns themselves live in terminal_safe.py, outside this package.

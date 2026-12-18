@@ -60,76 +60,162 @@ Design of record, including what each later phase moves in here:
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-# One name, because one name has a consumer: the dashboard handler that serves
-# ``GET /api/acp-backends``. The record types and the per-id projection stay inside
-# :mod:`kiro_crew.agent_sdk.backend_cards`, which is where the tests about them
-# reach for them -- a facade export nobody imports is a promise this boundary would
-# have to keep for no one.
-from kiro_crew.agent_sdk.backend_cards import card_payload
-from kiro_crew.agent_sdk.backend_install import (
-    CACHE_TTL_SECONDS,
-    COMPONENT_CLAUDE_ACP_ADAPTER,
-    COMPONENT_CLAUDE_CODE_CLI,
-    COMPONENT_KIRO_CLI,
-    INSTALLED,
-    MISSING,
-    UNKNOWN,
-    BackendInstallState,
-    clear_probe_cache,
-    forget_for_recheck,
-    probe_backend,
-    probe_backends,
-)
+# The backend registry loads with the facade, as it always has: its split-out modules
+# (``backends_sessions``, ``backends_launch`` and the rest) import it back while they
+# load, so it must be loaded before any of them, whichever one a caller imports
+# first. Every process that imports the facade loads it anyway (``acp_backends``).
 from kiro_crew.agent_sdk.backends import (
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
 )
-from kiro_crew.agent_sdk.capabilities import (
-    MODEL_NAMESPACE_ACP,
-    UNKNOWN_BACKEND_CAPABILITIES,
-    SessionCapabilities,
-    capabilities_for,
-    capabilities_of,
-    capture_prompt_timeout,
-)
-from kiro_crew.agent_sdk.context import (
-    CONTEXT_EVENT_AGENT_CHANGED,
-    CONTEXT_EVENT_CLEAR,
-    CONTEXT_EVENT_COMPACTION,
-    CONTEXT_EVENT_COMPLETED,
-    CONTEXT_EVENT_TEXT,
-    CONTEXT_EVENT_TOOL,
-    ContextPromptProvider,
-    ContextStreamEvent,
-)
-from kiro_crew.agent_sdk.drivers.acp import (
-    context_provider_of,
-    finish_suspended_spawn,
-    kas_engine_gap,
-    kas_engine_start_verdict,
-    kas_engine_unsupported_reason,
-    kas_engine_verdict,
-    kas_session_spec,
-    kas_start_was_refused,
-    spec_with_default_crew_servers,
-    spec_withholds_server_whole,
-)
-from kiro_crew.agent_sdk.host_auth import (
-    UNKNOWN_AGENT_AUTH,
-    AgentAuthDeclaration,
-    AgentInteractiveLogin,
-    declaration_for,
-    entitlement_label,
-    signs_in_separately,
-)
-from kiro_crew.agent_sdk.native_commands import NativeCommandBatch, run_kiro_native_commands
+
+#: Every other name the facade re-exports, by the submodule that defines it. Each loads on
+#: first use (:func:`__getattr__`, PEP 562): importing the facade runs none of them, so a
+#: process that only needs one name, or none, does not hold the backend registry, the
+#: driver and the install probes for its whole life. ``TYPE_CHECKING`` below imports
+#: the same names for the type checker; ``test_agent_sdk_lazy_facade`` keeps the two equal.
+_LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
+    # One name, because one name has a consumer: the dashboard handler that serves
+    # ``GET /api/acp-backends``. The record types and the per-id projection stay inside
+    # :mod:`kiro_crew.agent_sdk.backend_cards`, which is where the tests about them
+    # reach for them -- a facade export nobody imports is a promise this boundary would
+    # have to keep for no one.
+    "backend_cards": ("card_payload",),
+    "backend_install": (
+        "CACHE_TTL_SECONDS",
+        "COMPONENT_CLAUDE_ACP_ADAPTER",
+        "COMPONENT_CLAUDE_CODE_CLI",
+        "COMPONENT_KIRO_CLI",
+        "INSTALLED",
+        "MISSING",
+        "UNKNOWN",
+        "BackendInstallState",
+        "clear_probe_cache",
+        "forget_for_recheck",
+        "probe_backend",
+        "probe_backends",
+    ),
+    "capabilities": (
+        "MODEL_NAMESPACE_ACP",
+        "UNKNOWN_BACKEND_CAPABILITIES",
+        "SessionCapabilities",
+        "capabilities_for",
+        "capabilities_of",
+        "capture_prompt_timeout",
+    ),
+    "context": (
+        "CONTEXT_EVENT_AGENT_CHANGED",
+        "CONTEXT_EVENT_CLEAR",
+        "CONTEXT_EVENT_COMPACTION",
+        "CONTEXT_EVENT_COMPLETED",
+        "CONTEXT_EVENT_TEXT",
+        "CONTEXT_EVENT_TOOL",
+        "ContextPromptProvider",
+        "ContextStreamEvent",
+    ),
+    "drivers.acp": (
+        "context_provider_of",
+        "finish_suspended_spawn",
+        "kas_engine_gap",
+        "kas_engine_start_verdict",
+        "kas_engine_unsupported_reason",
+        "kas_engine_verdict",
+        "kas_session_spec",
+        "kas_start_was_refused",
+        "spec_with_default_crew_servers",
+        "spec_withholds_server_whole",
+    ),
+    "host_auth": (
+        "UNKNOWN_AGENT_AUTH",
+        "AgentAuthDeclaration",
+        "AgentInteractiveLogin",
+        "declaration_for",
+        "entitlement_label",
+        "signs_in_separately",
+    ),
+    "native_commands": ("NativeCommandBatch", "run_kiro_native_commands"),
+}
+_LAZY_MODULE = {name: module for module, names in _LAZY_EXPORTS.items() for name in names}
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from kiro_crew.agent_sdk.backend_cards import card_payload
+    from kiro_crew.agent_sdk.backend_install import (
+        CACHE_TTL_SECONDS,
+        COMPONENT_CLAUDE_ACP_ADAPTER,
+        COMPONENT_CLAUDE_CODE_CLI,
+        COMPONENT_KIRO_CLI,
+        INSTALLED,
+        MISSING,
+        UNKNOWN,
+        BackendInstallState,
+        clear_probe_cache,
+        forget_for_recheck,
+        probe_backend,
+        probe_backends,
+    )
+    from kiro_crew.agent_sdk.capabilities import (
+        MODEL_NAMESPACE_ACP,
+        UNKNOWN_BACKEND_CAPABILITIES,
+        SessionCapabilities,
+        capabilities_for,
+        capabilities_of,
+        capture_prompt_timeout,
+    )
+    from kiro_crew.agent_sdk.context import (
+        CONTEXT_EVENT_AGENT_CHANGED,
+        CONTEXT_EVENT_CLEAR,
+        CONTEXT_EVENT_COMPACTION,
+        CONTEXT_EVENT_COMPLETED,
+        CONTEXT_EVENT_TEXT,
+        CONTEXT_EVENT_TOOL,
+        ContextPromptProvider,
+        ContextStreamEvent,
+    )
+    from kiro_crew.agent_sdk.drivers.acp import (
+        context_provider_of,
+        finish_suspended_spawn,
+        kas_engine_gap,
+        kas_engine_start_verdict,
+        kas_engine_unsupported_reason,
+        kas_engine_verdict,
+        kas_session_spec,
+        kas_start_was_refused,
+        spec_with_default_crew_servers,
+        spec_withholds_server_whole,
+    )
+    from kiro_crew.agent_sdk.host_auth import (
+        UNKNOWN_AGENT_AUTH,
+        AgentAuthDeclaration,
+        AgentInteractiveLogin,
+        declaration_for,
+        entitlement_label,
+        signs_in_separately,
+    )
+    from kiro_crew.agent_sdk.native_commands import NativeCommandBatch, run_kiro_native_commands
+
+else:
+
+    def __getattr__(name: str) -> Any:
+        """Load a re-exported *name* from its submodule on first use, then keep it."""
+        module = _LAZY_MODULE.get(name)
+        if module is None:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = getattr(import_module(f"{__name__}.{module}"), name)
+        globals()[name] = value
+        return value
+
+    def __dir__() -> list[str]:
+        """The module's names, the lazy re-exports included before their first use."""
+        return sorted(set(globals()) | set(_LAZY_MODULE))
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
 
     from kiro_crew.acp.client_spawn_env import CodexCliResolution
     from kiro_crew.acp.managed_agent_shadow import AgentNameClaim
@@ -176,6 +262,23 @@ def is_harness_web_fetch(tool_id: str) -> bool:
     return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("web_fetch", ())
 
 
+def is_claude_file_write(tool_id: str) -> bool:
+    """Whether *tool_id* names a claude file-write built-in (``claude#NotebookEdit``)."""
+    from kiro_crew.acp.harness_tool_names import CLAUDE_TOOL_IDS_BY_KIRO_TOOL, split_harness_tool_id
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    backend, name = split_harness_tool_id(tool_id) or ("", "")
+    return backend == ACP_BACKEND_CLAUDE and name in CLAUDE_TOOL_IDS_BY_KIRO_TOOL["fs_write"]
+
+
+def is_harness_subagent(tool_id: str) -> bool:
+    """Whether *tool_id* (``<backend>#<tool>``) names its harness's own sub-agent tool."""
+    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_TABLES, split_harness_tool_id
+
+    tool = split_harness_tool_id(tool_id)
+    return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("use_subagent", ())
+
+
 def published_stderr_tail(
     lines: list[str], sep: str, last: int, redact: Callable[[str], str] | None = None
 ) -> str:
@@ -215,6 +318,16 @@ def take_batch_guard_refusal(client: Any, request_id: Any) -> str | None:
     return take_client_refusal(client, request_id)
 
 
+def take_floor_refusal(client: Any, request_id: Any) -> str | None:
+    """The security floor's reason for the approval *client* just refused, taken once.
+
+    The floor's twin of :func:`take_batch_guard_refusal`, read from its own store so
+    a floor refusal is never taken for a guard one. Imported lazily, as above."""
+    from kiro_crew.acp.batch_guard import FLOOR_REFUSALS, take_client_refusal
+
+    return take_client_refusal(client, request_id, store=FLOOR_REFUSALS)
+
+
 def batch_guard_refusal_outcome(reason: str | None) -> tuple[str, dict[str, str] | None]:
     """The ``(outcome, metadata)`` an audit row should carry for a refused approval:
     the guard's own labels when *reason* is a kept guard reason, the transport-floor
@@ -240,6 +353,22 @@ def harness_id_tool_name(tool_id: str) -> str:
 
     parts = split_harness_tool_id(tool_id)
     return parts[1] if parts else ""
+
+
+def claude_fused_mcp_tool(stamp: str, server: str, servers: Iterable[str]) -> str:
+    """The tool half of claude-agent-acp's ``mcp__<server>__<tool>`` *stamp*, or ""
+    when *server* is not one of *servers*. Imported lazily, as above."""
+    from kiro_crew.acp.harness_tool_names import claude_fused_mcp_tool as fused
+
+    return fused(stamp, server, servers)
+
+
+def cached_mcp_tool_names(server: str) -> list[str] | None:
+    """The tool names the MCP probe cache lists for *server*, or ``None`` when it
+    holds no list. Imported lazily, as above."""
+    from kiro_crew.acp.kas_hook_mcp import cached_mcp_tool_names as cached
+
+    return cached(server)
 
 
 def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:
@@ -277,9 +406,12 @@ __all__ = [
     "resolve_codex_cli",
     "session_start_concurrency",
     "take_batch_guard_refusal",
+    "take_floor_refusal",
     "batch_guard_refusal_outcome",
     "mcp_call_arguments",
+    "cached_mcp_tool_names",
     "harness_id_tool_name",
+    "claude_fused_mcp_tool",
     "watch_agent_turns",
     "tool_row_text",
     "agents_dir_competing_claim",

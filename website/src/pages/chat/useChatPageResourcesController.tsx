@@ -53,6 +53,7 @@ import {
   sourceSelection,
   type RevealedSources,
   type SourceLinkKind,
+  withGitlabUrlRoot,
   withSourceSelection,
 } from '../../utils/pullRequestLinks'
 import type { ResizeInfo } from '../../utils/resizeImage'
@@ -66,6 +67,7 @@ import {
   holdComposerSend,
   registerComposerUpload,
   finishComposerAttachment,
+  landComposerAttachments,
   releaseComposerSend,
   reportComposerUploadProgress,
   unregisterComposerUpload,
@@ -80,7 +82,7 @@ interface ChatPageResourcesComposerPorts {
   drafts: MutableRef<Record<string, string>>
   currentProjectRef: MutableRef<string | undefined>
   voiceCaretRef: MutableRef<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRef<number | null>
+  voicePendingCaretRef: MutableRef<number | { start: number; end: number } | null>
   saveDrafts: () => void
   /** True while the composer is locked (a memory-mode switch in flight):
    *  composer drops, pastes and attachments are refused. */
@@ -201,7 +203,8 @@ export function useChatPageResourcesController({
     showActionError(i18nT('pages.chatPage.source_hosts_failed_reason', { reason: errMessage(sourceHostError) || i18nT('pages.chatPage.unknown_error') }))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one notice per failure
   }, [sourceHostErrorAt])
-  const sourceHosts = sourceHostCfg?.gitlab_hosts ?? []
+  const gitlabSourceHosts = sourceHostCfg?.gitlab_hosts
+  const sourceHosts = useMemo(() => gitlabSourceHosts ?? [], [gitlabSourceHosts])
   const jiraSourceHosts = sourceHostCfg?.jira_hosts ?? []
   const githubSourceHosts = sourceHostCfg?.github_hosts ?? []
   const bitbucketServerSourceHosts = sourceHostCfg?.bitbucket_server_hosts ?? []
@@ -280,8 +283,18 @@ export function useChatPageResourcesController({
   // silent swap one page load later.
   const [revealedSources, setRevealedSources] = useState<RevealedSources>(loadRevealedSources)
   const revealedForSlot = activeSlot ? revealedSources[activeSlot] : undefined
-  const revealedChange = revealedForSlot?.change ?? null
-  const revealedIssue = revealedForSlot?.issue ?? null
+  // A reveal restored from storage was parsed without the allowlist, so its
+  // GitLab URL root is resolved here before its project path is read.
+  const storedChange = revealedForSlot?.change
+  const storedIssue = revealedForSlot?.issue
+  const revealedChange = useMemo(
+    () => (storedChange ? withGitlabUrlRoot(storedChange, sourceHosts) : null),
+    [storedChange, sourceHosts],
+  )
+  const revealedIssue = useMemo(
+    () => (storedIssue ? withGitlabUrlRoot(storedIssue, sourceHosts) : null),
+    [storedIssue, sourceHosts],
+  )
   // The pull requests the user closed from the Changes strip, per slot. A slot
   // this window has not written is read from storage when it is shown; a close
   // or a reopen writes storage and keeps the slot's new list here.
@@ -713,7 +726,7 @@ export function useChatPageResourcesController({
     setUploading(true)
     holdComposerSend(requestSlot)
     // A memory-mode switch can replace the slot while the capture runs; the pin
-    // keeps its successor resolvable so a failure is reported where it lives.
+    // keeps its successor resolvable so the file or a failure lands where it lives.
     pinSlotSuccession(requestSlot)
     let completedPaths: string[] = []
     try {
@@ -733,8 +746,12 @@ export function useChatPageResourcesController({
         m => showActionError(m),
       )
     } finally {
+      // Where the slot lives once a switch has committed; until then that switch
+      // collects what lands in `requestSlot`. The hold stays where it was taken.
+      const landing = resolveSlotSuccession(requestSlot, { committedOnly: true }) ?? requestSlot
       releaseSlotSuccession(requestSlot)
-      finishComposerAttachment(requestSlot, completedPaths)
+      landComposerAttachments(landing, completedPaths)
+      releaseComposerSend(requestSlot)
       setUploading(false)
     }
   }, [activeSlotRef, setUploading, showActionError, reportAttachmentFailure])
@@ -878,11 +895,14 @@ export function useChatPageResourcesController({
           setResizedInfo(prev => ({ ...prev, ...res.resizedByPath }))
         }
       } catch (err) {
-        // A cancel the user asked for is not a failure. Without this branch the
-        // blanket message blames file type and a 50 MB cap for a 150 MB
-        // recording the user deliberately stopped.
+        // A cancel the user asked for is not a failure. A refusal of the file
+        // itself returns as `res.error` above, so a throw here is the transport
+        // or the session, never the file's type or size. A transport reject is
+        // a TypeError reading "Failed to fetch", which is not user-facing copy.
         if ((err as Error | undefined)?.name !== 'AbortError') {
-          failure = i18nT('pages.chatPage.upload_failed_check_file_type_and_size_max_50_mb')
+          const message = (err as Error | undefined)?.message
+          const reason = !message || err instanceof TypeError ? i18nT('pages.chatPage.connection_error') : message
+          failure = i18nT('pages.chatPage.upload_failed_error', { error: reason })
         }
       } finally {
         // Where THIS upload lives now: the replacement when a memory-mode switch

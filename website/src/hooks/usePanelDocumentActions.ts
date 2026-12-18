@@ -4,10 +4,10 @@ import type { QueryClient } from '@tanstack/react-query'
 import { api, type MemberRosterRow } from '../api/client'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
-import { clearInlineDraft, getInlineDraft, type usePanelTabs } from './usePanelTabs'
+import { clearInlineDraft, fileTabId, getInlineDraft, type usePanelTabs } from './usePanelTabs'
 import { i18nT } from '../i18n/t'
 import type { Artifact } from '../types'
-import { fetchFileRead, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../utils/fileReadQuery'
+import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../utils/fileReadQuery'
 import { announceDashboardPreviewOpened, dashboardPreviewRef, dashboardPreviewTargetFromRef } from '../utils/dashboardPreview'
 import { errMessage } from '../utils/thunkError'
 import { optsForReplace } from '../pages/chat/replaceGuard'
@@ -105,7 +105,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       const { text, ok, status, binary } = read
       if (!ok && status !== 404) {
         // Read failure — nothing in the viewer to lose, so the notice hands off.
-        showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: filePath, reason: i18nT('pages.chatPage.http_status', { status }) }))
+        showActionError(fileReadFailureMessage(filePath, read))
         return
       }
       // A 404 is a real answer about the file (it is not on disk), so the
@@ -148,7 +148,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       ])
       const { text, ok, status, binary } = read
       if (!ok && status !== 404) {
-        showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: filePath, reason: i18nT('pages.chatPage.http_status', { status }) }))
+        showActionError(fileReadFailureMessage(filePath, read))
         return
       }
       const body = ok ? text : i18nT('pages.chatPage.file_not_found_on_disk_it_may_have_been_moved_or')
@@ -206,7 +206,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       api.recordArtifactReference(slug, slot)
         .then(() => {
           // Re-run the involvement scan so the row moves sections live.
-          queryClient.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
+          queryClient.invalidateQueries({ queryKey: ['artifacts', 'session-records', slot] })
         })
         .catch((e) => {
           // An incognito slot answers 403 by design; anything else -- an
@@ -248,7 +248,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
     // buffer for a path — the coexisting `wtdiff:` tab (#9695) is a read-only
     // working-tree diff, so there is no second editor to reconcile and no
     // sibling save to race. Best-effort: a tab not open right now is not found.
-    tabsCtl.patchTab(`file:${filePath}`, { savedContent: content })
+    tabsCtl.patchTab(fileTabId(filePath), { savedContent: content })
     // Reconcile the inline-preview draft for the SAVING slot (drafts are
     // slot+path keyed). Clear it ONLY if it still equals what we just saved -
     // if the user typed more while the write was in flight, the draft now holds

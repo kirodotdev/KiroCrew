@@ -9,8 +9,8 @@ failed is retried).
 
 It never starts the relay. Turning Remote Control on takes a gateway restart, as
 ``restart=True`` on the field says. The guard does nothing when the relay was not
-selected at boot. It reads only the setting. The gateway may also hand it one
-callback to run the first time the relay connects
+selected at boot. It reads the setting and the relay settings config names. The
+gateway may also hand it one callback to run the first time the relay connects
 (:mod:`~kiro_crew.remote_control.default_notice`).
 """
 
@@ -39,6 +39,25 @@ _CONNECTED = "connected"
 #: ...and this while a running client is starting or reconnecting, so it connects
 #: on its own with no restart.
 _STARTING = "starting"
+#: The provider's state when the relay refused to start on a bind it cannot reach.
+_STOPPED = "stopped"
+#: The client's state once it stopped itself on a failure it does not retry, such as
+#: a lease refusal.
+_ERROR = "error"
+#: The relay's lease settings (``tunnel.relay_lease_*``), each restart-marked: the
+#: client reads them once, when it starts.
+_LEASE_SETTINGS = ("lease_url", "lease_credential", "lease_token_type", "lease_region")
+
+
+def _passes(settings: Any) -> bool:
+    """Whether the relay's own settings check at start accepts *settings*."""
+    from kiro_crew.relay_client.provider import RelaySettingsError
+
+    try:
+        settings.validate()
+    except RelaySettingsError:
+        return False
+    return True
 
 
 def _relay_http_idle(provider: Any) -> bool:
@@ -75,6 +94,9 @@ class RemoteControlGuard:
         #: (:meth:`on_config`). True at install: the guard exists only when the
         #: relay was selected at boot.
         self._requested = requested
+        #: The relay settings config names, as the watcher last applied them
+        #: (:meth:`on_config`); ``None`` until it applies one.
+        self._named: Any = None
         self._poll = poll_seconds
         self._task: Optional[asyncio.Task[None]] = None
         self._lock = asyncio.Lock()
@@ -101,11 +123,41 @@ class RemoteControlGuard:
         The off edge of ``tunnel.relay_enabled`` is deliberately live; the on edge
         is boot-only. This applier only records the value, and the guard acts on it
         only to stop the relay (:meth:`_act`), never to start it, so ``restart=True``
-        on the field stays true for turning it on.
+        on the field stays true for turning it on. It also keeps the relay settings
+        config names, for :meth:`settings_moved`.
         """
+        from kiro_crew.relay_client.provider import RelaySettings
         from kiro_crew.remote_control.hosting import relay_requested
 
         self._requested = relay_requested(change.new.tunnel)
+        self._named = RelaySettings.from_config(change.new)
+
+    def settings_moved(self) -> bool:
+        """Whether config names other lease settings than the relay started on.
+
+        Only a restart adopts them: a relay that a lease refusal stopped stays
+        stopped after the setting is fixed, until a restart. Saved settings the
+        relay's own check refuses do not count: a restart would meet that refusal.
+        """
+        named, started = self._named, self._provider.settings
+        return (
+            named is not None
+            and any(getattr(named, name) != getattr(started, name) for name in _LEASE_SETTINGS)
+            and _passes(named)
+        )
+
+    def refused_on_settings(self) -> bool:
+        """Whether the relay's own settings check refused the settings it started on.
+
+        The check runs first at start, so a restart on settings that pass gets past
+        it; a start refused past it (a bind it cannot reach) meets its refusal again.
+        """
+        return not _passes(self._provider.settings)
+
+    def stop_reason(self) -> str:
+        """Why the relay stopped for good, as the Tunnel tile says it; "" otherwise."""
+        snapshot = self._provider.status_snapshot() or {}
+        return str(snapshot.get("error") or "") if snapshot.get("state") == _ERROR else ""
 
     async def running(self) -> bool:
         """Whether a relay client exists now, connected, starting or failed.
@@ -121,6 +173,17 @@ class RemoteControlGuard:
         state = await self._provider.ensure_available(install=False)
         return state == _CONNECTED
 
+    async def waits_for_restart(self) -> bool:
+        """Whether no relay client runs and none was refused at start, so a restart starts one.
+
+        True once an off stopped the relay. A start the relay refused (a bind it cannot
+        reach, a setting it cannot use) keeps its error; a restart meets it again unless
+        config has since named settings that pass (:meth:`refused_on_settings`).
+        """
+        if await self.running():
+            return False
+        return not (self._provider.status_snapshot() or {}).get("error")
+
     async def connecting(self) -> bool:
         """Whether the client is still starting, so it connects on its own.
 
@@ -129,6 +192,20 @@ class RemoteControlGuard:
         """
         snapshot = self._provider.status_snapshot() or {}
         return snapshot.get("state") == _STARTING
+
+    def cannot_host_yet(self) -> bool:
+        """Whether a default-on personal relay waits on this Crew's own sign-in or account.
+
+        The running provider's settings must be personal by default. A bind the relay
+        cannot reach (``stopped``) is excluded: no sign-in helps there.
+        """
+        snapshot = self._provider.status_snapshot() or {}
+        settings = getattr(self._provider, "settings", None)
+        return (
+            bool(getattr(settings, "personal_default", False))
+            and bool(snapshot.get("cannot_host_yet"))
+            and snapshot.get("state") != _STOPPED
+        )
 
     async def tick(self) -> None:
         """Read the setting once and stop the relay if it is off."""

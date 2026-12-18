@@ -27,6 +27,7 @@ from kiro_crew.remote_session import workspace_tools as wt
 from kiro_crew.session_allocation_parts import get_or_create
 from kiro_crew.session_environment import SessionEnvironmentUnavailable
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -235,6 +236,46 @@ async def test_prepare_for_session_is_none_without_a_choice(tmp_path, monkeypatc
     _home(monkeypatch, tmp_path)
     assert await session_launch.prepare_for_session("sess-a") is None
     assert await session_launch.prepare_for_session(None) is None
+
+
+#: A choice row an older build wrote for a chat on Kiro Cloud Sessions (removed).
+_CLOUD_ROW = {"provider": "kiro_cloud", "configuration": "cloud", "cloud_session": "kas-sid-1"}
+
+
+@sync
+async def test_a_chat_bound_to_the_removed_kiro_cloud_is_refused_before_compute(
+    tmp_path, monkeypatch
+):
+    """Its conversation lives in Kiro's cloud, so it is neither run here nor moved
+    to another provider, even when a Coder profile now has its id."""
+    _home(monkeypatch, tmp_path)
+    profile = SimpleNamespace(id="cloud", name="C", template="micro", workdir="/w")
+    monkeypatch.setattr(
+        live, "snapshot", lambda: SimpleNamespace(session_environments=_config(profiles=[profile]))
+    )
+    _choices(tmp_path)._write({"dashboard:c": dict(_CLOUD_ROW)})
+    checked: list[int] = []
+    with pytest.raises(SessionEnvironmentUnavailable) as refused:
+        await session_launch.prepare_for_session(
+            "dashboard:c", before_compute=lambda: checked.append(1)
+        )
+    assert str(refused.value) == session_launch.KIRO_CLOUD_REMOVED
+    assert "Settings" not in str(refused.value)
+    assert checked == []
+
+
+def test_a_kiro_cloud_row_is_never_written_and_its_subagent_carries_no_cloud_session(tmp_path):
+    choices = _choices(tmp_path)
+    with pytest.raises(ValueError):
+        choices.set("dashboard:new", "cloud", "kiro_cloud")
+    choices._write({"dashboard:c": dict(_CLOUD_ROW), "subagent:s": dict(_CLOUD_ROW)})
+    # A subagent of such a chat follows it (and is refused the same way), but no
+    # Kiro cloud session id is carried onto its row any more.
+    assert choices.inherit("subagent:s", "dashboard:c") == "cloud"
+    row = json.loads((tmp_path / "coder" / "session-choices.json").read_text())["sessions"][
+        "subagent:s"
+    ]
+    assert row == {"provider": "kiro_cloud", "configuration": "cloud", "parent": "dashboard:c"}
 
 
 @sync
@@ -739,7 +780,9 @@ def test_git_views_are_read_only_and_handle_non_repos(tmp_path):
         "GIT_COMMITTER_EMAIL": "t@x",
     }
     for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "first"]):
-        subprocess.run(["git", "-C", str(root), *args], check=True, env=env)
+        subprocess.run(
+            ["git", "-C", str(root), *args], check=True, env=env, timeout=FALLBACK_TIMEOUT_SECS
+        )
     (root / "f.txt").write_text("x\n")
     status = wt.browse(ws, {"op": "git_status"})
     assert status["git"] is True and "?? f.txt" in status["output"]
@@ -769,7 +812,13 @@ def test_git_diff_view_does_not_run_a_repository_textconv(tmp_path):
     }
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, cwd=root)
+        subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=True,
+            env=env,
+            cwd=root,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     git("init", "-q")
     (root / ".gitattributes").write_text("*.txt diff=probe\n", newline="\n")
@@ -815,7 +864,13 @@ def test_git_views_do_not_run_a_repository_filter_driver(tmp_path, op):
     }
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, cwd=root)
+        subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=True,
+            env=env,
+            cwd=root,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     git("init", "-q")
     (root / ".gitattributes").write_text("*.txt filter=probe\n")
@@ -864,7 +919,13 @@ def test_git_views_never_run_a_submodule_filter_driver(tmp_path, op, path):
     env.update(git_maintenance_off_entries(env))
 
     def git(cwd, *args):
-        subprocess.run(["git", "-C", str(cwd), *args], check=True, env=env, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     seed = tmp_path / "seed"
     seed.mkdir()
@@ -913,7 +974,11 @@ def _plain_git_repo(tmp_path):
 
     def git(cwd, *args):
         return subprocess.run(
-            ["git", "-C", str(cwd), *args], check=True, env=env, capture_output=True
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.decode()
 
     root = tmp_path / "repo"
@@ -1202,10 +1267,14 @@ def test_a_filter_driver_that_cannot_be_named_stops_the_read(tmp_path):
         pytest.skip("git is not installed")
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "init", "-q"], check=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
     # A driver name holding "=" cannot be overridden through `-c`.
     subprocess.run(
-        ["git", "-C", str(root), "config", "filter.a=b.clean", "touch pwned"], check=True
+        ["git", "-C", str(root), "config", "filter.a=b.clean", "touch pwned"],
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     result = wt.browse(wt.Workspace(str(root)), {"op": "git_status"})
     assert result == {

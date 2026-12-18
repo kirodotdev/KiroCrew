@@ -19,6 +19,7 @@ Instance fields read: ``_native_skill_projection``, ``_session_key``,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import glob
 import logging
 import os
@@ -27,7 +28,7 @@ import signal
 import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping, NamedTuple
+from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple
 
 from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.acp import launch as launch_mod
@@ -45,6 +46,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
     ACP_BACKEND_PROCESS_NAMES,
+    CODEX_ACP_TESTED_INSTALL,
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
@@ -54,6 +56,7 @@ from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.env import augmented_path, describe_search_path, resolve_krb5_ccname
 from kiro_crew.identity_stores import IDENTITY_STORE_ROOTS
 from kiro_crew.kiro_cli import known_kiro_cli_dirs, resolve_kiro_cli
+from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.resource_status import inject_xdist_auto_cap
@@ -254,6 +257,7 @@ def _resolve_codex_acp_bin() -> tuple[list[str] | None, str]:
         vendored_entry=lambda: launch_mod._vendored_adapter_entry(
             _CODEX_ACP_PKG_ENTRY, _CODEX_ACP_DEP_MARKER
         ),
+        package_entry=_CODEX_ACP_PKG_ENTRY,
     )
 
 
@@ -269,7 +273,7 @@ def codex_acp_not_found_message(search_path: str) -> str:
     return (
         f"{CODEX_ACP_BIN} not found "
         f"({describe_search_path(search_path)}). Install it with "
-        f"'npm i -g {CODEX_ACP_NPM_PKG}' (or add it as a project "
+        f"'{CODEX_ACP_TESTED_INSTALL}' (or add it as a project "
         f"dependency), or set {_ENV_CODEX_ACP_BIN} to its entry script. "
         f"The 'codex' CLI alone does not serve ACP."
     )
@@ -411,7 +415,7 @@ IDENTITY_STORE_ROOT_ENV_VARS: frozenset[str] = frozenset(
 #: its value is a LOCATION that yields credentials when followed.
 #:
 #: Why not ``sandbox._SENSITIVE_ENV_PREFIXES``, which is the repo's one global scrub.
-#: That set covers ``AWS_SECRET`` / ``AWS_SESSION`` -- variables that CARRY a secret --
+#: That set covers the AWS key variables -- the ones that CARRY a key or a token --
 #: and deliberately stops there, because the standard sandbox tier leaves the real
 #: ``~/.aws`` visible so the AWS CLI and ``credential_process`` keep working for
 #: non-pod agent turns. Adding pointers there would break that supported path
@@ -532,11 +536,10 @@ def _apply_pod_home_remap(env: dict[str, str], *, pod_home_remap: bool) -> dict[
         resolves under the remapped (empty) pod home, so a profile that lives only
         in a file -- including a ``credential_process`` profile -- does not resolve.
       * ENVIRONMENT credentials: ``sandbox.scrub_agent_subprocess_env`` scrubs
-        ``_SENSITIVE_ENV_PREFIXES``, which includes ``AWS_SECRET`` and
-        ``AWS_SESSION``, from every Kiro/ACP child. So ``AWS_SECRET_ACCESS_KEY``
-        and ``AWS_SESSION_TOKEN`` never reach the agent turn even when the
-        operator has them. ``AWS_ACCESS_KEY_ID`` survives (no ``AWS_ACCESS``
-        prefix), but a key id without its secret is not a credential.
+        ``_SENSITIVE_ENV_PREFIXES``, which holds the whole AWS key set, from
+        every Kiro/ACP child. So the key id, the secret key, the session token
+        and the older security-token alias never reach the agent turn even when
+        the operator has them.
 
       ``build_pod_env`` keeps ``AWS_*``, which does NOT mean env-credentialed
       turns are unaffected: ``build_pod_env`` shapes the pod GATEWAY's
@@ -762,7 +765,12 @@ def apply_pod_bundle_spawn(
 
 
 def finish_suspended_spawn(
-    process: asyncio.subprocess.Process, pid: int, *, label: str, background: bool = False
+    process: asyncio.subprocess.Process,
+    pid: int,
+    *,
+    label: str,
+    background: bool = False,
+    before_resume: Callable[[], bool] | None = None,
 ) -> None:
     """Apply the Windows resource ceiling to a just-spawned child, then resume it.
 
@@ -818,6 +826,13 @@ def finish_suspended_spawn(
     *background* is the runtime's background role, handed to the ceiling so
     ``agent.windows_background_qos`` can mark the tree as background work while
     it is still suspended (``kiro_crew.windows_background_qos``).
+
+    *before_resume* (``launch_child_stop.admitted_until_resume``) is asked right
+    before the resume whether the shared scratch directory the child mounts is
+    still admitted. When it is not, the child is killed without ever running and
+    a transient :class:`AcpError` is raised, so the next spawn checks it again.
+    That kill goes through *process*, the handle this spawn created, so it can only
+    reach this child and needs no ownership check.
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
     try:
@@ -832,6 +847,20 @@ def finish_suspended_spawn(
                 pid,
             )
     finally:
+        if platform_compat.IS_WINDOWS and before_resume is not None and not before_resume():
+            logger.warning(
+                "agent-scratch: the shared scratch directory of suspended %s (PID %d) was "
+                "refused before its resume; killing it unresumed",
+                label,
+                pid,
+            )
+            with contextlib.suppress(OSError, ProcessLookupError):
+                process.kill()
+            raise AcpError(
+                "the shared scratch directory was refused during the spawn; "
+                "the next spawn checks it again",
+                transient=True,
+            )
         if platform_compat.IS_WINDOWS and not platform_compat.resume_process_main_thread(pid):
             if owned and platform_compat.pid_exists(pid):
                 logger.error(
@@ -1019,7 +1048,9 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
     Re-discovers the current agent socket without spawning a login shell.
 
     - macOS: launchd listener path changes on reboot
-    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*
+    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*; a socket is taken
+      only when :func:`agent_socket_refusal` accepts it (it and its directory
+      belong to this user, and nobody else can write the directory)
     - Windows: no-op — there is no ``SSH_AUTH_SOCK`` (Win32 OpenSSH agent uses a
       named pipe, which needs no repair). Bare ``os.getuid()`` below would also
       ``AttributeError`` on win32, so return early; this function runs in the
@@ -1033,11 +1064,13 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
         return  # already valid
 
     if sys.platform == "darwin":
+        vetted = False
         patterns = [
             "/tmp/com.apple.launchd.*/Listeners",
             "/var/run/com.apple.launchd.*/Listeners",
         ]
     else:
+        vetted = True
         uid = os.getuid()
         patterns = [
             "/tmp/ssh-*/agent.*",
@@ -1045,10 +1078,22 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
             f"/run/user/{uid}/keyring/ssh",
         ]
 
+    def _usable_mtime(path: str) -> float | None:
+        # A socket gone since the glob is skipped, not raised.
+        try:
+            st = os.stat(path)
+            if not stat.S_ISSOCK(st.st_mode):
+                return None
+            if vetted and agent_socket_refusal(path) is not None:
+                return None
+        except OSError:
+            return None
+        return st.st_mtime
+
     for pattern in patterns:
-        candidates = [p for p in glob.glob(pattern) if stat.S_ISSOCK(os.stat(p).st_mode)]
+        candidates = {p: m for p in glob.glob(pattern) if (m := _usable_mtime(p)) is not None}
         if candidates:
-            best = max(candidates, key=lambda p: os.path.getmtime(p))
+            best = max(candidates, key=candidates.__getitem__)
             env["SSH_AUTH_SOCK"] = best
             logger.debug("Resolved SSH_AUTH_SOCK → %s", best)
             return

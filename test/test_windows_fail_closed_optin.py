@@ -31,7 +31,7 @@ load-bearing rather than stylistic:
   skip exits 0 -- a canary that quietly stopped running would leave the job green
   while the contract it proves went unverified.
 * It patches NEITHER ``sys.platform`` NOR the settings probe. The platform is real
-  and the probe reads the real absent file. ``_settings_probe_answers_false``
+  and the probe reads the real absent file. ``test_settings_probe_answers_false_on_this_host``
   asserts that precondition explicitly and SKIPS a host that happens to carry the
   file, so a developer machine cannot produce a misleading result either way.
 * The policy is flipped by WRITING ``config.json`` to disk, not by patching
@@ -501,6 +501,11 @@ def fresh_windows_gateway(fresh_windows_home, tmp_path):
         # Embeddings are default-on; never let a test kick the ~610MB download.
         "KIROCREW_SKIP_MODEL_DOWNLOAD": "1",
         "PYTHONUTF8": "1",
+        # A test-owned adoption pin table, absent so empty, as the harness gateway
+        # gets (``harness_environment``): the boot fetches no shipped pin from
+        # GitHub, so teardown never ends the gateway inside a clone that holds
+        # temp directories under this run's temp base.
+        "KIROCREW_HARNESS_ADOPTION_PINS": str(fresh_windows_home / "harness-adoption-pins.json"),
     }
     cmd = [
         sys.executable,

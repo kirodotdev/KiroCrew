@@ -243,16 +243,16 @@ describe('WebexPanel allowed-email editor', () => {
 
     fireEvent.change(emailInput(), { target: { value: 'nobody' } })
     fireEvent.keyDown(emailInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    // A hint about the typed value, tied to the box: not an alert.
+    await waitFor(() => expect(emailInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('nobody')).not.toBeInTheDocument()
 
-    // A well-shaped one clears the notice and lands as a tag.
+    // A well-shaped one clears the hint and lands as a tag.
     fireEvent.change(emailInput(), { target: { value: 'second@example.com' } })
     fireEvent.keyDown(emailInput(), { key: 'Enter' })
     expect(screen.getByText('second@example.com')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/is not a valid ID/)).not.toBeInTheDocument()
   })
 
   it('rejects whitespace, a leading @, a doubled @, a dotless domain and an over-long address', async () => {
@@ -268,9 +268,7 @@ describe('WebexPanel allowed-email editor', () => {
     ]) {
       fireEvent.change(emailInput(), { target: { value: bad } })
       fireEvent.keyDown(emailInput(), { key: 'Enter' })
-      expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-        'is not a valid ID',
-      )
+      await waitFor(() => expect(emailInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
     }
     // Nothing was accepted: the seeded address is still the only tag.
     expect(screen.getByText('first@example.com')).toBeInTheDocument()
@@ -799,5 +797,85 @@ describe('WebexPanel behavior controls', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ reply_in_thread: false })
+  })
+})
+
+/* ── the saved line follows the latest save ───────────────────────────────── */
+
+describe('WebexPanel the saved line follows the latest save', () => {
+  it('drops the Saved line when the next save is rejected', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    save.mockRejectedValue(new Error('502 Bad Gateway'))
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('502 Bad Gateway', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it('drops the Saved line when the next save fails the threshold check', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByDisplayValue('80'), { target: { value: '8 5' } })
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText(/Soft context threshold must be a whole number/i)).toBeInTheDocument()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second save's line for its own six seconds", async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+    // Seven seconds after the first save, past where its own timer would have fired.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+    // Ten and a bit after the first save, six after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+})
+
+describe('WebexPanel threshold text is read whole', () => {
+  // `Number()` reads "1e1" as 10, "0x32" as 50 and "+50" as 50: values the reader
+  // never typed in that form, saved while the field keeps showing the typed text.
+  it.each(['1e1', '0x32', '0b101', '+50'])('refuses %s instead of saving its numeric value', async (typed) => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.change(screen.getByDisplayValue('80'), { target: { value: typed } })
+    fireEvent.click(saveBtn())
+
+    expect(await screen.findByText(/Soft context threshold must be a whole number/i)).toBeInTheDocument()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('still accepts a padded whole number and an all-zero fraction', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.change(screen.getByDisplayValue('80'), { target: { value: ' 70 ' } })
+    fireEvent.change(screen.getByDisplayValue('95'), { target: { value: '90.0' } })
+    fireEvent.click(saveBtn())
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toMatchObject({ soft_threshold_pct: 70, hard_threshold_pct: 90 })
   })
 })

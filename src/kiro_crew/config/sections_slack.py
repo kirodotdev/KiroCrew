@@ -5,13 +5,10 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta
 from kiro_crew.config.sections_defaults import SectionReader
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Longest stored value for any ``slack.code_channel_defaults`` string. A folder
 #: path, agent name or model id is far shorter; the cap keeps a hand-edited
@@ -25,6 +22,12 @@ CODE_CHANNEL_DEFAULT_MAX = 256
 #: of one session.
 CODE_CHANNEL_APPROVAL_ASK = "ask"
 CODE_CHANNEL_APPROVAL_MODES = (CODE_CHANNEL_APPROVAL_ASK, "trust_reads", "trust")
+
+#: ``slack.transport`` values. ``socket`` is the Crew's own app over Socket Mode;
+#: ``relay`` is the Kiro relay's shared app, reached over the host connection.
+SLACK_TRANSPORT_SOCKET = "socket"
+SLACK_TRANSPORT_RELAY = "relay"
+SLACK_TRANSPORTS = (SLACK_TRANSPORT_SOCKET, SLACK_TRANSPORT_RELAY)
 
 
 @dataclass
@@ -101,15 +104,15 @@ class CodeChannelDefaultsConfig:
     conductor_mode: bool | None = field(
         default=None,
         metadata=_meta(
-            "Always use conductor mode",
-            "Run every new code channel in conductor mode, on the conductor mode agent "
-            "(agent.crew_mode_agent). It overrides the code-channel default agent "
-            "and the folder's agent for new code channels; a session already "
-            "running keeps its agent. Applies only where conductor mode is "
-            "offered (every build but LTS). A conductor hands work to helper agents, so "
-            "slack.code_channel_dispatch should be on too. Off when unset; a "
-            "missing or malformed value reads as off.",
+            "Conductor Mode For New Code Channels (Earlier Key)",
+            "The earlier key of Always use conductor mode, which covered new code "
+            "channels only. Read only while slack.conductor_mode is unset, so an "
+            "install that turned it on keeps conductor mode for new code channels; "
+            "it never opens a Slack thread as a Conductor thread. Set "
+            "slack.conductor_mode instead. Off when unset; a missing or malformed "
+            "value reads as off.",
             tags=["slack"],
+            deprecated=True,
         ),
     )
 
@@ -309,6 +312,22 @@ class SlackConfig:
             tags=["slack"],
         ),
     )
+    transport: str = field(
+        default=SLACK_TRANSPORT_SOCKET,
+        metadata=_meta(
+            "Slack Transport",
+            "How Slack reaches this Crew. socket (default): the Crew's own Slack app, "
+            "over Socket Mode, with its own app and bot tokens. relay: a Shared Crew on "
+            "the Kiro relay gets channel messages, mentions and button clicks from the "
+            "relay's shared Slack app and answers through it, with no Slack token; the "
+            "owner and slack.shared_access users still decide who may drive it. Files, "
+            "modals, the Home tab, direct messages and slash commands are off in relay "
+            "mode.",
+            enum=list(SLACK_TRANSPORTS),
+            restart=True,
+            tags=["slack"],
+        ),
+    )
     dm_single_session: bool = field(
         default=False,
         metadata=_meta(
@@ -437,8 +456,9 @@ class SlackConfig:
             "create them, bind them to its work ledger and follow their status. "
             "Only on turns the owner started, only for workers it created itself, "
             "one level deep, filed in the channel's folder, with the channel's own "
-            "approval mode and never more; channels shared beyond this workspace "
-            "are excluded. Needs slack.code_channels on as well; a save that first "
+            "approval mode and never more; channels shared with another "
+            "organisation (Slack Connect) are excluded. "
+            "Needs slack.code_channels on as well; a save that first "
             "turns that on from the settings page turns this on with it, unless a "
             "value is already stored (an explicit off is kept). Off keeps the full "
             "channel containment: a conductor in a code channel cannot hand off "
@@ -458,7 +478,9 @@ class SlackConfig:
             "never above its approval mode. By default only the owner's DM with the "
             "app and private channels; see thread_conductor_public_channels. Off by "
             "default. Turning it on also shows the thread's worker approval cards, "
-            "its Stop button (`!stop`) and its restart resume in Slack, all owner-only. "
+            "its Stop button (`!stop`) and its restart resume in Slack. The cards and "
+            "the resume are owner-only; the shared user who started the thread may "
+            "also stop it. "
             "A missing, unreadable or malformed value reads as off. Takes effect on "
             "the next call; no restart.",
             tags=["slack"],
@@ -475,6 +497,28 @@ class SlackConfig:
             "(a channel made public later stops dispatching). Has no effect while "
             "slack.thread_conductor is off. A missing or malformed value reads as "
             "off; no restart.",
+            tags=["slack"],
+        ),
+    )
+    conductor_mode: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Always use conductor mode",
+            "Start every new Slack thread as a Conductor thread, as `!conductor` sent "
+            "there does, and run every new code channel in conductor mode, on the "
+            "conductor mode agent (agent.crew_mode_agent). A thread opens as one only "
+            "where `!conductor` works for its sender: slack.thread_conductor must be "
+            "on, and a public channel also needs "
+            "slack.thread_conductor_public_channels. Anywhere else, and for a thread "
+            "that already has a chat, the thread starts or stays a normal chat. For "
+            "new code channels it overrides the code-channel default agent and the "
+            "folder's agent, and a conductor hands work to helper agents, so "
+            "slack.code_channel_dispatch should be on too. A thread or channel "
+            "already running keeps what it has. Applies only where conductor mode is "
+            "offered (every build but LTS). While unset, new threads start as normal "
+            "chats and new code channels follow the earlier "
+            "slack.code_channel_defaults.conductor_mode; a malformed value reads as "
+            "unset. Takes effect on the next new thread or code channel; no restart.",
             tags=["slack"],
         ),
     )
@@ -528,7 +572,7 @@ class SlackConfig:
         default_factory=SlackSharedAccessConfig,
         metadata=_meta(
             "Shared Access",
-            "Let other Slack users drive this Crew as you. Off by default.",
+            "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
             tags=["slack"],
         ),
     )
@@ -586,6 +630,14 @@ class ChannelConfig:
             "<name> or empty this key.",
         ),
     )
+    show_thinking: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Show Thinking",
+            "Post the model's thinking as a thread reply in this channel. true or false "
+            "wins over slack.show_thinking here; unset follows it.",
+        ),
+    )
 
     @classmethod
     def from_dict(cls, data: dict) -> ChannelConfig:
@@ -605,6 +657,8 @@ class ChannelConfig:
             # A mark that names another agent is stale (the agent was changed by
             # another writer since): the agent is the owner's, so the mark is dropped.
             shared_agent=shared_agent if shared_agent and shared_agent == agent else "",
+            # Not a boolean reads as unset, so the channel follows slack.show_thinking.
+            show_thinking=show if isinstance(show := section.get("show_thinking"), bool) else None,
         )
 
 
@@ -649,6 +703,10 @@ def _validate_tracking_channels(raw: list) -> list[dict]:
 
     Rejects entries that are neither strings starting with C/D/G nor dicts with channel_id.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not raw:
         return []
     result: list[dict] = []
@@ -663,13 +721,13 @@ def _validate_tracking_channels(raw: list) -> list[dict]:
         else:
             rejected += 1
     if coerced:
-        logger.warning(
+        _warn_agent_field_once(
             "Config: slack.tracking_channels has %d bare string(s) — auto-coerced to "
             '{"channel_id": "..."} format. Prefer: [{"channel_id": "C...", "name": "..."}]',
             coerced,
         )
     if rejected:
-        logger.warning(
+        _warn_agent_field_once(
             "Config: slack.tracking_channels has %d invalid entries (expected objects with "
             '"channel_id" field or bare channel ID strings starting with C/D/G). '
             "These entries were ignored.",
@@ -701,6 +759,10 @@ def _validate_allowed_users(raw: list) -> list[dict]:
 
     Any other entry is ignored.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not raw:
         return []
 
@@ -726,7 +788,7 @@ def _validate_allowed_users(raw: list) -> list[dict]:
             result.append(renamed)
             coerced += 1
     if coerced:
-        logger.warning(
+        _warn_agent_field_once(
             'Config: slack.allowed_users has %d entry(ies) with a "user_id" key — '
             'auto-coerced to {"slack_id": "..."} format. '
             'Prefer: [{"slack_id": "U...", "name": "..."}]',

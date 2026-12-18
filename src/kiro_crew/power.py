@@ -1,9 +1,11 @@
 """Cross-platform "keep the host awake while work is running" inhibitor.
 
-A single :class:`SleepInhibitor` engages an OS-level sleep block while the agent
-is running a task and releases it when idle. It is driven by the gateway's
-prevent-sleep poll (see ``dashboard/server.py``) and gated by the
-``dashboard.prevent_sleep`` config flag, which is OFF by default.
+A :class:`SleepInhibitor` engages an OS-level sleep block and releases it. The
+gateway's prevent-sleep poll (see ``dashboard/server.py``) drives one while a task
+runs, gated by the ``dashboard.prevent_sleep`` config flag, which is OFF by
+default. Computer Use drives another, with the display kept on, while it acts
+and its owner turned on ``keep_screen_awake`` (``computer_use/display_awake.py``);
+``dashboard.prevent_sleep`` does not gate it.
 
 Backends, one per platform, all best-effort (a failure never raises into the
 caller — the machine simply keeps its normal sleep behavior):
@@ -22,6 +24,10 @@ caller — the machine simply keeps its normal sleep behavior):
   On a Modern Standby (S0 low power idle) laptop this request does not keep the
   machine out of standby once the display turns off, for example after the
   screen is locked.
+
+``keep_display_on=True`` keeps the display on as well (``caffeinate -d``,
+``ES_DISPLAY_REQUIRED``). Computer Use asks for it while it drives the desktop,
+because a display that sleeps or locks takes the apps it drives out of reach.
 
 The inhibitor is idempotent: ``set_active(True)`` twice engages once, and it
 re-spawns a POSIX helper that has died so a long task cannot silently start
@@ -46,6 +52,8 @@ logger = logging.getLogger(__name__)
 # match caffeinate -i / systemd-inhibit idle:sleep).
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
+# Also forbids the display turning off, for a caller that drives the screen.
+_ES_DISPLAY_REQUIRED = 0x00000002
 
 # How often the Linux PID-watch child checks that the gateway is still alive.
 # Short enough that the inhibitor lock is released promptly after a crash, long
@@ -98,11 +106,16 @@ def backend_name() -> str:
     return "none"
 
 
-def _spawn_posix_inhibitor(reason: str) -> Optional["subprocess.Popen[bytes]"]:
+def _spawn_posix_inhibitor(
+    reason: str, keep_display_on: bool = False
+) -> Optional["subprocess.Popen[bytes]"]:
     """Spawn the macOS/Linux keep-awake helper, or return None when unavailable.
 
     Both helpers watch the gateway PID so a hard crash of this process
     auto-releases the block instead of leaving the machine permanently awake.
+    *keep_display_on* adds ``-d`` on macOS so the display does not sleep either.
+    On Linux the ``idle`` lock already covers the idle action, and whether the
+    desktop's screen blanker honours it is up to the desktop environment.
     ``start_new_session`` isolates the child into its own process group so the
     group-kill on release reaps it (and its ``sh`` grandchild on Linux) cleanly.
     """
@@ -111,7 +124,7 @@ def _spawn_posix_inhibitor(reason: str) -> Optional["subprocess.Popen[bytes]"]:
         exe = _resolve_trusted(_CAFFEINATE_PATHS)
         if not exe:
             return None
-        argv = [exe, "-i", "-w", str(pid)]
+        argv = [exe, *(["-d"] if keep_display_on else []), "-i", "-w", str(pid)]
     elif platform_compat.IS_LINUX:
         exe = _resolve_trusted(_SYSTEMD_INHIBIT_PATHS)
         sleep_exe = _resolve_trusted(_SLEEP_PATHS)
@@ -196,18 +209,20 @@ def _terminate(proc: "subprocess.Popen[bytes]") -> bool:
     return True
 
 
-def _set_windows_execution_state(keep_awake: bool) -> bool:
+def _set_windows_execution_state(keep_awake: bool, keep_display_on: bool = False) -> bool:
     """Apply (or clear) the Windows keep-awake execution-state request.
 
     Returns True when the call succeeded. Must be invoked from the same thread
-    across engage/release (the gateway event-loop thread), since the request is
+    across engage/release (the thread that owns the inhibitor), since the request is
     thread-scoped and persists via ES_CONTINUOUS until reset or the thread exits.
     """
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint]
         kernel32.SetThreadExecutionState.restype = ctypes.c_uint
-        flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if keep_awake else 0)
+        flags = _ES_CONTINUOUS
+        if keep_awake:
+            flags |= _ES_SYSTEM_REQUIRED | (_ES_DISPLAY_REQUIRED if keep_display_on else 0)
         # A zero return means the request failed (no previous state to report).
         return kernel32.SetThreadExecutionState(flags) != 0
     except Exception:
@@ -218,14 +233,15 @@ def _set_windows_execution_state(keep_awake: bool) -> bool:
 class SleepInhibitor:
     """Idempotent OS sleep block. Call :meth:`set_active` to engage/release.
 
-    Not thread-safe: the gateway drives it from a single poll coroutine on the
-    event loop. All engage/release work is best-effort and swallows errors so a
-    missing backend or a spawn failure degrades to "normal sleep behavior"
-    rather than breaking the poll.
+    Not thread-safe: each owner drives it from one thread (the prevent-sleep poll
+    on the event loop, Computer Use's display hold on its own). All engage/release
+    work is best-effort and swallows errors so a missing backend or a spawn
+    failure degrades to "normal sleep behavior" rather than breaking the poll.
     """
 
-    def __init__(self, reason: str = _DEFAULT_REASON) -> None:
+    def __init__(self, reason: str = _DEFAULT_REASON, *, keep_display_on: bool = False) -> None:
         self._reason = reason
+        self._keep_display_on = keep_display_on
         self._active = False
         self._proc: Optional["subprocess.Popen[bytes]"] = None  # POSIX helper
         self._win_applied = False  # whether the Windows request is currently set
@@ -297,11 +313,15 @@ class SleepInhibitor:
                 # not clear a still-active request left set by a prior failed
                 # release — that would strand the request set (machine never
                 # sleeps) with nothing tracking it to clear on the next release.
-                if _set_windows_execution_state(keep_awake=True):
+                if _set_windows_execution_state(
+                    keep_awake=True, keep_display_on=self._keep_display_on
+                ):
                     self._win_applied = True
                     ok = True
             else:
-                self._proc = _spawn_posix_inhibitor(self._reason)
+                self._proc = _spawn_posix_inhibitor(
+                    self._reason, keep_display_on=self._keep_display_on
+                )
                 ok = self._proc is not None
                 if not ok:
                     # No backend binary on this host — stable for the process

@@ -8,8 +8,10 @@ config and re-resolved every admin and workspace root each time: ~37 checks and
 """
 
 from collections import Counter
+from pathlib import Path
 
 import member_essential_context_helpers
+import pytest
 
 from kiro_crew import member_essential_context as mec
 
@@ -75,3 +77,55 @@ def test_a_managed_source_is_still_refused_inside_one_read(env):
             pass
         else:
             raise AssertionError("managed member state was admitted as a project resource")
+
+
+_DECLARED = {"resources": ["file://.kiro/steering/**/*.md", "file://declared-guide.md"]}
+
+#: The reads a session start makes outside ``documents_for_member``, each with a check
+#: that it read what it was asked for, so a read that skipped its walk cannot pass.
+_SESSION_START_READS = {
+    "global steering": (
+        lambda env: mec.global_always_steering_documents(),
+        lambda out: sorted(Path(path).name for path in out) == ["first.md", "second.md"],
+    ),
+    "declared resources": (
+        lambda env: mec.projected_resource_documents(_DECLARED, str(env.project)),
+        lambda out: sorted(Path(path).name for path in out) == ["always.md", "declared-guide.md"],
+    ),
+    "launch paths": (
+        lambda env: mec.projected_launch_paths(_DECLARED, str(env.project)),
+        lambda out: "declared-guide.md" in {Path(path).name for path in out},
+    ),
+    "kiro launch": (
+        lambda env: mec.kiro_launch_documents("writer-template", str(env.project)),
+        lambda out: {"first.md", "second.md"} <= {Path(path).name for path, _ in out},
+    ),
+}
+
+
+@pytest.mark.parametrize("read", sorted(_SESSION_START_READS))
+def test_a_session_start_read_builds_one_root_table(env, monkeypatch, read):
+    """Each read walks and reads several paths; the table is built once for all of them.
+
+    Building it loads the config once per workspace and resolves every admin and
+    workspace root through the path screen. A table per checked path costs each of
+    these reads dozens of tables at every session start.
+    """
+    steering = Path.home() / ".kiro" / "steering"
+    (steering / "team").mkdir(parents=True)
+    (steering / "first.md").write_text("Global guide one.", encoding="utf-8")
+    (steering / "team" / "second.md").write_text("Global guide two.", encoding="utf-8")
+    (steering / "manual.md").write_text("---\ninclusion: manual\n---\nMANUAL", encoding="utf-8")
+    built: list[dict] = []
+    real_table = mec._managed_root_table
+
+    def counted(**kwargs):
+        built.append(kwargs)
+        return real_table(**kwargs)
+
+    monkeypatch.setattr(mec, "_managed_root_table", counted)
+    call, read_what_was_asked = _SESSION_START_READS[read]
+
+    assert read_what_was_asked(call(env))
+    # The strict table a template lookup reads for its own fence is counted apart.
+    assert built.count({}) == 1, built

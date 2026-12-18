@@ -215,7 +215,14 @@ class TestEmbeddingModelEndpoint:
         assert _body(resp)["code"] == "env_override_active"
 
     @pytest.mark.asyncio
-    async def test_ollama_provider_refuses_the_apply_with_409(self) -> None:
+    @pytest.mark.parametrize("env_path", ["", "/env/model.gguf"], ids=["env-unset", "env-set"])
+    async def test_ollama_provider_refuses_the_apply_with_409(
+        self, monkeypatch: pytest.MonkeyPatch, env_path: str
+    ) -> None:
+        # The Ollama provider wins over KIROCREW_EMBED_MODEL_PATH too, so with both
+        # set, unsetting the variable would still leave the apply refused.
+        if env_path:
+            monkeypatch.setenv("KIROCREW_EMBED_MODEL_PATH", env_path)
         state = _make_state()
         req = _make_request(state, method="POST", json_body={"path": ""})
         with (

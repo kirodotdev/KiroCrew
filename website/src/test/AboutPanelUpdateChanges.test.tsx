@@ -71,6 +71,42 @@ describe('changeEntries', () => {
     expect(changeEntries('')).toEqual([])
     expect(changeEntries('Just a summary paragraph.\nThat wraps.')).toEqual([])
   })
+
+  it('keeps an underscore inside a word, as in a config key or a platform tag', () => {
+    expect(changeEntries('- one x86_64 and mcp.honour_auto_approve in `last_run_ts`'))
+      .toEqual(['one x86_64 and mcp.honour_auto_approve in last_run_ts'])
+    expect(changeEntries('**Cron.** A job whose `last_run_ts` never ran now fires once.'))
+      .toEqual(['Cron: A job whose last_run_ts never ran now fires once.'])
+  })
+
+  it.each([
+    ['a_b', 'a_b'],
+    ['1_2', '1_2'],
+    ['a_2', 'a_2'],
+    ['1_b', '1_b'],
+    ['größe_wert', 'größe_wert'],
+    ['ends with x_y', 'ends with x_y'],
+    ['_a_b_', 'a_b'],
+  ])('keeps the underscore between a letter or digit on each side in %s', (text, expected) => {
+    expect(changeEntries(`- ${text}`)).toEqual([expected])
+  })
+
+  it.each([
+    ['_italic_', 'italic'],
+    ['__bold__', 'bold'],
+    ['__init__', 'init'],
+    ['_lead', 'lead'],
+    ['trail_', 'trail'],
+    ['one _ two', 'one two'],
+    ['a _b and c_ d', 'a b and c d'],
+  ])('still drops an underscore that is not inside a word in %s', (text, expected) => {
+    expect(changeEntries(`- ${text}`)).toEqual([expected])
+  })
+
+  it('still removes stars and backticks and unwraps links', () => {
+    expect(changeEntries('- a *b* and `c` and [de](https://example.com/f_g) end'))
+      .toEqual(['a b and c and de end'])
+  })
 })
 
 describe('notesSince', () => {
@@ -274,6 +310,17 @@ describe('AboutPanelUpdateChanges', () => {
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/releases/tag/v0.14.0')
     cleanup()
     render(<AboutPanelUpdateChanges notes="" version="0.3.0" runningVersion="0.2.0" desktopLts />, { releases: [] })
+    expect(screen.getByRole('link', { name: /Release notes/ }))
+      .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/commits/lts-v0.3.0')
+  })
+
+  it('links a build-numbered update to the release it ships, on either line', () => {
+    // A repackaged build adds a fourth number; the tags name the release alone.
+    render(<AboutPanelUpdateChanges notes="" version="0.14.1.1" />)
+    expect(screen.getByRole('link', { name: /Release notes/ }))
+      .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/releases/tag/v0.14.1')
+    cleanup()
+    render(<AboutPanelUpdateChanges notes="" version="0.3.0.2" />, { releases: [], edition: 'lts' })
     expect(screen.getByRole('link', { name: /Release notes/ }))
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/commits/lts-v0.3.0')
   })

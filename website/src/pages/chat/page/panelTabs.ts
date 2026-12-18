@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { AppDispatch, AppStore } from '../../../store'
 import type { ChatSlot } from '../../../types'
 import { openActivityPanel, mcpAppKey } from '../../../store/chatSlice'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { api } from '../../../api/client'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { mcpAppTabTitle } from '../../../lib/mcpAppSrcdoc'
@@ -25,7 +26,7 @@ export function useRunInTerminalConfig({
   // The project ref is read by the resources controller's drop/paste handlers at
   // event time, so it is declared before the controller and refreshed every render.
   const currentProjectRef = useRef<string | undefined>(undefined)
-  currentProjectRef.current = slots.find(s => s.key === activeSlot)?.project || undefined
+  currentProjectRef.current = slotRowByKey(slots, activeSlot)?.project || undefined
 
   // Opt-in "reuse the current terminal" for Run-in-terminal
   // (dashboard.terminal.reuse_current, default off — the fresh-shell default is

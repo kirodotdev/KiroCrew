@@ -854,12 +854,6 @@ def _priority_args(path: str, function: str, callee: str) -> list[str]:
             "author",
             "owner_start_priority(request)",
         ),
-        (
-            "apps/builtins/issue_radar/backend/http_routes/ai.py",
-            "_run_oneshot_model",
-            "get_or_create",
-            "owner_start_priority(request)",
-        ),
         ("dashboard/stt_stream.py", "_classify", "run_bg_oneliner", "StartPriority.FOREGROUND"),
         # The turn's eager respawn runs in its tail, from the priority the turn
         # recorded in its outcome.

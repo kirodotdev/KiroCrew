@@ -73,6 +73,7 @@ def write_finished_result(
     *,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    fields: dict[str, object] | None = None,
 ) -> bool:
     """Leave ``result.txt`` as a run's ending reads it, then record ``result_complete``.
 
@@ -87,7 +88,9 @@ def write_finished_result(
     whatever refused the rename. A flag write a Windows reader holding
     ``state.json`` refuses is retried for a few seconds; one that still fails
     returns False (WARNING, with the run folder). A transient run records the
-    flag and touches no disk.
+    flag and touches no disk. *fields* are merged in the same write as the flag
+    (the watchdog's ``stale_idle_secs``), so a restart never reads one without
+    the other.
     """
     from kiro_crew import platform_compat
     from kiro_crew.atomic_write import on_event_loop
@@ -128,7 +131,7 @@ def write_finished_result(
     started = clock()
     while True:
         try:
-            return bool(state_writer(agent_id, result_complete=whole))
+            return bool(state_writer(agent_id, result_complete=whole, **(fields or {})))
         except PermissionError as exc:
             if platform_compat.IS_WINDOWS and not on_event_loop() and clock() - started < 5.0:
                 logger.debug("state.json held while recording result_complete for %s", agent_id)
@@ -164,6 +167,9 @@ _owed_tombstones: dict[str, dict[str, object]] = {}
 #: ``tombstone.json`` keeps a folder out of orphan recovery; this file is read
 #: only by the next tombstone write, to carry the run's ending forward.
 _CLEARED_TOMBSTONE = "tombstone.cleared.json"
+#: Run folders whose unreadable prior tombstone was already logged, so a record that
+#: stays unreadable writes one line per process rather than one per rewrite.
+_UNREADABLE_PRIOR_LOGGED: set[Path] = set()
 #: The ``cause`` of the tombstone a restart's orphan reconciliation writes. It records
 #: that the gateway lost the run, not how the run ended, so the boot reconcile reads
 #: past it to ``state.json``.
@@ -411,11 +417,21 @@ def _write_tombstone_file(
             # A tombstone the shutdown drain cleared (:func:`clear_tombstone`)
             # still holds the run's ending, which this write carries the same way.
             prior, from_cleared = _read_tombstone_at(d / _CLEARED_TOMBSTONE)
+        if prior is None and (present or from_cleared) and d not in _UNREADABLE_PRIOR_LOGGED:
+            _UNREADABLE_PRIOR_LOGGED.add(d)
+            logger.warning("tombstone replaced without its prior outcome")
         if isinstance(prior, dict):
             if prior.get("outcome"):
                 carried["outcome"] = prior["outcome"]
             if "died" not in extra and _finite_time(prior.get("died")):
                 carried["died"] = prior["died"]
+            # The run's terminal usage is carried too, so a restart replacing a
+            # cleared ending keeps the runtime the panel and ``spawn_status`` show.
+            # Only from the same run: a row claimed again starts a new one.
+            if prior.get("started") == state.get("started"):
+                for usage in ("elapsed", "credits"):
+                    if usage not in extra and _finite_time(prior.get(usage)):
+                        carried[usage] = prior[usage]
             # A process the kill left standing is still standing after a later
             # bookkeeping write (a delivery acknowledgement), so the record of
             # it is carried the same way rather than erased by that write.

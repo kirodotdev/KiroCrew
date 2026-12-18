@@ -255,10 +255,10 @@ def test_an_install_record_that_vanishes_for_one_read_grants_nothing(
     browser_sites.site_change("tunes", "disable", SITES[0])
     calls: list[str] = []
 
-    def flickering(name: str) -> Any:
+    def flickering(name: str, **kwargs: Any) -> Any:
         # The app's sandbox moved installed.json aside for the first read only.
         calls.append(name)
-        return None if len(calls) == 1 else _read_installed(name)
+        return None if len(calls) == 1 else _read_installed(name, **kwargs)
 
     monkeypatch.setattr("kiro_crew.apps.manager._read_installed", flickering)
     assert browser_sites.app_browser_sites("tunes") == ()
@@ -351,7 +351,9 @@ def _fresh_hub(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _op_request(body: dict[str, Any]) -> Any:
     app = web.Application()
-    app["state"] = SimpleNamespace(_slots={"app-tunes-1": SimpleNamespace(_app="tunes")})
+    app["state"] = SimpleNamespace(
+        _slots={"app-tunes-1": SimpleNamespace(_app="tunes")}, get_slot=lambda _name: None
+    )
     req = make_mocked_request("POST", "/api/browser/op", app=app)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(body).encode()

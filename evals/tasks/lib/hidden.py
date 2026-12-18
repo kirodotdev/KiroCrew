@@ -9,6 +9,11 @@ prints one JSON object::
 
 A case's check.py defines its ``test_*`` functions and ends with
 ``main(globals())``.
+
+A report case's check.py ends with ``main_report(globals())`` instead:
+``python hidden/check.py DIR`` runs the tests in DIR, which holds only the
+outputs the runner copied out of the agent's repo. No agent code is imported,
+so the tests run in this process; :func:`answers` reads a ``Qn:`` answer sheet.
 """
 
 from __future__ import annotations
@@ -99,3 +104,55 @@ def main(namespace: dict[str, Any]) -> None:
             tail = (proc.stderr or "").strip()[-300:]
             result = {"pass": False, "parts": {}, "counters": {}, "notes": [f"no result: {tail}"]}
     print(json.dumps(result))
+
+
+def main_report(namespace: dict[str, Any]) -> None:
+    tests = {k: v for k, v in namespace.items() if k.startswith("test_") and callable(v)}
+    if len(sys.argv) != 2:
+        print("usage: check.py DIR", file=sys.stderr)
+        sys.exit(2)
+    os.chdir(sys.argv[1])
+    print(json.dumps(_run_inside(tests)))
+
+
+#: Characters a markdown line may open with before its ``Qn:`` label.
+_LINE_LEAD = " \t-*#>|_"
+
+
+def answers(path: str) -> dict[str, str]:
+    """``{"Q1": "rest of the line", ...}`` from the file at *path*: the first answer per label.
+
+    A label opens a line, after any markdown bullet, heading or emphasis marks, and is
+    followed by ``:`` or ``)``: ``Q1: 10``, ``- **Q1:** 10`` and ``## Q1) 10`` all
+    read as ``10``. ``Q1.`` is the seeds' own question form, so it is not a label, and
+    a value ending in ``?`` is a question repeated, not an answer.
+    """
+    import re
+
+    found: dict[str, str] = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            match = re.match(r"Q(\d+)\s*\**\s*[:)]\s*\**(.*)", line.lstrip(_LINE_LEAD))
+            if not match:
+                continue
+            value = match.group(2).strip().strip("*").strip()
+            if not value.endswith("?"):
+                found.setdefault(f"Q{match.group(1)}", value)
+    return found
+
+
+def numbers(text: str) -> list[float]:
+    """Every number in *text*, sign kept, thousands separators dropped: ``"-1,234.5 h"`` is ``[-1234.5]``."""
+    import re
+
+    return [float(n.replace(",", "")) for n in re.findall(r"(?<!\w)-?\d[\d,]*(?:\.\d+)?", text)]
+
+
+def ids(text: str, prefix: str) -> set[str]:
+    """Every ``<prefix>-<n>`` id in *text*, upper-cased, leading zeros as in ``prefix-07``."""
+    import re
+
+    return {
+        f"{prefix.upper()}-{int(n):02d}"
+        for n in re.findall(rf"\b{re.escape(prefix)}-?(\d+)\b", text, flags=re.IGNORECASE)
+    }

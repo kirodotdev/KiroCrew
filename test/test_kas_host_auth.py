@@ -175,6 +175,32 @@ class TestVaultProbe:
         assert "Crew-owned" in caplog.text
         assert "kas logout" in caplog.text
 
+    def test_describe_names_a_vault_it_cannot_read(self, data_home):
+        """The spawn stays Crew-owned on a vault it cannot read, so the doctor line
+        says the vault could not be read instead of printing nothing."""
+        TokenStore(data_home).save(_token())
+        with patch(
+            "kiro_crew.auth.store.TokenStore.resolve",
+            side_effect=TokenStoreError("refusing linked token-store directory"),
+        ):
+            assert vault_holds_identity() is True
+            line = describe_vault_identity()
+        assert line == "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+
+    def test_describe_keeps_the_store_records_for_a_vault_it_cannot_read(self, data_home, caplog):
+        """The line is added to the store's own records for an unreadable vault, not put
+        in their place: the read that logs them still runs first."""
+        store = TokenStore(data_home)
+        store.save(_token())
+        store._vault._store_path.write_bytes(b"not a vault")
+        with caplog.at_level("WARNING", logger="kiro_crew.auth.store"):
+            line = describe_vault_identity()
+        assert line == "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+        assert any(
+            r.name == "kiro_crew.auth.store" and "failed to read KAS token" in r.getMessage()
+            for r in caplog.records
+        )
+
     def test_unexpected_error_degrades_to_no_identity(self, data_home):
         with patch("kiro_crew.auth.store.TokenStore.resolve", side_effect=RuntimeError("boom")):
             assert vault_holds_identity() is False

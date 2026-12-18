@@ -2,7 +2,7 @@
 
 ``ping`` (the pong the manager's adoption gate reads), ``stats``, ``claim``,
 ``abort``, ``set-spawn-capacity``, ``owner-port``, ``stand-down``, ``recycle-server``,
-``session-mounts`` and ``app-call`` each arrive as
+``replace-targets``, ``session-mounts`` and ``app-call`` each arrive as
 the first frame of their own connection, get one reply, and end it. Trust basis
 for all of them is the owner-only endpoint that authenticates Register;
 ``owner-port`` also checks the sender's pid, and an unowned daemon refuses it.
@@ -15,10 +15,11 @@ import math
 import os
 from typing import TYPE_CHECKING, Any, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
-from kiro_crew.mcp_gateway import socketsec
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
+from kiro_crew.mcp_gateway import control_proof, folder_scope, launch_approval, socketsec
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
@@ -26,6 +27,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_agent_binding,
     _audit_caller_claimed,
     _audit_owner_port,
+    _audit_spawn_capacity,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.identity import (
@@ -33,8 +35,10 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _bind_agents,
     _bind_token,
     _caller_from_register,
+    _confine,
     _pid_live_tenants,
     _refresh_bound_agents,
+    _release_token,
     _session_mounts,
     _session_mounts_complete,
 )
@@ -81,6 +85,12 @@ def _pong_payload() -> dict[str, Any]:
         # tell a daemon that needs the announce again from one that has it.
         "owner_port": facade._OWNER_PORT,
         "owner_port_unverifiable": facade._OWNER_PORT_UNVERIFIABLE,
+        # Whether the owner's last verified announce said Shared Crew is off,
+        # so the owner re-sends it to a daemon that lost it (a respawn).
+        "shared_roots": _scope_hooks.shared_roots(),
+        # Whether that announce allowed the gateway's own tab calls (no bundled
+        # ceiling tier), re-sent the same way when a respawn lost it.
+        "tab_tenancy": _scope_hooks.tab_tenancy_allowed(),
         "pid": os.getpid(),
         # The daemon's own start-time identity, so a caller that decides to
         # signal this pid pins the signal on the process that ANSWERED, not on
@@ -89,6 +99,9 @@ def _pong_payload() -> dict[str, Any]:
         # The gateway PATH part this daemon folds launch approvals against, so
         # a gateway pinned to another part replaces it instead of adopting it.
         "gateway_path": pinned_gateway_spec_path(),
+        # The chat servers' launch form this daemon's spawn check expects, so a
+        # gateway that decided the other form replaces it instead of adopting it.
+        "opt2_launch": opt2_pycache.launch_decision(),
     }
 
 
@@ -221,7 +234,11 @@ def _apply_stand_down(frame: dict[str, Any], stop_event: Optional[asyncio.Event]
 
 
 async def _apply_claim(
-    frame: dict[str, Any], pool: Optional["BackendPool"] = None
+    frame: dict[str, Any],
+    pool: Optional["BackendPool"] = None,
+    writer: Optional[asyncio.StreamWriter] = None,
+    *,
+    folder_trusted: bool = False,
 ) -> dict[str, Any]:
     """Apply a ``claim`` frame to every indexed connection of the target PID.
 
@@ -229,10 +246,10 @@ async def _apply_claim(
     out-of-range pid, or an empty/malformed caller, updates nothing and is
     audited as denied. A valid claim REPLACES existing identities (gateway-
     trusted; this is what keeps callers correct across warm-pool re-claims) —
-    except on a connection whose register-time start token for the PID
-    definitively differs from the frame's ``pid_start_id`` (the PID was
-    recycled to a different process); those are skipped and audited as
-    denied rather than silently misattributed.
+    except, when the frame carries a ``pid_start_id``, on a connection whose
+    register-time start token for the PID differs from it or could not be read
+    (the PID may have been recycled to a different process); those are skipped
+    and audited as denied rather than silently misattributed.
 
     ``stub_session_token`` narrows the claim from the RUNTIME to one of the ACP
     sessions it hosts: a connection is retargeted only when it carries that same
@@ -246,6 +263,12 @@ async def _apply_claim(
     claim is pushed before its stubs are launched, so "matched zero" is the
     normal ordering, and remembering the token is how the register that follows
     resolves to the right session instead of to the runtime's tree.
+
+    ``"confined": true`` says the claimed runtime is fenced tighter than a
+    gateway backend. It is recorded (``identity._confine``) only when *writer*
+    is the daemon's owner (:func:`_owner_sender_refusal`); from any other sender
+    it is ignored and audited, and the rest of the claim applies as before. A
+    claim without the flag never clears a recorded confinement.
     """
     raw_pid = frame.get("pid")
     pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else 0
@@ -259,7 +282,16 @@ async def _apply_claim(
     session_token = raw_session_token if isinstance(raw_session_token, str) else ""
     raw_token = frame.get("pid_start_id")
     claim_token = raw_token if isinstance(raw_token, str) else None
+    if frame.get("confined") is True:
+        await _apply_confinement(writer, session_token, pid, claim_token)
     _bind_token(session_token, updated_caller, pid, claim_token)
+    # The session's own folder, Crew-authored on the claim (never the register
+    # frame). A shared backend scopes this caller's relative paths to it and
+    # may serve it as a root, so it is taken only from this daemon's owner
+    # (*folder_trusted*, ``_owner_sender_refusal``): any process at this uid
+    # can send a claim.
+    if folder_trusted:
+        folder_scope.record_session_folder(updated_caller.session_key, frame.get("work_dir"))
     # Does this runtime host more than one ACP session RIGHT NOW? The claiming
     # session is unioned in because its own stubs may not have registered yet --
     # a claim is pushed before they launch -- so the live index alone would miss
@@ -295,11 +327,11 @@ async def _apply_claim(
     skipped = 0
     # PID-recycle guard: the frame's token identifies the process the gateway
     # actually claimed; the recorded token identifies the process that owned
-    # the PID at register time. Skip a connection only on a DEFINITE mismatch
-    # (both tokens known and unequal) — ``None`` on either side means
-    # "identity unknown" (Windows, unreadable /proc, legacy claim frames) and
-    # MUST count as a match, otherwise every claim on those platforms would
-    # be rejected.
+    # the PID at register time. When the frame carries a token, skip a
+    # connection whose recorded token differs from it or could not be read:
+    # an unreadable record cannot rule out a recycled PID. A frame with no
+    # token (a claimant that could not read one, a platform with no reader)
+    # checks the PID alone, so those claims still land.
     # Pass 1: retarget every eligible connection SYNCHRONOUSLY (no awaits)
     # before any eviction runs — see the wrong-principal note below.
     retargeted: list[tuple[Any, str]] = []
@@ -371,12 +403,12 @@ async def _apply_claim(
             )
             continue
         recorded_token = conn.pid_start_ids.get(pid)
-        if claim_token is not None and recorded_token is not None and claim_token != recorded_token:
+        if claim_token is not None and claim_token != recorded_token:
             skipped += 1
             reason = (
                 f"pid {pid} recycled: claim start-token {claim_token} != "
-                f"register-time token {recorded_token} — refusing to retarget "
-                f"stub {conn.stub_uuid}"
+                f"register-time token {recorded_token or 'unreadable'} — refusing "
+                f"to retarget stub {conn.stub_uuid}"
             )
             logger.warning("claim skipped stale connection: %s", reason)
             _audit_caller_claimed(
@@ -512,6 +544,27 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
     return {"type": "aborted", "cancelled": total_cancelled, "stubs": len(affected_stubs)}
 
 
+async def _apply_confinement(
+    writer: Optional[asyncio.StreamWriter], token: str, pid: int, pid_start_id: Optional[str]
+) -> None:
+    """Record a claim's ``confined`` flag when the daemon's owner sent it.
+
+    Any process at this uid can write a claim, so a flag from anyone else is
+    refused here, audited, and changes nothing. The token is never logged.
+    """
+    if writer is None:
+        peer_pid, reason = None, "no sender to attest"
+    else:
+        peer_pid, reason = await _owner_sender_refusal(writer)
+    if reason:
+        logger.warning("gatewayd: claim confinement refused: %s", reason)
+        _audit_caller_claimed("", "", f"pid:{pid}", "denied", f"confinement refused: {reason}")
+        return
+    _confine(token, pid, pid_start_id)
+    logger.info("gatewayd: runtime pid=%d confined by its owner's claim", pid)
+    _audit_caller_claimed("", "", f"pid:{pid}", "allowed", f"confined by peer pid {peer_pid}")
+
+
 async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[int], str]:
     """``(peer pid, why the sender is not this daemon's owner)``; ``""`` when it is.
 
@@ -540,6 +593,45 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
     return peer_pid, ""
 
 
+async def _control_sender_refusal(
+    writer: asyncio.StreamWriter,
+    *,
+    allow_orphaned: bool = False,
+    proof_frame: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[int], str]:
+    """``(peer pid, why this sender may not send a state-changing frame)``; ``""`` when it may.
+
+    The owner rule (:func:`_owner_sender_refusal`) for ``set-spawn-capacity``
+    and ``stand-down``, which only the owning gateway (or its exec successor)
+    sends. Where no sender can ever be attested the rule cannot be applied, and
+    the frame falls back to the same-uid socket gate it always had: a daemon
+    started without ``--owner-pid`` (an operator-run or older daemon, which
+    every gateway-spawned daemon is not), and a platform with no peer-pid
+    mechanism (``socketsec.PEER_IDENTITY_SUPPORTED`` is False). A pid that
+    cannot be read on a platform that has the mechanism is refused.
+
+    *allow_orphaned* (``stand-down``): a daemon whose recorded owner has exited
+    is already scheduled to stop itself (the owner sweeper), and the
+    replacement that asks it to yield is a new process, not the owner.
+
+    *proof_frame* (``claim`` and ``abort``): a sender that is not the owner is
+    still accepted when the frame carries a valid ``control_proof``, which only
+    a process outside every agent sandbox can make (a local ``kirocrew chat``,
+    ``run`` or ``eval``). See :mod:`kiro_crew.mcp_gateway.control_proof`.
+    """
+    owner = facade._OWNER_PID
+    if owner <= 0 or not socketsec.PEER_IDENTITY_SUPPORTED:
+        return socketsec.get_peer_pid(writer), ""
+    if allow_orphaned and not facade._pid_exists(owner):
+        return socketsec.get_peer_pid(writer), ""
+    peer_pid, refusal = await _owner_sender_refusal(writer)
+    if refusal and proof_frame is not None:
+        if await asyncio.to_thread(control_proof.verify, proof_frame):
+            return peer_pid, ""
+        refusal += ", and the frame carries no valid sender proof"
+    return peer_pid, refusal
+
+
 async def _apply_agent_binding(
     frame: dict[str, Any], writer: asyncio.StreamWriter
 ) -> dict[str, Any]:
@@ -552,7 +644,9 @@ async def _apply_agent_binding(
     from this daemon's owner (:func:`_owner_sender_refusal`); a refused frame
     leaves every binding as it was. ``pid`` is the runtime the session runs in,
     checked against the kernel-attested host chain of each registering stub
-    exactly as a claim's pid is (``identity._token_agents``).
+    exactly as a claim's pid is (``identity._token_agents``). ``"confined": true``
+    records the runtime and token as confined (``identity._confine``), exactly as
+    an owner's claim does.
     """
     token = frame.get("stub_session_token")
     raw_pid = frame.get("pid")
@@ -578,6 +672,12 @@ async def _apply_agent_binding(
     _bind_agents(
         token, frozenset(raw_agents), pid, raw_start if isinstance(raw_start, str) else None
     )
+    if frame.get("confined") is True:
+        # The sender already passed the owner check above.
+        _confine(token, pid, raw_start if isinstance(raw_start, str) else None)
+        logger.info("gatewayd: runtime pid=%d confined by its owner's agent binding", pid)
+    else:
+        _release_token(token, pid, raw_start if isinstance(raw_start, str) else None)
     refreshed = _refresh_bound_agents(token, pid)
     facade._wake_agent_binding_waiters()
     _audit_agent_binding(_peer_pid, "allowed", sorted(set(raw_agents)))
@@ -670,6 +770,21 @@ async def _apply_owner_port(
                 peer_pid,
                 retired,
             )
+    # The owner's Shared Crew state, taken only from this verified announce. With
+    # Shared Crew on, sessions may belong to different people, so a backend
+    # whose roots already carry several chats' folders is retired: its next
+    # acquisitions keep one copy per chat (``backend_caller_scope``).
+    # Tab tenancy only when the owner says its ceiling has no bundled tier this
+    # daemon cannot read; a missing or unknown answer keeps it off.
+    _scope_hooks.set_tab_tenancy(frame.get("ceiling_bundled") is False)
+    was_shared = _scope_hooks.set_shared_roots(frame.get("shared_crew_off") is True)
+    if was_shared and not _scope_hooks.shared_roots():
+        retired = await pool.drain_matching_to_bluegreen(_scope_hooks.serves_shared_roots)
+        logger.info(
+            "gatewayd: Shared Crew is on for the owner; %d backend(s) serving chat-folder "
+            "roots moved to draining",
+            retired,
+        )
     _audit_owner_port(peer_pid, port, "allowed", "")
     return {"type": "owner-port-set", "port": port}
 
@@ -722,6 +837,136 @@ async def _apply_recycle_server(frame: dict[str, Any], pool: BackendPool) -> dic
         "draining": draining,
         "private": private,
         "deadline_secs": DRAIN_DEADLINE_SECS,
+    }
+
+
+def _replace_targets_refusal(
+    frame: dict[str, Any],
+) -> tuple[str, list[str], set[str], dict[str, str]]:
+    """``(why the frame is refused, servers, their stems, new entries)``; ``""`` when it is not.
+
+    A ``replace-targets`` frame may only swap the launch of servers this daemon
+    already routes, never add or drop one: each named server's stem must be
+    resolvable now and keep at least one entry, and every entry must belong to a
+    named server. A change of the routed set still stops the daemon (the
+    gateway's restart path). Every new launch must also be one the approval store
+    admits, the same filter the gateway runs before a spawn's env
+    (``launch_approval.filter_target_env``); the spawn check still runs too.
+
+    BLOCKING: reads the approval store.
+    """
+    servers = frame.get("servers")
+    targets = frame.get("targets")
+    if (
+        not isinstance(servers, list)
+        or not servers
+        or not all(
+            isinstance(s, str) and s and len(s) <= _RECYCLE_SERVER_NAME_MAX and s.isprintable()
+            for s in servers
+        )
+    ):
+        return "missing or invalid 'servers'", [], set(), {}
+    if not isinstance(targets, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and k.isprintable() and v.isprintable()
+        for k, v in targets.items()
+    ):
+        return "missing or invalid 'targets'", [], set(), {}
+    stems = {launch_approval.target_stem(s) for s in servers}
+    for key in targets:
+        if (
+            not key.startswith("KIROCREW_MCP_TARGET_")
+            or launch_approval.target_env_stem(key) not in stems
+        ):
+            return f"{key!r} is not a target of a named server", [], set(), {}
+    routed = set(resolvable_target_stems())
+    given = {launch_approval.target_env_stem(k) for k in targets}
+    if stems - routed:
+        return f"not routed by this daemon: {', '.join(sorted(stems - routed))}", [], set(), {}
+    if stems - given:
+        return f"no new target for: {', '.join(sorted(stems - given))}", [], set(), {}
+    kept, dropped = launch_approval.filter_target_env(targets, launch_approval.load_approvals())
+    if dropped or len(kept) != len(targets):
+        return f"not an approved launch: {', '.join(sorted(dropped)) or 'unknown'}", [], set(), {}
+    return "", list(dict.fromkeys(servers)), stems, dict(targets)
+
+
+async def _apply_replace_targets(
+    frame: dict[str, Any], writer: asyncio.StreamWriter, pool: BackendPool
+) -> dict[str, Any]:
+    """Swap the launch of routed servers in place (the ``replace-targets`` frame).
+
+    The gateway sends it when only the launch of servers it already routes moved:
+    their ``KIROCREW_MCP_TARGET_<SERVER>`` entries in this process's environment are
+    replaced and their pooled backends drained as ``recycle-server`` drains them, so
+    the next acquire spawns the new launch. Every other server and every attached
+    stub of another server keep running; before this frame the gateway stopped the
+    whole daemon and reset every open chat for one server's change.
+
+    Only the owning gateway or its exec successor may send it, with no fallback to
+    the same-uid gate: a daemon that cannot attest its sender refuses it, and the
+    gateway then restarts the daemon as before. SEL-audited both ways.
+    """
+    peer_pid, refusal = await _owner_sender_refusal(writer)
+    servers: list[str] = []
+    stems: set[str] = set()
+    targets: dict[str, str] = {}
+    if not refusal:
+        refusal, servers, stems, targets = await asyncio.to_thread(_replace_targets_refusal, frame)
+    if not refusal:
+        # A connection-private backend is left alone by a drain and would keep
+        # running the old launch for its chat; only a restart ends it.
+        names = {n for s in servers for n in (s, mcp_server_alias(s))}
+        private = [b for b in list(pool._exclusive.values()) if b.pool_key.server_name in names]
+        if private:
+            refusal = f"{len(private)} connection-private backend(s) still run the old launch"
+    if refusal:
+        logger.warning("gatewayd: replace-targets refused: %s", refusal)
+        facade._audit_replace_targets(peer_pid, [], "denied", refusal)
+        return {"type": "replace-targets-rejected", "reason": refusal}
+    # Which sessions' stubs registered for these servers, read from the mount
+    # ledger before the swap. An open chat that holds one re-attaches under its
+    # old pool key and would keep the old launch, args and env, so the gateway
+    # resets exactly those chats. A session whose list overflowed or was
+    # evicted cannot prove it holds none, and is named too.
+    # The ledger keeps a name cut to its cap, so the match cuts it the same way.
+    cap = _identity._MOUNT_NAME_CAP
+    names = {n[:cap] for s in servers for n in (s, mcp_server_alias(s))}
+    mounted = sorted(k for k, held in _identity._SESSION_MOUNTS.items() if names & set(held))
+    unplaced = sorted(
+        set(_identity._SESSION_MOUNTS_OVERFLOWED) | set(_identity._SESSION_MOUNTS_EVICTED)
+    )
+    # Evicted keys are kept up to a bound; past it a session may be forgotten.
+    complete = len(_identity._SESSION_MOUNTS_EVICTED) < _identity._MAX_EVICTED_KEYS
+    # New entries first, then the stale ones are emptied, never removed: a
+    # resolver thread copying ``os.environ`` meanwhile would raise on a key that
+    # vanished under it, and ``_target_spec`` already skips an empty value.
+    stale = [k for k in os.environ if launch_approval.target_env_stem(k) in stems]
+    for key, spec in targets.items():
+        os.environ[key] = spec
+    # Windows env names are case-insensitive and read back upper-cased, while the
+    # args hash in a key is lower-case hex: compare them folded, or the new entry
+    # would be emptied under its other spelling.
+    fresh = {key.upper() for key in targets}
+    for key in stale:
+        if key.upper() not in fresh:
+            os.environ[key] = ""
+    evicted = draining = 0
+    for server in servers:
+        for name in dict.fromkeys((server, mcp_server_alias(server))):
+            drained = await pool.drain_server(name)
+            evicted += drained.evicted
+            draining += drained.draining
+    detail = f"evicted={evicted} draining={draining} deadline={int(DRAIN_DEADLINE_SECS)}s"
+    logger.info("gatewayd: replaced the launch of %s (%s)", ", ".join(servers), detail)
+    facade._audit_replace_targets(peer_pid, servers, "allowed", detail)
+    return {
+        "type": "targets-replaced",
+        "servers": servers,
+        "evicted": evicted,
+        "draining": draining,
+        "mounted": mounted,
+        "unplaced": unplaced,
+        "complete": complete,
     }
 
 
@@ -788,13 +1033,23 @@ async def _serve_control_frame(
     # so the dashboard can show a hit rate; absent (hot_keys is None) the keys
     # simply don't appear and the card omits the metric.
     if register.get("type") == "stats":
-        snapshot = await pool.metrics_snapshot_async()
+        # The backend snapshot walks /proc for each pooled backend's RSS off the
+        # event loop. The adaptive controller samples this frame every few seconds
+        # and reads only ``admission``, so it asks for ``backends: false`` and the
+        # daemon skips that walk. Absent the key the snapshot is included, so every
+        # other caller gets it.
+        snapshot = await pool.metrics_snapshot_async() if register.get("backends", True) else {}
         if hot_keys is not None:
             snapshot.update(hot_keys.hit_stats())
         # Plain blocking file I/O (≤ ~2 MiB of JSONL under the rotation cap) —
         # off the event loop, or every concurrent gateway task stalls behind a
-        # stats poll.
-        snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
+        # stats poll. Only when the caller wants the counts: the adaptive
+        # controller samples this frame every few seconds and reads only
+        # ``admission``, so it asks for ``fallbacks: false`` and the daemon skips
+        # reading and parsing the whole stub fallback log it would drop. Absent
+        # the key the counts are included, so every other caller gets them.
+        if register.get("fallbacks", True):
+            snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
         if admission is not None:
             snapshot["admission"] = admission.snapshot()
         await _write_json_line(writer, {"type": "stats", **snapshot})
@@ -805,12 +1060,26 @@ async def _serve_control_frame(
     # caller identity of every live stub connection under that PID. This is
     # the event-driven replacement for the stub-side recaller poll, whose
     # bounded budget stranded pool runtimes claimed later than the budget.
-    # Trust basis: the unix socket is uid-gated 0700 — the same gate that
-    # authenticates Register — so a claim may REPLACE a stale identity
-    # (fixes warm-pool re-claim staleness). Validation + auditing live in
-    # ``_apply_claim``.
+    # Trust basis: the owning gateway, or a sender proving it runs outside
+    # every agent sandbox (``_control_sender_refusal``), so a claim may REPLACE
+    # a stale identity (fixes warm-pool re-claim staleness). Validation +
+    # auditing live in ``_apply_claim``.
     if register.get("type") == "claim":
-        await _write_json_line(writer, await _apply_claim(register, pool))
+        peer_pid, refusal = await _control_sender_refusal(writer, proof_frame=register)
+        if refusal:
+            logger.warning("gatewayd: claim refused: %s", refusal)
+            _audit_caller_claimed("", "", f"peer:{peer_pid}", "denied", refusal)
+            await _write_json_line(writer, {"type": "claim-rejected", "reason": refusal})
+            return True
+        folder_trusted = False
+        if register.get("work_dir"):
+            _peer, refusal = await _owner_sender_refusal(writer)
+            folder_trusted = not refusal
+            if refusal:
+                logger.warning("claim folder ignored: %s", refusal)
+        await _write_json_line(
+            writer, await _apply_claim(register, pool, writer, folder_trusted=folder_trusted)
+        )
         return True
 
     # Agent-binding short-circuit (one-shot control connection from the owning
@@ -826,8 +1095,14 @@ async def _serve_control_frame(
     # gateway process): "cancel all in-flight tool calls for runtime PIDs X"
     # — sends MCP notifications/cancelled to each backend. Backend recycle
     # happens on the subsequent stub disconnect path, not here. Trust basis:
-    # same uid-gated 0700 socket as Register/Claim.
+    # the same sender check as Claim.
     if register.get("type") == "abort":
+        _peer, refusal = await _control_sender_refusal(writer, proof_frame=register)
+        if refusal:
+            logger.warning("gatewayd: abort refused: %s", refusal)
+            facade._audit_abort_applied([], refusal, "denied")
+            await _write_json_line(writer, {"type": "abort-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, await _apply_abort(register, pool))
         return True
 
@@ -852,7 +1127,18 @@ async def _serve_control_frame(
         return True
 
     if register.get("type") == "set-spawn-capacity":
-        await _write_json_line(writer, _apply_set_spawn_capacity(register, admission))
+        peer_pid, refusal = await _control_sender_refusal(writer)
+        if refusal:
+            logger.warning("gatewayd: set-spawn-capacity refused: %s", refusal)
+            _audit_spawn_capacity(peer_pid, "denied", refusal)
+            await _write_json_line(writer, {"type": "spawn-capacity-rejected", "reason": refusal})
+            return True
+        reply = _apply_set_spawn_capacity(register, admission)
+        if reply.get("type") == "spawn-capacity":
+            _audit_spawn_capacity(peer_pid, "allowed", f"capacity={reply.get('capacity')}")
+        else:
+            _audit_spawn_capacity(peer_pid, "denied", str(reply.get("reason", "")))
+        await _write_json_line(writer, reply)
         return True
 
     # Owner-port announce (one-shot control connection from the gateway that
@@ -868,10 +1154,16 @@ async def _serve_control_frame(
     # gateway): "your baked target map cannot resolve what my config needs --
     # yield the socket". The only frame that ends the daemon, and the mechanism
     # that turns _adoption_drift's warning into an actual repair. Trust
-    # basis: same uid-gated owner-only socket as Register/Claim/Abort.
-    # Validation, the already-covers refusal and auditing live in
+    # basis: the owner check (``_control_sender_refusal``), not the socket
+    # gate alone. Validation, the already-covers refusal and auditing live in
     # ``_apply_stand_down``.
     if register.get("type") == "stand-down":
+        _peer, refusal = await _control_sender_refusal(writer, allow_orphaned=True)
+        if refusal:
+            logger.warning("gatewayd: stand-down refused: %s", refusal)
+            _audit_stand_down(refusal, "denied")
+            await _write_json_line(writer, {"type": "stand-down-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, _apply_stand_down(register, stop_event))
         return True
 
@@ -882,6 +1174,15 @@ async def _serve_control_frame(
     # Validation and auditing live in ``_apply_recycle_server``.
     if register.get("type") == "recycle-server":
         await _write_json_line(writer, await _apply_recycle_server(register, pool))
+        return True
+
+    # Replace-targets short-circuit (one-shot control connection from the owning
+    # gateway): only the launch of servers this daemon already routes moved, so
+    # their targets are swapped and their pools drained instead of the daemon
+    # stopping. Trust basis: the strict owner check, no same-uid fallback.
+    # Validation and auditing live in ``_apply_replace_targets``.
+    if register.get("type") == "replace-targets":
+        await _write_json_line(writer, await _apply_replace_targets(register, writer, pool))
         return True
 
     # App-call short-circuit (one-shot control connection from the dashboard):

@@ -1,9 +1,8 @@
 """Canonical filenames of the agent configs KiroCrew generates.
 
 Single source of truth for the names Kiro Crew writes into ``~/.kiro/agents/``.
-A **leaf module** (no intra-package imports): ``agent.py`` imports
-``converge_playwright_servers`` from ``browser/setup.py``, so ``browser/setup.py``
-cannot import ``agent.py`` and reads the names from here instead.
+A **leaf module** (no intra-package imports), so a module that cannot import
+``agent.py`` without a cycle still reads the names from here.
 
 A new managed spec is added to ``OWNED_KIRO_AGENT_FILES`` and every consumer
 (including the boot-time self-heal sweep) picks it up.

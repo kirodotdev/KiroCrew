@@ -12,9 +12,9 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_between_turn_credits``, ``_cancelled``, ``_codex_compaction_pending``,
 ``_compaction_failed_at``, ``_compaction_failed_turn``, ``_last_stop_reason``,
 ``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``,
-``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
-``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_steers_awaiting_echo``,
-``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
+``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
+``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_stale_idle_secs``,
+``_steers_awaiting_echo``, ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
 ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
 ``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_params``,
 ``_tool_call_tool_name``, ``_tool_call_unclassified``, ``_tool_dispatched``, ``_turn_done``,
@@ -22,8 +22,9 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
-``_last_activity``, ``_liveness_oracle``, ``_permission_gate_events``, ``_pid``,
-``_process``, ``_registered_session``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_last_activity``, ``_liveness_oracle``, ``_model``, ``_permission_gate_events``, ``_pid``,
+``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
+``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
 ``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
@@ -35,11 +36,13 @@ import time
 from contextlib import aclosing
 from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     disposed_session,
     harness_notices,
     launch_tuning,
+    mcp_block_refresh,
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
@@ -66,6 +69,7 @@ from kiro_crew.acp.client_turn_control import format_command_result, parse_slash
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
+from kiro_crew.acp.failure_text_hold import hold_failure_text
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
@@ -73,6 +77,10 @@ from kiro_crew.acp.prompt_blocks import (
     StagedImages,
     build_prompt_blocks,
     command_drops_pictures,
+)
+from kiro_crew.acp.session_handle_native_children import (
+    NATIVE_CHILD_ROSTER_CAP,
+    closed_child_sid,
 )
 from kiro_crew.acp.transport_errors import (
     AcpError,
@@ -114,19 +122,23 @@ from kiro_crew.acp.types import (
     TERMINAL_TOOL_STATUSES,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
+    ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.tracing import turn_anomalies
 from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -156,17 +168,19 @@ def _redact_native_child_events(self: AcpClient, events: list[AcpEvent]) -> list
 
     A child's text streams through that child's own ``StreamRedactor``, as the
     parent's answer does at its sink: a chunk redacted alone would let a credential
-    split across two chunks through. When a roster reports a child done or
-    failed, the tail its redactor held back is flushed into one more activity event
-    placed before that roster, so the card's text is whole when the card closes. A
-    tool title is redacted whole, as a kiro-cli child's is below.
+    split across two chunks through. When a roster closes a child's card
+    (``closed_child_sid``, a kiro-cli roster's too), the tail its redactor held back
+    is flushed into one more activity event placed before that roster, so the card's
+    text is whole when the card closes. A tool title is redacted whole, as a kiro-cli
+    child's is below.
     """
     out: list[AcpEvent] = []
     for event in events:
         if event.kind == EVENT_SUBAGENT_LIST:
-            for row in event.subagents or []:
-                sid = row.get("sessionId")
-                if sid not in self._native_child_redactors or row["status"]["type"] == "working":
+            rows = event.subagents
+            for row in rows if isinstance(rows, list) else []:
+                sid = closed_child_sid(row)
+                if not sid or sid not in self._native_child_redactors:
                     continue
                 tail = self._native_child_redactors.pop(sid).flush()
                 if tail:
@@ -406,11 +420,17 @@ async def _prompt_loop(
         self._steers_awaiting_echo = {}
         self._compaction_failed_at = None
         self._compaction_failed_turn = False
+        self._stale_idle_secs = None
         self._reset_harness_compaction()
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
         consecutive_empty = 0
-        last_data_ts = time.monotonic()
+        # The idle clocks below, and every stamp they measure from, are on
+        # platform_compat.awake_now(), which a host sleep does not advance: on
+        # Windows time.monotonic() counts a sleep, so a turn silent across one
+        # would be ended at wake. The consumer parks the budget subtracts are on
+        # it too, so a sleep inside a park is neither budget nor subtracted.
+        last_data_ts = platform_compat.awake_now()
         # Consumer park accounting (mirrors AcpSessionHandle._dispatch_events):
         # the interval between this generator's yield and its resume is
         # CONSUMER time — a human approval prompt parks the whole generator
@@ -451,7 +471,7 @@ async def _prompt_loop(
             if self._compaction_failed_at is not None and not self._tool_dispatched:
                 _compact_idle = max(
                     0.0,
-                    (time.monotonic() - max(self._compaction_failed_at, last_data_ts))
+                    (platform_compat.awake_now() - max(self._compaction_failed_at, last_data_ts))
                     - max(0.0, parked_total - parked_at_data),
                 )
                 if _compact_idle > _COMPACTION_FAILED_TURN_BUDGET:
@@ -504,7 +524,13 @@ async def _prompt_loop(
                 # reasoning step, burning ~_STALE_TURN_TIMEOUT s per turn and
                 # reaping long subagent runs at the timeout.
                 last_seen = max(last_data_ts, self._last_activity)
-                if self._stale_eligible:
+                # A retryable provider error the backend logged since the last
+                # frame arms the cutoff before any text too, and ends the turn
+                # with that error instead of an empty success.
+                provider_line = self._retryable_stderr_line
+                if provider_line is not None and provider_line[0] <= last_data_ts:
+                    provider_line = None
+                if self._stale_eligible or provider_line is not None:
                     # Consult the liveness oracle on EVERY silent read once
                     # text has streamed — not only at the timeout. The oracle
                     # needs a prior sample to compute a movement delta (its
@@ -527,7 +553,7 @@ async def _prompt_loop(
                     # silent read could cross the cutoff carrying the only
                     # verdict the oracle can give before it has a baseline,
                     # and reap a turn that was streaming a moment earlier.
-                    _idle_secs = time.monotonic() - last_seen
+                    _idle_secs = platform_compat.awake_now() - last_seen
                     verdict, evidence = await self._consult_liveness_model_wait()
                     if _idle_secs > _STALE_TURN_TIMEOUT:
                         # Past the cutoff: a backend still doing work (CPU/IO
@@ -595,6 +621,23 @@ async def _prompt_loop(
                                 evidence,
                             )
                         else:
+                            if provider_line is not None:
+                                logged = redact_log_via_context(provider_line[1])
+                                logger.warning(
+                                    "Stale turn for req %d on session %s — no data for %.0fs "
+                                    "after the backend logged a retryable provider error: %s. "
+                                    "Cancelling it and raising that error.",
+                                    req_id,
+                                    self._session_key,
+                                    _idle_secs,
+                                    logged,
+                                )
+                                await self.cancel_session()
+                                _raise_acp_error(
+                                    {"message": provider_line[1], "data": provider_line[1]},
+                                    self._advertised_model_ids(),
+                                    backend=self.backend,
+                                )
                             logger.warning(
                                 "Stale turn detected for req %d on session %s — no data for %.0fs "
                                 "after text was streamed (liveness=%s: %s). Treating as complete.",
@@ -604,6 +647,7 @@ async def _prompt_loop(
                                 verdict,
                                 evidence,
                             )
+                            self._stale_idle_secs = _idle_secs
                             return
                 # Tool-stall watchdog: a tool was dispatched but NOTHING has
                 # come back (no result, no progress, no permission) for the
@@ -628,12 +672,8 @@ async def _prompt_loop(
                 # which ping /api/session-keepalive (wait, spawn_sub_agents)
                 # keep the watchdog satisfied even though no JSON-RPC frames
                 # arrive on stdout during their execution.
-                _tool_last_seen = max(last_data_ts, self._last_activity)
-                if (
-                    self._tool_dispatched
-                    and (time.monotonic() - _tool_last_seen) > _TOOL_STALL_TIMEOUT
-                ):
-                    _stall_idle = time.monotonic() - _tool_last_seen
+                _stall_idle = platform_compat.awake_now() - max(last_data_ts, self._last_activity)
+                if self._tool_dispatched and _stall_idle > _TOOL_STALL_TIMEOUT:
                     logger.warning(
                         "Tool stall detected for req %d — tool dispatched but no data for %.0fs. "
                         "Killing agent to recover the slot.",
@@ -644,16 +684,18 @@ async def _prompt_loop(
                     # stdin close, so kiro-cli gets the same bounded chance to
                     # exit on it that a shutdown gives.
                     if self._is_kiro:
-                        await self._kill_process(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
+                        await self._kill_process_ending_leftovers(
+                            force=True, exit_grace=_EOF_EXIT_GRACE_SECS
+                        )
                     else:
-                        await self._kill_process(force=True)
+                        await self._kill_process_ending_leftovers(force=True)
                     raise AcpProcessDied(
                         f"tool stalled — no data for {_stall_idle:.0f}s; agent killed to recover"
                     )
                 continue
 
             consecutive_empty = 0
-            last_data_ts = time.monotonic()
+            last_data_ts = platform_compat.awake_now()
             parked_at_data = parked_total
             # NB: do NOT clear _tool_dispatched here.  The last_data_ts reset
             # above already prevents false positives for tools that stream
@@ -720,11 +762,11 @@ async def _prompt_loop(
             # this generator is suspended here, so the whole gap is
             # consumer time. `finally` so an abandoned generator's
             # GeneratorExit still closes the park.
-            _parked_since = time.monotonic()
+            _parked_since = platform_compat.awake_now()
             try:
                 yield action, msg
             finally:
-                parked_total += max(0.0, time.monotonic() - _parked_since)
+                parked_total += max(0.0, platform_compat.awake_now() - _parked_since)
     finally:
         self._turn_lock.release()
         # Nothing reads a steer's answer once this loop is gone, so the turn
@@ -975,13 +1017,15 @@ async def stream_events(
     _turn_clock = getattr(self, "_turn_clock", None) or time.monotonic
     _sent_at = _turn_clock()
     _started = False
+    _turn_events = self._dispatch_prompt_events(req_id, timeout)
+    if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A credential failure's text arrives as a reply just before its error.
+        _turn_events = hold_failure_text(_turn_events)
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.
     async with aclosing(
-        turn_anomalies.watched(
-            self, trace_turns.traced(self, self._dispatch_prompt_events(req_id, timeout))
-        )
+        turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
     ) as events:
         async for event in events:
             if not _started and not event.synthetic_completion:
@@ -1030,7 +1074,7 @@ async def stream_unsolicited(
         self._turn_done.clear()
         try:
             async with aclosing(
-                drop_end_token(self._dispatch_events(_AGENT_STARTED_REQUEST_ID, timeout))
+                drop_end_token(self._dispatch_turn_events(_AGENT_STARTED_REQUEST_ID, timeout))
             ) as events:
                 async for event in events:
                     yield event
@@ -1042,6 +1086,39 @@ async def stream_unsolicited(
                 pass
             # Also when the read ended before _prompt_loop's own finally was armed.
             self._turn_done.set()
+
+
+async def _dispatch_turn_events(
+    self: AcpClient,
+    req_id: int,
+    timeout: float,
+    *,
+    extract_agent_from_result: bool = False,
+) -> AsyncGenerator[AcpEvent, None]:
+    """:meth:`_dispatch_events` for a turn's consumer, its cards settled at the completion.
+
+    A completion closes every card, so before it the text a kiro-cli child's
+    redactor still holds goes onto its card and the redactor is dropped. A Claude
+    child (in ``_native_child_sids``) keeps its own: it outlives the turn.
+    """
+    # The keyword is passed only when set, so each consumer's call keeps its own shape.
+    kw = {"extract_agent_from_result": True} if extract_agent_from_result else {}
+    async with aclosing(self._dispatch_events(req_id, timeout, **kw)) as events:
+        async for event in events:
+            if event.kind == EVENT_COMPLETE:
+                for held in _flush_unrostered_child_text(self):
+                    yield held
+            yield event
+
+
+def _flush_unrostered_child_text(client: AcpClient) -> list[AcpEvent]:
+    """Flush and drop the redactor of every child not in ``_native_child_sids``."""
+    out: list[AcpEvent] = []
+    for sid in [s for s in client._native_child_redactors if s not in client._native_child_sids]:
+        tail = client._native_child_redactors.pop(sid).flush()
+        if tail:
+            out.append(AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=sid, text=tail))
+    return out
 
 
 async def _dispatch_events(
@@ -1074,6 +1151,7 @@ async def _dispatch_events(
     getattr(self, "_copilot_unmatched_titles", {}).clear()
     # Reset the per-turn observed-tool-call bookkeeping (see __init__).
     self._observed_tool_calls.clear()
+    self._observed_tool_inputs.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     # Clear stale permission options so an aborted/cancelled request from
     # a prior turn cannot leak into this one (memory + correctness).
@@ -1104,6 +1182,7 @@ async def _dispatch_events(
     # turn the agent started do not. Steers accepted into or held for an
     # earlier turn were settled or dropped there.
     self._steers_accepted = []
+    claude_steer_runs(self).reset()
     self._steers_held = []
     self._held_steers_unanswered = set()
     self._held_steers_unsent = set()
@@ -1283,6 +1362,9 @@ async def _dispatch_events(
                 yield _child_event
             if _child_consumed:
                 continue
+            # A cycle result or a running cycle's output of this session's own model
+            # moves the accepted steers on; a child's frame does not (``ClaudeSteerRuns``).
+            claude_steer_runs(self).observe(msg.params, self._session_id or "")
             self._track_usage_update(msg)
             self._note_background_launch(msg)
             if (_pi_failure := pi_steer_turn.model_error(self, msg)) is not None:
@@ -1353,6 +1435,7 @@ async def _dispatch_events(
                     yield AcpEvent(
                         kind=EVENT_COMPLETE,
                         usage=self.last_prompt_stats.to_turn_usage(),
+                        tool_interrupted=True,
                     )
                     return
             tool_event = self._extract_tool_event(msg)
@@ -1458,8 +1541,12 @@ async def _dispatch_events(
                     self._prompt_or_tool_seen = True
                 # No runtime_global marking here: AcpClient owns a dedicated
                 # process with a single session, so an ownerless frame from
-                # it is this session's own roster, never a co-tenant's.
-                yield AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_subs)
+                # it is this session's own roster, never a co-tenant's. A
+                # child it closes puts its held text on its card first.
+                for _roster_event in self._redact_native_child_events(
+                    [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_subs)]
+                ):
+                    yield _roster_event
         elif action == "model_fallback":
             # The engine moved this turn onto another model, or could not.
             # AcpClient owns one session, so the notice is this session's.
@@ -1520,8 +1607,23 @@ async def _dispatch_events(
                 # window: a child whose tool frame was lost or differently
                 # spelled must not read as "did nothing".
                 self._prompt_or_tool_seen = True
-                _su_text, _ = redact_exfiltration_urls(_su_text)
-                _su_text, _ = redact_credentials(_su_text)
+                # Through the child's own redactor, as a Claude child's text: a
+                # chunk redacted alone lets a credential split across two through.
+                # The store bounds itself; a child it refuses is redacted per chunk.
+                _su_redactor = self._native_child_redactors.get(_ssid)
+                if (
+                    _su_redactor is None
+                    and len(_ssid) <= MAX_ACP_SESSION_ID_LEN
+                    and len(self._native_child_redactors) < NATIVE_CHILD_ROSTER_CAP
+                ):
+                    _su_redactor = self._native_child_redactors[_ssid] = StreamRedactor()
+                if _su_redactor is not None:
+                    _su_text = _su_redactor.feed(_su_text)
+                    if not _su_text:
+                        continue
+                else:
+                    _su_text, _ = redact_exfiltration_urls(_su_text)
+                    _su_text, _ = redact_credentials(_su_text)
                 yield AcpEvent(
                     kind=EVENT_SUBAGENT_ACTIVITY,
                     sub_session_id=_ssid,
@@ -1629,6 +1731,7 @@ async def _dispatch_events(
                 kind=EVENT_COMPLETE,
                 stop_reason=STOP_REASON_END_TURN,
                 synthetic_completion=True,
+                stale_idle_secs=self._stale_idle_secs,
                 usage=self.last_prompt_stats.to_turn_usage(),
             )
             return
@@ -1673,6 +1776,7 @@ async def _send_prompt(
         message,
         allow_image=allow_image,
         agent_accepts_image=self._agent_accepts_image,
+        model=self._resolved_model_id or self._model,
         sent_images=staged,
     )
     # A harness whose prompt parser runs ``/<name>`` as its own command can be told,
@@ -1703,6 +1807,10 @@ async def _send_prompt(
     # What the model is told is seen by the batch guard (``acp.batch_guard``),
     # which reads its setting off the event loop first.
     await batch_guard.refresh_feeding(getattr(self, "_batch_window", None))
+    # The [MCP SERVERS] block was built with the turn's context: a server that
+    # connected since must not be named as still starting. Last, so the
+    # servers are read as close to the write as the build allows.
+    await mcp_block_refresh.refresh(self, blocks)
     batch_guard.note_prompt(getattr(self, "_batch_window", None), blocks)
     params = {
         "sessionId": self._session_id,
@@ -1731,6 +1839,8 @@ async def _send_prompt(
 
 async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) -> str:
     output: list[str] = []
+    self._observed_tool_calls.clear()
+    self._observed_tool_inputs.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()

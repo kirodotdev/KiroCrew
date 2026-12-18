@@ -105,8 +105,16 @@ def _serialize(art: Any, *, include_content: bool = False, state: Any = None) ->
             cleaned, _ = redact_exfiltration_urls(val)
             cleaned, _ = redact_credentials(cleaned)
             out[key] = cleaned
+            # A rename sends the whole name back, so the page must know the
+            # shown name is not the stored one (as with content below).
+            if key == "name" and cleaned != val:
+                out["name_redacted"] = True
     if isinstance(out.get("tags"), list):
-        out["tags"] = [_redact_text(t) if isinstance(t, str) else t for t in out["tags"]]
+        original_tags = out["tags"]
+        out["tags"] = [_redact_text(t) if isinstance(t, str) else t for t in original_tags]
+        # A tag change sends the whole list back.
+        if out["tags"] != original_tags:
+            out["tags_redacted"] = True
     if include_content and out.get("content"):
         original = out["content"]
         cleaned = original

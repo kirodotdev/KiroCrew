@@ -35,11 +35,14 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard import tailnet, tailnet_serve
 from kiro_crew.dashboard.tailnet_serve import ServeState
 
 _PORT = 5476
 _CLI = "/usr/bin/tailscale"
+#: Tailscale's 403 wording upstream, ``Access denied: <body>``.
+_DENIED = "Access denied: serve config denied"
 
 
 def _doc(target: str) -> str:
@@ -233,13 +236,29 @@ class TestFailureReporting:
             result = tailnet_serve.publish(_PORT)
         assert stderr in result.detail
 
-    def test_permission_failure_names_the_remedy(self) -> None:
+    def test_permission_failure_names_the_remedy(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         cli, run = _patch_cli_write_fails(stderr="access denied")
         with cli, run, patch.object(
             tailnet_serve, "is_governance_pinned_off", return_value=False
         ):
             result = tailnet_serve.publish(_PORT)
         assert "--operator" in result.detail
+
+    def test_permission_failure_on_windows_names_an_administrator_terminal(
+        self, monkeypatch
+    ) -> None:
+        """Windows has no ``sudo`` and PowerShell leaves ``$USER`` unset, so the
+        Linux remedy cannot be followed there. The daemon's words still lead."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        cli, run = _patch_cli_write_fails(stderr=_DENIED)
+        with cli, run, patch.object(tailnet_serve, "is_governance_pinned_off", return_value=False):
+            result = tailnet_serve.publish(_PORT)
+        assert result.code == "no_permission"
+        assert result.detail.startswith(_DENIED)
+        assert "Administrator terminal" in result.detail
+        assert "sudo" not in result.detail
+        assert "$USER" not in result.detail
 
     def test_timeout_does_not_claim_nothing_happened(self) -> None:
         """A timeout is ambiguous and must be reported as ambiguous.
@@ -716,12 +735,24 @@ class TestWithdrawalSafety:
         assert "Nothing was withdrawn" in result.detail
         assert "tailscale status" in result.detail
 
-    def test_failed_withdrawal_permission_refusal_names_the_remedy(self) -> None:
+    def test_failed_withdrawal_permission_refusal_names_the_remedy(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         result = self._unpublish_write_fails("access denied: serve config")
         assert not result.ok
         assert result.code == "no_permission"
         assert "access denied: serve config" in result.detail
         assert "--operator" in result.detail
+
+    def test_failed_withdrawal_on_windows_names_an_administrator_terminal(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        result = self._unpublish_write_fails(_DENIED)
+        assert result.code == "no_permission"
+        assert result.detail.startswith(f"{_DENIED} Nothing was withdrawn.")
+        assert "Administrator terminal" in result.detail
+        assert "sudo" not in result.detail
+        assert "$USER" not in result.detail
 
     def test_failed_withdrawal_with_unclassified_output_stays_verbatim(self) -> None:
         """No hint branch fires for an unrecognized failure — the daemon's own

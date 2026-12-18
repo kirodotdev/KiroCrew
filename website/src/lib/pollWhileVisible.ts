@@ -2,9 +2,8 @@
  * Repeat `tick` every `ms` while the page is on screen.
  *
  * A plain `setInterval` keeps reading the gateway from a tab nobody is looking
- * at: the Task Runner page asked for its runs every 3 s and a Worlds window
- * sent three reads every few seconds for as long as the tab stayed open. Here a
- * hidden page stops ticking. When it is shown again `tick` runs once at once,
+ * at: the Task Runner page asked for its runs every 3 s for as long as the tab
+ * stayed open. Here a hidden page stops ticking. When it is shown again `tick` runs once at once,
  * so what the reader sees is current, and the cadence starts over from there.
  *
  * The first tick is the caller's: this only repeats. Returns the stop function,

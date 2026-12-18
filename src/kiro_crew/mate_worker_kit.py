@@ -518,7 +518,7 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
         raise WorkerKitError("template_restrictions_uncarried", detail=", ".join(refused))
     if tkit["alias_folds"]:
         source = {**source, "toolsSettings": folded}
-    source, tkit["held_grants"] = _without_held_grants(source, spec, path.stem)
+    source, tkit["held_grants"] = _without_held_grants(source, spec, member)
     lost = uncarried_restrictions(source)
     if lost and body.get(WITHOUT_WRITE_FALLBACK) is True:
         # The owner chose to add the agent without the value its bot can't keep.
@@ -582,7 +582,10 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
     directions = _directions_of(source, base) if _names_a_prompt(template) else ""
     tkit["prompt"] = directions
     if directions:
+        # One spelling: a ``systemPrompt`` left beside it would come back on the
+        # worker once the owner removes these directions.
         new_spec["prompt"] = directions
+        new_spec.pop("systemPrompt", None)
 
     # The template's limits are restrictions, not kit: they join what the file
     # already restricts and are never dropped, even on a server the add skips.
@@ -796,9 +799,10 @@ def _names_a_prompt(template: str) -> bool:
     from kiro_crew.mate_config import source_agents_dir
 
     try:
-        raw = agent_specs.load_agent_spec(source_agents_dir(template), template).get("prompt")
+        spec = agent_specs.load_agent_spec(source_agents_dir(template), template)
     except agent_specs.AgentSpecUnreadable as exc:
         raise WorkerKitError("template_unreadable") from exc
+    raw = agent_specs.spec_prompt(spec)
     return isinstance(raw, str) and bool(raw.strip())
 
 
@@ -826,11 +830,12 @@ def slot_directions(spec: dict[str, Any], base: dict[str, Any] | None, name: str
     copies the template's whole prompt therefore holds none. ``""`` when the slot
     is empty; a prompt file that cannot be read counts as its raw text.
     """
-    raw = spec.get("prompt")
-    if not isinstance(raw, str) or not raw.strip():
-        return ""
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
+
+    raw = agent_specs.spec_prompt(spec)
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
 
     try:
         text = agent_specs.resolve_prompt(
@@ -887,9 +892,9 @@ def preview(member: str, body: Any) -> dict[str, Any]:
     """
     from kiro_crew.mate_spec_policy import conditional_denies, unjudged_denies
 
-    path, spec, new_spec, template, tkit = _plan(member, body)
+    _path, spec, new_spec, template, tkit = _plan(member, body)
     base = _worker_base_or_none()
-    current = slot_directions(spec, base, path.stem)
+    current = slot_directions(spec, base, member)
     return {
         "member": member,
         "template": template,
@@ -938,11 +943,15 @@ def apply(member: str, body: Any) -> dict[str, Any]:
     return apply_reporting(member, body)[0]
 
 
-def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool, dict[str, Any]]:
+def apply_reporting(
+    member: str, body: Any, *, caller: str = "owner", source: str = "dashboard"
+) -> tuple[dict[str, Any], bool, dict[str, Any]]:
     """:func:`apply`, plus whether the file's hooks, permissions or tool settings
     changed, so the caller reloads the crewmate's live workers onto them, and
     the ``mcpServers`` entries the add wrote, by name, so it can route them
-    through the MCP gateway."""
+    through the MCP gateway. *caller* and *source* name who made the add on its
+    Security Event Log row: the owner from the dashboard, or an app adding one of
+    its own agents to its own Bot (``app_members_agent``)."""
     from kiro_crew import mate_approval_revocations as revocations
     from kiro_crew.agent import agents_spec_lock
     from kiro_crew.atomic_write import atomic_write
@@ -968,16 +977,16 @@ def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool, dict[
                 regrants = sorted(_listed_refs(new_spec) - _listed_refs(spec))
             else:
                 regrants = [row["id"] for row in _approval_changes(spec, new_spec, base)]
-            revocations.record(path.stem, [], regrants)
+            revocations.record(member, [], regrants)
             policy_changed = _digest(policy_of(new_spec)) != _digest(policy_of(spec))
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
-            caller="owner",
+            caller=caller,
             operation="member_worker_kit.add",
             outcome="success",
-            source="dashboard",
+            source=source,
             resources=member,
         )
     except Exception:  # noqa: BLE001 - the audit must not undo a landed write

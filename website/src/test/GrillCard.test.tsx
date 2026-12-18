@@ -52,6 +52,15 @@ beforeEach(() => {
 afterEach(() => window.removeEventListener(COMPOSE_SEND_EVENT, listener))
 
 describe('GrillCard', () => {
+  // A crewmate's bubble fits its text, and spans the content column only
+  // around an element carrying `data-fills-bubble` (crewmateBubbles.ts): the
+  // card's fields grow with what is typed, so inside the fit the bubble would
+  // start at the labels' width and widen on every keystroke.
+  it('marks its root as a block its bubble spans the column for', () => {
+    render(<GrillCard grill={GRILL} slotKey="s1" />)
+    expect(screen.getByTestId('grill-card')).toHaveAttribute('data-fills-bubble', '')
+  })
+
   it('shows the proposal: three editable lines, who talks, and the time', () => {
     render(<GrillCard grill={GRILL} slotKey="s1" />)
     expect(screen.getByLabelText('Question')).toHaveValue('Who writes the facts?')

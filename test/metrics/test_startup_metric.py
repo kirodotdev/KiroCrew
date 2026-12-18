@@ -72,6 +72,38 @@ async def test_success_outcome_ready():
     assert attrs["spawned"] is True
 
 
+@pytest.mark.parametrize(
+    ("session_key", "backend", "channel", "backend_label"),
+    [
+        ("dashboard:b059", "", "dashboard", "kiro"),
+        ("subagent:b059", "claude", "subagent", "claude"),
+        (None, "", "unknown", "kiro"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_point_names_its_channel_and_backend(session_key, backend, channel, backend_label):
+    """The client's cold start is attributable the way the kiro path's is.
+
+    Without these two labels a slow start through this client cannot be told
+    apart from any other: not which surface paid it, not which harness ran.
+    """
+    client = _client()
+    client._session_key = session_key
+    client._acp_backend = backend
+    client._spawn = _spawn_ok(client)
+
+    async def _init():
+        client._session_id = "sess-ok"
+
+    client._initialize_session = _init
+    rec = _CapturingRecorder()
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=rec):
+        await client.ensure_ready()
+    attrs = _last_outcome(rec)
+    assert attrs.get("channel") == channel
+    assert attrs.get("backend") == backend_label
+
+
 @pytest.mark.asyncio
 async def test_auth_required_outcome():
     client = _client()

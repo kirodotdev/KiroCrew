@@ -110,7 +110,6 @@ def _left_to_the_server(
     *,
     code: str,
     place: str,
-    private_member: bool,
 ) -> str:
     """Why this gateway builds no list for the caller, or ``""`` when it may.
 
@@ -118,6 +117,10 @@ def _left_to_the_server(
     list is not shown to be the server's: it is answered by name, and the server builds
     its own. The install comes first: nothing below it, and no listing module, runs for
     a tree a session's agent could have written.
+
+    A private member's (a Bot's) session is answered like any other: the route has
+    verified the caller is that session before it asks, and no listing builder reads
+    a member's store, so its list is the one its server builds.
     """
     if not _package_tree_is_sealed():
         return "an install whose package directory the sandbox does not seal"
@@ -129,8 +132,6 @@ def _left_to_the_server(
         return "the server runs other code than this gateway"
     if not place or place != mcp_listing_relay.place_stamp():
         return "the server reads another data home or agents directory"
-    if private_member:
-        return "a private member session"
     context = current_context()
     if context.profile != PROFILE_STANDALONE:
         return "a platform overlay"
@@ -149,7 +150,6 @@ def session_listing_body(
     *,
     code: str,
     place: str,
-    private_member: bool,
     unregistered: bool = False,
 ) -> str:
     """The JSON body of a policy answer that carries *command*'s listing. Blocking.
@@ -168,7 +168,7 @@ def session_listing_body(
     body: dict[str, Any] = {} if unregistered else dict(policy or {})
     try:
         body[mcp_listing_relay.LISTING_KEY] = _listing(
-            policy, command, session_key, agent_name, code, place, private_member, unregistered
+            policy, command, session_key, agent_name, code, place, unregistered
         )
     except Exception:  # noqa: BLE001 - the policy answer stands; the server builds its list
         logger.warning("could not build %s's tool list for its session", command, exc_info=True)
@@ -185,12 +185,9 @@ def _listing(
     agent_name: str,
     code: str,
     place: str,
-    private_member: bool,
     unregistered: bool,
 ) -> dict[str, Any]:
-    reason = _left_to_the_server(
-        command, session_key, agent_name, code=code, place=place, private_member=private_member
-    )
+    reason = _left_to_the_server(command, session_key, agent_name, code=code, place=place)
     parsed = _policy_of(policy) if not reason else None
     if parsed is None:
         return {mcp_listing_relay.LOCAL_KEY: reason or "a policy the server must read itself"}

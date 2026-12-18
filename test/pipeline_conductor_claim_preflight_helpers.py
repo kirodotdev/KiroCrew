@@ -43,9 +43,7 @@ def naive_claim(checks: dict) -> bool:
     return not [hit for hit in hits if isinstance(hit, dict) and not hit.get("is_cross_repository")]
 
 
-# --------------------------------------------------------------------------- #
 # fixtures for fabricated checks
-# --------------------------------------------------------------------------- #
 
 
 def clean_checks(**overrides) -> dict:

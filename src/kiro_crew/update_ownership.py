@@ -93,6 +93,9 @@ _refusal_probe_clears = True
 #: Bumped by every :func:`refuse_restart`, so evidence gathered before a
 #: refusal was recorded cannot clear it.
 _refusal_generation = 0
+#: Bumped by every :func:`restart_closing_sessions`, so a caller that started a
+#: restart can tell whether it got past its point of no return before it stopped.
+_restart_commits = 0
 
 #: This module's clock. Tests replace this name, never ``time.monotonic``: that is
 #: the event loop's clock too, and freezing it stops every ``wait_for`` timeout.
@@ -150,6 +153,21 @@ def restart_committed() -> None:
     still in place, leaves the deferral it found in place.
     """
     clear_restart_deferral()
+
+
+def restart_closing_sessions() -> None:
+    """A restart is about to record the chats it cuts and close every session.
+
+    Its point of no return: from here the running work is cut, so what it set up
+    for the next start (an armed update, an attempt record) belongs to that start.
+    """
+    global _restart_commits
+    _restart_commits += 1
+
+
+def restart_commit_count() -> int:
+    """How many restarts reached :func:`restart_closing_sessions` in this process."""
+    return _restart_commits
 
 
 def clear_restart_deferral() -> None:

@@ -78,6 +78,10 @@ _EXCLUDED_SUBTREES: tuple[str, ...] = (
     # The Strands gate module runs inside the Strands project's own venv (strands,
     # strands_harness), started by the Strands CLI; the gateway only hashes it.
     "agent_sdk/gate_extensions/strands/",
+    # The crew container image's build context runs inside that image, whose own pins
+    # are container/requirements.txt (fastapi, uvicorn, boto3); the gateway never
+    # imports it.
+    "crew_image/runtime/",
 )
 
 
@@ -259,8 +263,9 @@ def _dependency_group_requirements(group: str) -> list[str]:
     """Requirement strings from a pyproject ``[dependency-groups]`` list.
 
     Text-level, like every other pyproject read in this module. The list items
-    are plain double-quoted strings, so collecting quoted spans between the
-    group's opening ``[`` and its closing ``]`` reads exactly what pip's
+    are plain double-quoted strings or ``{include-group = "<name>"}`` tables,
+    so collecting quoted spans between the group's opening ``[`` and its
+    closing ``]``, and the included groups' spans, reads exactly what pip's
     ``--group`` resolver sees.
     """
     lines = _pyproject_text().splitlines()
@@ -278,6 +283,10 @@ def _dependency_group_requirements(group: str) -> list[str]:
         if in_list:
             if stripped.startswith("]"):
                 break
+            include = re.match(r'\{\s*include-group\s*=\s*"([^"]+)"\s*\}', stripped)
+            if include:
+                requirements.extend(_dependency_group_requirements(include.group(1)))
+                continue
             match = re.match(r'"([^"]+)"', stripped)
             if match:
                 requirements.append(match.group(1))
@@ -468,25 +477,24 @@ def test_all_unguarded_third_party_imports_are_declared():
 
 
 def test_noop_recorder_when_otel_missing(monkeypatch):
-    """When opentelemetry is not importable, get_recorder() returns a no-op."""
-    import importlib
+    """When opentelemetry is not importable, get_recorder() returns a no-op.
 
-    # Save and remove all opentelemetry + provider modules from sys.modules
-    to_remove = [
-        k
-        for k in list(sys.modules)
-        if k.startswith("opentelemetry")
-        or k
-        in (
-            "kiro_crew.metrics.provider",
-            "kiro_crew.metrics.recorder",
-            "kiro_crew.metrics.local_exporter",
-        )
-    ]
-    saved = {k: sys.modules.pop(k) for k in to_remove}
-
+    The degraded provider is a private copy run from source. Evicting the shared
+    provider and importing it again leaves the provider's module globals
+    (``_recorder``, ``_initialized``, the build-serializing ``_lock``) twice in the
+    worker, or a degraded copy bound in its place: every module-level
+    ``from kiro_crew.metrics.provider import get_recorder`` keeps the original, so
+    a later ``monkeypatch.setattr(provider_mod, ...)`` patches one copy while
+    ``get_recorder()`` runs out of the other (D11).
+    """
     import builtins
 
+    from kiro_crew.testing.module_table import load_private_copy
+
+    # A None entry refuses an opentelemetry module this worker already loaded,
+    # and the import hook refuses one it never loaded.
+    for name in [k for k in list(sys.modules) if k.startswith("opentelemetry")]:
+        monkeypatch.setitem(sys.modules, name, None)
     original_import = builtins.__import__
 
     def mock_import(name, *args, **kwargs):
@@ -496,49 +504,19 @@ def test_noop_recorder_when_otel_missing(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", mock_import)
 
-    try:
-        # Re-import provider — it should set _OTEL_AVAILABLE = False and
-        # degrade to the MetricsRecorder(None) no-op path (contract).
-        spec = importlib.util.find_spec("kiro_crew.metrics.provider")
-        assert spec is not None
-        prov = importlib.util.module_from_spec(spec)
-        sys.modules["kiro_crew.metrics.provider"] = prov
-        spec.loader.exec_module(prov)
+    # The copy should set _OTEL_AVAILABLE = False and degrade to the
+    # MetricsRecorder(None) no-op path (contract).
+    prov = load_private_copy("kiro_crew.metrics.provider", "_provider_without_otel", monkeypatch)
 
-        assert prov._OTEL_AVAILABLE is False
+    assert prov._OTEL_AVAILABLE is False
 
-        recorder = prov.get_recorder()
-        assert not recorder.enabled
+    recorder = prov.get_recorder()
+    assert not recorder.enabled
 
-        # Methods should be callable without raising
-        recorder.counter("test.counter", 1)
-        recorder.histogram("test.hist", 42.0)
-        recorder.up_down_counter("test.updown", -1)
-    finally:
-        monkeypatch.undo()
-        # Drop the degraded copy we injected BEFORE restoring, never after.
-        # ``saved`` holds the ORIGINAL module object, and that object is what
-        # every module-level ``from kiro_crew.metrics.provider import
-        # get_recorder`` (context.py, session.py, skills.py, heartbeat.py,
-        # metrics/turns.py, dashboard/chat_runner.py, ...) is already bound to.
-        # Popping after the update therefore discards the original and the
-        # re-import installs a THIRD object, so the provider's module globals
-        # (``_recorder``, ``_initialized``, ``_build_generation``,
-        # ``_built_consent``, ``_config_sub``, the build-serializing ``_lock``)
-        # exist twice for the rest of the worker: a later test's
-        # ``monkeypatch.setattr(provider_mod, ...)`` patches the copy resolved
-        # by name while its bare ``get_recorder()`` runs out of the other one
-        # (test/metrics/test_provider.py's degrade-to-no-op and reader-reaping
-        # tests are exactly that shape), and ``reset_for_testing()`` can no
-        # longer clear the copy the import-time consumers emit through.
-        sys.modules.pop("kiro_crew.metrics.provider", None)
-        sys.modules.update(saved)
-        # Only re-import when there was nothing to put back — i.e. provider had
-        # not been imported before this test. Without the guard that branch
-        # would leave our ``_OTEL_AVAILABLE = False`` copy installed, which is
-        # strictly worse than a second clean one.
-        if "kiro_crew.metrics.provider" not in sys.modules:
-            importlib.import_module("kiro_crew.metrics.provider")
+    # Methods should be callable without raising
+    recorder.counter("test.counter", 1)
+    recorder.histogram("test.hist", 42.0)
+    recorder.up_down_counter("test.updown", -1)
 
 
 # --- setup.cfg decoding: this gate must run on a non-UTF-8 locale host ---

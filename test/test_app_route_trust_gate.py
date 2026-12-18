@@ -725,7 +725,7 @@ async def test_app_search_rejudges_ownership_with_the_snippet(state, monkeypatch
     log = state.conversation_log
     key = "dashboard_plain-chat"
     _transcript(state, key, "plain note" if title_only else "plain needle note", _PLAIN)
-    log.update_metadata(key, {"title": "needle"})
+    await asyncio.to_thread(log.update_metadata, key, {"title": "needle"})
     catalog = log._catalog_projection
     real_fold = catalog._folded_for
     replaced = []
@@ -892,7 +892,7 @@ def replaced_after_check(state, monkeypatch):
     async def _check_then_replace(request, st, key, operation):
         refusal = await real(request, st, key, operation)
         if refusal is None:
-            st.conversation_log.update_metadata(key, {"app": _OTHER})
+            await asyncio.to_thread(st.conversation_log.update_metadata, key, {"app": _OTHER})
         return refusal
 
     monkeypatch.setattr(sessions_mod, "_app_transcript_refusal", _check_then_replace)

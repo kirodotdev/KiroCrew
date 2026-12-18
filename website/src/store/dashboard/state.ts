@@ -2,6 +2,7 @@ import type { ChatSlot, StatusData } from '../../types'
 import type { DefaultColorSetting, IntensityName, PaletteName, SessionColorMode } from '../../utils/sessionColors'
 import type { OfflineCause, UnlistedMember } from '../dashboardSlice'
 import type { CloseHold } from './closeHold'
+import type { UnreadFrom } from './unread'
 import type { CloseWatchState } from './closeWatch'
 
 /**
@@ -146,10 +147,10 @@ export interface DashboardState extends CloseWatchState {
    *  user is looking at re-reads on (the Memory view's store list). */
   liveRefreshTrigger: number
   /** Bumped when a `refresh` frame names something that can change the agent
-   *  catalog or the crew roster, and by every caller that dispatches
-   *  `triggerRefresh` after a write of its own. What `useAgents` re-reads the
-   *  catalog on: a cron run or a saved lesson moves `refreshTrigger` but not this
-   *  one (see `refreshMayChangeRegistry`). */
+   *  catalog, and by every caller that dispatches `triggerRefresh` after a write
+   *  of its own. What `useAgents` re-reads the catalog on: a cron run, a saved
+   *  lesson or the end of a turn moves `refreshTrigger` but not this one (see
+   *  `refreshMayChangeCatalog`). */
   catalogRefreshTrigger: number
   /** Bumped when the cron caches are re-read (see `invalidateRefreshQueries`):
    *  what the Schedule page reloads its job list on. */
@@ -169,6 +170,13 @@ export interface DashboardState extends CloseWatchState {
    *  as ONE shared record entry written atomically, so the pair can never
    *  tear apart and there are no orphans to reconcile at boot. */
   unreadSince: Record<string, string>
+  /** The one reply a manual mark points at: slot -> that reply's transcript
+   *  `ts` (and `mid` when it has one). Set by Mark as unread on a reply, and
+   *  present only while `unreadSince[slot]` is the MANUAL_UNREAD sentinel, so
+   *  whatever clears the sentinel clears this too. Opening the chat reads it
+   *  to land on the reply. Per-tab like the sentinel: sessionStorage only,
+   *  never the shared record. */
+  unreadFrom: Record<string, UnreadFrom>
   /** While true, `reconcileSlots` keeps every unread entry whose key the slot
    *  list omits instead of draining it. True from boot and from every
    *  disconnect or `sseConnected` until a `slots` frame arrives without
@@ -199,5 +207,6 @@ export interface DashboardState extends CloseWatchState {
   sessionColorsMode: SessionColorMode
   sessionColorsPalette: PaletteName
   sessionColorsIntensity: IntensityName
+  sessionHeaderBand: boolean
   enabledAppIds: string[]
 }

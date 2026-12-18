@@ -1,12 +1,18 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { api } from '../api/client'
+import { settleInThisTest } from '../lib/moduleStateReset'
 import { ApiError } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
 import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, createAudioSample, getPreferredMicId, setPreferredMicId } from './mic'
 import { beginTranscription, settleTranscription, subscribeTranscripts, failedCapture, discardFailedCapture, takeFailedCapture } from './voiceTranscriptInbox'
+import type { ShownSpan } from './voiceTranscriptInbox'
 import type { SttModelProgress } from '../lib/sttProviders'
 import { i18nT } from '../i18n/t'
+import { joinTranscript } from '../lib/dictationText'
+import type { TranscriptParts } from '../lib/dictationText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { dispatchMcNotification, DICTATION_STOPPED_KIND } from './notificationEvent'
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return ''
@@ -37,6 +43,7 @@ const WARM_IDLE_MS = 15000
  */
 const MODEL_WARM_THROTTLE_MS = 60000
 let lastModelWarmAt = 0
+registerModuleStateReset(() => { lastModelWarmAt = 0 })
 
 /**
  * Ask the gateway to load the speech model and run one throwaway decode.
@@ -79,7 +86,8 @@ async function transcribeCapture(blob: Blob, ext: string, sessionId: string | nu
   // including one that mounts after the recording page is gone.
   const request = beginTranscription(sessionId)
   try {
-    const res = await api.sttTranscribe(blob, ext)
+    // Fenced: an answer a test reset made stale never arrives, so it logs and settles nothing.
+    const res = await settleInThisTest(api.sttTranscribe(blob, ext))
     if (res.error) {
       // eslint-disable-next-line no-console -- surface STT failures for debugging
       console.error('[voice] STT error:', res.error)
@@ -117,7 +125,7 @@ export interface KeptRecording {
 
 interface Opts {
   streaming?: boolean
-  onPartial?: (text: string, sessionId: string | null) => void
+  onPartial?: (text: string, sessionId: string | null, parts: TranscriptParts) => void
   /** Fired when streaming semantic endpointing judges the utterance complete. */
   onEndpoint?: () => void
   /** Streaming capture stopped; final corrections may still arrive while typing. */
@@ -145,6 +153,14 @@ interface Opts {
    * that says nothing accepts nothing unowned.
    */
   acceptsUnowned?: boolean
+  /**
+   * This instance is unmounting while its streaming transcript is still on its
+   * way. Return the live words the composer already shows of it (`span`, if
+   * any) and the transcript segment they start at (`from`): the final then
+   * settles through the inbox, replacing `span`, wherever its session's
+   * composer is by then. Null, or no callback, lets the transcript go with the page.
+   */
+  handOffStream?: () => { span?: ShownSpan; from: number } | null
 }
 
 /** Which capture path produced a transcript. The caller's disarm flags are all
@@ -154,7 +170,16 @@ interface Opts {
  *  started it. */
 export type TranscriptOrigin = 'batch' | 'stream'
 
-export function useVoiceInput(onText: (text: string, sessionId: string | null, origin: TranscriptOrigin) => void, opts: Opts = {}) {
+export interface TranscriptDelivery {
+  (text: string, sessionId: string | null, origin: 'stream', parts: TranscriptParts): void
+  /** `replaces`: live words of a handed-over stream that `text` replaces (see `handOffStream`); null when none could be pinned down. */
+  (text: string, sessionId: string | null, origin: 'batch', parts?: undefined, replaces?: ShownSpan | null): void
+}
+
+export function useVoiceInput(
+  onText: TranscriptDelivery,
+  opts: Opts = {},
+) {
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   // The slot that owns the current voice session — set when a recording
@@ -177,6 +202,9 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   keptRef.current = kept
   const errorRef = useRef(error)
   errorRef.current = error
+  // What a capture started with `holdReports` has failed with so far: its error
+  // and whether it stopped on its own. Null while failures are reported at once.
+  const heldRef = useRef<{ error: string | null; stopped: boolean } | null>(null)
   const [level, setLevel] = useState(0)
   const [deviceLabel, setDeviceLabel] = useState('')
   // The deviceId the live track is ACTUALLY capturing from (may be '' when
@@ -259,14 +287,53 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   const streamSessionRef = useRef<string | null>(null)
 
   const streamEnabled = !!opts.streaming && streamingSupported
+  // A stream taken over at unmount (see `handOffStream`): its outcome settles
+  // through the inbox as this request, since the composer it was writing to is gone.
+  const handedOffRef = useRef<{ id: number; sessionId: string | null; span?: ShownSpan; from: number; error?: string } | null>(null)
+  const settleHandedOff = useCallback((parts: TranscriptParts) => {
+    const handed = handedOffRef.current
+    if (!handed) return
+    handedOffRef.current = null
+    const text = joinTranscript([...parts.parts].slice(handed.from))
+    // A decode that failed after some words still delivers them, with its error.
+    settleTranscription({ id: handed.id, text: text || undefined, error: handed.error, sessionId: handed.sessionId, replaces: handed.span ?? null })
+  }, [])
+  const handOffRef = useRef(opts.handOffStream)
+  handOffRef.current = opts.handOffStream
+  const streamKeepDrain = useCallback(() => {
+    const shown = handOffRef.current?.()
+    if (!shown) return false
+    const sessionId = streamSessionRef.current
+    handedOffRef.current = { id: beginTranscription(sessionId).id, sessionId, ...shown }
+    return true
+  }, [])
+  const streamOnError = useCallback((msg: string) => {
+    if (handedOffRef.current) handedOffRef.current.error = msg
+    else if (heldRef.current) heldRef.current.error = msg
+    else setError(msg)
+  }, [])
+  const streamOnStopped = useCallback(() => {
+    if (heldRef.current) heldRef.current.stopped = true
+    else dispatchMcNotification(DICTATION_STOPPED_KIND)
+  }, [])
   const optsPartial = opts.onPartial
   const streamOnPartial = useCallback(
-    (text: string) => { setPartial(text); optsPartial?.(text, streamSessionRef.current) },
-    [optsPartial],
+    (text: string, parts: TranscriptParts, closed?: boolean) => {
+      // Only a socket closing with nothing transcribed ends a handed-over stream
+      // here; the other partials have no composer left to show in.
+      if (handedOffRef.current) { if (closed) settleHandedOff(parts); return }
+      setPartial(text)
+      optsPartial?.(text, streamSessionRef.current, parts)
+    },
+    [optsPartial, settleHandedOff],
   )
   const streamOnFinal = useCallback(
-    (text: string) => { setPartial(''); if (text) onText(text, streamSessionRef.current, 'stream') },
-    [onText],
+    (text: string, parts: TranscriptParts) => {
+      if (handedOffRef.current) { settleHandedOff(parts); return }
+      setPartial('')
+      if (text) onText(text, streamSessionRef.current, 'stream', parts)
+    },
+    [onText, settleHandedOff],
   )
   const optsEndpoint = opts.onEndpoint
   const streamOnEndpoint = useCallback(
@@ -284,12 +351,14 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
     onPartial: streamOnPartial,
     onFinal: streamOnFinal,
     onCaptureStop: opts.onCaptureStop,
-    onError: setError,
+    onError: streamOnError,
     onLevel: setLevel,
     onDevice: streamOnDevice,
     onEndpoint: streamOnEndpoint,
     onDownload: setDownload,
     sampleRef,
+    keepDrainOnUnmount: streamKeepDrain,
+    onStopped: streamOnStopped,
   })
 
   // Stop any in-flight streaming session when the user toggles streaming off
@@ -410,7 +479,11 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
         if (!capturing()) { setTranscribing(false); setSessionOwner(null) }
       }
       if (!deliver) return
-      if (result.error) {
+      if (result.text) {
+        if (result.replaces === undefined) onTextRef.current(result.text, result.sessionId, 'batch')
+        else onTextRef.current(result.text, result.sessionId, 'batch', undefined, result.replaces)
+        if (result.error) setError(result.error)
+      } else if (result.error) {
         // A failure whose audio the inbox holds is shown through `kept`, which
         // lasts as long as the audio does; any other failure is a plain error.
         const capture = failedCapture(result.id)
@@ -419,7 +492,7 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
           keptRef.current = next
           setKept(next)
         } else setError(result.error)
-      } else if (result.text) onTextRef.current(result.text, result.sessionId, 'batch')
+      }
     },
     // The notice was about that audio; with the audio gone it has nothing left
     // to offer, and a retry in flight shows as busy instead.
@@ -520,7 +593,12 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
     warmTimerRef.current = setTimeout(releaseWarm, WARM_IDLE_MS)
   }, [streamEnabled, acquireWarm, releaseWarm])
 
-  const start = useCallback(async () => {
+  /**
+   * Start a capture. `holdReports` keeps its failure (the error and the stopped
+   * sound) back until `releaseReports()`, and `cancel()` drops it: for a key
+   * press opened before anyone knows whether it is dictation or a shortcut.
+   */
+  const start = useCallback(async (opts?: { holdReports?: boolean }) => {
     setError(null)
     if (streamEnabled) {
       // Re-entrancy guard for the async startup window (mirrors the batch path
@@ -530,6 +608,7 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
       // stream actually starts — so a mid-startup slot switch can't misattribute
       // this stream to the slot now on screen.
       if (startingRef.current) return
+      heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
       startupTransportRef.current = 'stream'
       startingRef.current = true
       // Stop spoken replies before capture can feed them back into dictation.
@@ -561,6 +640,7 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
       return
     }
     if (!voiceInputSupported || startingRef.current) return
+    heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
     startupTransportRef.current = 'batch'
     startingRef.current = true
     window.dispatchEvent(new CustomEvent('voice-stop'))
@@ -660,10 +740,19 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
       warmRef.current = null
       warmPromiseRef.current = null
       setSessionOwner(null)
-      setError(humanizeMicError(e))
+      if (heldRef.current) heldRef.current.error = humanizeMicError(e)
+      else setError(humanizeMicError(e))
     }
     if (gen === startGenRef.current) startingRef.current = false
   }, [streamEnabled, streamStart, streamStop, acquireWarm])
+
+  /** Report what a `holdReports` capture held back, and stop holding: it was dictation. */
+  const releaseReports = useCallback(() => {
+    const held = heldRef.current
+    heldRef.current = null
+    if (held?.stopped) dispatchMcNotification(DICTATION_STOPPED_KIND)
+    if (held?.error) setError(held.error)
+  }, [])
 
   const stop = useCallback(() => {
     // Routed on the utterance in flight, never on the preference: the preference
@@ -694,6 +783,8 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   // stop the socket and clear the live hypothesis — the caller additionally
   // disarms the draining final and restores the pre-dictation composer text.
   const cancel = useCallback(() => {
+    // A discarded capture's held-back failure goes with it.
+    heldRef.current = null
     if (warmTimerRef.current) { clearTimeout(warmTimerRef.current); warmTimerRef.current = null }
     // Read BEFORE the latch is released below: a startup still in flight is the
     // request this discard is ending, and its transport is the only honest answer
@@ -742,9 +833,11 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   // and null the owner of a recording that is still running — so the first-hand
   // recorder flag has to be false too, for the same reason `stop()`, `cancel()`
   // and `isRecording` route on the transport in flight rather than on the
-  // preference. Only then is there genuinely nothing to own.
+  // preference. Only then is there genuinely nothing to own. An inbox request on
+  // display here (a stream handed over by an earlier instance, still draining)
+  // keeps its owner until it settles.
   useEffect(() => {
-    if (streamEnabled && !streamRecording && !streamDraining && !recording && !startingRef.current) setSessionOwner(null)
+    if (streamEnabled && !streamRecording && !streamDraining && !recording && !startingRef.current && shownRef.current === null) setSessionOwner(null)
   }, [streamEnabled, streamRecording, streamDraining, recording])
 
   /**
@@ -883,5 +976,5 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   const shownError = error ?? kept?.message ?? null
   const shownKept = error ? null : keptRecording
 
-  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, streamEnabled, toggle, start, stop, cancel, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
+  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, streamEnabled, toggle, start, stop, cancel, releaseReports, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
 }

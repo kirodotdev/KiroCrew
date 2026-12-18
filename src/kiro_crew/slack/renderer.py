@@ -46,13 +46,16 @@ from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, strip_control_comme
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
 from kiro_crew.messaging.approval import adoptable_reservation
 from kiro_crew.messaging.display_safety import redact_for_display
-from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after_text_notice
+from kiro_crew.messaging.markup import strip_thinking_tags
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
     Rejection,
-    hide_local_refs,
 )
+from kiro_crew.messaging.part_local_refs import hide_part_local_refs
 from kiro_crew.messaging.renderer import (
+    THINKING,
+    OutputEvent,
     Renderer,
     chunk_text,
     count_redaction_tags,
@@ -63,7 +66,13 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.split import repaired_for_delivery, split_markdown_safe
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.slack.approval_card import approval_detail_blocks, approval_header_text, bounded_scan
+from kiro_crew.slack.approval_card import (
+    approval_detail_blocks,
+    approval_header_text,
+    approval_notice_blocks,
+    bounded_scan,
+    shown_input,
+)
 from kiro_crew.slack.approval_tokens import (  # noqa: F401 -- re-exported
     _APPROVAL_TOKEN_SEP,
     _approval_registry_key,
@@ -82,7 +91,6 @@ from kiro_crew.slack.format import (
     TRUNCATION_NOTICE,
     extract_options,
     is_wait_identity,
-    strip_thinking_tags,
 )
 from kiro_crew.slack.handler import (
     _APPROVAL_TIMEOUT,
@@ -96,16 +104,21 @@ from kiro_crew.slack.handler import (
 )
 from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.renderer_refusal import RefusalTakeBack
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
+from kiro_crew.slack.renderer_steer_note import SteerNote, without_steer_notes
 from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
 from kiro_crew.slack.renderer_stream_renewal import StreamRenewal
 from kiro_crew.slack.renderer_thinking import ThinkingReply
+from kiro_crew.slack.renderer_tool_outcomes import ToolOutcomes
+from kiro_crew.slack.renderer_typing_status import TypingStatus
 from kiro_crew.slack.reply_pieces import (  # noqa: F401 -- re-exported
     _NARRATION_MAX_CHARS,
     _SPLIT_HEADROOM,
     _STREAM_APPEND_MAX,
     PARTIAL_TURN_MARKER,
     _append_pieces,
+    _narration_pieces,
     _reply_construct_open,
 )
 from kiro_crew.slack.step_labels import slack_step_label
@@ -162,11 +175,13 @@ def build_approval_blocks(
     purpose: str = "",
     tool_input: str = "",
     mcp_identity: tuple[str, str] = ("", ""),
+    notice: str = "",
 ) -> list[dict[str, Any]]:
     """Build Block Kit approve/deny buttons for a tool-permission request.
 
     Above them, the tool, the trusted *mcp_identity* server it runs on, its *purpose*
-    and *tool_input*, drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
+    and *tool_input*, then the host's *notice* (a held irreversible cloud command's
+    high-risk line), drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
 
     The ``action_id``s and ``value`` encode a session-namespaced approval token
     (``session_key:request_id``) so the interaction handler correlates a click
@@ -192,6 +207,7 @@ def build_approval_blocks(
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": approval_header_text(title)}},
         *approval_detail_blocks(purpose, tool_input, mcp_identity),
+        *approval_notice_blocks(notice),
         {
             "type": "actions",
             "elements": [
@@ -515,7 +531,15 @@ class SlackApprovalDecider:
 
 
 class SlackRenderer(
-    ApprovalSessionStatus, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
+    ApprovalSessionStatus,
+    RefusalTakeBack,
+    SteerNote,
+    StreamDebtNotice,
+    StreamRenewal,
+    ThinkingReply,
+    ToolOutcomes,
+    TypingStatus,
+    Renderer,
 ):
     """Renders abstract output events onto a Slack thread.
 
@@ -561,6 +585,8 @@ class SlackRenderer(
         # Message ts to react to (the user's triggering message). Falls back
         # to thread_ts so reactions still attach when not supplied separately.
         self._react_ts = react_ts or thread_ts or ""
+        # The message answered is the root of a 1:1 DM thread: the footer says how to go on.
+        self._dm_root = channel.startswith("D") and bool(thread_ts) and react_ts == thread_ts
         self._reactions_enabled = reactions_enabled and not code_channel_quiet(channel)
         # When slack.show_thinking is on, surface the model's reasoning as a Thinking
         # thread reply above the answer (``ThinkingReply``). Off => reasoning stays
@@ -662,6 +688,9 @@ class SlackRenderer(
         #: (task_id, final title), so a result that lands after its card closed
         #: (out-of-order parallel tool use) can re-emit that exact card.
         self._closed_task_ids: dict[str, tuple[str, str]] = {}
+        #: Each tool-call card closed on the current message -> whether the call
+        #: succeeded, for that message's plan header (``_title_plan``).
+        self._plan_calls: dict[str, bool] = {}
         self._tool_start_time = 0.0  # monotonic ts of current tool start
         self._tool_timer_task: asyncio.Task | None = None  # 30s elapsed updater
         self._controller: Any = None
@@ -789,6 +818,7 @@ class SlackRenderer(
         rather than letting it reach the transport catch-all.
         """
         if self._stream_ts:
+            await self._title_plan()
             try:
                 await self.slack.stop_stream(self.channel, self._stream_ts)
             except Exception:
@@ -855,17 +885,17 @@ class SlackRenderer(
     async def _shown(self, raw: str) -> str:
         """Model text as a reader may see it outside the sealed reply.
 
-        Options markup, inline thinking, control tags and local image paths
-        removed, then redacted -- in that order, because removing a path rejoins
-        the text around it and the join can spell a credential neither half
-        did. Used for a step's narration and for the reply a dying turn was
-        holding; the sealed reply in ``on_done`` takes the same steps there.
+        Options markup, inline thinking, control tags and local image references
+        (``hide_part_local_refs``) removed, then redacted -- in that order, because
+        removing a path rejoins the text around it and the join can spell a
+        credential neither half did. Used for a step's narration and for the reply
+        a dying turn was holding; the sealed reply in ``on_done`` takes the same steps there.
         """
         text, _ = extract_options(raw)
         text, _ = strip_thinking_tags(text, strip_whitespace=False)
         text = strip_control_comments(text)
         # Off-loop: pure CPU over model-authored text on the gateway's one loop.
-        text = await asyncio.to_thread(hide_local_refs, text)
+        text = await asyncio.to_thread(hide_part_local_refs, text)
         return _display_safe(text)
 
     # -- outbound local-image uploads ---------------------------------------
@@ -1068,54 +1098,6 @@ class SlackRenderer(
             logger.warning("Slack append_task failed — skipping progress card", exc_info=True)
             return False
 
-    def _outcome(self, task_id: str, outcome: str) -> str:
-        """A failed step's outcome detail, held back while its narration is.
-
-        A step waiting for the end of its narration gets its details written
-        once, narration first; an outcome sent now would land above it. So it
-        rides along with the narration (``on_text_continuation``), or goes out
-        on its own where the wait ends without one (``_flush_outcomes``).
-        """
-        pending = self._narration_pending
-        if pending is not None and pending[0] == task_id != self._narration_previewed:
-            self._deferred_outcomes[task_id] = outcome
-            return ""
-        return outcome
-
-    async def _flush_outcomes(self) -> None:
-        """Send outcomes held for steps whose narration will not come."""
-        deferred, self._deferred_outcomes = self._deferred_outcomes, {}
-        for task_id, outcome in deferred.items():
-            title, status = self._task_state.get(task_id, ("", "complete"))
-            await self._append_task(task_id, title, status, details=outcome)
-
-    async def on_tool_result(self, tool_call_id: str, tool_status: str) -> None:
-        """Record a tool call's terminal outcome for its card.
-
-        The card for the ACTIVE call is finalized later (at the next
-        ``on_tool_call``, a ``wait`` boundary, or ``on_done``), where the
-        elapsed time is known — so the outcome is remembered for that finalize.
-        A result that arrives for a card ALREADY CLOSED (parallel / out-of-order
-        tool use, where the next call opened before this call's result landed)
-        is applied immediately: re-emitting that card's ``task_id`` with the
-        outcome in its details updates it in place, so a late failure is not
-        lost. A terminal status other than "completed" is a call that did not
-        succeed.
-        """
-        if not tool_call_id:
-            return
-        self._tool_outcomes[tool_call_id] = tool_status
-        # Active card: leave it for the deferred finalize, which reads the
-        # outcome and adds elapsed time. An already-closed card: update it now.
-        if tool_call_id == self._active_tool_call_id or tool_call_id not in self._closed_task_ids:
-            return
-        if tool_status and tool_status != "completed":
-            task_id, title = self._closed_task_ids[tool_call_id]
-            self._tool_outcomes.pop(tool_call_id, None)
-            await self._append_task(
-                task_id, title, "complete", details=self._outcome(task_id, tool_status)
-            )
-
     async def _finalize_active_task(self) -> None:
         """Close the open task card against its recorded outcome, if any.
 
@@ -1142,7 +1124,9 @@ class SlackRenderer(
         # ``error``, on a turn that is still running fine. The detail carries
         # the exact outcome string, so refused/cancelled read as themselves.
         details = "" if succeeded else self._outcome(self._active_task_id, outcome)
-        await self._append_task(self._active_task_id, title, "complete", details=details)
+        # Counted once sent, on the message then open: the send may have renewed it.
+        if await self._append_task(self._active_task_id, title, "complete", details=details):
+            self._plan_calls[self._active_task_id] = succeeded
         if self._active_tool_call_id:
             self._closed_task_ids[self._active_tool_call_id] = (self._active_task_id, title)
         self._active_task_id = ""
@@ -1288,7 +1272,7 @@ class SlackRenderer(
           leaves this empty, because that sink cannot confirm delivery. The
           rescue then does nothing, which is correct.
         * It holds the text as SHOWN: thinking tags, ``[OPTIONS:…]`` markup,
-          control tags and local image paths removed, redacted. Narration folded
+          control tags, local image paths and steer notes removed, redacted. Narration folded
           into a step is not on it: it was never reply text.
 
         Slack is the only renderer this exists on because Slack is the only
@@ -1299,7 +1283,7 @@ class SlackRenderer(
         frames is throttled, replaced wholesale, or truncated, so none yields a
         per-append record of acknowledged output to rescue from.
         """
-        return self._delivered
+        return without_steer_notes(self._delivered)
 
     @property
     def turn_finalized(self) -> bool:
@@ -1357,9 +1341,8 @@ class SlackRenderer(
                 text = text[1:]
             if not text:
                 return
-        # Accumulate the FULL raw text (incl. any [OPTIONS:...]); everything
-        # the reader sees is derived from it once the turn's text is known.
-        self._accumulated += text
+        # Accumulate the FULL raw text (incl. any [OPTIONS:...]); the reader's view derives from it.
+        self._add_reply_text(text)
 
     async def on_text_continuation(self, text: str) -> None:
         """The held end of the text before the last tool call: finish its step.
@@ -1408,10 +1391,8 @@ class SlackRenderer(
             self._deferred_outcomes.pop(task_id, None)
             return
         title, status = self._task_state.get(task_id, (self._active_task_title, "in_progress"))
-        details = await self._step_details(text, tool_name)
         outcome = self._deferred_outcomes.pop(task_id, "")
-        details = "\n".join(part for part in (details, outcome) if part)
-        await self._append_task(task_id, title, status, details=details)
+        await self._append_step(task_id, title, status, text, tool_name, outcome)
 
     def _close_segment(self) -> str | None:
         """End the text since the last step; return it, raw, as the next step's narration.
@@ -1445,26 +1426,30 @@ class SlackRenderer(
             self._last_segment = segment
         return segment
 
-    async def _step_details(self, narration: str, tool_name: str) -> str:
-        """A step's details: its narration as the reader sees text, then the tool."""
-        shown = (await self._shown(narration)).strip() if narration.strip() else ""
-        if len(shown) > _NARRATION_MAX_CHARS:
-            # Re-floored: a cut can change how what is left reads.
-            shown = _display_safe(shown[: _NARRATION_MAX_CHARS - 1].rstrip() + "…")
-        if shown:
-            # Shown to the reader, so it counts toward the turn's redaction notice.
-            cred_count, url_count = count_redaction_tags(shown)
-            self._redacted_creds += cred_count
-            self._redacted_urls += url_count
-        return "\n".join(part for part in (shown, tool_name) if part)
+    async def _append_step(
+        self, task_id: str, title: str, status: str, text: str, *after: str
+    ) -> None:
+        """Draw a step's details: its narration, in pieces Slack adds up, then *after*."""
+        shown = (await self._shown(text)).strip() if text.strip() else ""
+        # Shown to the reader, so it counts toward the turn's redaction notice.
+        cred_count, url_count = count_redaction_tags(shown)
+        self._redacted_creds += cred_count
+        self._redacted_urls += url_count
+        pieces = _narration_pieces(shown) or [""]
+        for piece in pieces[:-1]:
+            await self._append_task(task_id, title, status, details=piece)
+        details = "\n".join(part for part in (pieces[-1], *after) if part)
+        await self._append_task(task_id, title, status, details=details)
+
+    async def dispatch(self, event: OutputEvent) -> None:
+        if event.kind != THINKING:
+            # It may post a reply, and a reply clears the reasoning status.
+            self._end_typing_run()
+        await super().dispatch(event)
 
     async def on_thinking(self, text: str) -> None:
         # Thinking is surfaced via the thread status indicator, not the stream.
-        # Best-effort: MUST NOT raise. Decoration only.
-        try:
-            await self.slack.set_thread_status(self.channel, self.thread_ts or "", "is_typing")
-        except Exception:
-            logger.warning("Slack set_thread_status failed — skipping status", exc_info=True)
+        await self._send_typing_status()
         # When enabled, accumulate the reasoning so it can be posted as a Thinking
         # thread reply above the answer (honors slack.show_thinking, matching
         # native). When disabled, reasoning is never accumulated or surfaced.
@@ -1485,7 +1470,16 @@ class SlackRenderer(
         await self._ensure_stream()
         tool_name = title.removeprefix("Running: ")
         label = self._step_label(title, self.current_tool_raw_title)
-        purpose = slack_step_label(tool_purpose, self._label_root) if tool_purpose else ""
+        # The purpose titles the card, and the elapsed time is appended to that
+        # same string: Slack shows a collapsed card's title on one line, so the
+        # purpose takes the raw command's cut (first line, word boundary, ``…``)
+        # or the ``⏱`` suffix falls off the visible end. Redacted whole before
+        # the cut: the sink cannot match a key the cut split.
+        purpose = (
+            format_raw_command(_display_safe(slack_step_label(tool_purpose, self._label_root)))
+            if tool_purpose
+            else ""
+        )
         # Best-effort: MUST NOT raise. Decoration only — a raise
         # escapes to the transport catch-all and fakes a terminal error on a
         # live turn.
@@ -1516,11 +1510,8 @@ class SlackRenderer(
             self._narration_pending = (self._active_task_id, label, self._stream_ts)
             await self._append_task(self._active_task_id, self._active_task_title, "in_progress")
         else:
-            await self._append_task(
-                self._active_task_id,
-                self._active_task_title,
-                "in_progress",
-                details=await self._step_details(narration or "", label),
+            await self._append_step(
+                self._active_task_id, self._active_task_title, "in_progress", narration or "", label
             )
         self._start_tool_timer()
         # The `wait` tool blocks MCP for up to 30min — finalize the streaming
@@ -1552,6 +1543,7 @@ class SlackRenderer(
             # and reaches no other disclosure point. Settling here also puts the
             # notice on the message the gap is in.
             await self._settle_stream_debt(self._stream_ts)
+            await self._title_plan()
             # Best-effort: MUST NOT raise. The stream is being abandoned
             # either way (``_stream_ts`` is cleared just below and the reply
             # opens a fresh one), so a raising ``stop_stream`` changes
@@ -1570,11 +1562,13 @@ class SlackRenderer(
         """What the thread shows of a step: the derived title without env
         assignments, absolute paths or this host's name. A raw command is
         scrubbed whole and then cut to a line, so the cut lands on what the
-        reader sees rather than on the paths taken out."""
+        reader sees rather than on the paths taken out, and after the display
+        redaction, so the cut never leaves a partial key the sink cannot
+        match."""
         tool_name = title.removeprefix("Running: ")
         if raw_title:
             return format_raw_command(
-                slack_step_label(raw_title, self._label_root)
+                _display_safe(slack_step_label(raw_title, self._label_root))
             ) or slack_step_label(tool_name, self._label_root)
         return slack_step_label(tool_name, self._label_root)
 
@@ -1615,9 +1609,8 @@ class SlackRenderer(
             await self._finish_pending_step(pending, f"{shown}…" if shown.strip() else "")
         # The display-form scan every egress here takes, over what the card shows: the
         # driver's byte-level pass reads ``AKIA**...**`` as no key; Slack shows it whole.
-        title, purpose, detail = (
-            bounded_scan(text, _display_safe) for text in (title, tool_purpose, tool_input)
-        )
+        title, purpose = (bounded_scan(text, _display_safe) for text in (title, tool_purpose))
+        detail = shown_input(tool_input, _display_safe)
         # Namespace the approval buttons by this turn's session so a click can
         # only resolve THIS session's pending tool (kiro-cli rids restart at 1
         # per session — a bare id would collide across concurrent threads).
@@ -1640,6 +1633,7 @@ class SlackRenderer(
                     purpose=purpose,
                     tool_input=detail,
                     mcp_identity=self.prompt_mcp_identity,
+                    notice=self.prompt_notice,
                 ),
                 "Tool approval requested",
                 self.thread_ts,
@@ -1691,9 +1685,11 @@ class SlackRenderer(
         self._cancel_tool_timer()
         self._narration_pending = None
         await self._flush_outcomes()
-        if self._last_segment.strip() and self._accumulated.strip() in ("", UNFINISHED_TURN_NOTICE):
+        if self._last_segment.strip() and (
+            not self._accumulated.strip() or is_after_text_notice(self._accumulated)
+        ):
             # The turn ended on a tool call, so no text followed the last step
-            # (or only the driver's cut-off notice did). Its last text is then
+            # (or only a driver's cut-off notice did). Its last text is then
             # the reply, as the dashboard shows it, with the notice after it.
             notice = self._accumulated.strip()
             self._accumulated = self._last_segment.lstrip("\n") + (
@@ -1702,6 +1698,10 @@ class SlackRenderer(
             # It is the reply now, so its images go with the reply's below.
             if self._narration_raw.endswith(self._last_segment):
                 self._narration_raw = self._narration_raw[: -len(self._last_segment)]
+        if not self._accumulated.strip() and self.empty_turn_notice:
+            # A turn that closed with no text: the driver's verdict is the reply,
+            # as on the other bridges, so the thread never ends on a bare footer.
+            self._accumulated = self.empty_turn_notice
         if self._accumulated.strip() and self._stream_ts is None:
             # Nothing has opened the reply yet (a turn with no tool call, or the
             # first text after a ``wait``): open it now, on the surface the
@@ -1821,12 +1821,13 @@ class SlackRenderer(
                 # a failure for a turn the reader fully received. With no [OPTIONS]
                 # the timing footer rides in the seal (see ``seal_stream``).
                 turn_elapsed = (self._now() - self._t0) if self._t0 else 0.0
+                await self._title_plan()
                 footer_inline = await seal_stream(
                     self.slack,
                     self.channel,
                     self._stream_ts,
                     clean_text or None,
-                    None if options else build_timing_footer(turn_elapsed, None)[0],
+                    None if options else build_timing_footer(turn_elapsed, None, self._dm_root)[0],
                     self.thread_ts,
                 )
             else:
@@ -1894,7 +1895,7 @@ class SlackRenderer(
         # Timing footer, mirroring native (unless the stream's seal carried it); no
         # blocks when slack.show_timing_footer is off.
         turn_elapsed = (self._now() - self._t0) if self._t0 else 0.0
-        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None)
+        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None, self._dm_root)
         # Make the turn durable and stamp the control BEFORE it goes out. This is
         # the canonical Slack path, so a control posted from here with no stamp is
         # a control whose clicks can never be judged: the check abstains and

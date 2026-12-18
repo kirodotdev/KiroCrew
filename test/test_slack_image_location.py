@@ -65,12 +65,11 @@ async def test_slack_image_turn_tells_the_agent_where_the_file_is() -> None:
         text = prompt[0]["text"]
         folder, name = os.path.split(saved)
 
-        # The picture is still inlined, and its whole path is still rewritten.
+        # The picture is inlined, and its marker keeps the saved path.
         assert [b["type"] for b in prompt[1:]] == ["image"]
-        assert f"[image: {name}]" in text
-        assert saved not in text
-        # But the folder and the name both reach the model, and they join to
-        # the real file -- the thing the agent's file tools need.
+        assert f"[image: {name}] {saved}" in text
+        # The note names the folder and the name, and they join to the real
+        # file -- the thing the agent's file tools need.
         assert f"saved in the folder {folder}{os.sep} " in text
         assert os.path.join(folder, name) == saved
         assert os.path.isfile(saved)
@@ -100,11 +99,11 @@ async def test_slack_opaque_file_gets_no_location_note() -> None:
             os.unlink(p)
 
 
-def test_dashboard_turn_prompt_is_unchanged(tmp_path) -> None:
-    # A non-Slack turn carries only the path; the builder output is the same
-    # marker as before, with no location note.
+def test_dashboard_turn_keeps_the_written_path(tmp_path) -> None:
+    # A dashboard turn carries only the path the user wrote; the marker keeps
+    # it, so the agent can open the file, and no location note is added.
     img = tmp_path / "upload.png"
     img.write_bytes(_png())
     prompt = build_prompt_blocks(f"look at this\n{img}")
-    assert prompt[0]["text"] == "look at this\n[image: upload.png]"
+    assert prompt[0]["text"] == f"look at this\n[image: upload.png] {img}"
     assert [b["type"] for b in prompt[1:]] == ["image"]

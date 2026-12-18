@@ -1,6 +1,6 @@
 """Tests for the startup cleanup of a dead gateway's tracking-file entries.
 
-``_cleanup_orphaned_mcp_servers`` and ``_cleanup_orphaned_sessions`` read the
+``_cleanup_orphaned_mcp_servers`` and ``cleanup_orphaned_sessions`` read the
 two tracking files, reap what a dead gateway left running, and prune its lines.
 """
 
@@ -16,6 +16,7 @@ import pytest
 from pid_lifecycle_helpers import (  # noqa: F401 -- fixtures are requested by name
     _POSIX_ONLY,
     pid_file_fixture,
+    reaped_pid,
     session_pid_file_fixture,
 )
 
@@ -27,9 +28,10 @@ class TestCleanupOrphanedMcpServers:
         """Dead child PIDs should be removed from the file silently."""
         from kiro_crew.session_pid import _cleanup_orphaned_mcp_servers
 
-        pid_file.write_text("99999:1\n")  # child=99999, parent=1
+        child = reaped_pid()
+        pid_file.write_text(f"{child}:1\n")
         _cleanup_orphaned_mcp_servers()
-        assert "99999" not in pid_file.read_text(encoding="utf-8")
+        assert f"{child}:" not in pid_file.read_text(encoding="utf-8")
 
     def test_alive_child_with_alive_parent_survives(self, pid_file: Path) -> None:
         """Child whose parent session is still alive should NOT be killed."""

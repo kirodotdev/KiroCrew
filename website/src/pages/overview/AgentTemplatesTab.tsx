@@ -6,7 +6,7 @@ import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
-import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader } from '../../components/ui'
+import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -54,7 +54,7 @@ export interface TemplateRow {
 }
 
 export interface TemplateReference {
-  kind: 'crew' | 'default' | 'schedule' | 'folder' | 'webhook' | 'private_copy'
+  kind: 'crew' | 'default' | 'conductor' | 'schedule' | 'folder' | 'webhook' | 'private_copy'
   id: string
   label: string
 }
@@ -153,6 +153,7 @@ const referenceKindLabel = (kind: TemplateReference['kind']): string => {
   switch (kind) {
     case 'crew': return i18nT('pages.overview.agentTemplatesTab.ref_crewmate')
     case 'default': return i18nT('pages.overview.agentTemplatesTab.ref_default')
+    case 'conductor': return i18nT('pages.overview.agentTemplatesTab.ref_conductor')
     case 'schedule': return i18nT('pages.overview.agentTemplatesTab.ref_schedule')
     case 'folder': return i18nT('pages.overview.agentTemplatesTab.ref_folder')
     case 'webhook': return i18nT('pages.overview.agentTemplatesTab.ref_webhook')
@@ -207,7 +208,7 @@ const NATIVE_TOOL_NAMES = ['fs_read', 'fs_write', 'execute_bash', 'use_aws', 'gr
  * built-in agent without a hand-edited spec.
  */
 const CREW_CORE_SERVER = 'kirocrew-core'
-const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'] as const
+const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'] as const
 const CREW_CORE_REF = `@${CREW_CORE_SERVER}`
 const CREW_SPAWN_TOOL_REFS: readonly string[] = CREW_SPAWN_TOOL_NAMES.map(name => `${CREW_CORE_REF}/${name}`)
 /** The family as one label, the tooltip of the one-click button that adds it. */
@@ -233,6 +234,8 @@ const referenceHref = (ref: TemplateReference): string | null => {
     case 'webhook': return '/webhooks'
     // Changed in the bar above this very list, so there is nowhere to drill.
     case 'default': return null
+    // No Settings row edits `agent.crew_mode_agent`; the row names that key instead.
+    case 'conductor': return null
     // `label` is the crew the copy belongs to; its Template pane is where a
     // private copy is edited, reset or published.
     case 'private_copy': return ref.label ? `/members?member=${encodeURIComponent(ref.label)}` : null
@@ -368,7 +371,7 @@ export default function AgentTemplatesTab() {
   const [createViaDuplicate, setCreateViaDuplicate] = useState(false)
   const [blocked, setBlocked] = useState<{ name: string; references: TemplateReference[] } | null>(null)
 
-  const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[] }>({
+  const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[]; agents_folder?: string }>({
     queryKey: ['agent-templates'],
     queryFn: () => api.agentTemplates(),
     // Templates are files another window, a package install or an editor can
@@ -379,6 +382,8 @@ export default function AgentTemplatesTab() {
   // Files the list cannot show that still take their names: without them a
   // refused create has nothing on the tab to open, rename or delete.
   const unlisted = useMemo(() => data?.unlisted ?? [], [data])
+  // Named by the server: KIRO_HOME and a pod gateway move it from ~/.kiro/agents.
+  const agentsFolder = data?.agents_folder ?? ''
   const selected = useMemo(() => rows.find(r => r.name === selectedName) ?? null, [rows, selectedName])
 
   const detailQuery = useQuery<TemplateDetail>({
@@ -551,6 +556,10 @@ export default function AgentTemplatesTab() {
   // route), whose `default_template` is the effective name; this consumer
   // also needs `overridden` / `override_path`, so it takes the whole readout.
   const defaultReadout = useQuery(defaultAgentQuery)
+  // queryReadFailed, not `.error`: the 30s re-read of a failed readout clears
+  // `error` while it runs, so the failure line would blink out and the picker it
+  // disables would come back on for each re-read.
+  const defaultReadFailed = queryReadFailed(defaultReadout)
   const pickDefaultTemplate = useMutation({
     // Every row is sent by its own name, the runtime's built-in template
     // included. Never "": on this route an empty name writes the default
@@ -729,6 +738,7 @@ export default function AgentTemplatesTab() {
     const crews = crewRefs.map(u => u.label)
     const count = (kind: TemplateReference['kind']) => r.used_by.filter(u => u.kind === kind).length
     const isDefault = r.used_by.some(u => u.kind === 'default')
+    const isConductor = r.used_by.some(u => u.kind === 'conductor')
     // A crewmate override IS one crewmate's version of a template: it is said
     // as that, and it cannot itself have overrides, so neither the "not
     // enrolled" line nor an overrides count belongs on it.
@@ -756,7 +766,8 @@ export default function AgentTemplatesTab() {
         </span>
         {/* Hidden while the bar reports a failed read: two readouts of one fact
             must not disagree on screen. */}
-        {isDefault && !defaultReadout.error && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
+        {isDefault && !defaultReadFailed && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
+        {isConductor && <span>{i18nT('pages.overview.agentTemplatesTab.is_conductor_mode_agent')}</span>}
         {count('schedule') > 0
           ? drill(firstOf('schedule'), i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: count('schedule') }))
           : !override && <span>{i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: 0 })}</span>}
@@ -824,7 +835,7 @@ export default function AgentTemplatesTab() {
                would otherwise render as the first option -- a stale config
                reading as a choice. Show the name it actually holds. */
             triggerFallback={effectiveDefaultTemplate && !defaultTemplateOptions.includes(effectiveDefaultTemplate) ? effectiveDefaultTemplate : undefined}
-            disabled={defaultReadout.isPending || !!defaultReadout.error || defaultTemplatePinned || pickDefaultTemplate.isPending}
+            disabled={defaultReadout.isPending || defaultReadFailed || defaultTemplatePinned || pickDefaultTemplate.isPending}
             onChange={next => pickDefaultTemplate.mutate(next)}
             aria-label={i18nT('pages.overview.agentTemplatesTab.default_template_label')}
             style={{ width: 220 }}
@@ -866,7 +877,7 @@ export default function AgentTemplatesTab() {
             /* A failed READ is an error too: without it the picker would sit
                enabled on an empty value, and a pick made against unknown state
                is one the user could not have judged. */
-            message={defaultPickError || (defaultReadout.error ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
+            message={defaultPickError || (defaultReadFailed ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
             variant="inline"
             testId="default-template-error"
             /* A refusal is a one-time report, so the reader can put it away;
@@ -880,7 +891,7 @@ export default function AgentTemplatesTab() {
               `error` and returns to pending, which would unmount this Retry --
               and the keyboard focus on it -- for the whole retry. aria-disabled,
               not native `disabled`, keeps it in the tab order while busy. */}
-          {queryReadFailed(defaultReadout) && !defaultPickError && (
+          {defaultReadFailed && !defaultPickError && (
             <Btn busy={defaultReadout.isFetching} onClick={() => void queryClient.invalidateQueries({ queryKey: defaultAgentQuery.queryKey })}>
               {i18nT('pages.overview.agentTemplatesTab.default_template_retry')}
             </Btn>
@@ -913,7 +924,7 @@ export default function AgentTemplatesTab() {
           />
           {/* An empty list can still hold names: a file that does not read is
               no row, yet a create of its name is refused. */}
-          <UnlistedSpecFiles entries={unlisted} onReferenced={onUnlistedReferenced} className="mt-3 pb-2 border border-border rounded-md" />
+          <UnlistedSpecFiles entries={unlisted} folder={agentsFolder} onReferenced={onUnlistedReferenced} className="mt-3 pb-2 border border-border rounded-md" />
         </>
       ) : rows.length > 0 && (
         <div className={PANE_SHELL_CLASS}>
@@ -929,12 +940,12 @@ export default function AgentTemplatesTab() {
                     {grouped[k].map(renderRow)}
                   </div>
                 ))}
-                {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
+                {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
               </div>
               {/* Outside the listbox: its entries are files, not options to
                   select, and each carries its own action. Unfiltered, since
                   each is a name the user cannot create until it is freed. */}
-              <UnlistedSpecFiles entries={unlisted} onReferenced={onUnlistedReferenced} className="shrink-0 max-h-[45%] overflow-y-auto border-t border-border p-1 pb-2" />
+              <UnlistedSpecFiles entries={unlisted} folder={agentsFolder} onReferenced={onUnlistedReferenced} className="shrink-0 max-h-[45%] overflow-y-auto border-t border-border p-1 pb-2" />
             </div>
           )}
 
@@ -950,7 +961,7 @@ export default function AgentTemplatesTab() {
                       <div className="text-[17px] font-mono font-semibold text-text-strong truncate">{selected.name}</div>
                       <div className="text-[12px] text-muted mt-0.5">
                         {selected.read_only ? i18nT('pages.overview.agentTemplatesTab.read_only_short') : i18nT('pages.overview.agentTemplatesTab.your_template')}
-                        {' · '}<code className="text-[11.5px]">~/.kiro/agents/{selected.filename}</code>
+                        {' · '}<code className="text-[11.5px]">{agentsFolder}/{selected.filename}</code>
                       </div>
                     </div>
                     {/* Two controls in the row: the primary action and one overflow
@@ -990,7 +1001,7 @@ export default function AgentTemplatesTab() {
                               // refuse anyway, so open the reference list straight away (the
                               // server's own refusal still wins if a holder landed since).
                               if (selected.used_by.length) { setBlocked({ name: selected.name, references: selected.used_by }); return }
-                              if (confirm(i18nT('pages.overview.agentTemplatesTab.delete_confirm', { name: selected.name }))) remove.mutate(selected.name)
+                              if (confirm(i18nT('pages.overview.agentTemplatesTab.delete_confirm', { name: selected.name, folder: agentsFolder }))) remove.mutate(selected.name)
                             }}>
                               <Trash2 className="lucide-inline shrink-0" aria-hidden />
                               <span>{i18nT('pages.overview.agentTemplatesTab.delete')}</span>
@@ -1040,7 +1051,7 @@ export default function AgentTemplatesTab() {
                       <Section title={i18nT('pages.overview.agentTemplatesTab.definition')}>
                         <div className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-2 items-start">
                           <label className="text-[12.5px] text-muted pt-1.5" htmlFor="tpl-description">{i18nT('pages.overview.agentTemplatesTab.description')}</label>
-                          <input id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
+                          <Textarea id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
                           <span className="text-[12.5px] text-muted pt-1.5">{i18nT('pages.overview.agentTemplatesTab.model')}</span>
                           <div className="max-w-[320px]">
                             <SimpleSelect
@@ -1230,7 +1241,9 @@ export default function AgentTemplatesTab() {
       <Btn disabled={create.isPending} onClick={() => { setCreating(false); setNotice(null) }}>{i18nT('pages.overview.agentTemplatesTab.cancel')}</Btn>
       <Btn primary disabled={!createForm.name.trim() || !!nameProblem(createForm.name) || create.isPending} onClick={() => create.mutate(createForm)}>{i18nT('pages.overview.agentTemplatesTab.create_and_edit')}</Btn>
     </>}>
-      <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.agentTemplatesTab.new_template_intro')}</p>
+      {/* New stays offered after a failed roster read, which names no folder:
+          the intro is left out then rather than naming one this install may not use. */}
+      {agentsFolder && <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.agentTemplatesTab.new_template_intro', { folder: agentsFolder })}</p>}
       {!createViaDuplicate && <div className="grid grid-cols-2 gap-2 mb-3" role="radiogroup" aria-label={i18nT('pages.overview.agentTemplatesTab.start_from')}>
         {[{ key: '', title: i18nT('pages.overview.agentTemplatesTab.start_blank'), sub: i18nT('pages.overview.agentTemplatesTab.start_blank_sub') },
           { key: '__copy__', title: i18nT('pages.overview.agentTemplatesTab.start_copy'), sub: i18nT('pages.overview.agentTemplatesTab.start_copy_sub') }].map(opt => {
@@ -1281,7 +1294,9 @@ export default function AgentTemplatesTab() {
                   the crew does not read as a second, double-counted holder. */}
               {ref.kind === 'private_copy'
                 ? <span className="truncate"><span className="font-mono text-text">{ref.id}</span> <span className="text-muted text-[11.5px]">{i18nT('pages.overview.agentTemplatesTab.private_copy_of', { name: ref.label })}</span></span>
-                : <span className="font-mono text-text truncate">{ref.label || ref.id}</span>}
+                : ref.kind === 'conductor'
+                  ? <span className="font-mono text-text truncate" translate="no">agent.crew_mode_agent</span>
+                  : <span className="font-mono text-text truncate">{ref.label || ref.id}</span>}
               {href && <button type="button" className="ml-auto text-accent text-[12px]" onClick={() => { setBlocked(null); leave(() => navigate(href), href) }}>{i18nT('pages.overview.agentTemplatesTab.open')} →</button>}
             </div>
           )

@@ -9,7 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 
 vi.mock('../utils/clipboard', () => ({
@@ -139,7 +139,7 @@ const openSetup = async (u: ReturnType<typeof userEvent.setup>) => {
 describe('the launch form', () => {
   it('keeps sign-in off across a remount and launches with skip_signin', async () => {
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetup(u)
 
     const toggle = await screen.findByRole('checkbox', { name: /Sign in to Kiro on the new crew/ })
@@ -163,7 +163,7 @@ describe('the launch form', () => {
 
   it('signs in by default, and launches with skip_signin when the choice is off', async () => {
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetup(u)
 
     const toggle = await screen.findByRole('checkbox', { name: /Sign in to Kiro on the new crew/ })

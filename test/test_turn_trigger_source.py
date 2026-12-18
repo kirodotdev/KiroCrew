@@ -75,7 +75,7 @@ def test_every_emitting_persist_site_passes_a_trigger():
 def test_heartbeat_helper_callers_pass_a_trigger():
     sites = list(_all_src_calls(("_persist_turn_row",)))
     callers = [(rel, c) for rel, c in sites if c.args]  # the def is not a Call
-    assert len(callers) == 4
+    assert len(callers) == 5
     seen = set()
     for rel, call in callers:
         trig = _kw(call, "trigger")

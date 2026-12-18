@@ -29,10 +29,11 @@ import { isPermissionRefusal } from '../../api/apiError'
 import AppHost from '../../components/AppHost'
 import { scrollMemoryKeyFor } from '../../hooks/useScrollMemory'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useGatewayConnecting } from '../../hooks/useConnected'
 import { ContentSkeleton } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { lazyRetry } from '../../components/lazyRetry'
-import { fetchFileRead, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause, type PartialCause } from '../../utils/fileReadQuery'
+import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause, type PartialCause } from '../../utils/fileReadQuery'
 import { errMessage } from '../../utils/thunkError'
 import { useAppSelector } from '../../store'
 import { mcpAppKey } from '../../store/chatSlice'
@@ -146,7 +147,7 @@ function McpAppTabBody({ tab, slot }: { tab: PanelTab; slot: string }) {
  * and file-open host it stays mounted through tree-read failures so its notice,
  * toggle, and Refresh escape hatch remain reachable.
  */
-function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContentChange, onDiskContent, onDiffModeChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onClose, onPanelHandle, onSubmitComments, connected = true, onRevealConsumed }: {
+function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContentChange, onDiskContent, onDiffModeChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onClose, onPanelHandle, onSubmitComments, connected = true, connecting = false, onRevealConsumed }: {
   tab: PanelTab
   /** Is this the visible tab? Background file tabs stay mounted, so the panel
    *  needs this to keep its Cmd+F handler off a document the user cannot see. */
@@ -174,6 +175,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
   onPanelHandle?: (tabId: string, handle: MarkdownPanelHandle | null) => void
   onSubmitComments?: (m: string, count?: number) => void | boolean | Promise<void | boolean>
   connected?: boolean
+  connecting?: boolean
   onRevealConsumed: () => void
 }) {
   const [railOpen, setRailOpen] = usePersistedBool('mc-files-rail-open', false)
@@ -208,6 +210,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
       liveWatch
       onSubmitComments={tab.kind === 'wtdiff' ? undefined : onSubmitComments}
       connected={connected}
+      connecting={connecting}
       revealLine={tab.revealLine}
       onRevealConsumed={onRevealConsumed}
       onFolderOpen={onFolderOpen}
@@ -303,9 +306,7 @@ export function HydratingFileTab({ path, slot, onDiskContent }: {
         // The same sentence the chip click reports for a failed read: a human
         // line naming the file, with the status as the detail -- a bare "HTTP
         // 500" is a code machines produce, not something a reader can act on.
-        setError(i18nT('pages.chatPage.could_not_read_file_reason', {
-          path, reason: i18nT('pages.chatPage.http_status', { status: r.status }),
-        }))
+        setError(fileReadFailureMessage(path, r))
       } catch (e) {
         if (!ac.signal.aborted) {
           setError(i18nT('pages.chatPage.could_not_read_file_reason', {
@@ -331,8 +332,12 @@ export function HydratingFileTab({ path, slot, onDiskContent }: {
   return <div data-testid="file-tab-hydrating" className="h-full p-4"><ContentSkeleton rows={8} /></div>
 }
 
-function TabBody({ tab, active, slot, projectDir, onClose, onPanelHandle, onContentChange, onDiskContent, onDiffModeChange, onRevealConsumed, onPathChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onSubmitComments, connected = true, onTerminalSendToChat, diffLineNumbers, setDiffLineNumbers, diffSideBySide, setDiffSideBySide }: {
+function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, projectDir, onClose, onPanelHandle, onContentChange, onDiskContent, onDiffModeChange, onRevealConsumed, onPathChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onSubmitComments, connected = true, onTerminalSendToChat, diffLineNumbers, setDiffLineNumbers, diffSideBySide, setDiffSideBySide }: {
   tab: PanelTab; active: boolean; slot: string
+  /** More sessions the Preview tab's agent browser shows (`SidePanel.browserFollowKeys`). */
+  browserFollowKeys?: readonly string[]
+  /** Their titles, by key (`SidePanel.browserFollowTitles`). */
+  browserFollowTitles?: Readonly<Record<string, string>>
   /** The chat's project directory — the file-browser rail's tree root. */
   projectDir?: string
   onClose: () => void
@@ -365,12 +370,13 @@ function TabBody({ tab, active, slot, projectDir, onClose, onPanelHandle, onCont
   // `app` kind, its body renders from the cross-slot `allAppTabs` list so a chat
   // switch cannot remount its `AppHost`. The tab loop in `SidePanel.tsx` returns null for both.
   const terminalsPending = usePanelTerminalsPending()
+  const connecting = useGatewayConnecting()
   const tabId = tab.id
   const setArtifactRef = useCallback((handle: ArtifactPanelHandle | null) => { onPanelHandle?.(tabId, handle) }, [onPanelHandle, tabId])
   // A restored shell may be gone: connecting before the ruling would spawn a new one.
   if (tab.kind === 'terminal') return terminalsPending ? null : <CliPanel sessionId={tab.sessionId ?? ''} cwd={tab.cwd} remoteSlot={tab.remoteSlot} chatSlot={slot || undefined} visible={active} onSendToChat={onTerminalSendToChat} />
   // The Preview tab: the local dev-server preview, or the agent's browser big.
-  if (tab.kind === 'browser') return <PreviewTabBody sessionKey={slot} active={active} />
+  if (tab.kind === 'browser') return <PreviewTabBody sessionKey={slot} active={active} followKeys={browserFollowKeys} followTitles={browserFollowTitles} />
   if (tab.kind === 'app') return <McpAppTabBody tab={tab} slot={slot} />
   // Cross-remount scroll identity for document bodies. Same slot+id key shape
   // as the app-frame list: the tab id is unique within a slot and stable in
@@ -403,6 +409,7 @@ function TabBody({ tab, active, slot, projectDir, onClose, onPanelHandle, onCont
         onPanelHandle={onPanelHandle}
         onSubmitComments={onSubmitComments}
         connected={connected}
+        connecting={connecting}
         onRevealConsumed={onRevealConsumed}
       />
     )
@@ -442,6 +449,7 @@ function TabBody({ tab, active, slot, projectDir, onClose, onPanelHandle, onCont
         onClose={onClose}
         onSubmitComments={onSubmitComments}
         connected={connected}
+        connecting={connecting}
         ref={setArtifactRef}
       />
       )}

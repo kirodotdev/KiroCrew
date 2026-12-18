@@ -1,12 +1,14 @@
 """What a cron run's tool-gate outcomes and its result add up to.
 
 The per-run tally of approved, refused and unresolved tool calls and the refusal
-summary it names, the banner put in front of a partially blocked result, and the
+summary it names, the banner put in front of a partially blocked result, the
+reason a turn the engine stopped early is a failed run, and the
 volatile-stripped hash and reminder windows that result dedup compares against.
 
-Recording the verdict on the job (``_apply_gate_verdict``) is in ``runtime_charge``,
-beside the shared-death streak it clears and the runtime-death attribution that
-counts it: the runtime-death audit reads them together.
+Recording the verdict on the job (``_apply_gate_verdict``, and
+``_record_delivered_success`` for a success after the delivery returns) is in
+``runtime_charge``, beside the shared-death streak the verdict clears and the
+runtime-death attribution that counts it: the runtime-death audit reads them together.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -14,12 +16,21 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
+        STEP_LIMIT_WHAT,
+        STOP_CLASS_CANCELLED,
+        STOP_CLASS_STALLED,
+        STOP_REASON_MAX_TOKENS,
+        STOP_REASON_MAX_TURN_REQUESTS,
+        STOP_REASON_REFUSAL,
         _bare_tool_name,
+        classify_stop_reason,
         display_safe,
         hashlib,
         time,
@@ -60,19 +71,22 @@ class _GateTally:
     rather than a defect in the job — and a job's failure counter drives
     auto-pause, which is durable. Such calls are counted in ``unresolved`` and
     the first few kept with their reasons in ``unresolved_calls``, so a run in
-    which none of them ran can name them.
+    which none of them ran can name them. A call blocked because a policy
+    refused to run a spec hook is one of them, and is also counted in
+    ``hook_refused`` and kept in ``hook_refused_calls``: that hook never ran,
+    so it blocks the same calls on every run however the model adapts.
 
     A refusal is reported whether or not other calls got through. The prose
     a run returns is the model's account of what it did, and a model whose
     final write was refused still reports the write as done: the refused
     call's work simply never happened, and the only record of it was the SEL
-    audit row. ``all_blocked`` decides the FAILURE budget; ``partially_blocked``
-    and ``none_approved`` decide whether the run's status and its delivery name
-    the refusal.
+    audit row. ``all_blocked`` decides the FAILURE budget; ``partially_blocked``,
+    ``none_approved`` and ``hook_refused_some`` decide whether the run's status
+    and its delivery name the refusal.
     """
 
-    # How many refused and how many unresolved calls are kept by name: the
-    # number ``refusal_summary`` names. The counts stay exact past it.
+    # How many calls of each kind (refused, unresolved, refused hook) are kept
+    # by name: the number ``refusal_summary`` names. The counts stay exact past it.
     _NAMED_CALLS = 3
     # How much of a long title ``refusal_summary`` keeps beside a long rule.
     _TITLE_FLOOR = 40
@@ -87,13 +101,30 @@ class _GateTally:
         self.unresolved = 0
         # (title, first reason line) of the first unresolved calls.
         self.unresolved_calls: list[tuple[str, str]] = []
+        # Unresolved calls blocked because a policy refused to run a spec hook.
+        self.hook_refused = 0
+        self.hook_refused_calls: list[tuple[str, str]] = []
         # An approved call whose bare tool name is ``send_message``. Titles
         # arrive as ``Running: @server/send_message`` (kiro-cli) or
         # ``mcp__server__send_message`` (ACP); ``_bare_tool_name`` strips
         # either wrapper so the comparison is on the name alone.
         self.delivered = False
+        # (title, reason, waivable) of the first refused call per deny rule, so
+        # the owner can be told which rule refused the run and whether allowing
+        # it for the job would reach the call.
+        self.deny_hits: list[tuple[str, str, bool]] = []
+        # Called with each entry :meth:`note_deny_hit` adds or upgrades, so the
+        # owner is told while the run goes on, not only once it ends.
+        self.on_deny_hit_noted: Callable[[tuple[str, str, bool]], None] | None = None
 
-    def note(self, title: str, approved: bool, security_blocked: bool, reason: str = "") -> None:
+    def note(
+        self,
+        title: str,
+        approved: bool,
+        security_blocked: bool,
+        reason: str = "",
+        hook_refused: bool = False,
+    ) -> None:
         if approved:
             self.approved += 1
             if _bare_tool_name(title) == "send_message":
@@ -104,6 +135,40 @@ class _GateTally:
         else:
             self.unresolved += 1
             self._keep(self.unresolved_calls, title, reason)
+            if hook_refused:
+                self.hook_refused += 1
+                self._keep(self.hook_refused_calls, title, reason)
+
+    def note_deny_hit(self, title: str, reason: str, waivable: bool) -> None:
+        """Keep the first refused call of each deny rule. One entry per rule, so the
+        list is bounded by the rules the owner has on, and every one is told.
+
+        *waivable* says a waiver could reach the call (``stream_and_collect``'s
+        ``on_deny_hit``); a rule refused only where none could is still told, with
+        no allow offered.
+        """
+        from kiro_crew.security.deny_waiver import deny_reason_key
+
+        key = deny_reason_key(reason or "")
+        if key is None:
+            return
+        for i, (_t, r, w) in enumerate(self.deny_hits):
+            if deny_reason_key(r) == key:
+                if waivable and not w:
+                    self.deny_hits[i] = (title, reason, True)
+                    self._tell(self.deny_hits[i])
+                return
+        self.deny_hits.append((title, reason, waivable))
+        self._tell(self.deny_hits[-1])
+
+    def _tell(self, hit: tuple[str, str, bool]) -> None:
+        if self.on_deny_hit_noted is not None:
+            try:
+                self.on_deny_hit_noted(hit)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "could not start telling the owner about a refusal", exc_info=True
+                )
 
     def _keep(self, calls: list[tuple[str, str]], title: str, reason: str) -> None:
         """Keep one refused call by name, within the bounds the summary reads.
@@ -196,6 +261,27 @@ class _GateTally:
         a job that cannot work, so it spends nothing from the failure budget."""
         return bool(self.unresolved) and self.approved == 0 and not self.refused
 
+    @property
+    def hook_refused_some(self) -> bool:
+        """At least one call was blocked because a policy refused to run a spec
+        hook, another call was approved, and none was security-blocked. That
+        hook gave no verdict, so the same calls are lost on every run: the run
+        is reported, but a policy state is not evidence of a job that cannot
+        work, so it spends nothing from the failure budget."""
+        return bool(self.hook_refused) and self.approved > 0 and not self.refused
+
+    @property
+    def clean(self) -> bool:
+        """None of the four outcomes above: no security block, no call blocked
+        because a policy refused to run a hook, and at least one approved call or
+        no tool call at all. Only a run with such a tally can be a success."""
+        return not (
+            self.all_blocked
+            or self.partially_blocked
+            or self.none_approved
+            or self.hook_refused_some
+        )
+
     def refusal_summary(self) -> str:
         """One redacted, capped line naming what the gate refused.
 
@@ -221,7 +307,12 @@ class _GateTally:
         tell which rule fired or whether it was the right one. A run in which
         no call was approved (``none_approved``) names its unresolved calls
         the same way, with "not approved" for a rejected or timed-out approval,
-        which records no reason.
+        which records no reason. A run that lost calls to a hook a policy
+        refused to run while another call ran (``hook_refused_some``) names
+        those calls alone, each with the hook and the refusal. A partially
+        blocked run that also lost such calls names them after its
+        security-gate part, under the hook head without its "of M". The two
+        parts share the line so that neither head is cut.
 
         Each named call gets an equal share of the cap. A title too long for
         its share keeps its start and its end around a cut, and gives way
@@ -238,23 +329,45 @@ class _GateTally:
             kept_rule = keep_ends(rule, width - len(" ()") - min(len(name), self._TITLE_FLOOR))
             return f"{keep_ends(name, width - len(' ()') - len(kept_rule))} ({kept_rule})"
 
-        def _summary(head: str, calls: list[tuple[str, str]], count: int) -> str:
+        def _summary(
+            head: str, calls: list[tuple[str, str]], count: int, cap: int = _CRON_FAILURE_DETAIL_CAP
+        ) -> str:
             more = f", and {count - len(calls)} more" if count > len(calls) else ""
-            room = _CRON_FAILURE_DETAIL_CAP - len(head) - len(more)
+            room = cap - len(head) - len(more)
             share = (room - len(", ") * (len(calls) - 1)) // max(len(calls), 1)
             named = ", ".join(_named(t, r, share) for t, r in calls)
-            return (head + named)[: _CRON_FAILURE_DETAIL_CAP - len(more)] + more
+            return (head + named)[: cap - len(more)] + more
 
+        hook_head = "tool call(s) blocked because policy refused to run a hook: "
         if self.none_approved:
             head = f"none of {self.unresolved} tool call(s) ran, all refused or not approved: "
             calls = [(t, r or "not approved") for t, r in self.unresolved_calls]
             return _summary(head, calls, self.unresolved)
+        if self.hook_refused_some:
+            head = f"{self.hook_refused} of {self.approved + self.unresolved} {hook_head}"
+            return _summary(head, self.hook_refused_calls, self.hook_refused)
         if self.all_blocked:
             head = f"all {self.refused} tool call(s) blocked by the security gate: "
         else:
             total = self.approved + self.unresolved + self.refused
             head = f"{self.refused} of {total} tool call(s) blocked by the security gate: "
-        return _summary(head, self.refused_calls, self.refused)
+        if not self.hook_refused:
+            return _summary(head, self.refused_calls, self.refused)
+
+        def _hooks(cap: int) -> str:
+            hooks = f"{self.hook_refused} {hook_head}"
+            return _summary(hooks, self.hook_refused_calls, self.hook_refused, cap)
+
+        # Each part keeps at least half the line when both are long; a short
+        # one leaves the rest to the other. The room leaves out the ". " between.
+        # The hook part is redrawn only when it does not fit: a smaller cap
+        # re-divides its shares and would cut a call that fitted.
+        room = _CRON_FAILURE_DETAIL_CAP - len(". ")
+        hooks = _hooks(room)
+        gate = _summary(head, self.refused_calls, self.refused, max(room // 2, room - len(hooks)))
+        if len(gate) + len(hooks) > room:
+            hooks = _hooks(room - len(gate))
+        return f"{gate}. {hooks}"
 
 
 def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
@@ -265,13 +378,52 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     what puts the refused call in front of the user beside the prose that may
     claim the work was done. A run in which no call was approved and none was
     security-blocked (``none_approved``) is prefixed the same way, naming its
-    unresolved calls. A fully blocked run is not annotated: its verdict is a
+    unresolved calls, and so is a run that lost calls to a hook a policy refused
+    to run while another call ran (``hook_refused_some``), naming those calls.
+    A fully blocked run is not annotated: its verdict is a
     failure alert in its own right, and a tool-free or clean run has nothing
     to name.
     """
-    if not (tally.partially_blocked or tally.none_approved):
+    if not (tally.partially_blocked or tally.none_approved or tally.hook_refused_some):
         return result_text
     return f"Blocked: {tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
+
+
+def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
+    """Why a cron agent turn did not finish, or ``""`` when it did.
+
+    ``stream_and_collect`` returns the text of a turn the engine ended at its
+    request cap (``max_turn_requests``), its output cap (``max_tokens``), on a
+    ``refusal``, or because the tool-stall watchdog cancelled a call that hung
+    (``error: tool stall``), as it does for a finished one. The classifier every
+    completion consumer shares classes the first three ``failed`` and the stall
+    ``stalled``. A cron turn has no continue-nudge of its own, so a stall that
+    reaches it is as final as a failed stop: the reason is the failed run's
+    ``last_error``, its alert and the line put in front of its result. Only
+    ``succeeded`` and ``cancelled`` stay clean runs here.
+
+    *teardown* is ``CronService.run_teardown`` for the job. A run a cancel or
+    the reaper already took is theirs to record: its completion (an
+    ``error: cancel unacked`` answering the teardown's own cancel) is not read
+    as a failure, and the run ends as it does today.
+    """
+    stop = classify_stop_reason(stop_reason)
+    if teardown in ("cancelled", "reaped") or stop.is_success or stop.name == STOP_CLASS_CANCELLED:
+        return ""
+    if stop.stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
+        why = f"it hit {STEP_LIMIT_WHAT}"
+    elif stop.stop_reason == STOP_REASON_MAX_TOKENS:
+        why = "the reply hit the model's output length limit"
+    elif stop.stop_reason == STOP_REASON_REFUSAL:
+        why = "the model refused to go on"
+    elif stop.name == STOP_CLASS_STALLED:
+        why = "a tool call hung and the tool-stall watchdog ended it"
+    else:
+        why = "the engine ended it"
+    return (
+        f"Stopped early: this run's turn did not finish because {why} "
+        f"(stop reason: {stop.stop_reason})."
+    )
 
 
 def _dedup_text(result_text: str, tally: _GateTally, *, empty_reply: bool) -> str:
@@ -293,6 +445,34 @@ def _dedup_text(result_text: str, tally: _GateTally, *, empty_reply: bool) -> st
     if not empty_reply:
         return result_text
     return result_text.replace(tally.empty_reply_placeholder(), tally.empty_reply_dedup_text(), 1)
+
+
+def _cron_quiet_end(
+    *,
+    empty_reply: bool,
+    directives: set[str],
+    tally: _GateTally,
+    stopped_early: str,
+    directive_refusals: list[str],
+) -> bool:
+    """Whether this run ended quietly: ``nothing_to_do`` and no reply text.
+
+    A worker turn's quiet end (``mate_thread_wakes.note_turn_end``), for a cron
+    run: the reply was empty (*empty_reply*, recorded where the placeholder is
+    substituted) and the turn completed a ``nothing_to_do`` call (*directives*,
+    named by the call's identity, never by its text). A run with something
+    else to say is not quiet even then: one stopped early, one whose
+    person-only directive was refused, and one with a call the gate refused or
+    left unresolved, because the result names each of those.
+    """
+    return (
+        empty_reply
+        and "nothing_to_do" in directives
+        and not stopped_early
+        and not directive_refusals
+        and not tally.refused
+        and not tally.unresolved
+    )
 
 
 def _result_hash(text: str) -> str:

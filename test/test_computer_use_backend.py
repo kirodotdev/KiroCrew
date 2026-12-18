@@ -13,6 +13,7 @@ so no test anywhere can capture a real window or touch a real application.
 
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
@@ -21,7 +22,6 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use import index as index_mod
 from kiro_crew.computer_use.backend import (
-    LINUX_REASON,
     UNKNOWN_PLATFORM_REASON,
     ComputerUseBackend,
     UnsupportedBackend,
@@ -32,6 +32,7 @@ from kiro_crew.computer_use.backend import (
     select_default_backend,
     unsupported_snapshot,
 )
+from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
     PERMISSION_UNSUPPORTED,
     PLATFORM_FAKE,
@@ -45,6 +46,7 @@ from kiro_crew.computer_use.types import (
     ElementRec,
     SnapshotRequest,
 )
+from kiro_crew.config import loader as config_loader
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
 
 # Every abstract method a driver must implement, as (name, args) pairs the
@@ -78,9 +80,7 @@ def restore_registry():
     reset_shared_backend()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The CI tripwire
-# ──────────────────────────────────────────────────────────────────────────
 def test_ci_never_selects_a_native_backend():
     """No test anywhere may reach a real accessibility API.
 
@@ -107,9 +107,7 @@ def test_package_import_is_side_effect_free():
     assert index_mod._shared_index is None
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Registry semantics
-# ──────────────────────────────────────────────────────────────────────────
 class TestRegistry:
     def test_register_overrides_and_none_restores(self, restore_registry):
         sentinel = UnsupportedBackend("sentinel", "probe")
@@ -201,9 +199,7 @@ class TestRegistry:
         assert get_shared_backend() is not stubborn
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The ABC payoff
-# ──────────────────────────────────────────────────────────────────────────
 class TestAbcContract:
     def test_incomplete_subclass_cannot_be_instantiated(self):
         """The reason the seam is an ``abc.ABC`` and not a duck-typed protocol.
@@ -249,9 +245,7 @@ class TestAbcContract:
         assert isinstance(FakeComputerUseBackend(), ComputerUseBackend)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # UnsupportedBackend — uniform refusal, nothing raises
-# ──────────────────────────────────────────────────────────────────────────
 class TestUnsupportedBackend:
     @pytest.mark.parametrize("method,args", _DRIVER_CALLS, ids=[c[0] for c in _DRIVER_CALLS])
     def test_every_method_refuses_identically(self, method, args):
@@ -292,9 +286,7 @@ class TestUnsupportedBackend:
         assert snap.captured_at == 0.0
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # select_default_backend — the ONLY platform branch
-# ──────────────────────────────────────────────────────────────────────────
 class TestPlatformSelection:
     @staticmethod
     def _pin(monkeypatch, *, macos=False, windows=False, linux=False):
@@ -319,11 +311,94 @@ class TestPlatformSelection:
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_WINDOWS
 
-    def test_linux_degradation_on_any_runner(self, monkeypatch):
+    @pytest.mark.parametrize("choice", ["auto", "native"])
+    def test_linux_auto_and_native_select_the_built_in_driver(self, monkeypatch, choice):
         self._pin(monkeypatch, linux=True)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
         driver = select_default_backend()
+        assert isinstance(driver, LinuxBackend)
         assert driver.platform_id == PLATFORM_LINUX
-        assert driver.status().reason == LINUX_REASON
+
+    def test_an_unreadable_keystone_selects_the_built_in_linux_driver(self, monkeypatch):
+        # An unusable keystone reads as auto, which is the built-in driver here too.
+        self._pin(monkeypatch, linux=True)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: None)
+        assert isinstance(select_default_backend(), LinuxBackend)
+
+    @pytest.mark.parametrize("flag", ["windows", "linux"])
+    def test_auto_never_selects_the_upstream_driver(self, monkeypatch, flag):
+        # Only ``driver: upstream`` reaches it; an install does not.
+        from kiro_crew.computer_use.driver_runtime import install as install_mod
+        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
+
+        self._pin(monkeypatch, **{flag: True})
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "auto")
+        monkeypatch.setattr(
+            install_mod,
+            "install_state",
+            lambda _h, **_k: install_mod.InstallState(installed=True, version="0.47.8"),
+        )
+        assert not isinstance(select_default_backend(), CuaBackend)
+
+    def test_linux_upstream_still_selects_the_upstream_driver(self, monkeypatch):
+        # The hatch: only an explicit ``driver: upstream`` keeps the open-source driver.
+        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
+
+        self._pin(monkeypatch, linux=True)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "upstream")
+        driver = select_default_backend()
+        assert isinstance(driver, CuaBackend)
+        assert driver.platform_id == PLATFORM_LINUX
+
+    def test_a_changed_driver_choice_reaches_the_shared_backend(
+        self, monkeypatch, tmp_path, restore_registry
+    ):
+        """A hand edit of the keystone's ``driver`` applies on the next call, no restart."""
+        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
+
+        keystone = tmp_path / "computer_use.json"
+        monkeypatch.setattr(config_loader, "computer_use_state_path", lambda: keystone)
+        self._pin(monkeypatch, linux=True)
+        register_computer_use_backend(None)
+        reset_shared_backend()
+        keystone.write_text(json.dumps({"driver": "native"}), encoding="utf-8")
+        native = get_shared_backend()
+        assert isinstance(native, LinuxBackend)
+        assert native.platform_id == PLATFORM_LINUX
+        keystone.write_text(json.dumps({"driver": "upstream"}), encoding="utf-8")
+        upstream = get_shared_backend()
+        assert isinstance(upstream, CuaBackend)
+        # A keystone that cannot be read keeps the backend already built.
+        keystone.write_text("{", encoding="utf-8")
+        assert get_shared_backend() is upstream
+
+    @pytest.mark.parametrize(
+        "flag, choice, upstream",
+        [
+            ("windows", "auto", False),
+            ("windows", "native", False),
+            ("windows", "upstream", True),
+            ("macos", "auto", False),
+            ("macos", "native", False),
+            # The upstream driver is not offered on macOS: refused, never built.
+            ("macos", "upstream", False),
+        ],
+    )
+    def test_driver_choice_per_platform(self, monkeypatch, flag, choice, upstream):
+        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
+
+        self._pin(monkeypatch, **{flag: True})
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
+        assert isinstance(select_default_backend(), CuaBackend) is upstream
+
+    def test_macos_upstream_is_refused_with_a_plain_reason(self, monkeypatch):
+        self._pin(monkeypatch, macos=True)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "upstream")
+        driver = select_default_backend()
+        assert isinstance(driver, UnsupportedBackend)
+        assert driver.platform_id == PLATFORM_MACOS
+        assert driver.status().reason == backend_mod.MACOS_UPSTREAM_REASON
+        assert "not offered on macOS" in driver.status().reason
 
     def test_unknown_platform_degrades(self, monkeypatch):
         self._pin(monkeypatch)
@@ -392,14 +467,35 @@ class TestPlatformSelection:
           through ``ctypes.WinDLL``. Same shape as the two native guards above: it asks
           "can I make this call here", and answers ``None`` — "ownership unknown", which
           the caller treats as untrusted — rather than raising on a Linux CI runner where
-          the module is imported but never used;
+          the module is imported but never used. It guards its launch ``STARTUPINFO`` the
+          same way, a class only Windows' ``subprocess`` has;
+        * ``windows_program_identity.py`` guards its program-path and gateway reads
+          (``GetLongPathNameW``, ``IsWow64Process``, ``TokenElevation``) the same way,
+          answering ``None`` off Windows, which every caller treats as unchecked;
+        * ``windows_desktop.py`` guards its two reads, the session id through
+          ``kernel32`` and the input desktop through ``user32``, each loaded with
+          ``ctypes.WinDLL``. Same shape again: each answers ``None`` off Windows, "it
+          cannot be read". An unread session id refuses rather than permits, and an
+          unread input desktop refuses nothing, because it only names a cause;
+        * ``desktop_peer.py`` guards its reads of a listener's user namespace, which
+          only Linux has, and reads ``IS_LINUX`` for it: off Linux it answers ``""``,
+          "nothing to refuse", since no other platform can nest a namespace below
+          this one, and it never asks which backend should exist;
+        * ``unix_listener.py`` guards the reads behind that answer, a socket's
+          listener through the kernel's socket diagnostics and ``/proc``, and reads
+          ``IS_LINUX`` for them: off Linux each answers ``None``, "it cannot be read";
+        * ``windows_foreground.py`` guards its one ``user32`` read, the foreground
+          window's root, the same way: it answers ``None`` off Windows, which turns
+          the take report off;
         * ``permissions.py`` is a public probe a caller can reach WITHOUT loading a
           driver, so it must answer ``unsupported`` on its own;
-        * ``overlay.py`` / ``overlay_proc.py`` are Cursor Motion, a COSMETIC
-          subsystem that never consults the driver seam at all (it draws a fake
-          pointer; it reads no window and captures no pixels), so it cannot learn
-          "is this macOS?" from a backend it never asks. The supervisor declines to
-          spawn and the renderer declines to build a window.
+        * ``overlay_proc.py`` / ``overlay_win_proc.py`` are Cursor Motion's two
+          drawing children, each run as its own process that never builds a backend,
+          so each guards its own native window the same way: the macOS child reads
+          ``IS_MACOS`` and the Windows child reads ``IS_WINDOWS``, and either one
+          writes a line and exits off its platform. The supervisor, ``overlay.py``,
+          reads no flag: it asks :func:`platform_id_for_current_os`, so which child
+          it spawns comes from the selector's own answer.
 
         An extra reader anywhere else fails here. Matched by AST attribute access,
         not substring: the driver docstrings NAME these flags to explain how the
@@ -441,10 +537,18 @@ class TestPlatformSelection:
             "macos_ffi_bind.py": {"IS_MACOS"},
             "macos_skylight.py": {"IS_MACOS"},
             "permissions.py": {"IS_MACOS"},
-            "overlay.py": {"IS_MACOS"},
             "overlay_proc.py": {"IS_MACOS"},
+            "overlay_win_proc.py": {"IS_WINDOWS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
+            "windows_desktop.py": {"IS_WINDOWS"},
+            "windows_foreground.py": {"IS_WINDOWS"},
+            "windows_program_identity.py": {"IS_WINDOWS"},
+            "windows_rights_by_open.py": {"IS_WINDOWS"},
+            # A listener's user namespace exists only on Linux.
+            "desktop_peer.py": {"IS_LINUX"},
+            # So do the socket diagnostics and /proc reads that find that listener.
+            "unix_listener.py": {"IS_LINUX"},
         }
         assert set(readers) <= {"backend.py"} | set(guards), readers
         # The selector must read all three (it is the exhaustive branch).

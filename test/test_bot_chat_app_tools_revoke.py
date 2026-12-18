@@ -167,7 +167,7 @@ def test_own_app_revocation_still_fences_the_entry(world_two_apps):
     actually revoked.
 
     Remove the check_and_filter_projection gate and APP:team survives revocation."""
-    # Build the projection (APP snapshot=0).
+    # The spec is built at APP generation 0.
     spec_out = tools.conductor_session_spec(dict(BASE), KEY)
     assert f"{APP}:team" in spec_out.get("mcpServers", {}), "setup"
 
@@ -1401,7 +1401,6 @@ async def test_unconfirmed_close_does_not_block_other_bots(world, monkeypatch):
     world["ticked"] = ("atlas", "bravo")
 
     bravo_key = "dashboard:member-bravo.memory-member-bravo-1"
-    # Build a projection for bravo.
     spec_out = tools.conductor_session_spec(dict(BASE), bravo_key)
     assert f"{APP}:team" in spec_out.get("mcpServers", {}), (
         "setup: bravo must receive APP:team from conductor_session_spec; "

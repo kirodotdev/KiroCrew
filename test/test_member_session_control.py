@@ -443,6 +443,39 @@ class TestCreatedByRecentSessionRestore:
         assert restored._created_by == "cron:nightly"
         assert sc._created_by_other(restored, "cron:nightly") is False
 
+    def test_a_cron_claim_on_a_jobs_own_tab_is_not_ownership(self, tmp_path, monkeypatch):
+        # The gateway mints a job's tab and no script can open one under that name,
+        # so a line naming a script cron as its creator is a claim nothing backs. The
+        # tab stays the job's: its link is kept, and the cron it names is fenced out.
+        import json as _json
+
+        from kiro_crew.dashboard.chat_persistence import restore_open_slots
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        meta_line = {
+            "_type": "metadata",
+            "title": "Tab",
+            "created_by": "cron:a1b2c3d4",
+            "linked_session_key": "cron:0f9e8d7c",
+        }
+        # A linked slot's line lives in its link's own transcript.
+        (sessions / "cron_0f9e8d7c.jsonl").write_text(
+            _json.dumps(meta_line) + "\n" + _json.dumps({"role": "user", "content": "hi"}) + "\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "open_slots.json").write_text(
+            _json.dumps({"keys": ["cron-0f9e8d7c"], "ts": 0.0}), encoding="utf-8"
+        )
+        state = _make_state(sessions)
+        assert restore_open_slots(state) == 1
+        restored = state._slots["cron-0f9e8d7c"]
+
+        assert restored.linked_session_key == "cron:0f9e8d7c"
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+        assert sc._created_by_other(restored, "cron:a1b2c3d4") is True
+
 
 class TestCreatedByProjection:
     """``created_by`` rides the slot payload the WS ``slots`` frames carry.

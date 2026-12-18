@@ -7,9 +7,10 @@ trusted project's ``.kiro/skills``, and the bounds on how long a walk's answer i
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
 
-Instance fields written: ``_configured_extra_paths``, ``_extra_paths``.
+Instance fields written: ``_configured_extra_paths``, ``_edition_extra_paths``,
+``_extra_paths``, ``_shipped_root_memo``.
 
-Instance fields read: ``_edition_extra_paths``.
+Instance fields read: ``_roots_lock``.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from kiro_crew.dep_sync import normalize as normalize_distribution_name
 from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
 from kiro_crew.release_channel import distribution_name
 from kiro_crew.security import is_sensitive_path, is_sensitive_resolved_path
+from kiro_crew.skill_runtime import catalog as _catalog
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -454,6 +456,8 @@ _PROJECT_DIR_OPEN_FLAGS = (
 #: once per link. The outside-root skill-link warning (a direct-child link in the
 #: skills base whose target is outside every allowed root) shares it too under
 #: ``(str(link), _OUTSIDE_ROOT_MARKER, 0)``, so that drop is named once per link.
+#: The Windows containment diagnostic shares it under
+#: ``(candidate, _WINDOWS_REJECT_MARKER, 0)``, once per rejected candidate.
 #: Bounded: past the cap the warning is still emitted, just not
 #: recorded.
 _CHAIN_REFUSALS_WARNED: set[tuple[str, str, int]] = set()
@@ -676,6 +680,10 @@ def _walk_confined_skill_tree(base: Path) -> Iterator[tuple[str, list[str], list
 #: and from ``_LINKED_ENTRIES_MARKER`` (a NUL cannot appear in a filename).
 _OUTSIDE_ROOT_MARKER = "\x00outside-root-link"
 
+#: Sentinel "component" that marks a Windows containment diagnostic in the
+#: shared ``_CHAIN_REFUSALS_WARNED`` set.
+_WINDOWS_REJECT_MARKER = "\x00windows-containment-reject"
+
 
 def _warn_skill_link_outside_roots(link: Path, target: str) -> None:
     """Warn that a link placed in the skills tree was skipped as out of bounds.
@@ -746,8 +754,10 @@ def _iter_skill_files(
     direct-child link whose resolved target is under one of ``extra_path_roots``
     (the configured ``skills.extra_paths``) does NOT warn, because that target
     loads through a separate extra-path walk and the operator already followed
-    the advice. This gates only the warning; the containment decision that
-    refuses the link in THIS walk is unchanged.
+    the advice. On Windows such a target also skips the containment diagnostic,
+    which is otherwise logged once per rejected candidate. This gates only the
+    warnings; the containment decision that refuses the link in THIS walk is
+    unchanged.
     """
     if confine_to is not None:
         if len(confine_to) != 1:
@@ -802,13 +812,22 @@ def _iter_skill_files(
                 if is_direct_child_link and not _within_any(real, extra_path_roots):
                     _warn_skill_link_outside_roots(directory, real)
                     warned = True
-            if not warned and os.name == "nt":
+            marker = (real, _WINDOWS_REJECT_MARKER, 0)
+            if (
+                not warned
+                and os.name == "nt"
+                and not _within_any(real, extra_path_roots)
+                and marker not in _CHAIN_REFUSALS_WARNED
+            ):
                 # On Windows, record the resolved child and the roots it is
-                # judged against whenever the containment gate turns a child of
-                # the skills base away, so a CI run surfaces the exact
-                # (candidate, roots) pair the gate rejects. Windows-only and
-                # logging-only: the return is unchanged, so no platform's
-                # behaviour is affected.
+                # judged against when the containment gate turns a child of the
+                # skills base away, so a CI run surfaces the exact (candidate,
+                # roots) pair the gate rejects. Once per candidate per process,
+                # and silent for a target under ``extra_path_roots`` (it loads
+                # through the extra-path walk). Windows-only and logging-only:
+                # the return is unchanged, so no platform's behaviour is affected.
+                if len(_CHAIN_REFUSALS_WARNED) < _CHAIN_REFUSALS_WARNED_CAP:
+                    _CHAIN_REFUSALS_WARNED.add(marker)
                 logger.warning(
                     "skill discovery: _within_any rejected a child of base "
                     "(candidate=%r, roots=%r)",
@@ -884,9 +903,8 @@ def skills_dir() -> Path:
 async def _on_config_change(self, change: "live.ConfigChange") -> None:
     # Both halves run off-loop. The screening stats every configured root
     # (resolve + is_dir), and a root on a slow or network mount would stall the
-    # loop; the adoption then invalidates the persisted catalog, which takes
-    # SQLite's write lock and can wait out the busy timeout when another process
-    # holds it. Neither belongs on the gateway's event loop.
+    # loop; the adoption, which only retires in-memory lists, takes the next
+    # worker hop so the catalog bookkeeping stays off the loop as well.
     screened = await asyncio.to_thread(self._screen_extra_paths, change.new)
     await asyncio.to_thread(self._adopt_extra_paths, screened)
 
@@ -943,15 +961,64 @@ def _adopt_extra_paths(self, resolved_paths: list[Path]) -> None:
 
     Edition-contributed roots are preserved and stay LAST (lowest precedence);
     they come from the platform context, not config, so a config write must not
-    drop them. A root-set change is a full catalog invalidation, not just a
-    cleared list: the stored snapshot belongs to the OLD root set, and a walk
-    already in flight over those roots must not publish under the new scope, so
-    the persisted rows are dropped and the generation moved as well.
+    drop them. The adoption retires this loader's lists and moves the
+    generation, so no walk in flight over the old roots publishes under the new
+    scope; the stored rows stay, because they are filed by root set and no file
+    changed (see ``catalog._retire_root_set``).
     """
-    self._configured_extra_paths = resolved_paths
-    merged = list(resolved_paths)
-    for edition_path in self._edition_extra_paths:
-        if edition_path not in merged:
-            merged.append(edition_path)
-    self._extra_paths = merged
-    self._invalidate_iter_cache()
+    with self._roots_lock:
+        self._configured_extra_paths = resolved_paths
+        merged = list(resolved_paths)
+        for edition_path in self._edition_extra_paths:
+            if edition_path not in merged:
+                merged.append(edition_path)
+        self._extra_paths = merged
+        _catalog._retire_root_set(self)
+
+
+def _read_edition_paths(configured: list[Path]) -> list[Path] | None:
+    """Screen the edition's ``extra_skills()`` roots; ``None`` when that failed.
+
+    The one screening for construction and refresh -- expanduser, resolve, skip a
+    root *configured* or an earlier entry already holds, ``is_sensitive_path``
+    reject, existence check. ``None``, not ``[]``, so a refresh can tell a failed
+    lookup from an edition that contributes nothing, and keep the roots it has.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        kept: list[Path] = []
+        for edition_path in current_context().mcp_tooling.extra_skills():
+            resolved = Path(edition_path).expanduser().resolve()
+            if resolved in configured or resolved in kept:
+                continue
+            if is_sensitive_path(str(resolved)):
+                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
+            elif resolved.is_dir():
+                kept.append(resolved)
+            else:
+                logger.debug("Edition skill path does not exist: %s", edition_path)
+        return kept
+
+    return safe_context_call(screened, fallback=None, log_message="extra_skills lookup failed")
+
+
+def _refresh_edition_paths(self) -> bool:
+    """Re-read the edition's skill roots; adopt them if they changed. True if adopted.
+
+    ``extra_skills()`` can answer differently while a loader lives (a package
+    manager installs a new version into a new folder), so each catalog walk asks
+    again (``catalog._run_catalog_build``). A changed answer replaces the edition
+    roots, still last, and retires the lists as a config change does. An unchanged
+    answer or a failed lookup changes nothing.
+    """
+    found = _read_edition_paths(self._configured_extra_paths)
+    with self._roots_lock:
+        if found is None or found == self._edition_extra_paths:
+            return False
+        self._edition_extra_paths = found
+        self._shipped_root_memo.clear()
+        # The same list object: the gateway's boot adoption checks its identity
+        # (``service_boot._adopt_unless_reloaded``) to tell a reload landed.
+        self._adopt_extra_paths(self._configured_extra_paths)
+    return True

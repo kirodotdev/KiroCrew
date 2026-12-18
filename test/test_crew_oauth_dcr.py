@@ -139,6 +139,7 @@ def test_a_confidential_only_card_sends_basic_and_keeps_the_secret_out_of_the_fo
     asyncio.run(crew_oauth_dcr.exchange(plan.client, "code", "verifier"))
     _, _, form, _, auth = vendor.calls[-1]
     assert "client_secret" not in form and form["resource"] == STRIPE_MCP
+    assert form.get("client_id") == "cid-2"
     assert auth is not None and base64.b64decode(auth.encode().split()[1]) == b"cid-2:s3cr%3At"
 
 

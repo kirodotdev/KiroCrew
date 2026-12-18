@@ -25,9 +25,7 @@ from kiro_crew.workflows.dsl import parallel, pipeline
 pytestmark = pytest.mark.asyncio
 
 
-# --------------------------------------------------------------------------- #
 # parallel — barrier + ordering + A5 failure handling
-# --------------------------------------------------------------------------- #
 
 
 async def test_parallel_returns_in_input_order() -> None:
@@ -127,9 +125,7 @@ async def test_parallel_respects_limit() -> None:
     assert peak <= 2
 
 
-# --------------------------------------------------------------------------- #
 # pipeline — no inter-stage barrier (A3)
-# --------------------------------------------------------------------------- #
 
 
 async def test_pipeline_no_inter_stage_barrier_deadlock_proof() -> None:
@@ -236,9 +232,7 @@ async def test_pipeline_respects_limit() -> None:
     assert peak <= 2
 
 
-# --------------------------------------------------------------------------- #
 # A run ceiling inside a fan-out still ends the run
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("combinator", ["parallel", "pipeline"])

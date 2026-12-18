@@ -27,30 +27,6 @@ import source_corpus
 #: Deliberate drops: (file, caller, callee, parameter) -> why the call leaves it out.
 _ALLOWED_DROPS: dict[tuple[str, str, str, str], str] = {
     (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "write_repo_settings",
-        "provider_root",
-        "owner",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "write_repo_settings",
-        "provider_root",
-        "repo",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "remove_connected_repo",
-        "provider_root",
-        "owner",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "remove_connected_repo",
-        "provider_root",
-        "repo",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
         "src/kiro_crew/context_assembly/session_start.py",
         "build_session_context",
         "_build_v2_essentials",

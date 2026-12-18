@@ -25,9 +25,16 @@ export function knowledgeEnvelopeEnd(content: string, mark: unknown): number {
   return contentHash(content.slice(0, len)) === m.hash ? len : 0
 }
 
+/** The envelope mark a row carries: `meta.knowledge.envelope`, or
+ *  `meta.knowledgeEnvelope` on a send that waited in the queue (the queue entry
+ *  keeps only the mark, never the knowledge record). */
+export function rowKnowledgeEnvelopeMark(meta: Record<string, unknown> | undefined): unknown {
+  return (meta?.knowledge as { envelope?: unknown } | undefined)?.envelope ?? meta?.knowledgeEnvelope
+}
+
 /** End of the recorded envelope in a row, after any exact carried quote prefix. */
 export function knowledgeEnvelopeEndInRow(content: string, meta: Record<string, unknown> | undefined): number {
-  const mark = (meta?.knowledge as { envelope?: unknown } | undefined)?.envelope
+  const mark = rowKnowledgeEnvelopeMark(meta)
   const q = readMessageQuote(meta)
   let off = 0
   if (q) {

@@ -28,7 +28,8 @@ export type MemoryEditSelection = {
   clear: () => void
 }
 
-/** Hand-picked records past this need "select all matching" instead. */
+/** Hand-picked records past this need "select all matching" instead. The server's own cap
+ *  (`memory_edit.MAX_EXPLICIT_ROWS`, `memory_record_facets._MAX_REFS`); a backend test pins them equal. */
 export const MANUAL_LIMIT = 500
 type QuerySelection = { query: MemoryRecordQuery; count: number; exclude: Map<string, MemoryRecord> }
 
@@ -38,7 +39,8 @@ export function useMemoryRecordSelection() {
   const [selected, setSelected] = useState<Map<string, MemoryRecord>>(new Map())
   const [all, setAll] = useState<QuerySelection | null>(null)
   const count = all ? all.count : selected.size
-  const isSelected = (row: MemoryRecord) => all ? !all.exclude.has(recordIdentity(row)) : selected.has(recordIdentity(row))
+  // Stable while the picks stay the same, so a memoized row list can skip re-rendering.
+  const isSelected = useCallback((row: MemoryRecord) => all ? !all.exclude.has(recordIdentity(row)) : selected.has(recordIdentity(row)), [all, selected])
   // Stable, so a list can clear its picks from an effect keyed on what it lists.
   const clear = useCallback(() => { setSelected(new Map()); setAll(null) }, [])
   const toggle = (row: MemoryRecord) => {
@@ -52,7 +54,7 @@ export function useMemoryRecordSelection() {
   }
   const selectAll = (query: MemoryRecordQuery, matched: number) => { setAll({ query, count: matched, exclude: new Map() }); setSelected(new Map()) }
   /** Whether a row's checkbox can change: a limit reached keeps it as it is. */
-  const lockedRow = (row: MemoryRecord) => !row.revision || (!all && !isSelected(row) && count >= MANUAL_LIMIT) || (!!all && isSelected(row) && all.exclude.size >= MANUAL_LIMIT)
+  const lockedRow = useCallback((row: MemoryRecord) => !row.revision || (!all && !isSelected(row) && count >= MANUAL_LIMIT) || (!!all && isSelected(row) && all.exclude.size >= MANUAL_LIMIT), [all, isSelected, count])
   const forEdit: MemoryEditSelection = {
     count,
     current: () => all ? { query: all.query, exclude: [...all.exclude.values()].map(({ kind, id }) => ({ kind, id })) }
@@ -68,7 +70,8 @@ export function useMemoryRecordEdit({ store, selection, refresh, onApplied, onBe
   store: string
   selection: MemoryEditSelection
   refresh: () => void
-  onApplied: (changedCount: number) => void
+  /** `operation` is the kind of edit that was applied (a forget, a set, ...). */
+  onApplied: (changedCount: number, operation?: MemoryEditIntent['type']) => void
   onBegin?: () => void
 }) {
   const { t } = useTranslation()
@@ -104,7 +107,8 @@ export function useMemoryRecordEdit({ store, selection, refresh, onApplied, onBe
     if (!namedRow) selection.onMatchedCount(result.matched_count)
   } })
   const apply = useMutation({ mutationFn: () => api.memoryEditApply(store, preview.data!.preview_id), onSuccess: result => {
-    setIntent(null); selection.clear(); preview.reset(); previewPage.reset(); setReviewedPreview(null); onApplied(result.changed_count)
+    const applied = intent?.type
+    setIntent(null); selection.clear(); preview.reset(); previewPage.reset(); setReviewedPreview(null); onApplied(result.changed_count, applied)
   } })
   const refreshSelection = useMutation({ mutationFn: async () => {
     const chosen = current()

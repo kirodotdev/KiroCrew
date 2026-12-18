@@ -28,7 +28,7 @@ from kiro_crew.crew_log.store import CrewLog
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.hooks import TOOL_ALLOW, ToolHookResult
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
-from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent import HostSpawnDecision, SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager._component import ManagerComponent
 from kiro_crew.testing.wait import await_until
 
@@ -333,6 +333,67 @@ async def test_the_gateway_level_arm_records_its_own_pair():
     (decided,) = _of("approval/decided")
     assert decided["decision"] == "approved"
     assert _folded()["pending"] == 0
+
+
+def _gateway_tool_approval(hooks: dict) -> object:
+    """The gateway's own ``on_tool_approval``, built by its subagent wiring."""
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    gw = GatewayOrchestrator.__new__(GatewayOrchestrator)
+    gw.sessions = MagicMock()
+    gw.ctx_builder = MagicMock()
+    gw.slack = None
+    gw.dashboard_state = None
+    gw._approval_mode = "interactive"
+    gw._cfg = MagicMock()
+    gw._cfg.hooks = hooks
+    gw._cfg.agent.max_subagents = 5
+    wired: dict = {}
+
+    def _capture(**kw: object) -> MagicMock:
+        wired.update(kw)
+        return MagicMock()
+
+    with patch("kiro_crew.slack.gateway.SubagentManager", side_effect=_capture):
+        gw._init_subagents()
+    return wired["on_tool_approval"]
+
+
+@pytest.mark.asyncio
+async def test_a_child_tool_the_gateway_approved_alone_is_decided_by_the_host():
+    """An auto-approve source answers the gateway's callback with nobody asked.
+
+    Red before: the gateway callback returned a bare ``True`` for it, the same
+    value as a person's Approve, so the entry named nobody.
+    """
+    _open_session()
+    approve = _gateway_tool_approval({"auto_approve_sources": ["subagent"]})
+    manager, info, provider = _manager(_permission_event(), on_tool_approval=approve)
+    await _drive(manager, info)
+    assert_drained()
+
+    provider.approve_tool.assert_awaited_once_with(REQUEST_ID)
+    (decided,) = _of("approval/decided")
+    assert decided["decision"] == "approved"
+    assert decided.get("by") == "host", "the gateway answered alone; no person was asked"
+
+
+@pytest.mark.asyncio
+async def test_a_child_tool_prompt_whose_window_closed_records_the_hosts_cause():
+    """The reason a host decision carries reaches the entry, as the spawn gate's does."""
+    _open_session()
+    expired = AsyncMock(return_value=HostSpawnDecision(False, "approval_timeout"))
+    manager, info, provider = _manager(_permission_event(), on_tool_approval=expired)
+    await _drive(manager, info)
+    assert_drained()
+
+    provider.reject_tool.assert_awaited_once_with(REQUEST_ID)
+    (decided,) = _of("approval/decided")
+    assert (decided["decision"], decided.get("by"), decided.get("cause")) == (
+        "rejected",
+        "host",
+        "approval_timeout",
+    )
 
 
 @pytest.mark.asyncio

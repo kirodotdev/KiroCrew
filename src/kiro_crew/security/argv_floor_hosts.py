@@ -131,13 +131,30 @@ _HOST_VERDICT_SETTLED = threading.Condition(_HOST_VERDICT_LOCK)
 
 
 # How long, in total, one check off the event loop waits for the lookups of
-# new dotted names before it answers.  A lookup still running after this is
+# new dotted names, and for the netlink table (``_netlink_publish_waited``),
+# before it answers.  A lookup still running after this is
 # refused, as before; the event loop itself never waits.
 _HOST_VERDICT_WAIT_SECS = 0.5
 
 
 # Key of one check's wait deadline in that check's ``_CALL_VIEWS`` memo.
 _HOST_VERDICT_WAIT_KEY = ("host_verdict_wait_deadline",)
+
+
+# Hosts whose resolver worker got "no such name" and is now running the ssh
+# config route proof (``ssh_config_route.route_is_not_self``).  That proof runs
+# ``ssh -G`` and the config reads in the sandbox, which takes longer than the DNS
+# wait, so a check off the event loop waits for it from a budget of its own.
+_HOST_VERDICT_PROVING: "set[str]" = set()
+
+
+# How long, in total and on top of the DNS wait, one check off the event loop
+# waits for route proofs once the lookup said "no such name".  It guards a tool
+# call against a stalled sandbox spawn; a proof still running after it is refused.
+_HOST_ROUTE_PROOF_WAIT_SECS = 5.0
+
+
+_HOST_ROUTE_PROOF_WAIT_KEY = ("host_route_proof_wait_deadline",)
 
 
 # ponytail: unbounded per-host growth is capped by evicting the oldest entry;
@@ -196,7 +213,12 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
         # name here, so ssh's own effective config must clear every hop too.
         from . import ssh_config_route
 
-        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS and ssh_config_route.route_is_not_self(host)
+        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS
+        if resolved_ok:
+            with _HOST_VERDICT_LOCK:
+                _HOST_VERDICT_PROVING.add(host)
+                _HOST_VERDICT_SETTLED.notify_all()
+            resolved_ok = ssh_config_route.route_is_not_self(host)
         verdict = "route"
     except Exception:
         resolved_ok = False
@@ -213,6 +235,7 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
             _HOST_VERDICT_CACHE.pop(host, None)
             _HOST_VERDICT_STAMP.pop(host, None)
         _HOST_VERDICT_PENDING.discard(host)
+        _HOST_VERDICT_PROVING.discard(host)
         _HOST_VERDICT_SETTLED.notify_all()
 
 
@@ -626,28 +649,39 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
     remaining = _host_verdict_wait_left()
     if remaining <= 0:
         return fail_closed
+    proof_left = _host_verdict_wait_left(_HOST_ROUTE_PROOF_WAIT_KEY, _HOST_ROUTE_PROOF_WAIT_SECS)
     with _HOST_VERDICT_SETTLED:
-        _HOST_VERDICT_SETTLED.wait_for(lambda: host not in _HOST_VERDICT_PENDING, remaining)
+        _HOST_VERDICT_SETTLED.wait_for(
+            lambda: host not in _HOST_VERDICT_PENDING or host in _HOST_VERDICT_PROVING,
+            remaining,
+        )
+        if host in _HOST_VERDICT_PROVING and proof_left > 0:
+            # "No such name": the route proof decides, so wait for it instead.
+            _HOST_VERDICT_SETTLED.wait_for(lambda: host not in _HOST_VERDICT_PENDING, proof_left)
         if host in _HOST_VERDICT_PENDING or host not in _HOST_VERDICT_CACHE:
             return fail_closed
         verdict = _HOST_VERDICT_CACHE[host]
     return False if verdict == "route" else bool(verdict)
 
 
-def _host_verdict_wait_left() -> float:
+def _host_verdict_wait_left(
+    key: "tuple[str]" = _HOST_VERDICT_WAIT_KEY, budget: "float | None" = None
+) -> float:
     """Seconds this check may still wait for a lookup; starts its clock on first use.
 
-    One gate call shares one deadline through its ``_CALL_VIEWS`` memo, so a
-    line naming many new hosts waits ``_HOST_VERDICT_WAIT_SECS`` at most in
-    all.  A call outside a gate call gets the whole budget.
+    One gate call shares one deadline per *key* through its ``_CALL_VIEWS`` memo, so
+    a line naming many new hosts waits *budget* (``_HOST_VERDICT_WAIT_SECS`` by
+    default) at most in all.  A call outside a gate call gets the whole budget.
     """
     from .call_views import _CALL_VIEWS  # local: a leaf, kept off this module's import line
 
+    if budget is None:
+        budget = _HOST_VERDICT_WAIT_SECS
     now = time.monotonic()
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _HOST_VERDICT_WAIT_SECS
-    deadline = memo.setdefault(_HOST_VERDICT_WAIT_KEY, now + _HOST_VERDICT_WAIT_SECS)
+        return budget
+    deadline = memo.setdefault(key, now + budget)
     return float(deadline) - now
 
 
@@ -671,6 +705,12 @@ _OWN_HOST_RESOLVE_DONE = False
 
 
 _OWN_HOST_RESOLVE_LOCK = threading.Lock()
+
+
+# Signalled under the lock when the netlink table publishes and when an
+# enrichment worker exits, so an IP-literal check off the event loop can wait
+# for the table (``_netlink_publish_waited``).
+_OWN_HOST_SETTLED = threading.Condition(_OWN_HOST_RESOLVE_LOCK)
 
 
 _OWN_HOST_RESOLVE_NEXT_TRY: float = 0.0
@@ -801,7 +841,8 @@ def _own_interface_addresses() -> "set[str]":
 # is a blocking socket read, so it runs in the enrichment WORKER, never the
 # synchronous seed -- and until its addresses land, a non-own IP literal in
 # host position could be an unlisted secondary of this very machine, so
-# ``_host_is_self`` denies those (fail closed).  Off Linux there is no
+# ``_host_is_self`` denies those (fail closed); off the event loop it first
+# waits briefly for the worker's read.  Off Linux there is no
 # netlink layer to wait for, so the window starts closed.
 _NETLINK_ADDRS_PUBLISHED: bool = not (
     sys.platform.startswith("linux") and hasattr(socket, "AF_NETLINK")
@@ -813,10 +854,11 @@ def warm_own_host_names() -> None:
 
     Without it the first IP-literal ssh check of a process is what starts the
     worker, and that check sees the still-unpublished flag in the same instant,
-    so it is always refused.  The worker reads the netlink table before any DNS
-    lookup and publishes it at once.  This only runs the synchronous seed and
-    schedules the worker; the gateway startup hook calls it through
-    ``asyncio.to_thread`` so the seed stays off the event loop.
+    so on the event loop it is always refused (off the loop it waits briefly for
+    the read, ``_netlink_publish_waited``).  The worker reads the netlink table
+    before any DNS lookup and publishes it at once.  This only runs the
+    synchronous seed and schedules the worker; the gateway startup hook calls it
+    through ``asyncio.to_thread`` so the seed stays off the event loop.
     """
     _own_host_names()
 
@@ -834,6 +876,46 @@ def _publish_netlink_addresses(addrs: "set[str]") -> None:
         base = _OWN_HOST_NAMES_CACHE if _OWN_HOST_NAMES_CACHE is not None else _own_host_seed()
         _OWN_HOST_NAMES_CACHE = base | frozenset(a for a in addrs if a)
         _NETLINK_ADDRS_PUBLISHED = True
+        _OWN_HOST_SETTLED.notify_all()
+
+
+def _netlink_publish_waited() -> bool:
+    """Whether the netlink table has published, after waiting for it off the event loop.
+
+    The first IP-literal check of a process is what starts the worker that
+    reads the table, so rather than refuse at once it waits for that read,
+    from the same per-check budget a new name's DNS lookup waits from
+    (``_host_verdict_wait_left``).  On the event loop, with no worker running,
+    or with the budget spent it answers False at once.
+    """
+    if _event_loop_running() or not _OWN_HOST_RESOLVE_IN_FLIGHT:
+        return False
+    remaining = _host_verdict_wait_left()
+    if remaining <= 0:
+        return False
+    with _OWN_HOST_SETTLED:
+        _OWN_HOST_SETTLED.wait_for(
+            lambda: _NETLINK_ADDRS_PUBLISHED or not _OWN_HOST_RESOLVE_IN_FLIGHT, remaining
+        )
+        return _NETLINK_ADDRS_PUBLISHED
+
+
+def _unlisted_ip_is_self(
+    ip: "ipaddress.IPv4Address | ipaddress.IPv6Address", zone: str, published: bool
+) -> bool:
+    """Host position: whether an IP literal the own set did not list is this machine.
+
+    *published* is the flag the caller read BEFORE the own set.  While the table
+    is unread the literal could be an unlisted secondary, so it is refused unless
+    the table lands within the wait; then it is judged as a published check is:
+    the own set, which now holds the table, then the kernel.
+    """
+    if not published:
+        if not _netlink_publish_waited():
+            return True
+        if str(ip).lower() in _own_host_names():
+            return True
+    return _kernel_says_own_address(ip, zone)
 
 
 # Consecutive worker passes whose netlink dump did not complete.  A host
@@ -954,6 +1036,7 @@ def _resolve_own_host_names_into_cache() -> None:
     finally:
         with _OWN_HOST_RESOLVE_LOCK:
             _OWN_HOST_RESOLVE_IN_FLIGHT = False
+            _OWN_HOST_SETTLED.notify_all()
 
 
 def _own_host_names() -> "frozenset[str]":
@@ -1080,7 +1163,7 @@ def _host_is_self(host: str, *, dns_fallback: bool = True, match_globs: bool = T
         published = _NETLINK_ADDRS_PUBLISHED
         if str(ip).lower() in _own_host_names():
             return True
-        if dns_fallback and (not published or _kernel_says_own_address(ip, zone)):
+        if dns_fallback and _unlisted_ip_is_self(ip, zone, published):
             # Same unread-table window as the ``inet_aton`` branch below --
             # this branch is the one IPv6 literals take.
             return True
@@ -1094,7 +1177,7 @@ def _host_is_self(host: str, *, dns_fallback: bool = True, match_globs: bool = T
         published = _NETLINK_ADDRS_PUBLISHED
         if str(ip4) in _own_host_names():
             return True
-        if dns_fallback and (not published or _kernel_says_own_address(ip4)):
+        if dns_fallback and _unlisted_ip_is_self(ip4, "", published):
             # The kernel address table is unread; this literal could be an
             # unlisted secondary of this machine.  Deny until the worker
             # publishes -- host position only.  Published, an address gained

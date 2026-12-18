@@ -40,6 +40,9 @@ interface MobileTopBarProps {
   /** The shell's `#mobile-topbar-slot` and `#mobile-topbar-trail-slot`, or null off the phone chat route. */
   topbarSlot: HTMLElement | null
   topbarTrailSlot: HTMLElement | null
+  /** The page's older-messages spinner while a jump waits with no pinned card,
+   *  drawn after the title: a sign, not a third control. */
+  spinner?: ReactNode
   embedMode: 'chat' | 'sessions' | undefined
   topbarSessionsToggle: ReactNode
   activeSlot: string | null
@@ -84,6 +87,7 @@ interface MobileTopBarProps {
 export default function MobileTopBar({
   topbarSlot,
   topbarTrailSlot,
+  spinner,
   embedMode,
   topbarSessionsToggle,
   activeSlot,
@@ -199,6 +203,7 @@ export default function MobileTopBar({
                 }
               />
             )}
+            {spinner}
             {/* No InboundLinkChip here: it is a third button in a two-button
                 cell, and a two-way link would make it a third trigger. Its actions are the session
                 menu's "Linked surfaces" section (LinkedSurfacesSection). */}

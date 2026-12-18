@@ -11,8 +11,11 @@
  *   the status the server returns;
  * - an install failure renders the server's remedy text;
  * - a host that cannot run the engine names why in place of Install, once;
- * - a saved switch is reported as pending a restart, because the setting is
- *   boot-only, and nothing says so before a save;
+ * - a restart is reported as pending only while the gateway says the saved engine
+ *   is not the one running (`restart_pending`): not when nothing changed, on a
+ *   fresh page while a save waits, and not after the restart; the schema's
+ *   restart pill, which is drawn in all three, is never shown here;
+ * - an older gateway, which does not say, gets the card's own save as the answer;
  * - a status poll that fails while an earlier status is still cached is reported,
  *   so stale progress never reads as current;
  * - a status read that fails with nothing cached offers Retry, which re-reads;
@@ -24,7 +27,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { api, type KasBundleStatus } from '../api/client'
-import { KAS_BUNDLE_CONFIG_KEY, KasBundleCard } from '../pages/developer/KasBundleCard'
+import { KasBundleCard } from '../pages/developer/KasBundleCard'
 import {
   __resetErrorJournalForTests, __resetGatewayConnectedForTests, attachReport, consumeChatHandoff, recordError, setGatewayConnected,
 } from '../utils/errorReport'
@@ -38,20 +41,25 @@ vi.mock('../api/client', async importOriginal => {
       kasBundleStatus: vi.fn(),
       kasBundleInstall: vi.fn(),
       patchConfig: vi.fn().mockResolvedValue({}),
+      kirocrewConfig: vi.fn().mockResolvedValue({}),
     },
   }
 })
 
-// The restart pill reads the schema; its own behaviour is tested with the schema.
-vi.mock('../components/settingRef/RestartRequiredBadge', () => ({
-  SchemaRestartBadge: ({ configKey }: { configKey: string }) => (
-    <span data-testid="restart-badge" data-key={configKey} />
-  ),
-}))
+// The schema marks the engine setting restart-only, as the real one does. The real
+// restart pill is left in, so a card that draws it from the schema again is caught.
+vi.mock('../components/settingRef/useConfigSchema', async importOriginal => {
+  const mod = await importOriginal<typeof import('../components/settingRef/useConfigSchema')>()
+  const schema = new Map([
+    ['agent.kas_bundle', { path: 'agent.kas_bundle', type: 'boolean', requiresRestart: true }],
+  ])
+  return { ...mod, useConfigSchema: () => schema, useConfigSchemaQuery: () => ({ schema, error: null }) }
+})
 
 const kasBundleStatus = vi.mocked(api.kasBundleStatus)
 const kasBundleInstall = vi.mocked(api.kasBundleInstall)
 const patchConfig = vi.mocked(api.patchConfig)
+const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 
 const BASE: KasBundleStatus = {
   enabled: false,
@@ -101,7 +109,6 @@ describe('KasBundleCard', () => {
     expect(screen.getByText('Built-in engine 0.66.33 is not installed yet.')).toBeInTheDocument()
     expect(builtin()).toBeDisabled()
     expect(kiroCli()).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByTestId('restart-badge')).toHaveAttribute('data-key', KAS_BUNDLE_CONFIG_KEY)
   })
 
   it('names why a host cannot run the engine instead of offering an install it refuses', async () => {
@@ -133,6 +140,16 @@ describe('KasBundleCard', () => {
     expect(builtin()).not.toBeDisabled()
     fireEvent.click(builtin())
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true))
+  })
+
+  it('records the saved engine as the model list route at once, so the next load never shows the old engine\'s list', async () => {
+    localStorage.setItem('kc.acp.route.v1', 'kas|false')
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'kas', kas_bundle: true } })
+    kasBundleStatus.mockResolvedValue(INSTALLED)
+    renderWithProviders(<KasBundleCard />)
+    await screen.findByText('Built-in engine 0.66.33')
+    fireEvent.click(builtin())
+    await waitFor(() => expect(localStorage.getItem('kc.acp.route.v1')).toBe('kas|true'))
   })
 
   it('names the copy the desktop app shipped, so "installed" never reads as "mine"', async () => {
@@ -238,7 +255,59 @@ describe('KasBundleCard', () => {
     expect(screen.queryByTestId('kas-bundle-route-auto')).toBeNull()
   })
 
-  it('reports a saved switch as pending a restart, and only after the save', async () => {
+  // The restart note's three cases. `restart_pending` is the gateway's own answer:
+  // whether the engine its last KAS process took is the saved one.
+  const ON_ENGINE: KasBundleStatus = { ...INSTALLED, enabled: true, engine_choice: 'engine', choice_saved: true }
+
+  it('shows no restart note when nothing changed since Kiro Crew started', async () => {
+    kasBundleStatus.mockResolvedValue({ ...ON_ENGINE, restart_pending: false })
+    renderWithProviders(<KasBundleCard />)
+    await screen.findByText('Built-in engine 0.66.33')
+    expect(screen.queryByTestId('kas-bundle-restart-pending')).toBeNull()
+    expect(screen.queryByTestId('restart-required-badge')).toBeNull()
+    expect(screen.queryByText('takes effect after a restart')).toBeNull()
+    expect(screen.getByTestId('kas-bundle-installed-tick')).toHaveClass('text-ok')
+  })
+
+  it('shows the restart note on a fresh page while a saved engine waits for the restart', async () => {
+    // No save in this page view: the note comes from the gateway, so a reload,
+    // another tab or another browser shows it too.
+    kasBundleStatus.mockResolvedValue({ ...ON_ENGINE, restart_pending: true })
+    renderWithProviders(<KasBundleCard />)
+    const pending = await screen.findByTestId('kas-bundle-restart-pending')
+    expect(pending).toHaveTextContent('Restart gateway')
+    expect(pending).toHaveAttribute('role', 'status')
+    // One note, not two, and no green tick for an engine that is not running yet.
+    expect(screen.queryByTestId('restart-required-badge')).toBeNull()
+    expect(screen.getByTestId('kas-bundle-installed-tick')).toHaveClass('text-muted')
+  })
+
+  it('drops the restart note after the restart', async () => {
+    kasBundleStatus.mockResolvedValue({ ...ON_ENGINE, restart_pending: true })
+    const before = renderWithProviders(<KasBundleCard />)
+    await screen.findByTestId('kas-bundle-restart-pending')
+    before.unmount()
+    // The restarted gateway's processes took the saved engine.
+    kasBundleStatus.mockResolvedValue({ ...ON_ENGINE, restart_pending: false })
+    renderWithProviders(<KasBundleCard />)
+    await screen.findByText('Built-in engine 0.66.33')
+    expect(screen.queryByTestId('kas-bundle-restart-pending')).toBeNull()
+    expect(screen.queryByTestId('restart-required-badge')).toBeNull()
+    expect(screen.getByTestId('kas-bundle-installed-tick')).toHaveClass('text-ok')
+  })
+
+  it('shows no restart note for a save that moves no running engine', async () => {
+    // Saving the engine the build already picked: what runs is what was saved.
+    kasBundleStatus.mockResolvedValue({ ...INSTALLED, engine_choice: 'engine', choice_saved: false, restart_pending: false })
+    renderWithProviders(<KasBundleCard />)
+    await screen.findByText('Built-in engine 0.66.33')
+    fireEvent.click(builtin())
+    await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true))
+    await waitFor(() => expect(kasBundleStatus.mock.calls.length).toBeGreaterThan(1))
+    expect(screen.queryByTestId('kas-bundle-restart-pending')).toBeNull()
+  })
+
+  it('reports its own save as pending a restart to an older gateway, which does not say', async () => {
     kasBundleStatus.mockResolvedValue(INSTALLED)
     renderWithProviders(<KasBundleCard />)
     await screen.findByText('Built-in engine 0.66.33')
@@ -277,9 +346,6 @@ describe('KasBundleCard', () => {
     await screen.findByTestId('kas-bundle-restart-pending')
     await waitFor(() => expect(builtin()).toHaveAttribute('aria-checked', 'true'))
     expect(screen.getByTestId('kas-bundle-installed-tick')).toHaveClass('text-muted')
-    // The generic pill is hidden in place, so the row (and the choice) keeps its width.
-    expect(screen.getByTestId('kas-bundle-restart-pill')).toHaveClass('invisible')
-    expect(screen.getByTestId('restart-badge')).toBeInTheDocument()
   })
 
   it('keeps the pressed choice focusable and refuses a second press while its own save runs', async () => {

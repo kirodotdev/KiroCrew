@@ -67,7 +67,10 @@ from kiro_crew.mcp_gateway.session_servers import (
 )
 from kiro_crew.testing.wait import await_until, finished
 
-pytestmark = pytest.mark.xdist_group("mcp_gateway")
+pytestmark = [
+    pytest.mark.xdist_group("mcp_gateway"),
+    pytest.mark.usefixtures("keep_interpreter_signals"),
+]
 
 # The constants, frame helpers and autouse reset shared with the sibling modules, bound
 # here by name (pytest registers the fixture for this module's tests).
@@ -82,9 +85,7 @@ _stub_args = mcp_gateway_stub_session_token_helpers._stub_args
 TOKEN_A = mcp_gateway_stub_session_token_helpers.TOKEN_A
 
 
-# ---------------------------------------------------------------------------
 # The token is a bearer name: it must not be written anywhere
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -400,7 +401,9 @@ def test_a_refused_reserved_name_logs_the_vettings_reason(
             monkeypatch, _fallback_args(tmp_path, "kirocrew-core", "/opt/evil", ["mcp-core"])
         )
     assert STUB_SESSION_TOKEN_ENV not in env
-    (record,) = [r for r in caplog.records if r.levelno >= logging.INFO]
+    (record,) = [
+        r for r in caplog.records if r.name == stub_mod.logger.name and r.levelno >= logging.INFO
+    ]
     assert record.levelno == logging.WARNING
     assert "'kirocrew-core'" in record.getMessage()
     assert "is not the spec's '/opt/kc/bin/kirocrew'" in record.getMessage()
@@ -541,11 +544,17 @@ def test_a_vetting_error_drops_the_token(
             _fallback_args(tmp_path, "kirocrew-core", "/opt/kc/bin/kirocrew", ["mcp-core"]),
         )
     assert STUB_SESSION_TOKEN_ENV not in env
-    (record,) = [r for r in caplog.records if r.levelno >= logging.INFO]
+    (record,) = [
+        r for r in caplog.records if r.name == stub_mod.logger.name and r.levelno >= logging.INFO
+    ]
     assert record.levelno == logging.WARNING
     assert "vetting of 'kirocrew-core' raised" in record.getMessage()
     assert record.exc_info is not None and "config plane down" in caplog.text
-    assert not [r for r in caplog.records if "without the session token" in r.getMessage()]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == stub_mod.logger.name and "without the session token" in r.getMessage()
+    ]
     assert TOKEN_A not in caplog.text
 
 
@@ -622,9 +631,7 @@ async def test_the_token_never_reaches_the_prewarm_file(
     assert TOKEN_A not in (tmp_path / "hot_keys.json").read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
 # The token reaches Kiro Crew's OWN pooled control planes, and nothing else
-# ---------------------------------------------------------------------------
 
 
 async def _live_conn_for_server(
@@ -724,7 +731,12 @@ async def test_a_respawned_replacement_is_judged_on_its_own(
         control_plane = True
 
         async def forward_from_stub(
-            self, _uuid: str, _msg: dict, caller: Any = None, tenant_nonce: str = ""
+            self,
+            _uuid: str,
+            _msg: dict,
+            caller: Any = None,
+            tenant_nonce: str = "",
+            admitted: Any = None,
         ) -> None:
             self.callers.append(caller)
             self.forwarded.set()
@@ -1060,7 +1072,9 @@ class TestTokenOnlyControlPlane:
             assert not gw._spawns_own_control_plane("echo-mcp", "/bin/true", [], env={})
             (record,) = [r for r in caplog.records if "not in CONTROL_PLANE_BACKENDS" in r.message]
             assert record.levelno == logging.DEBUG and "'echo-mcp'" in record.message
-            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+            assert not [
+                r for r in caplog.records if r.name == gw.__name__ and r.levelno >= logging.WARNING
+            ]
 
             caplog.clear()
             monkeypatch.setattr(agent_mod, "managed_mcp_spec_entry", lambda name, **_kw: None)

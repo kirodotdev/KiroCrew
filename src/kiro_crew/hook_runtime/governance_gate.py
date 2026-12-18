@@ -28,10 +28,12 @@ def _governance_denial(
     raw_params: dict | None = None,
     diff_path: str = "",
     mcp_ref: str = "",
+    mcp_identity_trusted: bool = False,
     extra_titles: tuple[str, ...] = (),
     alias_groups: tuple[tuple[str, ...], ...] = (),
     deny_aliases: tuple[str, ...] = (),
     spawn_target: str = "",
+    subagent_tool: bool = False,
     own_scopes: tuple[str, ...] = (),
     shell_command: str = "",
 ) -> str | None:
@@ -50,13 +52,17 @@ def _governance_denial(
     in its ``agents`` scope -- on the SAME ceiling and profile this call resolved,
     so a spawn costs no second profile resolution and cannot be judged against a
     different profile snapshot. A spawn policy is not a ``tools`` rule, so the
-    title question alone cannot answer it.
+    title question alone cannot answer it. *subagent_tool* is ``ToolCall``'s: the
+    engine or adapter named the call its backend's own sub-agent tool, which is
+    judged as a spawn even when it states no target.
 
     *mcp_ref* is an already-canonical ``@server`` / ``@server/tool`` reference
     for the trusted MCP identity, evaluated in addition to (or instead of) the
     display title. It is passed as a reference rather than folded into
     *tool_name* because the title grammar cannot encode every identity; both are
     empty for a non-MCP call with no title, which governs nothing.
+    *mcp_identity_trusted* is ``gate_decision``'s: the identity behind *mcp_ref*
+    came from a provenance-verified source (``ToolCall.identity_trusted``).
 
     *diff_path* is the diff content block's path for an edit-kind call; it joins
     the ``filesystem.write`` target set the gate classifies
@@ -100,6 +106,7 @@ def _governance_denial(
             raw_params=raw_params,
             diff_path=diff_path,
             mcp_ref=mcp_ref,
+            mcp_identity_trusted=mcp_identity_trusted,
             extra_titles=extra_titles,
             alias_groups=alias_groups,
             deny_aliases=deny_aliases,
@@ -115,7 +122,7 @@ def _governance_denial(
             subject = getattr(decision, "item", "") or tool_name or mcp_ref
             _audit_governance(session_key, agent, subject, decision)
             return f"Blocked by governance policy: {decision.reason}"
-        if spawn_target:
+        if spawn_target or subagent_tool:
             return _spawn_policy_denial(ceiling, profile, spawn_target, session_key, agent)
         return None
     except PlatformCompositionError:
@@ -150,18 +157,50 @@ def _spawn_policy_denial(
 
     The two questions ``subagent._vet_spawn_governance`` asks -- is spawning on,
     and is *target* in the ``agents`` scope -- put to a ceiling and profile the
-    caller already resolved. Fails CLOSED, unlike the ``tools`` question around
-    it: this is an authorization for a spawn, and an evaluation error that
-    permitted it would be the bypass the check exists to stop.
+    caller already resolved. A spawn that names no *target* cannot be checked
+    against an ``agents`` scope, so a scope at either level that refuses some
+    agent refuses it; with spawning on and every ``agents`` scope admitting every
+    agent, or none set, it is permitted. Fails CLOSED, unlike the
+    ``tools`` question around it: this is an authorization for a spawn, and an
+    evaluation error that permitted it would be the bypass the check exists to stop.
     """
+    from dataclasses import replace
+
     from kiro_crew.platform.context import PlatformCompositionError
-    from kiro_crew.platform.governance import resolve
+    from kiro_crew.platform.governance import CapabilityGate, policy_level_control, resolve
 
     try:
         gate = resolve(ceiling, profile, "capabilities.spawn", "")
         if not gate.permitted:
-            _audit_governance(session_key, agent, target, gate)
+            _audit_governance(session_key, agent, target or "use_subagent", gate)
             return f"Blocked by spawn policy: {gate.reason}"
+        if not target:
+            from kiro_crew.publish_governance import _ruleset_unrestricted
+
+            levels = (
+                ("policy", policy_level_control(ceiling, "capabilities.spawn")),
+                ("profile", profile.get("capabilities.spawn") if profile is not None else None),
+            )
+            # A control of a shape this does not read counts as one that refuses.
+            refusing = [
+                name
+                for name, level in levels
+                if level is not None
+                and (
+                    not isinstance(level, CapabilityGate)
+                    or (
+                        "agents" in level.scopes
+                        and not _ruleset_unrestricted(level.scopes["agents"])
+                    )
+                )
+            ]
+            if not refusing:
+                return None
+            reason = "the request names no agent the agents scope can check"
+            layer = refusing[0] if len(refusing) == 1 else "both"
+            refused = replace(gate, permitted=False, reason=reason, rule="gate", layer=layer)
+            _audit_governance(session_key, agent, "use_subagent", refused)
+            return f"Blocked by spawn policy: {reason}"
         scoped = resolve(ceiling, profile, "capabilities.spawn", f"agents:{target}")
         if not scoped.permitted:
             _audit_governance(session_key, agent, target, scoped)
@@ -213,7 +252,10 @@ def _script_hooks_capability_denied(session_key: str = "") -> str | None:
         # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
         decision = governance_permits("capabilities.script_hooks", "", session_key=session_key)
         if not getattr(decision, "permitted", True):
-            return getattr(decision, "reason", "script_hooks capability disabled")
+            from kiro_crew.hook_event_governance import PolicyRefusal
+
+            reason = getattr(decision, "reason", "script_hooks capability disabled")
+            return PolicyRefusal(reason, decision)
         from kiro_crew.edition_locks import UNNAMED_REASON, follows_policy
 
         # LTS: every hook, by any name, follows this key and is off by default
@@ -256,6 +298,9 @@ def _audit_governance_hook_decision(
             tool_name=hook_label,
             scope="capabilities.script_hooks",
             outcome=outcome,
+            # Set when a policy decision refused (``PolicyRefusal``): who refused.
+            rule=getattr(reason, "rule", ""),
+            layer=getattr(reason, "layer", ""),
             reason=reason,
         )
     except Exception:

@@ -2,8 +2,9 @@
 
 Reads the shards ``tracing/exporter.py`` writes (``<data home>/traces/spans-*.jsonl``)
 and prints one trace as an indented tree with a time bar per span and a line for
-each stretch where nothing under a parent was running. It writes nothing, needs no
-gateway and no OpenTelemetry SDK, and prints only the span name, its timing and the
+each stretch where nothing under a parent was running. ``kirocrew trace list`` reads
+the same shards and prints one row per trace, newest first. Both write nothing, need no
+gateway and no OpenTelemetry SDK, and print only the span name, its timing and the
 ``error.type`` attribute: span attributes are allowlisted in ``correlation.py`` and
 never hold prompt or tool content, and every name still passes
 ``safe_terminal_line`` because the file is data, not our own output.
@@ -185,8 +186,35 @@ def _bar(start: float, end: float, t0: float, total: float, fill: str) -> str:
     return " " * first + fill * (last - first) + " " * (_BAR_WIDTH - last)
 
 
+def _one_per_id(spans: list[Span]) -> list[Span]:
+    """*spans* with one span per id: ids are derived, so a run that starts again writes
+    the same id twice. The copy that started first stands for it."""
+    first: dict[str, Span] = {}
+    for s in spans:
+        kept = first.get(s.span_id)
+        if kept is None or (s.start, s.end) < (kept.start, kept.end):
+            first[s.span_id] = s
+    return list(first.values())
+
+
+class _SpanRow(NamedTuple):
+    """A span waiting to be drawn, at its tree depth."""
+
+    span: Span
+    depth: int
+
+
+class _GapRow(NamedTuple):
+    """An idle stretch between a span's children, drawn as a ``gap`` row."""
+
+    depth: int
+    start: float
+    end: float
+
+
 def render(spans: list[Span]) -> list[str]:
     """The waterfall of one trace's *spans*, one string per row."""
+    spans = _one_per_id(spans)
     by_id = {s.span_id for s in spans}
     kids: dict[str, list[Span]] = {}
     for s in sorted(spans, key=lambda s: (s.start, s.end)):
@@ -196,20 +224,19 @@ def render(spans: list[Span]) -> list[str]:
     gap_min = max(0.001, total * 0.02)
     stamp = datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     rows = [f"trace {spans[0].trace_id}  {len(spans)} spans  {_duration(total)}  {stamp}"]
-    # Explicit stack: a span is (Span, depth); a gap is (None, depth, start, end).
-    stack: list[tuple[Any, ...]] = [(s, 0) for s in reversed(kids.get("", []))]
+    stack: list[_SpanRow | _GapRow] = [_SpanRow(s, 0) for s in reversed(kids.get("", []))]
     drawn = 0
     while stack and len(rows) <= MAX_ROWS:
         item = stack.pop()
-        pad = "  " * min(item[1], MAX_DEPTH)
-        if item[0] is None:
-            _, _, start, end = item
+        pad = "  " * min(item.depth, MAX_DEPTH)
+        if isinstance(item, _GapRow):
+            start, end = item.start, item.end
             label = f"{pad}· gap {_duration(end - start)}"
             rows.append(
                 f"{label:<{_NAME_WIDTH}} {_duration(start - t0):>7}  {_bar(start, end, t0, total, '.')}"
             )
             continue
-        span = item[0]
+        span = item.span
         drawn += 1
         label = safe_terminal_line(f"{pad}{span.name}")[:_NAME_WIDTH]
         tail = f"  ! {safe_terminal_line(span.error)}" if span.error else ""
@@ -217,15 +244,15 @@ def render(spans: list[Span]) -> list[str]:
             f"{label:<{_NAME_WIDTH}} {_duration(span.start - t0):>7} {_duration(span.end - span.start):>7}  "
             f"{_bar(span.start, span.end, t0, total, '#')}{tail}"
         )
-        pending: list[tuple[Any, ...]] = []
+        pending: list[_SpanRow | _GapRow] = []
         reach = span.start
         for child in kids.get(span.span_id, []):
             if child.start - reach >= gap_min:
-                pending.append((None, item[1] + 1, reach, child.start))
-            pending.append((child, item[1] + 1))
+                pending.append(_GapRow(item.depth + 1, reach, child.start))
+            pending.append(_SpanRow(child, item.depth + 1))
             reach = max(reach, child.end)
         if kids.get(span.span_id) and span.end - reach >= gap_min:
-            pending.append((None, item[1] + 1, reach, span.end))
+            pending.append(_GapRow(item.depth + 1, reach, span.end))
         stack.extend(reversed(pending))
     if stack:
         rows.append(f"... {len(spans) - drawn} more spans not shown")
@@ -247,3 +274,57 @@ def trace_show(args: Any) -> None:
         )
     for row in render(spans):
         print(row.rstrip())
+
+
+def list_traces(spans: list[Span]) -> list[dict[str, Any]]:
+    """One row per trace in *spans*: newest start first, then by trace id.
+
+    A trace is counted the way ``trace show`` draws it (one span per id). Its name
+    is that of its root, the earliest span with no parent; a trace whose root is not
+    in the files takes the earliest span whose parent is not in them, and ``-`` when
+    every span's parent is. Names get the same treatment as a waterfall row.
+    """
+    by_trace: dict[str, list[Span]] = {}
+    for s in spans:
+        by_trace.setdefault(s.trace_id, []).append(s)
+    rows: list[tuple[float, str, dict[str, Any]]] = []
+    for trace_id, members in by_trace.items():
+        members = _one_per_id(members)
+        ids = {s.span_id for s in members}
+        tops = [s for s in members if s.parent_id not in ids]
+        root = min(tops, key=lambda s: (s.parent_id != "", s.start, s.end), default=None)
+        t0, t1 = min(s.start for s in members), max(s.end for s in members)
+        row = {
+            "start": datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "duration": _duration(t1 - t0),
+            "spans": len(members),
+            "trace_id": trace_id,
+            "name": safe_terminal_line(root.name)[:_NAME_WIDTH] if root else "-",
+            "error": any(s.error for s in members),
+        }
+        rows.append((t0, trace_id, row))
+    rows.sort(key=lambda r: (-r[0], r[1]))
+    return [row for _t0, _id, row in rows]
+
+
+def trace_list(args: Any) -> None:
+    """``kirocrew trace list``: the most recent traces, one row each, or one line when none."""
+    from kiro_crew.tracing.provider import traces_dir
+
+    rows = list_traces(read_spans(traces_dir()))
+    shown = rows[: args.limit]
+    if args.json:
+        print(json.dumps(shown, indent=2))
+        return
+    if not rows:
+        print("No traces.")
+        return
+    print(f"{'start':<23} {'duration':>8} {'spans':>5}  {'trace id':<32}  name")
+    for row in shown:
+        mark = "  !" if row["error"] else ""
+        print(
+            f"{row['start']:<23} {row['duration']:>8} {row['spans']:>5}  "
+            f"{row['trace_id']:<32}  {row['name']}{mark}"
+        )
+    if len(rows) > len(shown):
+        print(f"... {len(rows) - len(shown)} more traces not shown (--limit)")

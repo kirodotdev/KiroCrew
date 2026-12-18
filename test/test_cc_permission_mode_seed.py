@@ -5,7 +5,8 @@ written it into ``<work_dir>/.claude/settings.local.json`` all along -- with no
 caller anywhere, so Claude Code's own permission classifier could never arm for a
 Crew session. These tests pin the resolution that closes that chain, and pin
 CLOSED the direction it must never open: with nothing asking for a mode, the seed
-carries no ``defaultMode`` at all.
+names only the asking mode, ``default`` (``test_claude_default_mode_seed.py`` covers
+when a settings tier's own mode keeps it out).
 
 The widening direction is the mutation target. ``resolve_cc_permission_mode``
 returning ``auto`` (or any truthy mode) when no opt-in is present must fail here.
@@ -22,8 +23,11 @@ import pytest
 # ``isolated_records`` is the provenance module's autouse reset, imported rather than
 # re-spelled: ``_LIVE`` / ``_SHARERS`` / ``_RECORDS`` are process-wide, so a leaked
 # owner slot from one test is read by whichever test shares its worker.
-from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixture
+# ``_empty_claude_settings_tiers`` keeps the host's own Claude settings out of the
+# seeds these tests write.
+from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixtures
     _OWNER,
+    _empty_claude_settings_tiers,
     _fp,
     _pin_holder_identities,
     isolated_records,
@@ -93,7 +97,7 @@ class TestResolveCcPermissionMode:
         """No opt-in is the normal case, not a misconfiguration."""
         with caplog.at_level("WARNING"):
             assert resolve_cc_permission_mode(None, ACP_BACKEND_CLAUDE) is None
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     def test_nothing_asks_nothing_resolves(self) -> None:
         """THE mutation: no opt-in must never resolve to a mode."""
@@ -200,10 +204,10 @@ class TestSeedOnDisk:
         data = self._seed(ACP_BACKEND_CLAUDE, tmp_path)
         assert data["permissions"]["defaultMode"] == CC_PERMISSION_MODE_AUTO
 
-    def test_no_opt_in_seeds_no_mode_at_all(self, tmp_path: Path) -> None:
+    def test_no_opt_in_seeds_only_the_asking_mode(self, tmp_path: Path) -> None:
         """THE mutation, on disk: a default that widens permissions fails here."""
         data = self._seed(ACP_BACKEND_CLAUDE, tmp_path)
-        assert "defaultMode" not in data.get("permissions", {})
+        assert data["permissions"]["defaultMode"] == "default"
 
 
 _FOREIGN_SETTINGS = '{"permissions": {"defaultMode": "acceptEdits"}}\n'

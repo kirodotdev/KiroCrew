@@ -77,6 +77,50 @@ describe('MemoryFailuresCard', () => {
     expect(screen.getByRole('textbox', { name: 'Lesson text' })).toBeInTheDocument()
   })
 
+  it.each([
+    ['deduped', { ok: true, outcome: 'deduped', reason: 'near_duplicate' }, /already covers this/],
+    ['unchanged', { ok: true, outcome: 'unchanged', reason: '' }, /already stored/],
+  ])('keeps the %s note while the draft is open and drops it when the draft is cancelled', async (_outcome, result, noteText) => {
+    api.createLesson.mockResolvedValue(result)
+    renderWithProviders(<MemoryFailuresCard />)
+
+    await userEvent.click(await screen.findByRole('button', { name: /Draft lesson/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save lesson' }))
+
+    expect(await screen.findByText(noteText)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Lesson text' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('textbox', { name: 'Lesson text' })).toBeNull()
+    expect(screen.queryByText(noteText)).toBeNull()
+  })
+
+  it('drops the refusal notice when the draft is cancelled, and keeps it while the draft is open', async () => {
+    api.createLesson.mockResolvedValue({ ok: false, outcome: 'refused', reason: 'injection_detected' })
+    renderWithProviders(<MemoryFailuresCard />)
+
+    await userEvent.click(await screen.findByRole('button', { name: /Draft lesson/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save lesson' }))
+    expect(await screen.findByText(/injection_detected/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByText(/injection_detected/)).toBeNull()
+  })
+
+  it('keeps "Lesson saved" after a stored lesson, with no draft and no Cancel left', async () => {
+    api.createLesson.mockResolvedValue({ ok: true, outcome: 'inserted', reason: '' })
+    renderWithProviders(<MemoryFailuresCard />)
+
+    await userEvent.click(await screen.findByRole('button', { name: /Draft lesson/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save lesson' }))
+
+    expect(await screen.findByText('Lesson saved')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Lesson text' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+  })
+
   it('opens one draft at a time and reports it as unsaved work', async () => {
     const onDirtyChange = vi.fn()
     api.recurringFailures.mockResolvedValue({ failures: [failure, { ...failure, signature: 'second', tool: 'learn_add' }], window_days: 7 })

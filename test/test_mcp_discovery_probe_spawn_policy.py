@@ -4,7 +4,8 @@ A consent-disabled server is never spawned or connected; the probe gets a manage
 dir unless the spec declares one the seal check clears; a sandbox refusal is reported as a
 probe limitation, and only the console-script argv the package derives for its own managed
 server gets the first-party argv flag; a denied env key is named on the failed probe; and a
-spec still holding a ``secret://`` reference is refused before any spawn.
+spec still holding a ``secret://`` reference is refused before any spawn. On Windows an
+extension-less absolute command is probed through its PATHEXT match.
 """
 
 from __future__ import annotations
@@ -195,6 +196,130 @@ class TestProbeTempContainment:
         with patch.object(bt, "allocate_probe_tmp", alloc_spy):
             await probe_server(server)
         alloc_spy.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_probed_server_starts_in_its_managed_scratch(self, tmp_path, monkeypatch) -> None:
+        """The spawn's ``cwd`` is the per-probe scratch, not the gateway's own directory.
+
+        A server that walks its working directory on start would otherwise pay for
+        the gateway's home tree on every probe. The scratch is the directory the
+        sandbox carves writable and the temp keys point at, and it exists when the
+        spawn happens.
+        """
+        import sys
+        from pathlib import Path
+
+        from kiro_crew import sandbox
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+
+        captured_wrap: dict = {}
+
+        def _wrap(argv, *a, env=None, **k):
+            captured_wrap.update(k)
+            return list(argv), dict(env if env is not None else os.environ), None
+
+        monkeypatch.setattr("kiro_crew.mcp_discovery.sandboxed_spawn_argv", _wrap)
+
+        cwd_at_spawn: dict = {}
+
+        async def _spawn(*argv, **kwargs):
+            cwd = kwargs.get("cwd")
+            cwd_at_spawn["cwd"] = cwd
+            cwd_at_spawn["is_dir"] = cwd is not None and Path(cwd).is_dir()
+            raise OSError("stop after spawn capture")
+
+        server = McpServerInfo(name="probe-cwd", command=sys.executable, args=["-c", "pass"])
+        with patch("kiro_crew.mcp_discovery.create_subprocess_limited", side_effect=_spawn):
+            await probe_server(server)
+
+        carve = captured_wrap.get("extra_writable_dirs")
+        assert carve is not None and len(carve) == 1
+        assert cwd_at_spawn["cwd"] == carve[0]
+        assert cwd_at_spawn["is_dir"]
+
+    @pytest.mark.asyncio
+    async def test_a_relative_command_is_pinned_to_the_gateway_cwd(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """``which`` returns a command with a directory part as spelled, checked against
+        this process's cwd; the spawn gets the absolute spelling, since the child
+        starts in its scratch and would not find the relative name there."""
+        from pathlib import Path
+
+        from kiro_crew import sandbox
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+        monkeypatch.chdir(tmp_path)
+        relative = Path("bin") / "srv"
+        (tmp_path / "bin").mkdir()
+        (tmp_path / relative).write_text("#!/bin/sh\n", encoding="utf-8")
+        (tmp_path / relative).chmod(0o700)
+        monkeypatch.setattr(
+            "kiro_crew.mcp_discovery.shutil.which", lambda cmd, path=None: str(relative)
+        )
+
+        def _wrap(argv, *a, env=None, **k):
+            return list(argv), dict(env if env is not None else os.environ), None
+
+        monkeypatch.setattr("kiro_crew.mcp_discovery.sandboxed_spawn_argv", _wrap)
+
+        server = McpServerInfo(name="relative-cmd", command=str(relative), args=[])
+        with patch(
+            "kiro_crew.mcp_discovery.create_subprocess_limited",
+            new_callable=AsyncMock,
+            side_effect=OSError("stop after argv capture"),
+        ) as spawn_mock:
+            await probe_server(server)
+
+        assert spawn_mock.call_args.args[0] == str(tmp_path / relative)
+
+    @pytest.mark.asyncio
+    async def test_windows_probes_the_pathext_match_of_an_extensionless_path(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """CreateProcess adds no extension to a path, and the session's launchers start
+        the PATHEXT match beside an extension-less one, so the probe spawns that file."""
+        import shutil
+
+        from kiro_crew import sandbox
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+        command = tmp_path / "srv"
+        command.write_text("#!/bin/sh\n", encoding="utf-8")
+        command.chmod(0o700)
+        (tmp_path / "srv.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        real_which = shutil.which
+
+        def _windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+            # Windows' answer for this path: its PATHEXT match, spelled as PATHEXT has it.
+            if os.path.dirname(cmd) == str(tmp_path):
+                return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+            return real_which(cmd, mode, path)
+
+        monkeypatch.setattr(shutil, "which", _windows_which)
+        server = McpServerInfo(name="pathext-cmd", command=str(command), args=[])
+        with patch(
+            "kiro_crew.mcp_discovery.create_subprocess_limited",
+            new_callable=AsyncMock,
+            side_effect=OSError("stop after argv capture"),
+        ) as spawn_mock:
+            await probe_server(server)
+
+        assert spawn_mock.call_args.args[0] == str(tmp_path / "srv.exe")
 
     @_NEEDS_A_SEALING_BACKEND
     @pytest.mark.asyncio
@@ -584,6 +709,11 @@ class TestProbeTempContainment:
             # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501
             lambda p: os.chmod(p, 0o700),
         )
+        # It also sends liveness down its Windows OpenProcess probe, which cannot
+        # run on this host and so answers "unknown". Give the answer Windows gives
+        # here instead: no process holds the stale owner's pid, and the probe has
+        # exited by the time its finally sweeps.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda _pid: False)
 
         # Pre-seed a PRIOR probe's dead+idle dir: the deferral path must run
         # the root-wide dual-condition sweep from THIS (gateway) process, so
@@ -830,6 +960,49 @@ class TestProbeTempContainment:
         # Inherited value survives; the spec's override of it does not.
         assert captured["KIROCREW_HOME"] == str(tmp_path / "real-home")
         assert captured["MCP_TOKEN"] == "keep-me"
+
+    @pytest.mark.asyncio
+    async def test_probe_drops_a_managed_entrys_own_pins_without_a_warning(
+        self, tmp_path, monkeypatch, caplog
+    ) -> None:
+        """A managed entry carries the pins ``agent._managed_mcp_env`` writes.
+
+        Still dropped, but not reported as a config declaring the namespace. An
+        identity key is reported even when it restates the gateway's own value.
+        """
+        import sys
+
+        from kiro_crew import agent as agent_mod
+        from kiro_crew.platform import policy_distribution as pd
+
+        home = str(tmp_path / "real-home")
+        monkeypatch.setenv("KIROCREW_HOME", home)
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "ambient")
+        monkeypatch.setattr(agent_mod, "_valid_override_home", lambda: home)
+        monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+        monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 600)
+        pins = agent_mod._managed_mcp_env()
+        assert pd.POLICY_CACHE_ONLY_ENV in pins, "PRECONDITION: a governed host's markers"
+        server = McpServerInfo(
+            name="kirocrew-core",
+            command=sys.executable,
+            args=["-c", "pass"],
+            env={**pins, "KIROCREW_SESSION_KEY": "ambient"},
+        )
+        with (
+            patch(
+                "kiro_crew.mcp_discovery.create_subprocess_limited",
+                new_callable=AsyncMock,
+                side_effect=OSError("stop after env capture"),
+            ) as spawn_mock,
+            caplog.at_level(logging.WARNING, logger="kiro_crew.env"),
+        ):
+            await probe_server(server)
+
+        captured = spawn_mock.call_args.kwargs["env"]
+        assert captured["KIROCREW_HOME"] == home
+        drops = [r.getMessage() for r in caplog.records if "is reserved" in r.getMessage()]
+        assert len(drops) == 1 and "'KIROCREW_SESSION_KEY'" in drops[0]
 
     @pytest.mark.skipif(
         not platform_compat.IS_POSIX,

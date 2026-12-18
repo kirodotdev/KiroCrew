@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import ConfigReadError, read_config_for_update
 
@@ -86,7 +87,7 @@ _REAL_SETTINGS = {
     "dashboard": {"theme_mode": "dark", "theme_color": "monokai", "language": "zh-CN"},
     "session": {"timeout_secs": 7200},
     "timezone": "Asia/Shanghai",
-    "auto_update": True,
+    "overnight_update": True,
 }
 
 
@@ -104,7 +105,7 @@ class TestReadConfigForUpdate:
         """A torn/mid-write file must abort the update, not reset the config.
 
         This is the regression: returning ``{}`` here is what let a caller
-        write ``{"auto_update": false}`` over a fully populated config.
+        write ``{"overnight_update": false}`` over a fully populated config.
         """
         path = tmp_path / "config.json"
         path.write_text(json.dumps(_REAL_SETTINGS, indent=2)[:-20], encoding="utf-8")
@@ -442,7 +443,9 @@ class TestWriteConfigAtomically:
         path.write_text(json.dumps({"slack": {"bot_token": "xoxb-secret"}}), encoding="utf-8")
         os.chmod(path, 0o600)
 
-        write_config_atomically(path, {"slack": {"bot_token": "xoxb-secret"}, "auto_update": False})
+        write_config_atomically(
+            path, {"slack": {"bot_token": "xoxb-secret"}, "overnight_update": False}
+        )
 
         mode = stat.S_IMODE(path.stat().st_mode)
         assert mode == 0o600, f"mode widened to {oct(mode)}"
@@ -458,7 +461,7 @@ class TestWriteConfigAtomically:
         from kiro_crew.config.loader import write_config_atomically
 
         path = tmp_path / "config.json"
-        write_config_atomically(path, {"auto_update": True})
+        write_config_atomically(path, {"overnight_update": True})
         assert not stat.S_IMODE(path.stat().st_mode) & 0o077
 
     def test_does_not_spawn_a_subprocess_on_the_event_loop(self, tmp_path, monkeypatch):
@@ -478,9 +481,9 @@ class TestWriteConfigAtomically:
 
         monkeypatch.setattr(subprocess, "run", _fail)
         path = tmp_path / "config.json"
-        write_config_atomically(path, {"auto_update": True})
+        write_config_atomically(path, {"overnight_update": True})
 
-        assert json.loads(path.read_text(encoding="utf-8")) == {"auto_update": True}
+        assert json.loads(path.read_text(encoding="utf-8")) == {"overnight_update": True}
 
     @pytest.mark.skipif(
         platform_compat.IS_POSIX,
@@ -591,8 +594,8 @@ class TestWriteConfigAtomically:
         monkeypatch.setattr(loader.windows_acl, "volume_is_local", _boom)
 
         path = tmp_path / "config.json"
-        _inline_on_the_loop(loader.write_config_atomically, path, {"auto_update": True})
-        assert json.loads(path.read_text())["auto_update"] is True
+        _inline_on_the_loop(loader.write_config_atomically, path, {"overnight_update": True})
+        assert json.loads(path.read_text())["overnight_update"] is True
 
     def test_an_offloaded_write_gets_the_dacl_on_a_non_local_volume(self, tmp_path, monkeypatch):
         """A network-homed data home gets the DACL once the caller offloads.
@@ -675,9 +678,9 @@ class TestWriteConfigAtomically:
         monkeypatch.setattr(platform_compat, "restrict_to_owner", _boom)
 
         path = tmp_path / "config.json"
-        _offloaded(loader.write_config_atomically, path, {"auto_update": True})
+        _offloaded(loader.write_config_atomically, path, {"overnight_update": True})
 
-        assert json.loads(path.read_text())["auto_update"] is True, (
+        assert json.loads(path.read_text())["overnight_update"] is True, (
             "a DACL that cannot be applied must warn and continue -- losing the "
             "settings write would be strictly worse than an inherited ACL"
         )
@@ -700,10 +703,7 @@ class TestWriteConfigAtomically:
         assert offloaded is False, "asyncio.to_thread's worker has no loop of its own"
         assert on_event_loop() is False, "a plain synchronous caller has no loop either"
 
-    @pytest.mark.skipif(
-        not platform_compat.IS_POSIX,
-        reason="symlink creation needs elevation on Windows",
-    )
+    @requires_symlinks
     def test_follows_a_symlinked_config_instead_of_replacing_it(self, tmp_path):
         """os.replace would rename over the link, orphaning its target.
 
@@ -717,16 +717,16 @@ class TestWriteConfigAtomically:
         target.write_text(json.dumps({"timezone": "Asia/Shanghai"}), encoding="utf-8")
         link.symlink_to(target)
 
-        write_config_atomically(link, {"timezone": "Asia/Shanghai", "auto_update": False})
+        write_config_atomically(link, {"timezone": "Asia/Shanghai", "overnight_update": False})
 
         assert link.is_symlink(), "the symlink was replaced by a regular file"
-        assert json.loads(target.read_text(encoding="utf-8"))["auto_update"] is False
+        assert json.loads(target.read_text(encoding="utf-8"))["overnight_update"] is False
 
     def test_leaves_no_temp_files_behind(self, tmp_path):
         from kiro_crew.config.loader import write_config_atomically
 
         path = tmp_path / "config.json"
-        write_config_atomically(path, {"auto_update": True})
+        write_config_atomically(path, {"overnight_update": True})
         assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
 
 
@@ -749,9 +749,9 @@ class TestAutoUpdateToggleKeepsSettings:
         assert resp.status == 200
 
         after = json.loads(path.read_text(encoding="utf-8"))
-        assert after["auto_update"] is False
+        assert after["overnight_update"] is False
         for key, value in _REAL_SETTINGS.items():
-            if key != "auto_update":
+            if key != "overnight_update":
                 assert after[key] == value, f"{key} was lost by the toggle"
 
     @pytest.mark.asyncio
@@ -1158,7 +1158,7 @@ class TestAutoUpdateToggleHoldsBothConfigLocks:
         resp = await updates.api_update_auto(self._Req())
         assert resp.status == 200
         assert not _get_config_lock().locked()
-        assert json.loads(path.read_text(encoding="utf-8"))["auto_update"] is False
+        assert json.loads(path.read_text(encoding="utf-8"))["overnight_update"] is False
 
     @pytest.mark.asyncio
     async def test_an_unreadable_config_still_fails_closed_and_releases(

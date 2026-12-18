@@ -65,7 +65,6 @@ _LINUX_ONLY = pytest.mark.skipif(
 #: The stages ``sandbox_launcher_program.place_masks`` runs.
 _MASK_STAGES = (
     "stage_private_windows",
-    "pin_seal_parents",
     "seal_readonly",
     "mask_sensitive",
     "apply_carveouts",
@@ -845,6 +844,18 @@ class TestBuildLauncherScript:
             for nr in links:
                 assert _seccomp_verdict(machine, nr, 0) == _SECCOMP_ALLOW, (machine, nr)
 
+    def test_x86_64_filter_holds_for_the_x32_numbers_of_the_same_calls(self):
+        """The x32 ABI reaches each call as 0x40000000 | nr under the x86_64 audit
+        arch, so those numbers get the native verdicts; other x32 calls run."""
+        x32 = 0x4000_0000
+        for nr in (165, 166, 272, 308, 155):
+            assert _seccomp_verdict("x86_64", x32 | nr, 0) == _SECCOMP_EPERM, nr
+        assert _seccomp_verdict("x86_64", x32 | 62, -1) == _SECCOMP_EPERM
+        assert _seccomp_verdict("x86_64", x32 | 62, 0x0000_0000_FFFF_FFFF) == _SECCOMP_EPERM
+        assert _seccomp_verdict("x86_64", x32 | 62, 1234) == _SECCOMP_ALLOW
+        assert _seccomp_verdict("x86_64", x32 | 62, -1234) == _SECCOMP_ALLOW
+        assert _seccomp_verdict("x86_64", x32 | 0, 0) == _SECCOMP_ALLOW
+
     @_POSIX_ONLY
     def test_launcher_refuses_when_seccomp_cannot_be_installed(self, monkeypatch, tmp_path):
         """An arch with no syscall table, or a libc without prctl(2), must make
@@ -883,7 +894,7 @@ class TestBuildLauncherScript:
             assert repr(machine) in message
             # The refusal must name the explicit opt-out, or an operator on such
             # a host is left with no way forward.
-            assert "agent.sandbox_allow_unsandboxed_exec" in message
+            assert "agent.sandbox='off'" in message
             assert all(p[0] != 22 for p in libc.prctls), "a filter was installed"
             assert run.execs == []
 
@@ -948,8 +959,9 @@ class TestBuildLauncherScript:
 
         Not hypothetical: ``security.sensitive_home_dirs()`` is not all directories
         (``sel_hmac.key``, ``token_signing.key``, ``.kiro/crew/.env`` are files), and
-        Papyrus passes that whole list as ``extra_hidden_dirs`` so a ``.tex`` cannot
-        ``\\input`` the gateway's own secrets into a rendered PDF.
+        the backend SDK's ``hide_data_home_secrets`` passes that whole list as
+        ``extra_hidden_dirs`` so a ``.tex`` an app compiles cannot ``\\input`` the
+        gateway's own secrets into a rendered PDF.
 
         Every path goes in BOTH lists and the CHILD classifies it — see the next test
         for why that, rather than deciding here.

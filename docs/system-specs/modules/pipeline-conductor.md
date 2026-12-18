@@ -306,7 +306,11 @@ as pod-verified. The check therefore fails closed rather than defaulting to
 `best_effort`; the accepted set is declared once, in the script's `_ENUMS` table,
 which is also the seam a future closed field registers in. An ABSENT field is not
 an error (omission is how a pipeline asks for its documented default), while an
-explicit `null` is a value and is refused.
+explicit `null` is a value and is refused. The spec is parsed through
+`user_json.loads_user_json`, so one leading UTF-8 byte order mark (Windows
+PowerShell 5.1's `Set-Content -Encoding UTF8`) is dropped, and a UTF-16 spec (its
+`>` redirect) is refused with `wide_bom_reason`'s "it is saved as UTF-16; re-save
+it as UTF-8" instead of the decoder's message.
 
 The spec path itself is operator-supplied, so the read is a GATED read: the file
 goes through `hooks.safe_read_file`, which re-checks the RESOLVED target against
@@ -446,8 +450,8 @@ schema. Unbuilt, and deliberately not described above as behaviour:
 - Five RFC decisions remain open.
 
 Related but separate: `issue_radar_crew_read` / `issue_radar_crew_record` are the
-**Issue Radar** app's own repository crew ledger, owned by
-[issue-radar.md](issue-radar.md). The pipeline conductor does not mount them and
+**Issue Radar** app's own repository crew ledger, owned by that app's
+repository. The pipeline conductor does not mount them and
 is not granted them; its durable state is the session work ledger
 ([session-work-ledger.md](session-work-ledger.md)) plus
 `conductor-status/v1`. The work-ledger tool family generalized from the Issue
@@ -459,7 +463,11 @@ ledger, and the queue and `decisions.md` stay the detail behind that row. The
 pipeline conductor auto-approves `work_ledger_read`, `work_ledger_record` and
 `work_ask_record` (the shared protocol's relay step: a person wait counts on any
 surface only once its ask is recorded); the
-worker verbs stay gated.
+worker verbs stay gated. The shared protocol block ends with the goal conductors'
+`user_times` rule, the same copy: the GitHub and CI run log stamps the conductor
+reads are UTC and the work-ledger stamps carry the gateway host's own offset (its
+wake times UTC), so a time it writes for the person is converted by its own offset to the zone
+`[CURRENT DATE]` names.
 
 One sibling agent shares this one's installer mechanics and nothing else:
 `kirocrew-conductor` (the `goal-conductor` skill) decomposes a free-form goal and
@@ -482,6 +490,7 @@ derive `permissions` from the filtered list; all of them mount
 | `test/test_pipeline_conductor_claim_preflight_end_to_end.py` | `main()` over a stubbed forge and a real git: a partial scan keeping what it confirmed, the read-only guard, every verdict's exit code and printed line, argument handling and the git flags |
 | `test/test_pipeline_conductor_fleet_probe.py` | The fleet probe's own failure directions, transcript side: reports recognised only in protocol form, sticky reports outliving heartbeats, tool rows never classifying, the index counting only session-produced rows, and what the handled set remembers; it heads the suite below, whose shared fixtures are in `test/pipeline_conductor_fleet_probe_helpers.py` |
 | `test/test_pipeline_conductor_fleet_probe_ownership.py` | Path comparison and process ownership failing toward `unknown`, and a process age bound to one incarnation of its pid |
+| `test/test_pipeline_conductor_fleet_probe_argv_sites.py` | That every whitespace join and split in the probe is listed with its reason, and that the space-joined command line is read only by the banned-operation rules, so a program path holding a space is never cut back into words |
 | `test/test_pipeline_conductor_fleet_probe_host_lines.py` | Host posture: which runs count as the fleet's problem, and a BANNED line that withholds every argument |
 | `test/test_pipeline_conductor_fleet_probe_cycle.py` | One probe cycle and what it fires or suppresses, recording a disposition, derived paths a config cannot widen, typed misconfiguration and `main` |
 | `test/test_pipeline_conductor_fleet_probe_worker_count.py` | Reading a run's worker count from its argv, every runner form crossed with the budgeted and unbudgeted spellings |

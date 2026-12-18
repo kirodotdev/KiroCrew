@@ -556,9 +556,9 @@ def test_with_no_card_the_strict_hidden_folders_are_refused(
         "safe_copy_file_nolink",
         lambda src, *a, **k: copied.append(src) or real_copy(src, *a, **k),
     )
-    ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
-    )
+    # The route sets ``upload_strict`` for every upload with no card (an act grant,
+    # trust or YOLO); it is the one flag this fence reads.
+    ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads", upload_strict=True)
     for path in (str(gh / "hosts.yml"), str(gh), str(gh / "*.yml")):
         out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": path, "via": "drop"}, ctx))
         # Named before any copy, by the folder rule, not by the copy's own fence: the
@@ -626,6 +626,26 @@ def test_the_strict_check_ignores_case() -> None:
     assert upload._strict_hidden(os.path.join(home, ".config", "GH", "hosts.yml"))
     assert upload._strict_hidden(os.path.join(home, ".Kube", "config"))
     assert not upload._strict_hidden(os.path.join(home, "Pictures", "a.png"))
+
+
+def test_with_no_card_gh_and_gcloud_windows_folders_go_to_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    appdata = home / "AppData" / "Roaming"
+    hidden = [appdata / "GitHub CLI" / "hosts.yml", appdata / "GCLOUD" / "credentials.db"]
+    note = home / "Documents" / "note.txt"
+    for file in (*hidden, note):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"fixture")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    for path in hidden:
+        with pytest.raises(upload._PathRefused) as refused:
+            upload._check_path(str(path), strict=True)
+        assert refused.value.code == upload.NEEDS_CARD, path
+    assert upload._check_path(str(note), strict=True) == str(note)
 
 
 def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
@@ -751,7 +771,10 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     fake.helpers["current_tab"] = {"url": "https://elsewhere.test/"}
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
     out = asyncio.run(ops.run_op("upload", args, ctx))
@@ -801,7 +824,10 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     for path in ("/proc/self/environ", "/proc/[0-9]*/environ"):
         args = {"ref": "e4", "path": path, "via": "drop"}

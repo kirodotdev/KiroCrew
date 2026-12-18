@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import logging
 import os
 import re
 import time
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
+
+logger = logging.getLogger(__name__)
 
 #: Built-in file-write tools whose one target path is the whole scope of a path
 #: grant ("trust this tool on this file"). KAS's ids; kiro-cli's ``fs_write``
@@ -44,6 +47,8 @@ _REDIRECT_RE = re.compile(r"[0-9]*>&[0-9]*|&>>?")
 _COMMAND_SPLIT_RE = re.compile(r"[ \t]*(?:\|\||&&|;|&|\n|\|)[ \t]*")
 _GRANT_SPLIT_RE = re.compile(r"\s*(?:\|\||&&|;|\|)\s*")
 _COMMAND_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
+#: U+2018 to U+201E: PowerShell reads these as quotes, the splitter as text.
+_POWERSHELL_TYPOGRAPHIC_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
 
 
 def extract_bash_command(tool_input: str) -> str:
@@ -113,8 +118,10 @@ def path_trust_target(tool_name: str, mcp_server_name: str, raw_tool_params: obj
     no path grant, and the call keeps asking.
     """
     if mcp_server_name or tool_name not in PATH_TRUST_TOOLS:
+        logger.debug("path grant withheld: reason=not_builtin")
         return ""
     if not isinstance(raw_tool_params, dict):
+        logger.debug("path grant withheld: reason=no_dict")
         return ""
     # Imported here: kiro_crew.platform's package import reaches
     # kiro_crew.security, which imports this module, so a top-level import
@@ -123,13 +130,23 @@ def path_trust_target(tool_name: str, mcp_server_name: str, raw_tool_params: obj
 
     paths = target_paths(raw_tool_params)
     if paths.truncated or len(paths) != 1:
+        logger.debug("path grant withheld: reason=not_one_path")
         return ""
     path = paths[0]
-    if (
-        not os.path.isabs(path)
-        or os.path.normpath(path) != path
-        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path)
-    ):
+    # Each decline records its reason and booleans only, never the path: path
+    # text can carry project and customer names.
+    if not os.path.isabs(path):
+        logger.debug("path grant withheld: reason=not_absolute")
+        return ""
+    normal = os.path.normpath(path)
+    if normal != path:
+        logger.debug(
+            "path grant withheld: reason=not_normal_form differs_only_by_separator=%s",
+            normal.replace("\\", "/") == path.replace("\\", "/"),
+        )
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        logger.debug("path grant withheld: reason=control_char")
         return ""
     return path
 
@@ -294,14 +311,19 @@ def _tool_matches(pattern: str, tool_name: str) -> bool:
 
 
 def _mask_quoted_separators(
-    text: str, *, mask_escaped: bool = False, backslash_escapes: bool = True
+    text: str,
+    *,
+    mask_escaped: bool = False,
+    backslash_escapes: bool = True,
+    mask_paren: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """Mask separators inside quotes before command segmentation.
 
     An escaped ``>`` is masked too: it is text for the splitter as well, so the
     redirect mask never reads it as the start of ``>&``, and the ``&`` after it
     separates commands. ``backslash_escapes=False`` reads a backslash as
-    PowerShell does: as plain text.
+    PowerShell does: as plain text. ``mask_paren=True`` masks a ``(`` inside
+    quotes as well, so one left in the text is outside quotes.
     """
     out: list[str] = []
     restore: dict[str, str] = {}
@@ -311,7 +333,11 @@ def _mask_quoted_separators(
     for ch in text:
         if escaped:
             escaped = False
-            if (mask_escaped and ch in "|&;\n") or ch == ">":
+            if (
+                (mask_escaped and ch in "|&;\n")
+                or ch == ">"
+                or (mask_paren and quote and ch == "(")
+            ):
                 placeholder = f"\x00SEP{n}\x00"
                 n += 1
                 restore[placeholder] = ch
@@ -326,7 +352,7 @@ def _mask_quoted_separators(
         if quote:
             if ch == quote:
                 quote = None
-            elif ch in "|&;\n":
+            elif ch in "|&;\n" or (mask_paren and ch == "("):
                 placeholder = f"\x00SEP{n}\x00"
                 n += 1
                 restore[placeholder] = ch
@@ -356,9 +382,11 @@ def split_command_segments(
 
     # On Windows the harness picks the shell: PowerShell (kiro-cli), where a
     # backslash is plain text, or bash (Claude Code's Bash tool). Segment only a
-    # command both read the same way.
-    if platform_compat.IS_WINDOWS and quote_masked != (
-        _mask_quoted_separators(normalized, backslash_escapes=False)[0]
+    # command both read the same way. A carriage return outside a CRLF ends a
+    # PowerShell statement but is part of a bash word.
+    if platform_compat.IS_WINDOWS and (
+        quote_masked != _mask_quoted_separators(normalized, backslash_escapes=False)[0]
+        or "\r" in normalized.replace("\r\n", "")
     ):
         return None
     redirects: list[str] = []
@@ -384,15 +412,39 @@ def split_command_segments(
     return normalized, segments
 
 
+def _paren_outside_quotes(command: str) -> bool:
+    """Whether ``command`` has a ``(`` outside quotes in either backslash reading.
+
+    The readings are those :func:`split_command_segments` compares: a backslash
+    escapes a quote (bash) or is text (PowerShell). PowerShell runs the command
+    inside such a ``(`` before the program it is given to, so a grant naming
+    that program does not cover the line.
+    """
+    return any(
+        "(" in _mask_quoted_separators(command, backslash_escapes=b, mask_paren=True)[0]
+        for b in (True, False)
+    )
+
+
 def matches_trusted_pattern(command: str, patterns: set[str]) -> str | None:
     """Return the trusted fnmatch pattern covering ``command``, if any.
 
     The input is the canonical command from ``tool_input``.  Presentation
     prefixes are never stripped here: they are ordinary executable text at this
-    boundary, not UI decoration.
+    boundary, not UI decoration. On Windows no grant covers a command with a
+    ``(`` outside quotes (:func:`_paren_outside_quotes`).
     """
+    from kiro_crew import platform_compat
+
     split = split_command_segments(command)
-    if split is None:
+    # A typographic quote can end a PowerShell string the splitter reads as open,
+    # so on Windows no grant covers it. Checked here: the confirm patterns keep the split.
+    if split is None or (
+        platform_compat.IS_WINDOWS
+        and (
+            not _POWERSHELL_TYPOGRAPHIC_QUOTES.isdisjoint(command) or _paren_outside_quotes(command)
+        )
+    ):
         return None
     normalized, segments = split
     if len(segments) > 1:

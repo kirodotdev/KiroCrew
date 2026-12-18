@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew import deny_guidance as dg
 from kiro_crew import security
@@ -20,7 +21,7 @@ from kiro_crew.dashboard.state import (
     build_refusal_recovery_prompt,
     build_refusal_steer_notice,
 )
-from kiro_crew.hooks import TOOL_DENY, HookManager
+from kiro_crew.hooks import TOOL_DENY
 
 _RULE = security.DeniedCommandRule(
     id="example-token-dir-path",
@@ -115,7 +116,7 @@ def test_a_refused_chained_command_is_reported_as_none_of_it_ran():
     # not run either, and the model must not assume the commit landed.
     command = "git add -A && git commit -m wip && git push"
     title = f"Running: {command}"
-    result = HookManager().on_tool_call(title, command=command, is_shell=True)
+    result = manager_with_builtins_on().on_tool_call(title, command=command, is_shell=True)
     assert result.action == TOOL_DENY
     notice = build_refusal_steer_notice(title, result.reason, cause=DENY_CAUSE_POLICY)
     assert "blocked by a Kiro Crew safety policy before any of it ran" in notice

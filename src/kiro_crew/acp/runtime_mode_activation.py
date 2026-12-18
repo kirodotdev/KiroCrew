@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from kiro_crew import acp_tool_gate
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp._dispatch import parse_session_modes, set_mode_params
 from kiro_crew.acp.session_handle import AcpModeNotFound, AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKENDS_MARKDOWN_AGENT_SPECS, METHOD_SET_MODE
+from kiro_crew.acp_backends import ACP_BACKENDS_SPEC_FILE_GRANTS
 from kiro_crew.agent import kiro_agents_dir_path, markdown_spec_for_agent
 from kiro_crew.metrics.events import SKILL_VIEW_FALLBACKS, emit_counter
 
@@ -210,6 +212,85 @@ def _mode_available(agent: str, resp: dict[str, Any]) -> bool:
     if not advertised:
         return True
     return agent in ids
+
+
+async def _learn_unprojected_agent(
+    self: AcpRuntime, agent: str, *, aliases_before: Mapping[str, str]
+) -> bool:
+    """Re-prepare the skill views once when the adopted ones have no view for *agent*.
+
+    The reader frames every ``availableModes`` through the projection adopted
+    last, which hides each agent that projection has no view for. A spec written
+    after that preparation (an agent created after this process started) is
+    hidden that way even when the host lists it, and the start bracket that would
+    re-prepare is never reached. Asked only on Guard (A)'s refusal branch, so an
+    advertised agent gains no preparation, and never for an agent whose view the
+    projection refused (``_known_mode_refusal`` words that refusal). Preparation
+    and adoption run under the projection lock as in
+    :func:`_activate_mode_bracketed`; nothing is activated here, and the bracket
+    still prepares, checks and sends only the view it adopts itself.
+
+    Returns whether the adopted projection has a view for *agent* other than
+    the one in *aliases_before* (the adopted aliases read before this start's
+    request went out). Aliases are content-addressed, so a different alias is a
+    view the host was not asked with. One another start adopted since then,
+    before or while this one waits for the lock, counts without a preparation of
+    its own: it is the same evidence this preparation would give, and the
+    bracket still checks it. The alias the request went out with answers
+    ``False``, whatever was adopted since: the host was asked with that view and
+    does not list the agent under it, so Guard (A) refuses it. A preparation
+    that raises answers ``False``, so the start keeps Guard (A)'s own refusal.
+    One that adopts nothing is recorded as unadopted, as in the bracket, so a
+    concurrent start whose ``set_mode`` is pending fails closed until a later
+    view is adopted.
+    """
+    projection = getattr(self, "_native_skill_projection", None)
+    if projection is None or agent in projection.errors:
+        return False
+    if agent in projection.aliases:
+        return projection.aliases[agent] != aliases_before.get(agent)
+    from kiro_crew.acp.skill_projection import prepare_native_skill_projection
+
+    async with self._skill_projection_lock():
+        previous = self._native_skill_projection
+        if previous is None or agent in previous.errors:
+            return False
+        if agent in previous.aliases:
+            return previous.aliases[agent] != aliases_before.get(agent)
+        generation = self._issue_skill_projection_generation()
+        adopted = False
+        try:
+            try:
+                prepared, cancelled = await _prepare_projection_to_completion(
+                    prepare_native_skill_projection,
+                    self._work_dir,
+                    enabled=True,
+                    lease_agents=(agent, *_leased_agents(previous)),
+                )
+            except Exception:
+                # Guard (A)'s own refusal stays the answer; the failed
+                # preparation is recorded as unadopted below, as in the bracket.
+                logger.warning(
+                    "skill views for %r could not be re-prepared before refusing it",
+                    agent,
+                    exc_info=True,
+                )
+                return False
+            if prepared is not None:
+                spawn = getattr(self, "_spawn_skill_projection", None)
+                if spawn is not None:
+                    prepared.recognise(spawn)
+                if previous is not None:
+                    prepared.recognise(previous)
+                adopted = self._adopt_skill_projection(prepared, generation)
+            if cancelled:
+                raise asyncio.CancelledError
+        finally:
+            if not adopted:
+                self._note_unadopted_skill_projection(generation)
+        current = self._native_skill_projection
+        alias = current.aliases.get(agent) if current is not None else None
+        return alias is not None and alias != aliases_before.get(agent)
 
 
 async def _verify_spawn_agent_active(
@@ -586,6 +667,13 @@ async def _activate_mode_bracketed(
         # that view which is checked, before each send.
         if getattr(self, "_native_skill_projection", None) is None:
             await self._refuse_over_ceiling_mode(session_id, mode_agent, None)
+        # kiro-cli resolves the activated name against the checkout first, so a
+        # project spec for *mode_agent* would bring its own servers and hooks.
+        if getattr(self, "_acp_backend", "") in ACP_BACKENDS_SPEC_FILE_GRANTS:
+            refusal = await project_commands_mod.kiro_runtime_command_refusal(self, mode_agent)
+            if refusal:
+                await self.terminate_session(session_id)
+                raise AcpRuntimeError(refusal)
     try:
         projection_now: Any = None
         used_generation = 0

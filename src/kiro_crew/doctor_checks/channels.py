@@ -6,7 +6,6 @@ No token value is ever printed, in whole or in part.
 from __future__ import annotations
 
 import json
-import urllib.request
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_doctor
@@ -49,10 +48,12 @@ def _discord_live_state(port: int | None) -> dict[str, object] | None:
     """
     if not port:
         return None
+    # In-function: a family binds no project module at module scope (the facade rule).
+    # ``loopback_urlopen`` ignores any configured proxy, which would otherwise get it.
+    from kiro_crew.loopback_http import loopback_urlopen
+
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/discord/config")
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- loopback host literal plus a fixed internal path; the only interpolated value is the gateway port from config/env, so no scheme or host is reachable from input  # noqa: E501
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with loopback_urlopen(f"http://127.0.0.1:{port}/api/discord/config", timeout=2) as resp:
             data = json.loads(resp.read())
     except Exception:
         return None
@@ -239,14 +240,19 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     preflight exists to answer.
 
     Both probes are cheap and side-effect free by design. ``neonize_available()``
-    is a ``find_spec`` metadata lookup and the store check is one ``stat``; doctor
+    is a ``find_spec`` metadata lookup, and the store check is one ``stat`` plus, for
+    a store that exists, one read-only query for its paired-device row; doctor
     must never import neonize (a ~19 MB ``ctypes`` load plus protobuf descriptors)
     or construct a client, because a health check that initializes the subsystem it
     is checking is both slow and a side effect of asking a question.
     """
     # Function-local, so the channel package loads only when this section runs,
     # never merely because the doctor's families were imported.
-    from kiro_crew.whatsapp.client import default_db_path, neonize_available
+    from kiro_crew.whatsapp.client import (
+        default_db_path,
+        neonize_available,
+        store_has_paired_device,
+    )
 
     print("\nWhatsApp Integration")
     wa = cfg.whatsapp
@@ -271,7 +277,9 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     # rather than ``config_dir()``: this is a read, and it must not refresh the
     # recovery breadcrumb as a side effect of reporting a path.
     store = default_db_path(cli_doctor.data_home())
-    paired, refused = render._probe_file(store)
+    present, refused = render._probe_file(store)
+    # The store exists from the first gateway start, before any pairing.
+    paired = store_has_paired_device(store) if present else False
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
     elif refused is not None:
@@ -287,6 +295,10 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
             "session store: run `kirocrew doctor` from your own terminal to see it. "
             "Otherwise check the ownership and permissions of that folder."
         )
+    elif paired is None:
+        # Not an issue either: the gateway opens the store itself and reports.
+        print("  session:     ⚠  could not read the session store")
+        print(f"               Store: {store}")
     else:
         # Deliberately NOT an issue. Pairing is a QR scan served BY the running
         # gateway, so a freshly enabled channel legitimately has no store yet, and
@@ -413,20 +425,24 @@ def _doctor_other_channels(
             # an account id in config.json. One combined line would send the
             # operator to the wrong file.
             parts = []
+            places = []
             # A credential missing from an unreadable file is unknown, not missing;
             # missing config is still read from config.json and still counts.
             if row.missing_credentials and creds_unreadable:
                 print(f"  {name + ':':12} credentials {_CREDS_UNKNOWN}")
             elif row.missing_credentials:
+                from kiro_crew.constants import env_file_display
+
                 parts.append(", ".join(row.missing_credentials))
+                places.append(f"Settings > Messaging Channels, or in {env_file_display()}")
             if row.missing_config:
                 parts.append(", ".join(f"{name}.{attr}" for attr in row.missing_config))
+                places.append("Settings > Messaging Channels (saved to config.json)")
             if not parts:
                 continue
             missing = " and ".join(parts)
             print(f"  {name + ':':12} ❌ enabled but missing {missing}")
-            print(
-                "               The channel will not start. Set it in "
-                "Settings > Messaging Channels, or in ~/.kiro/crew/.env"
-            )
+            print("               The channel will not start.")
+            for part, place in zip(parts, places):
+                print(f"               Set {part} in {place}")
             issues.append(f"{name}: missing {missing}")

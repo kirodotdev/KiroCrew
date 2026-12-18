@@ -20,9 +20,9 @@ on the dashboard's own listener, routed by ``Host`` like an app web origin
 * The upstream is always the Crew URL the control plane listed for this open.
   Nothing in the request picks the host. The gateway adds the relay header and
   drops the page's own copy, the dashboard's cookies, this module's cookie,
-  ``Authorization``, ``Referer`` and every gateway header. A non-``GET`` from any
-  other ``Origin`` is refused, and so is a service worker script, so nothing in
-  the browser outlives an open.
+  ``Authorization``, ``Referer`` and every gateway header. A write (any method
+  but ``GET``, ``HEAD`` or ``OPTIONS``) from any other ``Origin`` is refused, and
+  so is a service worker script, so nothing in the browser outlives an open.
 * The account: an open keeps the sign-in marker its mint was made under. Each
   document load and each WebSocket compare it with the vault's, and the token is
   renewed with it before it ends. A change, a sign-out, or :func:`close_all`

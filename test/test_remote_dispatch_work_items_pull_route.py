@@ -185,7 +185,7 @@ def test_slot_flags_read_running_and_pending_approval():
     pending = SimpleNamespace(done=lambda: False)
     slot = SimpleNamespace(
         key="chat-1",
-        turn_running=True,
+        running=True,
         _approval_futures={"a": pending},
         _coordinator_approvals=None,
     )
@@ -197,7 +197,7 @@ def test_slot_flags_read_running_and_pending_approval():
     }
     linked = SimpleNamespace(
         key="chat-2",
-        turn_running=False,
+        running=False,
         linked_turn_running=True,
         _approval_futures={},
         _coordinator_approvals=lambda key: [{"id": 1}],

@@ -7,7 +7,7 @@ its delivery identity, and the one spelling and ordering of transcript timestamp
 from __future__ import annotations
 
 import uuid
-from collections.abc import Container
+from collections.abc import Container, Mapping
 from datetime import datetime, timedelta
 
 # The keys :meth:`ConversationLog.compact` is authoritative for; every other field
@@ -59,9 +59,15 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # and an unowned key would carry the stale "template" forward forever.
         "agent_kind",
         "crew_mode_agent",
+        # Slot-owned so a fixed setting's clear (``reply_language.turn_language``)
+        # reaches disk and a later Auto judges the chat again.
+        "reply_language",
         # The app-owned agent binding (see _ChatSlot.app_agent_owner). Slot-owned so a
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",
+        # The one-shot title notice a Sessions New row's create recorded. Slot-owned so
+        # a full save of a slot that sent or dropped it clears it instead of carrying it.
+        "session_title_notice",
         "project",
         # Whether a person picked that project. Slot-owned so absence clears it:
         # left unowned, a cleared pick would be carried forward forever.
@@ -111,6 +117,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "tags",
         "forked_from",
         "forked_from_created_at",
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "linked_session_key",
         "tab_id",
     }
@@ -247,7 +256,7 @@ def carry_unowned_metadata(
 # The fields that record where a message came from: the session key it arrived
 # on (``source_thread``, e.g. ``slack:1785861252.833429``) and the platform user
 # who sent it (``source_user``). Written by :meth:`ConversationLog.append`, read
-# by :meth:`ConversationLog.get_source_threads` for cross-session citation and
+# by :meth:`ConversationLog.recent_with_provenance` for cross-session citation and
 # by SEL attribution.
 
 
@@ -264,7 +273,7 @@ def carry_provenance(dest: dict, src: dict) -> None:
 
     Absent stays absent, and an empty or non-string value is treated as absent:
     :meth:`ConversationLog.append` writes each field only when it is truthy and
-    :meth:`get_source_threads` filters on the same truthiness, so writing
+    :meth:`ConversationLog.recent_with_provenance` filters on the same truthiness, so writing
     ``""`` would create a third state that reads as present-but-unusable.
     """
     for field in PROVENANCE_FIELDS:
@@ -282,6 +291,63 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: than exclude the machine callers it happens to know about: an unmarked row
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
+
+#: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
+#: over session directives (an app's, a peer session's or a restored queue card's
+#: turn), or narrowed as a linked channel's turn. Regenerate reads it instead of
+#: guessing that authority from the row's other marks. Only the literal ``True`` counts, and the mark is never written as
+#: ``False``: a planted one can only take that authority away from a row.
+PERSON_AUTHORITY_WITHHELD_META_KEY = "personAuthorityWithheld"
+
+#: ``meta`` key marking a row whose text first reached its turn through a
+#: messaging channel (a linked Slack thread, a channel hand-off, a channel steer),
+#: so that turn ran with the channel's narrower limits. Regenerate re-runs the row
+#: under the same limits. Same contract as :data:`PERSON_AUTHORITY_WITHHELD_META_KEY`:
+#: only the literal ``True`` counts, so a planted one can only narrow the re-run.
+CHANNEL_ORIGIN_META_KEY = "channelOrigin"
+
+
+def first_run_provenance_marks(*, person_sent: bool, channel_origin: bool) -> dict[str, bool]:
+    """The marks a row's first run leaves for a later Regenerate of it.
+
+    A row the session's own person sent here gets none. Any other row withholds the
+    person's authority, and a channel's text also says it came through the channel.
+    """
+    if person_sent and not channel_origin:
+        return {}
+    marks = {PERSON_AUTHORITY_WITHHELD_META_KEY: True}
+    if channel_origin:
+        marks[CHANNEL_ORIGIN_META_KEY] = True
+    return marks
+
+
+#: ``meta`` key marking a ``user`` row the session importer wrote from a bundle
+#: message marked ``injected`` (``session_transfer_install._build_redacted_rows``):
+#: a turn a cron, an app or the gateway opened. The exporter sends such a row as an
+#: injected turn again, so the next import withholds the person's authority too.
+#: Only the literal ``True`` counts: a planted one can only take that authority away.
+IMPORTED_INJECTED_TURN_META_KEY = "importedInjected"
+
+#: ``meta.steerState`` of a steer the person took back before the turn read it
+#: (``dashboard/steer_retract.py``).
+STEER_STATE_RETRACTED = "retracted"
+
+
+def is_retracted_steer_row(row: Mapping) -> bool:
+    """Whether *row* is a steer the person took back before the turn read it.
+
+    The row keeps its place in the transcript, its ``user`` role and its
+    :data:`HUMAN_TURN_META_KEY`, with its text cleared. So a reader that asks
+    whether a person sent a row, or which row the person sent last, has to step
+    past it: the turn never read it, and the person did not send it in the end.
+    """
+    meta = row.get("meta")
+    return (
+        row.get("role") == "user"
+        and isinstance(meta, Mapping)
+        and meta.get("steer") is True
+        and meta.get("steerState") == STEER_STATE_RETRACTED
+    )
 
 
 def transcript_sort_key(ts: str) -> tuple[int, float]:

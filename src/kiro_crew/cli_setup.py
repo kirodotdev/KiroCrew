@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
-from kiro_crew import platform_compat, slack_manifest
+from kiro_crew import edition, platform_compat, slack_manifest
 from kiro_crew.acp.client import KIRO_CLI_BIN
 from kiro_crew.agent_sdk import kas_bundle
 from kiro_crew.cli_chat import _ensure_default_agent_in_config
@@ -76,7 +76,11 @@ def _get_alias() -> str:
         except OSError:
             pass
     if not alias:
-        alias = input("  Your username (e.g. johndoe): ").strip()
+        try:
+            alias = input("  Your username (e.g. johndoe): ").strip()
+        except (EOFError, UnicodeDecodeError):
+            # stdin at EOF or not decodable: no answer, so the error below.
+            alias = ""
     if not alias:
         print(
             "❌ Cannot determine username. Set $USER or re-run with "
@@ -216,7 +220,9 @@ def _ensure_prerequisites() -> bool:
             )
 
     # kiro-cli is the agent backend. Note its absence so the user can install it.
-    if not shutil.which(KIRO_CLI_BIN):
+    # An LTS build runs KAS on Crew's own engine and sign-in, so it never asks the
+    # user to install kiro-cli (RFC crew-lts-edition D4).
+    if not edition.is_lts() and not shutil.which(KIRO_CLI_BIN):
         _header()
         print(
             "  ℹ️  kiro-cli not found on PATH — install it (the agent backend) "
@@ -369,9 +375,11 @@ def _setup(
         # so the exit point is deterministic — naming the steps it did not
         # finish and the command that finishes them. Bare `input()` calls still
         # exist in some steps and traceback the old way; converting them all is
-        # a sweep for its own change.
+        # a sweep for its own change. Exit 1 so a provisioning script can tell
+        # a setup that stopped from one that finished.
         command = rerun_command(agent_only=agent_only, clean=clean, slack=slack, whatsapp=whatsapp)
         print(abort_message(str(exc), progress, command))
+        sys.exit(1)
 
 
 def _setup_impl(
@@ -738,10 +746,12 @@ def _verify_slack_secret(key: str, token: str) -> tuple[bool | None, str]:
     vault secret it names; one that cannot be resolved is rejected without a
     call to Slack.
     """
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     token = resolve_env_credential(key, token)
     if not token:
         return False, "the secret:// reference cannot be resolved from the vault"
-    client = WebClient(token=token, timeout=_SLACK_VERIFY_TIMEOUT)
+    client = WebClient(token=token, **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT))
     try:
         if key == CRED_SLACK_APP_TOKEN:
             client.apps_connections_open(app_token=token)
@@ -775,9 +785,11 @@ def _verify_slack_owner_id(bot_token: str, owner_id: str) -> tuple[bool | None, 
             "not a member ID — 'C…' is a channel and 'B…' is a bot; yours starts "
             "with U (or W on Enterprise Grid), from your profile → ⋯ More → Copy member ID"
         )
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     client = WebClient(
         token=resolve_env_credential(CRED_SLACK_BOT_TOKEN, bot_token),
-        timeout=_SLACK_VERIFY_TIMEOUT,
+        **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT),
     )
     try:
         resp = client.users_info(user=owner_id)
@@ -1099,7 +1111,11 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
-    from kiro_crew.whatsapp.client import default_db_path, neonize_available
+    from kiro_crew.whatsapp.client import (
+        default_db_path,
+        neonize_available,
+        store_has_paired_device,
+    )
 
     print("── WhatsApp ──\n")
     print("  WhatsApp links as a device on your OWN account. There is no bot")
@@ -1121,7 +1137,8 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
-    if store.exists():
+    # The gateway's own reading (`session_exists`): a store it cannot read counts.
+    if store.exists() and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
@@ -1220,7 +1237,7 @@ class _SetupAborted(Exception):
     The wizard is a sequential chain of interactive prompts; if stdin closes at
     ANY prompt, every subsequent bare ``input()`` would traceback. Callers use
     ``_input_or_skip`` for guarded prompts (workspace, slash-command, timezone);
-    the top-level ``_setup`` catches this and exits cleanly, so a
+    the top-level ``_setup`` catches this and exits with code 1, so a
     ``kirocrew setup < /dev/null`` — or a Windows console quirk that closes
     stdin — surfaces one clean message instead of a stack trace.
     """
@@ -1863,8 +1880,8 @@ def _maybe_setup_custom_domain() -> None:
         if "mesh.claw" in Path("/etc/hosts").read_text(encoding="utf-8"):
             print("  ⚠  Legacy mesh.claw entry found in /etc/hosts.")
             print(
-                "  To remove it: sudo grep -v 'mesh\\.claw' /etc/hosts > /tmp/hosts.clean"
-                " && sudo mv /tmp/hosts.clean /etc/hosts\n"
+                "  To remove it: sudo sed -i.bak '/mesh\\.claw/d' /etc/hosts\n"
+                "  (the original is kept as /etc/hosts.bak)\n"
             )
     except Exception:
         # An unreadable /etc/hosts only skips this hint.

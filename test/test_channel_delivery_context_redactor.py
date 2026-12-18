@@ -27,7 +27,7 @@ from kiro_crew.webex.transport import WEBEX_CAPABILITIES
 # Shaped so the default credential pair does not match it: only the fake
 # companion grader below knows it.
 _SECRET = "corpsess_Zq81LmXv02TtWw"
-_TEXT = f"Daily digest is ready. token={_SECRET} done."
+_TEXT = f"Daily digest is ready. Ref {_SECRET} done."
 
 
 def _companion_redactor(text: str) -> str:

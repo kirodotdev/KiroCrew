@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1468,10 +1469,10 @@ def test_cli_restores_the_venv_when_stopped_mid_rebuild(
     (venv_dir / "marker").write_text("previous working install")
     phase = tmp_path / "phase"
     if where == "inside a step":
-        step = f"echo $$ > {tmp_path / 'steppid'}; exec sleep 30"
+        step = f"echo $$ > {shlex.quote(str(tmp_path / 'steppid'))}; exec sleep 30"
         gap = (
             f'echo ready > "{phase}"; '
-            f'_run_step "$TMP/step.log" "Step" sh -c \'{step}\' || exit $?'
+            f'_run_step "$TMP/step.log" "Step" sh -c {shlex.quote(step)} || exit $?'
         )
     else:
         gap = f'echo ready > "{phase}"; sleep 30 & wait $!'
@@ -1597,15 +1598,16 @@ def test_a_stop_during_a_failure_branch_restore_keeps_the_venv(
         ]
     )
     env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"}
-    proc = subprocess.Popen(
-        ["sh", "-c", script],
-        cwd=tmp_path,
-        env=env,
-        start_new_session=True,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-    )
+    with unblocked_signals():
+        proc = subprocess.Popen(
+            ["sh", "-c", script],
+            cwd=tmp_path,
+            env=env,
+            start_new_session=True,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
     try:
         wait_until(
             phase.exists,

@@ -43,8 +43,11 @@ by an indexer that writes the deleted session's text back. That is guarded by th
 per-session lock in ``history`` (``ConversationLog._locked``), which layers a
 POSIX ``flock`` on a ``.lock`` sidecar — an advisory lock held against the file,
 not against the process — so it serializes this child against the gateway exactly
-as it serialized two gateway threads before. ``index_session`` takes it for the
-whole stat -> read -> write, so the race stays closed across the process boundary.
+as it serialized two gateway threads before. ``index_session`` reads the session
+and derives its row without it, then takes it for the write, and writes only if
+the session's files are still the ones it read (``history_index_hold``), so the
+race stays closed across the process boundary while a long chat's writers never
+wait out its read.
 
 Deletion itself stays in the gateway on purpose. ``delete_session`` removes the
 index row BEFORE unlinking the transcript and aborts the delete when the row
@@ -229,6 +232,8 @@ def run_index_worker(
     projection = log._catalog_projection
     chunks = _ChunkPass(log, pass_budget_secs)
     passes = 0
+    # What the last complete optimize left, so an unwritten index is not rewritten.
+    optimized_marker: tuple[int, int, int] | None = None
     try:
         while not stopping.is_set():
             try:
@@ -245,8 +250,9 @@ def run_index_worker(
             passes += 1
             if passes % optimize_every_passes == 0:
                 try:
-                    projection.search_index.optimize()
+                    optimized_marker = projection.search_index.optimize_if_written(optimized_marker)
                 except Exception:  # noqa: BLE001
+                    optimized_marker = None
                     _LOGGER.warning("Session search index optimize failed", exc_info=True)
             if not _wait_or_retire(
                 stopping,

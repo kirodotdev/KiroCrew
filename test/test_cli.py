@@ -5,6 +5,7 @@ Covers the doctor's full report, update failure paths, banner spelling and the
 """
 
 import contextlib
+import importlib
 import os
 import sys
 import urllib.error
@@ -14,12 +15,17 @@ import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _doctor_reads_current_tz_data,
     _doctor_reads_no_installed_service,
+    _doctor_reads_roomy_temp_roots,
     _doctor_reads_the_warm_probe_cache,
     _healthy_agent_file,
     _noop_probe_server,
     _pin_default_config,
 )
 
+# data_home_owner binds platform_compat.IS_WINDOWS by name when first imported. The
+# Windows doctor tests here patch that flag and then run _doctor, which imports it,
+# so it is imported here, before any patch, to keep the worker's real flag.
+from kiro_crew import data_home_owner  # noqa: F401
 from kiro_crew.cli_doctor import _doctor
 from kiro_crew.cli_server import (
     _update,
@@ -91,6 +97,19 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert "kiro-cli 1.0.0" in out
         assert out.endswith("✅ Kiro Crew is ready!\n")
+
+    def test_doctor_under_ollama_passes_with_a_runtime_this_cpu_refuses(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The Ollama server backend never uses the in-process runtime, so its refusal is no issue."""
+        import kiro_crew.cli_doctor as _doc
+        import kiro_crew.embeddings as _emb
+
+        monkeypatch.setattr(_doc, "_load_llama_class", lambda: None)
+        monkeypatch.setattr(_doc, "_platform_libs_dirname", lambda: "linux_x86_64")
+        ollama = {"embedding_provider": "ollama_http"}
+        monkeypatch.setattr(_emb, "_read_memory_config", lambda: ollama)
+        self.test_doctor_with_kiro(tmp_path, capsys, monkeypatch)
 
     @staticmethod
     def _stt_config(monkeypatch, **fields):
@@ -308,6 +327,63 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert "ssh -NL" in out
 
+    @pytest.mark.parametrize(
+        ("connection", "ssm", "expected"),
+        [
+            (None, False, None),
+            # Session Manager sets no SSH variable: a placeholder, the machine's own
+            # name and the port-forward document.
+            (
+                None,
+                True,
+                [
+                    "     ssh -NL 9999:localhost:9999 <the host you reach this box on>",
+                    "     (this machine calls itself ip-10-0-0-2)",
+                    "     or Session Manager: AWS-StartPortForwardingSession"
+                    " (localPortNumber=9999, portNumber=9999)",
+                ],
+            ),
+            # A routable server address is the host the laptop reached.
+            (
+                "10.0.0.1 50000 52.10.20.30 22",
+                False,
+                ["     ssh -NL 9999:localhost:9999 52.10.20.30"],
+            ),
+            (
+                "10.0.0.1 50000 10.0.0.2 22",
+                False,
+                [
+                    "     ssh -NL 9999:localhost:9999 <the host you ssh to>",
+                    "     (this machine calls itself ip-10-0-0-2)",
+                ],
+            ),
+        ],
+        ids=["local", "session-manager", "ssh-routable", "ssh-private"],
+    )
+    def test_doctor_remote_access_hint_names_a_host_the_laptop_can_reach(
+        self, monkeypatch, capsys, connection, ssm, expected
+    ):
+        import kiro_crew.cli_doctor as _doc
+        from kiro_crew.doctor_checks import services
+
+        for name in ("SSH_CONNECTION", "SSH_CLIENT"):
+            monkeypatch.delenv(name, raising=False)
+        if connection:
+            monkeypatch.setenv("SSH_CONNECTION", connection)
+        monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: ssm)
+        monkeypatch.setattr(_doc, "machine_hostname", lambda: "ip-10-0-0-2")
+        services._doctor_remote_access_hint(9999)
+        out = capsys.readouterr().out
+        if expected is None:
+            assert out == ""
+        else:
+            assert out.splitlines() == [
+                "",
+                "  💡 Remote access: Run on your LOCAL machine:",
+                *expected,
+                "     Then run: kirocrew token",
+            ]
+
     def test_doctor_slack_workspace_allowed_ok(self, tmp_path, capsys):
         """Slack configured + the bot token in the configured workspace
         allowlist -> doctor reports the workspace OK. validate_enterprise is
@@ -371,6 +447,44 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert "❌ not in configured workspace allowlist" in out
 
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only section")
+    def test_doctor_low_temp_space_fails_the_report(self, tmp_path, capsys, monkeypatch):
+        """A temp root under 10% free still fails the whole report.
+
+        The autouse ``_doctor_reads_roomy_temp_roots`` keeps the host's disk out of
+        the other doctor tests; this one reads 9% free through the same probe.
+        """
+        import kiro_crew.cli_doctor as _doc
+        from kiro_crew import resource_status
+
+        monkeypatch.setattr(
+            resource_status,
+            "temp_headroom",
+            lambda root: resource_status.TempHeadroom(root, 9.0, 81.0, 1_000_000),
+        )
+        monkeypatch.setattr(_doc, "ensure_ffmpeg_in_path", lambda: None)
+        agent_file = tmp_path / "kirocrew.json"
+        _healthy_agent_file(agent_file)
+        mock_run = MagicMock(returncode=0, stdout="kiro-cli 1.0.0", stderr="")
+        with (
+            patch(
+                "kiro_crew.cli_doctor.shutil.which",
+                side_effect=lambda b, **_kw: f"/usr/local/bin/{b}",
+            ),
+            patch("kiro_crew.cli_doctor.KIRO_AGENTS_DIR", tmp_path),
+            patch("kiro_crew.cli_doctor.subprocess.run", return_value=mock_run),
+            patch("urllib.request.urlopen", side_effect=urllib.error.URLError("no gateway")),
+            patch("kiro_crew.cli_doctor.is_local_only", return_value=True),
+            patch("kiro_crew.cli_doctor.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_doctor.probe_server", side_effect=_noop_probe_server),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _doctor()
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "/tmp: ⚠️  low on space — 9% space free" in out
+        assert "Fix these issues: runtime tmpfs" in out
+
 
 # The _update tests simulate a source tree whose git calls are faked. The project
 # root has to be a REAL directory, because update detection resolves git's answer
@@ -405,12 +519,12 @@ def _patch_path():
 def _git_resolvable():
     """Pin git's resolution so these tests do not depend on the host's layout.
 
-    The probe resolves git from fixed system directories, and on Windows git lives
-    under ``C:\\Program Files\\Git``, so the real lookup would decline before the mocked
+    The probe resolves git from fixed install directories only, so on a host that
+    keeps git elsewhere the real lookup would decline before the mocked
     ``subprocess.run``.
     """
     with patch(
-        "kiro_crew.platform.update_capability.trusted_system_bin",
+        "kiro_crew.platform.update_capability.trusted_git_bin",
         return_value="/usr/bin/git",
     ):
         yield
@@ -545,7 +659,7 @@ class TestBannerBranding:
         import kiro_crew.cli_chat as chat_mod
 
         # cli.py, every module split out of it, and cli_chat.
-        split_out = [sys.modules[name] for name in cli_mod._OWNERS]
+        split_out = [importlib.import_module(name) for name in cli_mod._OWNERS]
         split_out += [
             cli_mod.cli_parser_gateway,
             cli_mod.cli_parser_agent,

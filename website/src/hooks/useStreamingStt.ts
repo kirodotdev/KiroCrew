@@ -4,6 +4,7 @@ import type { AudioSample } from './mic'
 import { streamErrorMessage } from '../lib/sttProviders'
 import type { SttModelProgress } from '../lib/sttProviders'
 import { joinTranscript } from '../lib/dictationText'
+import type { TranscriptParts } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 import { withBase } from '@/lib/basePath'
@@ -62,8 +63,9 @@ export const streamingSupported =
   typeof navigator.mediaDevices.getUserMedia === 'function'
 
 interface Opts {
-  onPartial: (text: string) => void
-  onFinal: (text: string) => void
+  /** `closed`: the socket closed with nothing transcribed; no frame follows. */
+  onPartial: (text: string, parts: TranscriptParts, closed?: boolean) => void
+  onFinal: (text: string, parts: TranscriptParts) => void
   /** Capture ended and finals may still arrive, including an automatic buffer stop. */
   onCaptureStop?: () => void
   onError?: (msg: string) => void
@@ -89,11 +91,36 @@ interface Opts {
   onDownload?: (progress: SttModelProgress | null) => void
   /** Unthrottled per-frame audio features for canvas consumers (see mic.ts). */
   sampleRef?: { current: AudioSample }
+  /**
+   * The hook is unmounting while a stopped capture's transcript is still on its
+   * way. Return true to take that transcript over: the socket then keeps
+   * draining and its final still reaches `onFinal` (or `onPartial('')` when
+   * nothing was transcribed). Without it, unmounting closes the socket and the
+   * transcript is lost.
+   */
+  keepDrainOnUnmount?: () => boolean
+  /**
+   * Announce a dictation that stopped before the user ended it. Absent, the
+   * hook plays the `dictation` sound itself.
+   */
+  onStopped?: () => void
 }
 
-export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, onLevel, onDevice, onEndpoint, onDownload, sampleRef }: Opts) {
+/** Announce a dictation that stopped on its own: the caller's way, or the `dictation` sound. */
+function announceStopped(onStopped: (() => void) | undefined): void {
+  if (onStopped) onStopped()
+  else dispatchMcNotification(DICTATION_STOPPED_KIND)
+}
+
+export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, onLevel, onDevice, onEndpoint, onDownload, sampleRef, keepDrainOnUnmount, onStopped }: Opts) {
   const [recording, setRecording] = useState(false)
-  const [draining, setDraining] = useState(false)
+  const [draining, setDrainingState] = useState(false)
+  // Read at unmount, where the state is out of reach.
+  const drainingRef = useRef(false)
+  const setDraining = useCallback((next: boolean) => {
+    drainingRef.current = next
+    setDrainingState(next)
+  }, [])
   // Mic mute. The microphone stays open and the socket keeps receiving frames,
   // but every frame read while muted is replaced with zeros before it leaves
   // the page. Stopping the frames instead would end the session: the
@@ -165,6 +192,10 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
   onEndpointRef.current = onEndpoint
   const onDownloadRef = useRef(onDownload)
   onDownloadRef.current = onDownload
+  const keepDrainRef = useRef(keepDrainOnUnmount)
+  keepDrainRef.current = keepDrainOnUnmount
+  const onStoppedRef = useRef(onStopped)
+  onStoppedRef.current = onStopped
 
   const endCaptureOnce = useCallback((notify = true) => {
     if (captureStoppedRef.current) return
@@ -205,9 +236,15 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     onDeviceRef.current?.('', '')
     setRecording(false)
     setDraining(false)
-  }, [endCaptureOnce])
+  }, [endCaptureOnce, setDraining])
 
-  useEffect(() => () => { cleanup(false) }, [cleanup])
+  // The microphone is already released once capture stops, so a drain the
+  // caller takes over keeps only the socket and the final decode running; the
+  // socket's own close and timeouts still end it.
+  useEffect(() => () => {
+    if (drainingRef.current && wsRef.current && keepDrainRef.current?.()) return
+    cleanup(false)
+  }, [cleanup])
 
   /** Send the stop frame and hand the socket to the backend to drain. */
   const commitStop = useCallback((ws: WebSocket) => {
@@ -272,7 +309,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       // socket and the retained PCM. Nothing is being recorded while it runs.
       armPreReadyWait(ws)
     }
-  }, [cleanup, endCaptureOnce, armPreReadyWait])
+  }, [cleanup, endCaptureOnce, armPreReadyWait, setDraining])
 
   const start = useCallback(async () => {
     if (!streamingSupported || wsRef.current) return false
@@ -352,14 +389,16 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // Transcribe partials cover only the current unstable utterance;
           // emit accumulated finals + current partial so the UI grows
           // monotonically instead of flickering between utterances.
-          onPartialRef.current(joinTranscript([...finalsRef.current, text]))
+          const parts = [...finalsRef.current, text]
+          onPartialRef.current(joinTranscript(parts), { parts, finals: finalsRef.current.length })
         }
         else if (msg.type === 'final') {
-          if (msg.text) finalsRef.current.push(msg.text)
+          finalsRef.current.push(msg.text || '')
           lastPartial = ''  // this partial has been finalized by Transcribe
           // Re-emit so UI reflects the new committed segment even if no
           // follow-up partial arrives (e.g. user stops mid-silence).
-          onPartialRef.current(joinTranscript(finalsRef.current))
+          const parts = [...finalsRef.current]
+          onPartialRef.current(joinTranscript(parts), { parts, finals: parts.length })
         } else if (msg.type === 'error') {
           // Keyed off `code`, not `message`: the backend's message is advisory
           // English and this UI renders in 12 languages. It reaches a state of its
@@ -367,7 +406,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // failed session has no finals to deliver -- from clearing the one
           // explanation the user got.
           reportedError = true
-          if (!captureStoppedRef.current) dispatchMcNotification(DICTATION_STOPPED_KIND)
+          if (!captureStoppedRef.current) announceStopped(onStoppedRef.current)
           onErrorRef.current?.(
             streamErrorMessage(String(msg.code || ''), String(msg.message || '')) ||
             i18nT('hooks.useStreamingStt.stt_error'),
@@ -447,13 +486,15 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       if (session.cancelled || superseded) { if (isCurrent) cleanup(); return }
       // Finals commit earlier utterances; a last partial belongs to the next
       // unfinished utterance and must survive an interrupted connection too.
-      const combined = joinTranscript([...finalsRef.current, lastPartial])
+      const parts = [...finalsRef.current, lastPartial]
+      const combined = joinTranscript(parts)
+      const transcript = { parts, finals: parts.length }
       if (!captureStoppedRef.current) {
-        dispatchMcNotification(DICTATION_STOPPED_KIND)
+        announceStopped(onStoppedRef.current)
         if (!reportedError) onErrorRef.current?.(i18nT('hooks.useStreamingStt.stt_connection_lost'))
       }
-      if (combined) onFinalRef.current(combined)
-      else onPartialRef.current('')  // clear any dangling partial when nothing transcribed
+      if (combined) onFinalRef.current(combined, transcript)
+      else onPartialRef.current('', transcript, true)  // clear any dangling partial when nothing transcribed
       if (isCurrent) cleanup()
     }
 
@@ -549,7 +590,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       buffer.push(chunk)
       bufferedBytes += chunk.byteLength
       if (bufferedBytes >= MAX_BUFFERED_BYTES && !captureStoppedRef.current) {
-        dispatchMcNotification(DICTATION_STOPPED_KIND)
+        announceStopped(onStoppedRef.current)
         stop()
       }
     }
@@ -581,7 +622,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       }
     }).catch(() => { /* onclose delivers the transcript and owns teardown */ })
     return true
-  }, [cleanup, commitStop, sampleRef, stop, armPreReadyWait])
+  }, [cleanup, commitStop, sampleRef, stop, armPreReadyWait, setDraining])
 
 
   /**

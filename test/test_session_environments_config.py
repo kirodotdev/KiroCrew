@@ -24,7 +24,6 @@ _BASE_CONFIG = {
 _DEFAULTS = {
     "sprites_profiles": [],
     "boxd_profiles": [],
-    "kiro_cloud_profiles": [],
     "default_profile": "",
     "stop_on_shutdown": True,
 }
@@ -187,7 +186,6 @@ class TestLoader:
             "profiles": [_profile("a")],
             "sprites_profiles": [],
             "boxd_profiles": [],
-            "kiro_cloud_profiles": [],
             "default_profile": "",
             "stop_on_shutdown": True,
         }
@@ -199,6 +197,41 @@ class TestLoader:
         assert stored["session_environments"] == section
         assert stored["an_edition_section"] == {"keep": "me"}
         assert KiroCrewConfig.load().to_dict()["session_environments"] == section
+
+    def test_a_saved_kiro_cloud_list_loads_and_saves(self, config_file):
+        """Kiro Cloud Sessions was removed: a config that still holds its list
+        loads and saves without an error and offers none of it. (The dashboard's
+        section write drops the key; see test_session_environments_config_api.)"""
+        _write_section(
+            config_file,
+            {
+                "coder_url": "",
+                "profiles": [_profile("a")],
+                "kiro_cloud_profiles": [{"id": "cloud", "name": "C", "repositories": []}],
+                "default_profile": "cloud",
+            },
+        )
+        cfg = KiroCrewConfig.load()
+        env = cfg.session_environments
+        assert not hasattr(env, "kiro_cloud_profiles")
+        # The default named a removed profile: it reads as this machine.
+        assert env.default_profile == ""
+        cfg.save()
+        assert not hasattr(KiroCrewConfig.load().session_environments, "kiro_cloud_profiles")
+
+    def test_an_active_profile_reusing_a_removed_id_keeps_the_default(self, config_file):
+        """A default an active profile also names (set with the CLI, say, while the
+        removed list is still on disk) names that profile, not this machine."""
+        _write_section(
+            config_file,
+            {
+                "coder_url": "https://c.example.com",
+                "profiles": [_profile("cloud")],
+                "kiro_cloud_profiles": [{"id": "cloud", "name": "C", "repositories": []}],
+                "default_profile": "cloud",
+            },
+        )
+        assert KiroCrewConfig.load().session_environments.default_profile == "cloud"
 
     def test_lenient_load_keeps_valid_parts(self, config_file):
         section = {

@@ -17,6 +17,14 @@ differs) and restores the whole group otherwise, with no per-peer rollback contr
 been read back yet) are held the same way, so a value set through one alias is the
 value every alias saves.
 
+So is the agent binding, :data:`AGENT_UNIT`: the agent, the namespace it was picked
+in, the conductor stamp, the workspace and the memory store. It moves as one unit: a
+joining tab takes a live peer's unit when that peer holds an agent, and gives a peer
+that holds none its own when it holds one (a member DM tab always gives the unit it read).
+The model choice, :data:`MODEL_UNIT`, is shared the same way with its pick counters: a
+joining tab takes a live peer's unit once the peer chose or read one, and gives a peer
+that has done neither its own.
+
 :func:`bind_transcript` is the one place a slot's binding is chosen. Call it after
 anything that can change the slot's history key.
 """
@@ -27,6 +35,25 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+
+#: The agent binding a switch commits and a turn resolves together, so its fields
+#: join, leave and seed from the saved line as one unit, never field by field.
+AGENT_UNIT = ("agent", "agent_kind", "crew_mode_agent", "workspace", "memory_store")
+#: The model choice every tab on the conversation runs: the model with its routing
+#: flag, the reasoning effort with its overlay mark, the pick counters and deferred
+#: pick compared against them, and whether the unit was chosen. One unit, like the agent's.
+MODEL_UNIT = (
+    "model",
+    "jev_route",
+    "reasoning_effort",
+    "effort_overlay_clear",
+    "model_pick_gen",
+    "effort_pick_gen",
+    "deferred_model_switch_key",
+    "turn_pick_gen",
+    "model_runtime_pick_gen",
+    "model_set",
+)
 
 
 class TranscriptBinding:
@@ -41,6 +68,21 @@ class TranscriptBinding:
         "autocompact_set",
         "turn_timeout_secs",
         "turn_timeout_hydrated",
+        "agent",
+        "agent_kind",
+        "crew_mode_agent",
+        "workspace",
+        "memory_store",
+        "model",
+        "jev_route",
+        "reasoning_effort",
+        "effort_overlay_clear",
+        "model_pick_gen",
+        "effort_pick_gen",
+        "deferred_model_switch_key",
+        "turn_pick_gen",
+        "model_runtime_pick_gen",
+        "model_set",
     )
 
     def __init__(
@@ -75,6 +117,54 @@ class TranscriptBinding:
         # Whether anything read the limit from the transcript or set it, a clear
         # included. Until then every save carries the on-disk value forward.
         self.turn_timeout_hydrated = turn_timeout_hydrated
+        # The agent unit. ``agent_kind`` is the namespace ``agent`` was chosen in:
+        # "member" (a configured crew), "template" (a shared provider template), or
+        # "" when chosen by name alone or restored; display provenance for the
+        # picker, never an authorization input. ``crew_mode_agent`` is the agent
+        # Crew Mode turned on with ("" when the chat never turned it on), stamped by
+        # the switch (``crew_mode.stamp_for_switch``), so the chat stays in Crew Mode
+        # after ``agent.crew_mode_agent`` changes. ``memory_store`` is the crew's
+        # memory silo, "" for the global store: slot-owned metadata, so a save that
+        # could not name it would return the session to the global store.
+        self.agent = ""
+        self.agent_kind = ""
+        self.crew_mode_agent = ""
+        self.workspace = "default"
+        self.memory_store = ""
+        # The model unit. ``model`` is a provider model id, "" to follow the default.
+        # ``jev_route`` is the owner's "Auto (decision model)" pick
+        # (``decisions.points.model_route``): a flag beside ``model``, never a
+        # sentinel in it, since a value no provider advertises would need a filter
+        # at every reader of ``model``. Any concrete pick clears it, and it is never
+        # read back from the agent-editable saved line. ``reasoning_effort`` is ""
+        # (provider default) or one of ``effort.EFFORT_LEVELS``, pushed live as
+        # ``session/set_config_option`` on the backends in
+        # ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION`` and as ``/effort`` on kiro-cli;
+        # ``effort_overlay_clear`` marks a Default recorded with no live clear, so
+        # the next spawn removes the model's level from the workspace cli.json
+        # (``chat_turn.effort_overlay_mark``).
+        self.model = ""
+        self.jev_route = False
+        self.reasoning_effort = ""
+        self.effort_overlay_clear = False
+        # Bumped only by explicit set-model surfaces, never by the provider backfill,
+        # so the fallback restore probe tells a person's pick from a heal.
+        self.model_pick_gen = 0
+        # Bumped by every write that changes the level, so a queued session_set_model
+        # effort sees that a newer choice landed even when it returned to its level.
+        self.effort_pick_gen = 0
+        # The session a pick made during a turn could not move; the turn boundary
+        # lands the pick there. Runtime only: a restart starts on ``model`` anyway.
+        self.deferred_model_switch_key = ""
+        # The pick generation the last turn ran under: a later one is a pick the
+        # session has not run yet.
+        self.turn_pick_gen = 0
+        # The generation a runtime write produced (the provider-switch clear), or
+        # None: a reader that treats a moved generation as a person's pick skips it.
+        self.model_runtime_pick_gen: int | None = None
+        # Whether the unit was chosen: written through a tab, or read from a readable
+        # saved line, "" included. A tab's constructor model is not a choice.
+        self.model_set = False
 
 
 def write_project(binding: TranscriptBinding, value: str) -> None:
@@ -123,7 +213,10 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
     * Another live slot on the same history key: adopt that slot's binding. The live
       peer wins, because it holds the value the shared session runs with, except
       where it holds nothing yet: the joiner's directory, threshold or turn time
-      limit then fills it.
+      limit then fills it, and a joiner that holds an agent gives a peer holding
+      none its whole agent unit. A member DM tab always gives its unit: it read the
+      member's own saved settings, which a result tab beside it may lack. A joiner
+      whose model unit is chosen gives it, whole, to a peer whose unit is not.
     * No live peer, but the slot's binding is still held by a slot on another key (it
       just left an alias group): give it a private copy. It keeps its value and stops
       affecting the group it left.
@@ -164,6 +257,11 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
                 # takes the joiner's.
                 shared.turn_timeout_secs = own.turn_timeout_secs
                 shared.turn_timeout_hydrated = True
+            if _member_dm(slot) or (own.agent and not shared.agent):
+                _copy_unit(own, shared, AGENT_UNIT)
+            if own.model_set and not shared.model_set:
+                # A peer that never chose or read a model takes the joiner's, whole.
+                _copy_unit(own, shared, MODEL_UNIT)
             slot._binding = shared
             if seeded:
                 _reset_if_running(state, slot)
@@ -177,9 +275,12 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
                 if pending == effective_session_key(slot):
                     slot._pending_reset_history_key = pending
                     slot._pending_reset_clears_cwd = other._pending_reset_clears_cwd
+                    slot._pending_reset_project_only = getattr(
+                        other, "_pending_reset_project_only", False
+                    )
             return
     if any(other._binding is slot._binding for other in live):
-        slot._binding = TranscriptBinding(
+        private = TranscriptBinding(
             project=slot._binding.project,
             assigned=slot._binding.assigned,
             picked=slot._binding.picked,
@@ -188,6 +289,20 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
             turn_timeout_secs=slot._binding.turn_timeout_secs,
             turn_timeout_hydrated=slot._binding.turn_timeout_hydrated,
         )
+        _copy_unit(slot._binding, private, AGENT_UNIT)
+        _copy_unit(slot._binding, private, MODEL_UNIT)
+        slot._binding = private
+
+
+def _copy_unit(source: TranscriptBinding, target: TranscriptBinding, unit: tuple[str, ...]) -> None:
+    for name in unit:
+        setattr(target, name, getattr(source, name))
+
+
+def _member_dm(slot: Any) -> bool:
+    from kiro_crew.members import DM_SLOT_MODE
+
+    return getattr(slot, "mode", "") == DM_SLOT_MODE
 
 
 def _peers(state: Any, slot: Any) -> list[Any]:
@@ -218,6 +333,108 @@ def live_project_outranks_disk(state: Any, slot: Any) -> bool:
     return binding.assigned and bool(_peers(state, slot))
 
 
+def live_agent_outranks_disk(state: Any, slot: Any) -> bool:
+    """Whether a live alias holds an agent unit that a seed from the saved line must not replace.
+
+    Asked once, before the seed writes its first field, so the line's unit applies
+    whole or not at all. A member DM tab's own read always applies: the unit it reads
+    is the one it gives the group (:func:`bind_transcript`).
+    """
+    binding = getattr(slot, "_binding", None)
+    if not isinstance(binding, TranscriptBinding) or _member_dm(slot):
+        return False
+    return bool(binding.agent) and bool(_peers(state, slot))
+
+
+def live_model_outranks_disk(state: Any, slot: Any) -> bool:
+    """Whether a live alias holds a chosen model unit a seed from the saved line must not replace.
+
+    Asked once, before the seed writes its first field, so the line's model, effort
+    and overlay mark apply together or not at all. A lone tab reads the line.
+    """
+    binding = getattr(slot, "_binding", None)
+    if not isinstance(binding, TranscriptBinding):
+        return False
+    return binding.model_set and bool(_peers(state, slot))
+
+
+def mark_model_read(slot: Any) -> None:
+    """Record that *slot*'s model unit was read from a saved line, a "" model included."""
+    binding = getattr(slot, "_binding", None)
+    if isinstance(binding, TranscriptBinding):
+        binding.model_set = True
+
+
+def binding_tabs(state: Any, slot: Any) -> tuple[Any, ...]:
+    """*slot* and every other live tab holding its binding: the tabs one pick acts for."""
+    return (slot, *_peers(state, slot))
+
+
+def fallback_serves_binding(state: Any, slot: Any) -> bool:
+    """Whether a throttle or refusal fallback record sits on any tab holding *slot*'s binding.
+
+    The records stay per tab while the pick generation is shared, so a writer that
+    bumps the generation through one tab reads them all: otherwise the restore on the
+    tab holding a record reads the bump as a pick and leaves the session on the fallback.
+    *slot*'s own record counts; another tab's only while its generation snapshot is
+    the shared one, as a record a later pick superseded is dropped unrestored at its
+    tab's next turn.
+    """
+    if slot._active_fallback_model or slot._refusal_fallback_primary:
+        return True
+    return any(
+        (tab._active_fallback_model and tab._fallback_pick_gen == slot._model_pick_gen)
+        or (tab._refusal_fallback_primary and tab._refusal_pick_gen == slot._model_pick_gen)
+        for tab in _peers(state, slot)
+    )
+
+
+def agent_holders(state: Any) -> list[TranscriptBinding]:
+    """The live bindings that hold an agent, read before a tab that may join one is built.
+
+    Read before the tab exists, so its own constructor agent does not count: a tab
+    that then joins one of them (:func:`joined_agent_holder`) holds a live unit that a
+    seed from the saved line must not replace, as it may be newer than the line.
+    """
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return []
+    return [
+        binding
+        for other in list(slots.values())
+        if isinstance(binding := getattr(other, "_binding", None), TranscriptBinding)
+        and binding.agent
+    ]
+
+
+def joined_agent_holder(slot: Any, held: list[TranscriptBinding]) -> bool:
+    """Whether *slot* holds one of the bindings :func:`agent_holders` returned."""
+    binding = getattr(slot, "_binding", None)
+    return any(binding is other for other in held)
+
+
+def seed_surfaced_unit(slot: Any, line: dict, held: list[TranscriptBinding]) -> None:
+    """Seed the rest of a surfaced channel tab's agent unit from its *line*.
+
+    The tab was built with the line's agent; this adds the namespace, the conductor
+    stamp, the workspace and the store, read as a History reopen reads them. Skipped
+    whole when the tab joined a live agent's unit (*held* is :func:`agent_holders`
+    read before the tab was built), as the line's agent the tab was built with
+    already gave way to that unit at the join.
+    """
+    if joined_agent_holder(slot, held):
+        return
+    if line.get("agent_kind") in ("member", "template"):
+        slot.agent_kind = line["agent_kind"]
+    stamp = line.get("crew_mode_agent")
+    if isinstance(stamp, str) and stamp:
+        slot.crew_mode_agent = stamp
+    if line.get("workspace"):
+        slot.workspace = line["workspace"]
+    if line.get("memory_store"):
+        slot.memory_store = str(line["memory_store"])
+
+
 def _reset_if_running(state: Any, slot: Any) -> None:
     """Arm the deferred reset when the group's directory moved under a live session.
 
@@ -242,12 +459,17 @@ def arm_project_reset(state: Any, slot: Any, key: str, *, clears_cwd: bool = Fal
 
     A project change on one alias is the group's change, and the aliases run one
     session. A peer whose own flag stayed clear would reuse the process in the old
-    directory while its turn describes the new one. The reset is spent only on a real
-    teardown, so a second consume after the first one costs at most a cold start.
-    *clears_cwd* marks a reset armed by a project clear, so whichever alias consumes
-    it retracts the stored cwd again; any other arm sets a project and drops the mark.
+    directory while its turn describes the new one. The reset is spent on a real
+    teardown, or with none once the session already runs in the chat's project and
+    only project changes armed it (``_pending_reset_project_only``, kept here only
+    when no other reset was owed). *clears_cwd* marks a reset armed by a project
+    clear, so whichever alias consumes it retracts the stored cwd again; any other
+    arm sets a project and drops the mark.
     """
     for target in (slot, *_peers(state, slot)):
+        nothing_owed = getattr(target, "_pending_reset_history_key", None) is None
+        only_projects = getattr(target, "_pending_reset_project_only", False)
+        target._pending_reset_project_only = nothing_owed or only_projects
         target._pending_reset_history_key = key
         target._pending_reset_clears_cwd = clears_cwd
 

@@ -1,0 +1,106 @@
+name: Crew SDK
+
+# The Crew API clients (TypeScript and Rust in packages/crew-sdk, Python in
+# packages/kirocrew-client-py) are generated from the OpenAPI in
+# docs/request-for-change/assets/crew-api/. This run regenerates all three with
+# the pinned generators and fails when the checked-in code differs (the spec
+# changed and nobody regenerated, or generated code was edited by hand), then
+# type-checks the TypeScript client and runs its offline tests, and checks the
+# Rust client's format, lint, offline tests and minimum Rust version;
+# client-py.yml tests the Python client. test/test_crew_sdk_spec.py is the
+# part of the same check that runs in the backend suite of every PR.
+# Path-scoped: a change that touches neither the package, the OpenAPI nor this
+# file cannot change its result. Nothing here publishes the package.
+
+on:
+  pull_request:
+    paths:
+      - "packages/crew-sdk/**"
+      - "packages/kirocrew-client-py/kirocrew_client/_generated/**"
+      - "docs/request-for-change/assets/crew-api/**"
+      - ".github/workflows/crew-sdk.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/crew-sdk/**"
+      - "packages/kirocrew-client-py/kirocrew_client/_generated/**"
+      - "docs/request-for-change/assets/crew-api/**"
+      - ".github/workflows/crew-sdk.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-sdk-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's superseded revision is cancelled; a push to main is not.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typescript:
+    name: crew-sdk (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/crew-sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # cargo installs the pinned cargo-typify, which writes the Rust types and
+      # formats them with rustfmt. Same toolchain action and pin as the
+      # kc_native lane in ci.yml.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Generated code matches the OpenAPI
+        run: tools/regenerate.sh --check
+      - name: Install
+        working-directory: packages/crew-sdk/typescript
+        run: npm ci --no-audit --no-fund
+      - name: Type-check
+        working-directory: packages/crew-sdk/typescript
+        run: npm run typecheck
+      - name: Offline tests
+        working-directory: packages/crew-sdk/typescript
+        run: npm test
+
+  rust:
+    name: crew-sdk (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/crew-sdk/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Offline tests
+        run: cargo test --locked
+      - name: Builds without TLS and with the platform's TLS
+        run: |
+          cargo check --locked --no-default-features
+          cargo check --locked --no-default-features --features native-tls
+      # rust-version in Cargo.toml is a promise to users; build on that exact toolchain.
+      - name: Minimum Rust version
+        run: |
+          MSRV=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$MSRV" --profile minimal
+          cargo "+$MSRV" check --locked --all-targets

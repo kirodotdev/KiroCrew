@@ -878,8 +878,6 @@ def _shared_sync_embed(
     key = (backend.model_id, text)
     flight_key = (id(backend), text)
     work = _work_for_priority(priority)
-    if work.expired():
-        return None
     stripe = _sync_embed_stripes[hash(flight_key) % len(_sync_embed_stripes)]
     with stripe, _sync_embed_cache_lock:
         if _sync_embed_cache_backend is not backend:
@@ -887,8 +885,11 @@ def _shared_sync_embed(
             _sync_embed_cache_backend = backend
         cached = _sync_embed_cache.get(key)
         if cached is not None:
+            # A cache hit waits for nothing, so an expired deadline does not refuse it.
             _sync_embed_cache.move_to_end(key)
             return list(cached)
+        if work.expired():
+            return None
         flight = _sync_embed_flights.get(flight_key)
         owner = flight is None
         if flight is None:

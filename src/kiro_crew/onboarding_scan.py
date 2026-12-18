@@ -59,7 +59,7 @@ from kiro_crew.security import (
     is_sensitive_path,
     redact_with_findings,
 )
-from kiro_crew.user_json import MAX_DOCUMENT_NESTING
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.user_json import strip_json_comments as _strip_json5_comments
 from kiro_crew.user_json import strip_utf8_bom
 from kiro_crew.yaml_safe import NoAliasSafeLoader
@@ -71,33 +71,10 @@ class _NoAliasSafeLoader(NoAliasSafeLoader):
     The downstream secret/leaf traversal re-walks whatever the parse returns, so
     an alias-expanded "billion-laughs" config would explode there; refusing the
     alias at compose time keeps that vector closed while preserving full
-    indentation support.
-
-    PyYAML's composer recurses once per nested collection, flow or block. The
-    loader refuses a collection nested deeper than ``MAX_DOCUMENT_NESTING`` as it
-    starts, so the parse stays far from the recursion limit, where any finalizer
-    the garbage collector runs would fail for lack of stack.
+    indentation support. The shared base also refuses a collection nested
+    deeper than ``MAX_DOCUMENT_NESTING``, so the parse stays far from the
+    recursion limit.
     """
-
-    def __init__(self, stream: str) -> None:
-        super().__init__(stream)
-        self._collection_depth = 0
-
-    def compose_node(self, parent: Any, index: Any) -> Any:
-        if not self.check_event(yaml.events.SequenceStartEvent, yaml.events.MappingStartEvent):
-            return super().compose_node(parent, index)
-        if self._collection_depth >= MAX_DOCUMENT_NESTING:
-            raise yaml.composer.ComposerError(
-                None,
-                None,
-                f"found a collection nested deeper than {MAX_DOCUMENT_NESTING} levels",
-                self.peek_event().start_mark,
-            )
-        self._collection_depth += 1
-        try:
-            return super().compose_node(parent, index)
-        finally:
-            self._collection_depth -= 1
 
 
 def _load_no_alias_yaml(text: str) -> Any:
@@ -541,6 +518,9 @@ def _count_secret_fields(value: Any) -> int:
         count = 0
         for key, child in value.items():
             if _SECRET_KEY_RE.search(str(key)):
+                # An empty map or list under a secret-named key (`"env": {}`) holds no value.
+                if isinstance(child, (dict, list)) and not child:
+                    continue
                 count += max(1, _leaf_count(child))
             else:
                 count += _count_secret_fields(child)
@@ -626,7 +606,7 @@ def _read_toml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
         scan.diagnostic("settings", "toml_parser_unavailable", unsupported=True)
         return {}
     try:
-        result = _toml.loads(content.decode("utf-8", errors="strict"))
+        result = _toml.loads(strip_utf8_bom(content.decode("utf-8", errors="strict")))
     except ValueError:
         scan.diagnostic("settings", "invalid_config", failed=True)
         return {}
@@ -682,7 +662,8 @@ def _skill_package(
             scan.diagnostic("skills", "credential_bearing_skill")
             return None
         if path.name == "SKILL.md":
-            metadata, _ = _frontmatter(text)
+            screened_manifest = strip_utf8_bom(text)
+            metadata, _ = _frontmatter(screened_manifest)
             # ``_frontmatter`` maps ANY ``key:`` line (indented prose included,
             # last write wins) and stops at an indented ``---``, while the
             # loader honors only column-0 keys and closes only at a column-0
@@ -691,7 +672,7 @@ def _skill_package(
             # key rules; the ``triggers`` presence check on the map is kept as
             # an extra conservative layer (an indented mention only ever makes
             # the gate stricter).
-            if _column0_activation_declared(text) or "triggers" in metadata:
+            if _column0_activation_declared(screened_manifest) or "triggers" in metadata:
                 scan.diagnostic(
                     "skills",
                     "automatic_activation_excluded",
@@ -794,6 +775,7 @@ def _column0_activation_declared(text: str) -> bool:
     the loader's last-wins on duplicate keys, which only ever diverges in the
     conservative direction.
     """
+    text = strip_utf8_bom(text)
     if not text.startswith("---"):
         return False
     for line in text.splitlines()[1:]:
@@ -976,7 +958,7 @@ def _open_snapshot_db(
     connection: sqlite3.Connection | None = None
     try:
         try:
-            connection = sqlite3.connect(snapshot.absolute().as_uri() + "?mode=ro", uri=True)
+            connection = sqlite3.connect(read_only_uri(snapshot), uri=True)
         except (OSError, sqlite3.Error, ValueError):
             scan.diagnostic(category, "database_open_failed", failed=True)
             yield None

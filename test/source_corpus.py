@@ -299,8 +299,6 @@ def _fallback_walk() -> list[Path]:
     return found
 
 
-@functools.lru_cache(maxsize=1)
-@untraced()
 def repo_files() -> tuple[Path, ...]:
     """Every file the checkout CONTAINS, enumerated the way git sees it.
 
@@ -322,7 +320,17 @@ def repo_files() -> tuple[Path, ...]:
     Scope exclusions (``_vendor``, ``test/``, generated trees) stay in the
     CALLING gate: this says what the checkout holds, never what a gate polices.
     """
-    root = repo_root()
+    return _repo_files_under(repo_root())
+
+
+@functools.lru_cache(maxsize=1)
+@untraced()
+def _repo_files_under(root: Path) -> tuple[Path, ...]:
+    """:func:`repo_files` for *root*, memoised on it.
+
+    Keyed on the root, so a test that points :func:`repo_root` at a temporary
+    checkout is answered for that checkout, never from the memo of the real one.
+    """
     scratch = _run_scratch_roots(root)
     # What ``_is_run_scratch`` drops below is also handed to git as exclusions, so
     # ``--others`` does not WALK it first: a sweep's ``TMPDIR`` under the checkout

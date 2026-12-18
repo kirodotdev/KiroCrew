@@ -40,6 +40,7 @@ from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
     has_mate_config,
+    mate_id_of_file,
     source_agents_dir,
     write_mate_spec,
 )
@@ -51,7 +52,7 @@ from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: i
     carried_policy,
     carry_restrictions,
 )
-from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried
+from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried, object_form_hooks
 from kiro_crew.mate_worker import (
     MATE_CONDUCTOR_AGENT,
     MATE_WORKER_AGENT,
@@ -702,18 +703,16 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
     """``(event, entry)`` for every hook *spec* declares, each entry canonical."""
     hooks = spec.get("hooks")
     if isinstance(hooks, list):
-        # The array form: each entry names its own event (``trigger``, or ``event``).
-        return {
-            (
-                (
-                    str(e.get("trigger") or e.get("event") or "hook")
-                    if isinstance(e, dict)
-                    else "hook"
-                ),
-                _canon(e),
-            )
-            for e in hooks
-        }
+        # An array entry the worker fires alike reads as its object-form entry, one
+        # switched off as none (``object_form_hooks``); any other names its own
+        # event (``trigger``, or ``event``).
+        found: set[tuple[str, str]] = set()
+        for e in hooks:
+            twin = object_form_hooks([e])
+            named = (e.get("trigger") or e.get("event")) if isinstance(e, dict) else None
+            raw = {(str(named or "hook"), _canon(e))}
+            found |= raw if twin is None else _hook_entries({"hooks": twin})
+        return found
     if not isinstance(hooks, dict):
         return set()
     out: set[tuple[str, str]] = set()
@@ -1140,7 +1139,7 @@ def _governed_source(source_agent: str) -> dict[str, Any]:
         raw = agent_specs.load_agent_spec(source_agents_dir(source_agent), source_agent)
     except agent_specs.AgentSpecUnreadable as exc:
         raise MateConfigError(str(exc)) from exc
-    raw_prompt = raw.get("prompt")
+    raw_prompt = agent_specs.spec_prompt(raw)
     if not (isinstance(raw_prompt, str) and raw_prompt.strip()):
         # A prompt-less agent resolves to the engine's fallback text, which is
         # not something the agent carried, so it is no addition to the worker.
@@ -1225,7 +1224,7 @@ def _read_back(name: str) -> dict[str, Any]:
     """The written file as the worker merge reads it (``resolve_worker_spec``)."""
     mates_dir = paths_mod.mate_agents_dir()
     spec = agent_specs.load_agent_spec(mates_dir, name)
-    prompt = spec.get("prompt")
+    prompt = agent_specs.spec_prompt(spec)
     if isinstance(prompt, str) and prompt.strip():
         spec["prompt"] = agent_specs.resolve_prompt(spec, agent_id=name, agents_dir=mates_dir)
     else:
@@ -1253,9 +1252,9 @@ def repair_partial_platform_servers() -> list[str]:
     except OSError:
         return repaired
     for path in files:
-        name = path.stem
-        if is_mate_service_agent(name):
-            # The generated conductor and worker specs share the folder.
+        name = mate_id_of_file(path)
+        if not name or is_mate_service_agent(name):
+            # Not a Bot's own file; the generated conductor and worker specs share the folder.
             continue
         try:
             with agents_spec_lock(path.parent):

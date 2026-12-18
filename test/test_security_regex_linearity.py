@@ -28,9 +28,7 @@ import pytest
 
 from kiro_crew.security import is_sensitive_path, redact_credentials
 
-# ─────────────────────────────────────────────────────────────────────────────
 # redact_credentials pass 1 -- single sub() must be byte-identical
-# ─────────────────────────────────────────────────────────────────────────────
 
 # (input, expected_redacted_text, expected_warnings) captured from the
 # pre-change loop implementation. Secret-shaped fixtures are written as adjacent
@@ -127,9 +125,7 @@ def test_pass1_warnings_still_carry_no_secret_bytes() -> None:
     assert "Redacted credential pattern" in joined
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # sensitive-path verdicts -- zero change (DENY surface)
-# ─────────────────────────────────────────────────────────────────────────────
 
 SENSITIVE_PATH_GOLDEN: list[tuple[str, bool]] = [
     ("~/.aws/credentials", True),

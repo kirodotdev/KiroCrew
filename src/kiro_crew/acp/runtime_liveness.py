@@ -10,7 +10,8 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_pending_init_notifications``,
-``_delegate_launch_failure_message``, ``_kas_extract_server_path``, ``_pending_requests``,
+``_delegate_launch_failure_message``, ``_kas_extract_server_path``,
+``_launcher_transient_refusal``, ``_pending_requests``,
 ``_routed_requests``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
 ``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
@@ -342,9 +343,21 @@ def has_active_or_initializing_sessions(self: AcpRuntime) -> bool:
     than killed, so no caller has to absorb that window with a respawn.
     The init scope opens before ``create_session``'s admission gate, so a
     claim still queued behind the gate already counts.
+
+    The scope closes when ``session/new`` answers, and the queue is registered
+    only after the harness's ``after_session_start`` round trip (codex's helper
+    ``/rename``, claude's mode pin). A session the host has created but no caller
+    holds a handle for yet (``_unclaimed_new_sessions``) is counted too, so that
+    gap does not read idle either. Such an id stays counted until
+    ``create_session`` returns its handle or ``terminate_session`` tears it down,
+    which also covers the teardown round trip of a late or probe session.
     """
 
-    return bool(self._session_queues) or self._session_inits_in_flight > 0
+    return (
+        bool(self._session_queues)
+        or self._session_inits_in_flight > 0
+        or bool(self._unclaimed_new_sessions)
+    )
 
 
 def saw_not_logged_in(self: AcpRuntime) -> bool:
@@ -439,7 +452,7 @@ def delegate_launch_failure_text(self: AcpRuntime) -> str | None:
 
 
 def redacted_stderr_tail(self: AcpRuntime) -> str:
-    """The retained stderr lines, newline-joined and redacted.
+    """The retained stderr lines, newline-joined and redacted, for a reader to classify.
 
     A SEPARATE reader from :meth:`death_summary`, which exists to be read by a
     person: it folds the same lines onto one line behind a ``returncode``
@@ -447,7 +460,8 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
     test -- sees nothing in that shape, so it needs the lines as lines.
 
     Redacted like every other path out of this buffer: child stderr is
-    untrusted subprocess output that can echo a credential. Empty for a
+    untrusted subprocess output that can echo a credential. A line a reader
+    publishes from it goes through :meth:`shown_stderr_line`. Empty for a
     restricted session, which retains nothing.
     """
     if not self._stderr_lines:
@@ -457,6 +471,20 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
 
     tail = redact(tail)
     return tail
+
+
+def shown_stderr_line(self: AcpRuntime, line: str) -> str:
+    """*line*, matched in :meth:`redacted_stderr_tail`, with a key wrapped across lines masked.
+
+    The tail is redacted joined with newlines, so a key the child wrapped across two
+    lines can leave a half in the line; the line is quoted from
+    ``join_redacting_wrapped`` instead (``stderr_tail.shown_line``).
+    """
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+    from kiro_crew.security import redact
+
+    shown = redact(join_redacting_wrapped(self._stderr_lines))
+    return shown_line(self.redacted_stderr_tail(), shown, line)
 
 
 async def _exit_watch_loop(self: AcpRuntime) -> None:
@@ -582,11 +610,14 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     # both sinks below are real -- the reason travels to the session card and
     # the SEL, the debug line lands in the gateway log -- so redact before
     # either, and before any cut, which then cannot split a secret into a
-    # half the redactor fails to recognise.
+    # half the redactor fails to recognise. A secret the child wrapped across
+    # two lines is one such split, so what is shown is redacted rejoined first.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
     from kiro_crew.security import redact
 
     tail = redact(tail)
-    last = next((ln for ln in reversed(tail.splitlines()) if ln.strip()), "")
+    shown = redact(join_redacting_wrapped(self._stderr_lines))
+    last = next((ln for ln in reversed(shown.splitlines()) if ln.strip()), "")
     if last:
         logger.debug(
             "AcpRuntime (PID %s) exit stderr tail: %s",
@@ -597,6 +628,7 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     if cause is None:
         return reason
     evidence, hint = cause
+    evidence = shown_line(tail, shown, evidence)
     # The signature was matched on the whole line, so a cause past the cap
     # still earns its slot; only the EVIDENCE is cut. The hint is appended
     # after the cut so a long line cannot push the operator's pointer out of
@@ -849,9 +881,9 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     at the moment of a probe taken under the bare file's own lock -- a live
     holder of the number keeps its line. On POSIX, the root's own lines only: a
     descendant that outlived the root is reparented and still running, and
-    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows a
-    descendant has no such line, so the confirmed exit drains the root's
-    exact-handle tree and its job instead, which also retires the root's lines.
+    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows the
+    confirmed exit drains the root's exact-handle tree and its job instead, which
+    also reaches a member no line names and retires the root's lines.
 
     Offloaded to a thread because the untrack takes the file locks the sweep
     contends for, and this runs on the event loop.
@@ -890,10 +922,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
     if platform_compat.IS_WINDOWS:
-        # A Windows descendant gets no registry line of its own, so the sweep
-        # cannot reap what the root left running. Drain the tree the way
-        # ``_kill_inner`` does; the drain retires the root's tracking under its
-        # pin, and a drain it cannot confirm keeps the pins for the sweep.
+        # A sweep ends only the descendants a line names, so drain the whole tree
+        # now the way ``_kill_inner`` does, its job included; the drain retires the
+        # root's tracking under its pin, and a drain it cannot confirm keeps the
+        # pins for the sweep.
         try:
             await platform_compat.terminate_windows_asyncio_tree(process)
         except platform_compat.WindowsTreeDrainPending as exc:
@@ -1002,6 +1034,21 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                     found = kas_extract_repair.server_path_from_stderr(text)
                     if found:
                         self._kas_extract_server_path = found
+                # The Linux launcher's own refusal of this start, latched in the same
+                # window and whatever ``recording_allowed`` says, when its classification
+                # calls it ``transient``: the start retry
+                # (``runtime_spawn_entry._spawn_admitted_rederiving_once``) reads this,
+                # so a temporary or incognito session takes the same one retry.
+                if (
+                    text.startswith("sandbox:")
+                    and not self._first_session_ready
+                    and not getattr(self, "_launcher_transient_refusal", "")
+                ):
+                    from kiro_crew.sandbox import launcher_refusal
+
+                    refusal = launcher_refusal(text)
+                    if refusal is not None and refusal[0] == "transient":
+                        self._launcher_transient_refusal = refusal[1]
                 # Same sink and the same pre-initialize window again: kiro-cli
                 # prints its refusal of the v3 engine before ``initialize`` and
                 # exits, so the line names this child's startup and nothing later.

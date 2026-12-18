@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { FileText, FilePen, Diff, FolderTree } from 'lucide-react'
 import type { SessionFile } from '../../api/client/files'
+import { refetchWhileFailed } from '../../api/queryClient'
 import { useSessionFilesClient } from './sessionFilesClient'
 import ErrorNotice from '../../components/ErrorNotice'
 import { EmptyState } from '../../components/ui'
@@ -10,11 +11,12 @@ import Clickable from '../../components/Clickable'
 import { fmtRelative } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
+import { useHeldReadError } from '../../utils/queryReadFailed'
 import { pathBasename, relativeToRoot, stripTrailingSeparators } from '../../utils/pathBasename'
 
 /** How often the open list re-reads. The server answers from a per-transcript
  *  cache of paths only, so a poll is a stat per listed file, not a transcript read. */
-const SESSION_FILES_POLL_MS = 5_000
+export const SESSION_FILES_POLL_MS = 5_000
 
 /** The query both the list and the tab header read; one request serves both. */
 export function useSessionFiles(slot: string | null | undefined, active: boolean) {
@@ -23,7 +25,7 @@ export function useSessionFiles(slot: string | null | undefined, active: boolean
     queryKey: ['session-files', slot ?? ''],
     queryFn: () => client.sessionFiles(slot ?? ''),
     enabled: !!slot && active,
-    refetchInterval: q => (q.state.error ? false : SESSION_FILES_POLL_MS),
+    refetchInterval: q => (q.state.error ? refetchWhileFailed(q) : SESSION_FILES_POLL_MS),
     refetchOnWindowFocus: true,
     retry: false,
     staleTime: 2_000,
@@ -62,7 +64,12 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
 }) {
   const { t } = useTranslation()
   const client = useSessionFilesClient()
-  const { data, error, isPending, refetch } = useSessionFiles(slot, active)
+  const filesRead = useSessionFiles(slot, active)
+  const { data, isPending, refetch } = filesRead
+  // Held through the 30s re-read of a failed list, which clears `error` and
+  // returns to pending while it runs: keyed on `error`, the notice would give way to
+  // the loading line for each re-read.
+  const { failed, error } = useHeldReadError(filesRead)
   const files: SessionFile[] = Array.isArray(data?.files) ? data.files : []
 
   // A recorded change that could not be read, said as itself: opening the
@@ -99,7 +106,7 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
     onFileOpen(path, true)
   }
 
-  if (error) {
+  if (failed) {
     return (
       <div className="flex flex-col items-start gap-1.5 px-3 py-3">
         <ErrorNotice

@@ -62,7 +62,7 @@ def test_a_restricted_host_without_the_profile_is_told_the_command_and_that_it_n
     notice = _notice(tmp_path, "1\n", profile=False)
 
     assert "agents cannot run until Kiro Crew's AppArmor profile is installed" in notice
-    assert "kirocrew service install    # needs sudo" in notice
+    assert "kirocrew service install    # asks for sudo itself" in notice
 
 
 @pytest.mark.parametrize(

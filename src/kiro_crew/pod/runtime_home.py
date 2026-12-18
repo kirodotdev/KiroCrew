@@ -15,14 +15,13 @@ import contextlib
 import errno
 import json
 import os
-import shutil
 import stat
 import sys
 import time
 import urllib.parse
 from pathlib import Path
 
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew import seed as seed_mod
 from kiro_crew import user_json
 from kiro_crew.atomic_write import atomic_write_at
@@ -710,9 +709,9 @@ def _runtime_auth_store_mappings() -> tuple[StoreMapping, ...]:
 _RUNTIME_AUTH_STORE_FILE_CAP = 512
 
 
-#: Where kiro-cli 3 unpacks its engine, at a store's root. Never staged: it outgrows the
-#: cap, kiro-cli unpacks it again when absent, and a partial copy fails at boot.
-_RUNTIME_ENGINE_DIR = "kas"
+#: Where kiro-cli 3 unpacks its engine at a store's root (``runtime`` from 3.10). Never
+#: staged: each outgrows the cap, kiro-cli unpacks it again when absent, a partial copy fails.
+_RUNTIME_ENGINE_DIRS: tuple[str, ...] = ("kas", "runtime")
 
 
 #: Filename suffixes that make a staged file a SQLite DATABASE rather than bytes to
@@ -902,8 +901,8 @@ def _stage_runtime_auth_store(os_home: Path, mapping: StoreMapping) -> int:
     reports. The whole tree is mirrored rather than a chosen filename, because this
     store's internal layout is the runtime's own contract (kiro-cli resolves its
     token from it through the ``dirs`` crate) and guessing a name is what made the
-    SSO-cache staging a silent no-op in an earlier revision. The engine directory,
-    :data:`_RUNTIME_ENGINE_DIR`, is left out: kiro-cli unpacks it itself.
+    SSO-cache staging a silent no-op in an earlier revision. The engine directories,
+    :data:`_RUNTIME_ENGINE_DIRS`, are left out: kiro-cli unpacks them itself.
     """
     source_root = mapping.source
     parts = mapping.staged_relative.parts
@@ -930,8 +929,8 @@ def _stage_runtime_auth_store(os_home: Path, mapping: StoreMapping) -> int:
             pinned_fs.close_all(fds[1:])
             del fds[1:]
             rel = Path(dirpath).relative_to(source_root)
-            if not rel.parts and _RUNTIME_ENGINE_DIR in dirnames:
-                dirnames.remove(_RUNTIME_ENGINE_DIR)
+            if not rel.parts:
+                dirnames[:] = [d for d in dirnames if d not in _RUNTIME_ENGINE_DIRS]
             # Recreate this level under the pod home, pinned at every component.
             target = os_home
             try:
@@ -1206,8 +1205,8 @@ def _stage_runtime_auth_store_windows(os_home: Path, mapping: StoreMapping) -> i
     ``_snapshot_sqlite_pinned`` copies through ``dir_fd`` descriptors, and a
     per-file copy of a live database's file set cannot be consistent. A store
     whose token lives in a database therefore stages nothing and the pod boots
-    signed-out, which the boot-time viability probe reports. The engine directory,
-    :data:`_RUNTIME_ENGINE_DIR`, is left out here too.
+    signed-out, which the boot-time viability probe reports. The engine directories,
+    :data:`_RUNTIME_ENGINE_DIRS`, are left out here too.
 
     Returns the number of files staged, and never raises: an unreadable host
     store just means the pod prompts for sign-in inside itself.
@@ -1231,8 +1230,8 @@ def _stage_runtime_auth_store_windows(os_home: Path, mapping: StoreMapping) -> i
             # screened the traversal itself has already happened.
             dirnames[:] = [d for d in dirnames if not pinned_fs.is_reparse_point(Path(dirpath) / d)]
             rel = Path(dirpath).relative_to(source_root)
-            if not rel.parts and _RUNTIME_ENGINE_DIR in dirnames:
-                dirnames.remove(_RUNTIME_ENGINE_DIR)
+            if not rel.parts:
+                dirnames[:] = [d for d in dirnames if d not in _RUNTIME_ENGINE_DIRS]
             level_fds: list[int] = []
             target = os_home
             try:
@@ -1449,15 +1448,22 @@ def resolved_pod_home(cfg: PodConfig, name: str) -> Path:
         return runtime.pod_home(cfg, name)
 
 
-def orphan_homes(cfg: PodConfig) -> list[str]:
-    """Pod HOMEs left on disk with no live pod and no installed definition.
+def left_behind_homes(
+    cfg: PodConfig, *, live: set[str] | None = None, strict: bool = False
+) -> list[Path]:
+    """Pod HOMEs left on disk with no live pod and no installed definition, in use or not.
 
     Reachable on BOTH platforms, because neither reclaims from a post-stop service
-    hook any more (see :func:`stop_pod`): a pod that goes away without an explicit
-    ``down`` — a crash, a raw ``systemctl --user stop`` / ``launchctl bootout``, a
-    host reboot — leaves its isolated HOME behind. Reported rather than deleted so
-    the operator decides, and so the delete still routes through
-    :func:`cleanup_home`'s re-validation via ``kirocrew pod down <name>``.
+    hook (see :func:`stop_pod`): a pod that goes away without an explicit ``down``
+    (a crash, a raw ``systemctl --user stop`` / ``launchctl bootout``, a host
+    reboot) leaves its isolated HOME behind. :func:`orphan_homes` keeps the ones
+    nothing is seen using; ``pod ls --json --orphans`` reports every one with that
+    verdict, so a caller also learns which home something still uses.
+
+    *live* is the set of running pod names when the caller has already read it, so one
+    listing judges its pods and its homes from a single read. A pod root that cannot be
+    listed has no homes, unless *strict*: then only a missing root has none, and any
+    other listing error raises :class:`OSError`, so "none" and "could not look" differ.
     """
     try:
         # never follow a link: a link under pod_root can point at a LIVE
@@ -1474,9 +1480,14 @@ def orphan_homes(cfg: PodConfig) -> list[str]:
         # link whose target is a UNC share turns that stat into an outbound
         # SMB connection that authenticates as this process.
         entries = [p for p in cfg.pod_root.iterdir() if not is_link_or_junction(p) and p.is_dir()]
-    except OSError:
+    except FileNotFoundError:
         return []
-    live = runtime.active_names(cfg)
+    except OSError:
+        if strict:
+            raise
+        return []
+    if live is None:
+        live = runtime.active_names(cfg)
     out = []
     for p in entries:
         if p.name.startswith("."):
@@ -1492,7 +1503,16 @@ def orphan_homes(cfg: PodConfig) -> list[str]:
         if runtime.IS_WINDOWS and win_backend.task_script_path(cfg, p.name).exists():
             continue
         out.append(p)
-    return sorted(p.name for p in home_liveness.unused(out))
+    return out
+
+
+def orphan_homes(cfg: PodConfig) -> list[str]:
+    """The names of the :func:`left_behind_homes` nothing is seen using.
+
+    Reported rather than deleted so the operator decides, and so the delete still
+    routes through :func:`cleanup_home`'s re-validation via ``kirocrew pod down <name>``.
+    """
+    return sorted(p.name for p in home_liveness.unused(left_behind_homes(cfg)))
 
 
 #: How many times :func:`cleanup_home` re-attempts the removal, and how long it
@@ -1517,9 +1537,13 @@ def _rmtree_bounded(unresolved: Path) -> bool:
     the reason the caller documents (a swap to a symlink mid-delete must make
     ``rmtree`` refuse rather than follow), and re-checks with ``lexists`` so an
     entry swapped to a dangling link is not mistaken for a clean reclaim.
+
+    Through :func:`platform_compat.rmtree_force`: a HOME holds the git clones its
+    gateway adopts apps from (``app-sources``), and Windows refuses to unlink git's
+    read-only packs.
     """
     for attempt in range(_HOME_RECLAIM_ATTEMPTS):
-        shutil.rmtree(unresolved, ignore_errors=True)
+        platform_compat.rmtree_force(unresolved, failures=[])
         if not os.path.lexists(unresolved):
             return True
         if is_link_or_junction(unresolved):
@@ -1545,9 +1569,9 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
     name and confirm the target is a direct child of pod_root before deleting, so
     teardown can never escape to ``$HOME`` or a parent.
 
-    Returns 0 only when the directory is gone afterwards. ``rmtree`` runs with
-    ``ignore_errors`` — it has to, since a partially-removed tree is still progress
-    — so the removal itself is silent, and it is RETRIED within a bounded window
+    Returns 0 only when the directory is gone afterwards. The removal never raises
+    — it must not, since a partially-removed tree is still progress — so it is
+    silent, and it is RETRIED within a bounded window
     because on Windows the handles of a process that has already exited are
     released asynchronously: the delete that runs immediately after a gateway goes
     away can fail on a tree nothing is using. A tree that survives the whole window
@@ -1596,7 +1620,7 @@ def cleanup_home(cfg: PodConfig, name: str) -> int:
         return 0
     # Verify by the ENTRY itself, never the resolved target: an entry swapped
     # to a DANGLING symlink during the delete makes rmtree refuse silently
-    # (suppressed by ignore_errors), and the resolved target of a dangling
+    # (rmtree_force never raises), and the resolved target of a dangling
     # link does not exist — so a target-existence check would report a clean
     # reclaim while the link remains as residue that orphan_homes (which
     # skips symlinks) can never surface again.

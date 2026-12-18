@@ -33,6 +33,7 @@ OFFICIAL_INSTALL_DOCS_URL = "https://kiro.dev/cli/"
 def login_commands_for(
     binary: str,
     environ: Mapping[str, str],
+    resolved_override: str = "",
 ) -> tuple[str, str, bool]:
     """Sign-in commands for the RESOLVED binary, plus whether it is bundled.
 
@@ -40,7 +41,12 @@ def login_commands_for(
     composition lives in that stdlib-only leaf so the sign-in remedy in
     ``agent_sdk.host_auth`` names the same command the setup gate serves.
     """
-    return login_commands(binary, environ, windows=platform_compat.IS_WINDOWS)
+    return login_commands(
+        binary,
+        environ,
+        windows=platform_compat.IS_WINDOWS,
+        resolved_override=resolved_override,
+    )
 
 
 def config_set_hints_for_launcher(launcher: str, platform_name: str) -> dict[str, Any]:
@@ -92,6 +98,11 @@ def _cmd_launcher_prefix(launcher: str) -> str | None:
 BUNDLED_CLI_UPDATE_REFUSAL = (
     "This kiro-cli ships inside the desktop app and is updated with the app, "
     "not on its own. Update Kiro Crew to get a newer kiro-cli."
+)
+# The Update button's refusal where nothing runs kiro-cli (the KAS bundle route).
+KAS_BUNDLE_CLI_UPDATE_REFUSAL = (
+    "Kiro Crew runs its own engine here, which updates with Kiro Crew, so kiro-cli "
+    "is not updated from Kiro Crew. Run `kiro-cli update` yourself if you use it."
 )
 # The command that updates the CLI in place. Unlike the install/sign-in steps
 # above, which Kiro Crew only ever NAMES for the user to run, this one IS run on

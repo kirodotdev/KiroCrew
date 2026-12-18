@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import EllipsisType
 
+from kiro_crew.crew_log.errors import CODE_BAD_HEADER, CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION
-from kiro_crew.crew_log.store import CrewLog, segment_paths, unit_header_created_at
+from kiro_crew.crew_log.store import CrewLog, listing_held, segment_paths, unit_header_created_at
 
 
 def open_session_log(session_id: str) -> CrewLog | None:
@@ -16,8 +17,17 @@ def open_session_log(session_id: str) -> CrewLog | None:
     belongs to the gateway resuming the session, and a read path that claimed it
     would refuse whenever the live writer holds it -- turning "show me this
     session" into an error for exactly the sessions that are running.
+
+    Under a held listing (``store.held_listing``) a unit that listing names has a log, so
+    one that reads as having none raises ``CrewLogError``: a fold never reads it as empty.
     """
     if not CrewLog.exists(KIND_SESSION, session_id):
+        if listing_held(session_id):
+            raise CrewLogError(
+                f"session crew log {session_id!r} is listed but its log will not open",
+                code=CODE_BAD_HEADER,
+                field="id",
+            )
         return None
     return CrewLog.open(KIND_SESSION, session_id)
 

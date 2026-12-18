@@ -597,7 +597,7 @@ class TestAttachmentDownloadGuards:
 
         class _Content:
             async def iter_chunked(self, size: int) -> Any:
-                assert size == 8192
+                assert size == 65536
                 yield b"ab"
                 yield b"cd"
 
@@ -1521,6 +1521,7 @@ class TestResolveProxy:
     def test_no_proxy_variables_resolves_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in _PROXY_VARS:
             monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
         assert _resolve_proxy() is None
 
     def test_empty_variable_is_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:

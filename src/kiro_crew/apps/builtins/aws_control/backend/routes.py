@@ -315,9 +315,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _trim_preview,
     )
     from kiro_crew.apps.builtins.aws_control.backend.routes_parts.drive_writes import (  # noqa: F401
+        _T,
         _TLS_POLICY_CHECKED,
+        _close,
         _confirm_tls_policy,
         _drive_object_keys,
+        _settle,
+        _to_thread_settled,
     )
     from kiro_crew.apps.builtins.aws_control.backend.routes_parts.library import (  # noqa: F401
         _reconciled_remote_slugs,
@@ -332,6 +336,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.apps.builtins.aws_control.backend import library as library_mod  # noqa: F401
     from kiro_crew.apps.builtins.aws_control.backend import shares as shares_mod  # noqa: F401
     from kiro_crew.apps.builtins.aws_control.backend import storage as storage_mod  # noqa: F401
+    from kiro_crew.apps.builtins.aws_control.backend.state_pool import run_state_write  # noqa: F401
     from kiro_crew.apps.job_sdk import JobError  # noqa: F401
     from kiro_crew.apps.job_sdk import UnknownJobKind  # noqa: F401
     from kiro_crew.apps.job_sdk import get_sdk as get_job_sdk  # noqa: F401

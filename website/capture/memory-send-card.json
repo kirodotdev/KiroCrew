@@ -1,0 +1,328 @@
+{
+  "all": {
+    "id": "cc_xx_-Ax_hK4O7kl12",
+    "slot_key": "bob-thread",
+    "kind": "memory.send",
+    "revision": 1,
+    "status": "pending",
+    "reason": "You asked me to send what I learned on the billing project to alice.",
+    "editable": [
+      "skip"
+    ],
+    "params": {
+      "to": "alice",
+      "items": [
+        {
+          "kind": "fact",
+          "id": "project.ci",
+          "reason": "How CI runs on this project"
+        },
+        {
+          "kind": "episode",
+          "id": "121eda10-4e16-41e0-bdcd-2ab587c14f8b",
+          "reason": "The CI move and its one trap"
+        },
+        {
+          "kind": "fact",
+          "id": "project.db"
+        },
+        {
+          "kind": "episode",
+          "id": "4d9e6a7a-b6f7-4a78-83d2-1a567c4aea19",
+          "reason": "A scheduling mistake worth knowing"
+        },
+        {
+          "kind": "directive",
+          "id": "lesson.098d64e6add5",
+          "reason": "A pitfall from the billing project"
+        },
+        {
+          "kind": "directive",
+          "id": "lesson.c85a8a0ed224",
+          "reason": "A pitfall from the billing project"
+        }
+      ],
+      "source": "member-bob",
+      "sender": "bob",
+      "nonce": "cccccccccccccccccccccccccccccccc"
+    },
+    "created_at": 1000000.0,
+    "expires_at": 1086400.0,
+    "error": null,
+    "result": null,
+    "progress": null,
+    "title": "Send 6 memories to alice",
+    "risk": "normal",
+    "widen": false,
+    "changes": [
+      {
+        "field": "memory_change",
+        "index": 0,
+        "memory_kind": "fact",
+        "action": "send",
+        "label": "How CI runs on this project",
+        "before": "CI runs one job per test shard",
+        "included": true
+      },
+      {
+        "field": "memory_change",
+        "index": 1,
+        "memory_kind": "episode",
+        "action": "send",
+        "label": "The CI move and its one trap",
+        "before": "Moved the nightly build to a new CI service; the cache key had to change.",
+        "included": true
+      },
+      {
+        "field": "memory_change",
+        "index": 2,
+        "memory_kind": "fact",
+        "action": "send",
+        "label": "",
+        "before": "PostgreSQL 16 on the staging server",
+        "included": true
+      },
+      {
+        "field": "memory_change",
+        "index": 3,
+        "memory_kind": "episode",
+        "action": "send",
+        "label": "A scheduling mistake worth knowing",
+        "before": "The invoice export failed on the last day of the month because the report job and the nightly backup both locked the same table. Moving the export one hour later fixed it, but the real cause was the backup holding its lock for the whole ru\u2026",
+        "included": true
+      },
+      {
+        "field": "memory_change",
+        "index": 4,
+        "memory_kind": "directive",
+        "action": "send",
+        "label": "A pitfall from the billing project",
+        "before": "Give each test its own data folder before it writes \u2014 NOT: share one folder between tests",
+        "included": true
+      },
+      {
+        "field": "memory_change",
+        "index": 5,
+        "memory_kind": "directive",
+        "action": "send",
+        "label": "A pitfall from the billing project",
+        "before": "Run the database migration before the deploy",
+        "included": true
+      }
+    ],
+    "scope": {
+      "members": [
+        "alice"
+      ],
+      "count": 1,
+      "only_this_member": true
+    },
+    "undo_label": "undo",
+    "next_run_at": null,
+    "timezone": null,
+    "once": false,
+    "run_at_local": null,
+    "plan": {
+      "apply": [
+        {
+          "method": "POST",
+          "path": "/api/memory/copy-jobs/start",
+          "body": {
+            "store": "member-alice",
+            "source_store": "member-bob",
+            "action_id": "send_108f91b75c712a55436d591ac8faeb2473bc0476",
+            "epoch": "",
+            "items": [
+              {
+                "kind": "fact",
+                "id": "project.ci"
+              },
+              {
+                "kind": "episode",
+                "id": "121eda10-4e16-41e0-bdcd-2ab587c14f8b"
+              },
+              {
+                "kind": "fact",
+                "id": "project.db"
+              },
+              {
+                "kind": "episode",
+                "id": "4d9e6a7a-b6f7-4a78-83d2-1a567c4aea19"
+              },
+              {
+                "kind": "directive",
+                "id": "lesson.098d64e6add5"
+              },
+              {
+                "kind": "directive",
+                "id": "lesson.c85a8a0ed224"
+              }
+            ]
+          }
+        }
+      ],
+      "undo": null
+    },
+    "undo_unavailable_reason": null
+  },
+  "unticked": {
+    "id": "cc_HZFhZD2pLfuNpV1F",
+    "slot_key": "bob-thread",
+    "kind": "memory.send",
+    "revision": 1,
+    "status": "pending",
+    "reason": "You asked me to send what I learned on the billing project to alice.",
+    "editable": [
+      "skip"
+    ],
+    "params": {
+      "to": "alice",
+      "items": [
+        {
+          "kind": "fact",
+          "id": "project.ci",
+          "reason": "How CI runs on this project"
+        },
+        {
+          "kind": "episode",
+          "id": "121eda10-4e16-41e0-bdcd-2ab587c14f8b",
+          "reason": "The CI move and its one trap"
+        },
+        {
+          "kind": "fact",
+          "id": "project.db"
+        },
+        {
+          "kind": "episode",
+          "id": "4d9e6a7a-b6f7-4a78-83d2-1a567c4aea19",
+          "reason": "A scheduling mistake worth knowing"
+        },
+        {
+          "kind": "directive",
+          "id": "lesson.098d64e6add5",
+          "reason": "A pitfall from the billing project"
+        },
+        {
+          "kind": "directive",
+          "id": "lesson.c85a8a0ed224",
+          "reason": "A pitfall from the billing project"
+        }
+      ],
+      "source": "member-bob",
+      "sender": "bob",
+      "nonce": "cccccccccccccccccccccccccccccccc",
+      "skip": [
+        1
+      ]
+    },
+    "created_at": 1000000.0,
+    "expires_at": 1086400.0,
+    "error": null,
+    "result": null,
+    "progress": null,
+    "title": "Send 5 memories to alice",
+    "risk": "normal",
+    "widen": false,
+    "scope": {
+      "members": [
+        "alice"
+      ],
+      "count": 1,
+      "only_this_member": true
+    },
+    "undo_label": "undo",
+    "next_run_at": null,
+    "timezone": null,
+    "once": false,
+    "run_at_local": null,
+    "plan": {
+      "apply": [
+        {
+          "method": "POST",
+          "path": "/api/memory/copy-jobs/start",
+          "body": {
+            "store": "member-alice",
+            "source_store": "member-bob",
+            "action_id": "send_5834ab466bc483be9d5c1be1e045cd533fb12016",
+            "epoch": "",
+            "items": [
+              {
+                "kind": "fact",
+                "id": "project.ci"
+              },
+              {
+                "kind": "fact",
+                "id": "project.db"
+              },
+              {
+                "kind": "episode",
+                "id": "4d9e6a7a-b6f7-4a78-83d2-1a567c4aea19"
+              },
+              {
+                "kind": "directive",
+                "id": "lesson.098d64e6add5"
+              },
+              {
+                "kind": "directive",
+                "id": "lesson.c85a8a0ed224"
+              }
+            ]
+          }
+        }
+      ],
+      "undo": null
+    },
+    "undo_unavailable_reason": null
+  },
+  "notice": {
+    "role": "card",
+    "content": "5 memories arrived here from bob.",
+    "meta": {
+      "card": {
+        "surface": "received",
+        "id": "fbaacdc261a74c58",
+        "slot": "member-alice-thread",
+        "sender": "bob",
+        "count": 5
+      }
+    }
+  },
+  "notice_global": {
+    "role": "card",
+    "content": "4 memories arrived here from Global memory.",
+    "meta": {
+      "card": {
+        "surface": "received",
+        "id": "5952d6db07274434",
+        "slot": "member-alice-thread",
+        "count": 4
+      }
+    }
+  },
+  "applied": {
+    "status": "applied",
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "progress": null,
+    "error": null,
+    "undo_plan": [
+      {
+        "method": "POST",
+        "path": "/api/memory/copy-jobs/undo",
+        "body": {
+          "store": "member-alice",
+          "job_id": "88e471e74fe54d0ca4b61980664f1b0d",
+          "run": 1,
+          "epoch": "2431b55178df4b32b87efd8956ce26ae"
+        }
+      }
+    ]
+  },
+  "refusal": {
+    "status": 409,
+    "body": {
+      "error": "this changed since the card was shown; preview it again",
+      "code": "changed_since_preview"
+    }
+  }
+}

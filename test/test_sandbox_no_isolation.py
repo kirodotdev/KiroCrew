@@ -50,7 +50,9 @@ def test_no_backend_emits_security_warning(monkeypatch, caplog):
     # Behavior is graceful: command still runs, no sandbox wrapper, no cleanup.
     assert argv == ["echo", "hi"]
     assert cleanup is None
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r for r in caplog.records if r.name == sb.logger.name and r.levelno == logging.WARNING
+    ]
     assert warnings, "expected a SECURITY warning when no sandbox backend is available"
     assert "WITHOUT credential isolation" in warnings[0].getMessage()
 
@@ -66,7 +68,9 @@ def test_no_backend_opted_in_demotes_to_info(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=sb.logger.name):
         sb.wrap_argv(["echo", "hi"], mode="standard")
 
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert not [
+        r for r in caplog.records if r.name == sb.logger.name and r.levelno == logging.WARNING
+    ]
     infos = [r for r in caplog.records if r.levelno == logging.INFO]
     assert any("opted in" in r.getMessage() for r in infos)
 
@@ -83,7 +87,12 @@ def test_warning_emitted_once_per_process(monkeypatch, caplog):
         sb.wrap_argv(["echo", "1"], mode="standard")
         sb.wrap_argv(["echo", "2"], mode="standard")
 
-    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+    assert (
+        len(
+            [r for r in caplog.records if r.name == sb.logger.name and r.levelno == logging.WARNING]
+        )
+        == 1
+    )
 
 
 def test_mode_off_emits_security_warning(monkeypatch, caplog):
@@ -98,7 +107,9 @@ def test_mode_off_emits_security_warning(monkeypatch, caplog):
 
     assert argv == ["echo", "hi"]
     assert cleanup is None
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r for r in caplog.records if r.name == sb.logger.name and r.levelno == logging.WARNING
+    ]
     assert warnings, "expected a SECURITY warning when mode=off with no delegation"
     msg = warnings[0].getMessage()
     assert "sandbox='off'" in msg or "both" in msg.lower() or "no OS-level" in msg.lower()

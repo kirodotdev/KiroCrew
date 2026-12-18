@@ -51,7 +51,7 @@ from pathlib import Path
 
 import pytest
 
-from ..backend import clone_setup, store
+from ..backend import clone_setup, runner, store
 
 #: Git reads these before falling back to config files or the system account, so they make the
 #: identity explicit and hermetic on every host.
@@ -128,6 +128,33 @@ def _isolated_app_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     return data
 
 
+@pytest.fixture(autouse=True)
+def _no_run_left_registered() -> Iterator[None]:
+    """Fail a test that leaves a run id in the runner's process-wide ``_LIVE_RUNS``.
+
+    Only a run's own thread, or ``start()``'s spawn-failure path, takes its id out again, so a
+    run whose thread a test stubs out stays registered for the rest of the pytest worker. Run
+    ids are ``run-<epoch second>``: a later test that starts a run in the same second mints the
+    same id and still finds it registered after its own run ended, and fails far from the
+    cause. The ids this test added are removed here, then the test is failed, so the leak is
+    reported in the test that made it and never reaches the next one."""
+    registry = runner._LIVE_RUNS
+    with registry._lock:
+        before = dict(registry._counts)
+    yield
+    with registry._lock:
+        added = {
+            run_id: count - before.get(run_id, 0)
+            for run_id, count in registry._counts.items()
+            if count > before.get(run_id, 0)
+        }
+    for run_id, count in added.items():
+        for _ in range(count):
+            registry.discard(run_id)
+    if added:
+        pytest.fail(f"the test left run ids registered in _LIVE_RUNS: {sorted(added)}")
+
+
 @pytest.fixture
 def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     """Resolve every hostname to a fixed public address, and pin ``gh`` to https.
@@ -139,8 +166,8 @@ def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     assertions and letting the refusal assertions pass for the WRONG reason (the
     resolver-error path instead of the allowlist/identity path they exist to pin).
     Tests that request this fixture are about URL/identity validation, not address
-    screening, so resolution is stubbed — the same shape as the ``public_dns``
-    fixture in ``test/test_meetings_providers.py``. The address decision itself
+    screening, so resolution is stubbed — the same shape as the Meetings app's
+    ``public_dns`` calendar fixture. The address decision itself
     keeps its own live coverage elsewhere; the production fail-closed behaviour is
     deliberately untouched (it is correct for a real DNS failure — the defect was a
     unit test exercising the real resolver).

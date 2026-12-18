@@ -132,6 +132,11 @@ case "$url" in
     ' "$FIXTURES/ci_runs.json" "$FIXTURES/green_runs.json" "$FIXTURES/codeql_pr_runs.json" "$cr"
     exit 0 ;;
   *"/actions/runs?event=dynamic"*)         cat "$FIXTURES/codeql_runs.json"; exit 0 ;;
+  *"/actions/runs/"*"/jobs"*)
+    # One run attempt's jobs, read for a red PR Policy run. No fixture is a
+    # job that never reached its Screenshot Evidence report step.
+    if [ -f "$FIXTURES/jobs.json" ]; then cat "$FIXTURES/jobs.json"; else echo '{"jobs":[]}'; fi
+    exit 0 ;;
   *"/actions/runs/"[0-9]*)
     # One run by id, read when the head_sha listing came back empty and the
     # head's check-runs name the run. run_<id>.json is the run object; no
@@ -1105,6 +1110,57 @@ class TestSameSecondRunCollapse:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == state
 
+    @pytest.mark.parametrize(
+        ("twins", "state"),
+        [
+            # The max-id run is cancelled while it waits for an earlier-started
+            # twin that runs on and decides the lane.
+            ([(400, "success", "00:01:55", "00:03:00", "a")], "success"),
+            ([(400, "failure", "00:01:55", "00:03:00", "a")], "failure"),
+            (
+                [
+                    (300, "success", "00:01:40", "00:01:45", "a"),
+                    (400, "failure", "00:01:55", "00:03:00", "a"),
+                ],
+                "failure",
+            ),
+            ([(400, "in_progress", "00:01:55", "00:03:00", "a")], "pending"),
+            # A twin that finished before the cancel: a cancelled re-run.
+            ([(400, "success", "00:01:50", "00:01:58", "a")], "failure"),
+            ([(400, "cancelled", "00:01:55", "00:03:00", "a")], "failure"),
+            # Another head's run never answers for this head.
+            ([(400, "success", "00:01:58", "00:03:00", "b")], "failure"),
+            ([(400, "success", "00:01:55", None, "a")], "failure"),
+        ],
+    )
+    def test_cancelled_max_id_yields_to_a_twin_in_flight_at_the_cancel(
+        self, runner: Runner, twins: list, state: str
+    ):
+        runs = [
+            {
+                "id": 500,
+                "head_sha": "a" * 40,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "run_started_at": "2026-08-11T00:01:57Z",
+                "updated_at": "2026-08-11T00:01:59Z",
+            }
+        ] + [
+            {
+                "id": run_id,
+                "head_sha": sha * 40,
+                "status": "in_progress" if outcome == "in_progress" else "completed",
+                "conclusion": None if outcome == "in_progress" else outcome,
+                "run_started_at": f"2026-08-11T{start}Z",
+                "updated_at": updated and f"2026-08-11T{updated}Z",
+            }
+            for run_id, outcome, start, updated, sha in twins
+        ]
+        (runner.fixtures / "ci_runs.json").write_text(_runs_json("ci.yml", runs))
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["status_state"] == state
+
     def test_all_runs_cancelled_still_reads_failure_class(self, runner: Runner):
         # When every run of the workflow was cancelled there is no verdict,
         # and the lane must stay a blocking red -- not report "(not started)"
@@ -1580,7 +1636,7 @@ class TestDispositionViolationsBlockTheVerdict:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
         assert outputs["label"] == "readiness: action required"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        assert outputs["description"] == "1 blocking readiness item(s): disposition rule"
         assert "disposition rule:" in _lane_log(proc)
 
     def test_every_violation_is_counted_separately(self, runner: Runner):
@@ -1590,7 +1646,8 @@ class TestDispositionViolationsBlockTheVerdict:
         )
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
-        assert outputs["description"] == "2 blocking readiness item(s)"
+        # Both are counted; the name they share is given once.
+        assert outputs["description"] == "2 blocking readiness item(s): disposition rule"
 
     def test_a_clean_evaluation_leaves_the_verdict_green(self, runner: Runner):
         # The ordinary case: the gate ran, found nothing, and must contribute
@@ -1621,7 +1678,7 @@ class TestDispositionViolationsBlockTheVerdict:
         )
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        assert outputs["description"] == "1 blocking readiness item(s): disposition rule"
 
 
 def _review(login: str, state: str, commit_id: str) -> dict:
@@ -1645,8 +1702,48 @@ class TestAChangesRequestedReviewOnThisHeadBlocks:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
         assert outputs["label"] == "readiness: action required"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        # The status line names the hold; the advice after the colon stays
+        # in the run summary.
+        assert outputs["description"] == (
+            "1 blocking readiness item(s): changes requested by @alice on this head"
+        )
         assert "changes requested by @alice on this head" in _lane_log(proc)
+
+    def test_a_long_list_of_blockers_is_capped_inside_the_status_limit(self, runner: Runner):
+        """The commit-status description is cut at 140 characters, so the
+        names stop when their budget is spent and the rest are counted."""
+        sha = runner.env["SHA"]
+        self._reviews(
+            runner,
+            [
+                _review("alice", "CHANGES_REQUESTED", sha),
+                _review("bob", "CHANGES_REQUESTED", sha),
+                _review("carol", "CHANGES_REQUESTED", sha),
+            ],
+        )
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["description"] == (
+            "3 blocking readiness item(s): changes requested by @alice on this head (+2 more)"
+        )
+        assert len(outputs["description"]) <= 140
+
+    def test_a_first_name_past_the_budget_is_cut_to_fit(self, runner: Runner):
+        """A 39-character login (GitHub's longest) makes the hold's name
+        overrun the budget alone; it is cut, not dropped with the rest."""
+        sha = runner.env["SHA"]
+        login = "a-reviewer-with-the-longest-login-of-39"
+        self._reviews(
+            runner,
+            [_review(login, "CHANGES_REQUESTED", sha), _review("bob", "CHANGES_REQUESTED", sha)],
+        )
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["description"] == (
+            "2 blocking readiness item(s): "
+            "changes requested by @a-reviewer-with-the-longest-login-of-3 (+1 more)"
+        )
+        assert len(outputs["description"]) <= 140
 
     def test_a_commit_pushed_after_the_review_clears_it(self, runner: Runner):
         self._reviews(runner, [_review("alice", "CHANGES_REQUESTED", _OLD_HEAD)])

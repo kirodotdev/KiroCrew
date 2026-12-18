@@ -43,7 +43,7 @@ beforeEach(() => {
 })
 
 describe('the new-chat-per-run switch', () => {
-  it('creates a job whose runs each open a new chat, filed into no folder', async () => {
+  it('creates a job whose runs each open a new chat, filed into the picked folder', async () => {
     const onSaved = vi.fn()
     renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={onSaved} />)
     await userEvent.type(await screen.findByLabelText('Name'), 'monthly status')
@@ -52,11 +52,40 @@ describe('the new-chat-per-run switch', () => {
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
     expect(toggle).toBeChecked()
-    // A run's own tab is not filed, so the picker says so instead of taking input.
-    expect(screen.getByLabelText('Chat folder')).toBeDisabled()
+    // Each run's new tab is filed, so the picker takes input and says where it goes.
+    const picker = screen.getByLabelText('Chat folder')
+    expect(picker).toBeEnabled()
+    expect(screen.getByText(/each new tab goes into the folder you pick/)).toBeVisible()
+    expect(screen.getByText(/Chats from earlier runs stay where they are/)).toBeVisible()
+    await userEvent.click(picker)
+    await userEvent.click(await screen.findByText('Work'))
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.createCron).toHaveBeenCalledWith(expect.objectContaining({ new_chat_per_run: true, chat_folder_id: '' }))
+    expect(api.createCron).toHaveBeenCalledWith(expect.objectContaining({ new_chat_per_run: true, chat_folder_id: 'work' }))
+  })
+
+  it("keeps an existing per-run job's folder on save, and drops it with the switch", async () => {
+    const onSaved = vi.fn()
+    renderWithProviders(<JobForm
+      layout="vertical" agents={[]} onSaved={onSaved}
+      job={makeJob({ persistent_session: false, new_chat_per_run: true, chat_folder_id: 'work' })}
+    />)
+    const picker = await screen.findByLabelText('Chat folder')
+    expect(picker).toBeEnabled()
+    await waitFor(() => expect(picker).toHaveTextContent('Work'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ new_chat_per_run: true, chat_folder_id: 'work' }))
+    // Off, the job opens no tab: the picker is refused and the save sends the clear.
+    await userEvent.click(screen.getByLabelText(SWITCH))
+    expect(screen.getByLabelText('Chat folder')).toBeDisabled()
+    expect(screen.getByText(/opens no chat tab, so there is nothing to file/)).toBeVisible()
+    // Hide in chat keeps a folder only for a job with a tab; this save still drops it.
+    await userEvent.click(screen.getByLabelText('Hide in chat'))
+    expect(screen.getByText(/opens no chat tab, so there is nothing to file/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2))
+    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ new_chat_per_run: false, chat_folder_id: '' }))
   })
 
   it('loads the saved switch on a fresh-session job and saves turning it off', async () => {

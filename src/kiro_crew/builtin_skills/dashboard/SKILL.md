@@ -18,7 +18,9 @@ its declared fields. The page, the values and the frame have different jobs:
 ## 1. Save, check, apply
 
 Read `dashboard_fields` for the page in force and its fields, and
-`dashboard_types` for the available folds and row keys. Tell the person what
+`dashboard_types` for the available folds and row keys. Before writing one or
+two fields, pass `dashboard_fields` their `names` to read only those fields and
+their mistake-book rows. Tell the person what
 changed when the new page is live. Work that has grown a lot -- more workstreams, a
 longer history, a new kind of reading -- is a good reason to redesign the page
 once; it is never a reason to redraw it every turn.
@@ -316,10 +318,10 @@ values invented for the sake of a chart cannot. The save reply names
 
 The page is a body fragment in a gateway-owned iframe. Inline CSS, SVG and JS
 can draw it. Network access is closed: `connect-src 'none'`; no fetch, XHR,
-websocket, remote fonts or beacons. Libraries are limited to the frame's fixed
-allowlist. Embedded imagery is an inline `data:` URL, in `view.html` or in
-`theme.css`; `theme.css` refuses a `url()` with an address, which would load
-nothing. A page cannot loosen the frame policy.
+websocket, remote fonts or beacons. A page loads no script from any origin,
+CDNs included: a library it needs ships inline in its own script. Embedded
+imagery is an inline `data:` URL, in `view.html` or in `theme.css`; `theme.css`
+refuses a `url()` with an address, which would load nothing. A page cannot loosen the frame policy.
 
 Read `references/frame-contract.md` (next to this file) before you write a
 page's script, data bindings or missing-value handling: what the frame runs,
@@ -354,7 +356,10 @@ On a Bot's Dashboard tab two forms open in the Bot's side panel instead:
 `/artifacts/<slug>` for a saved artifact, and the absolute path of a file in
 the Bot's workspace (`/home/.../drafts/receipt.md`, percent-encoded where
 needed), each with that same `target="_blank"`. A path outside the workspace
-opens nothing.
+opens nothing. File links need a workspace on a POSIX path: when the Bot's
+workspace is a Windows path (`C:\...`), a file link, inside the workspace or
+not, does not open in the side panel and shows no notice, while an
+`/artifacts/<slug>` link still does.
 Data-driven changes stay readable
 while ambient layers give the page continuity. When a bound value moves or a
 new item lands, the `living-ui` skill says how that motion should feel. Skip

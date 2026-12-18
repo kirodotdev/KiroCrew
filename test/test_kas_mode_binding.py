@@ -23,7 +23,6 @@ import pytest
 from kiro_crew.acp import session_handle as sh
 from kiro_crew.acp import skill_projection  # bound before a fixture patches its paths
 from kiro_crew.acp.harness import harness_for
-from kiro_crew.acp.harness.kas_cloud import CLOUD_SANDBOX_TARGET, KasCloudSandboxHarness
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.types import (
@@ -307,6 +306,7 @@ class TestModeBinding:
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
         monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: (2, 32, 0))
+        monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _b, **_kw: (2, 32, 0))
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsn", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -321,7 +321,8 @@ class TestModeBinding:
         finally:
             await runtime.kill()
         for handle in (new, loaded):
-            assert "kiro-cli 2.32.0 is older than 2.33.1" in handle.kas_agent_prompt_notice
+            notice = handle.kas_agent_prompt_notice
+            assert "kiro-cli 2.32.0 at " in notice and " is older than 2.33.1" in notice
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -338,6 +339,7 @@ class TestModeBinding:
 
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
         monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: version)
+        monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _b, **_kw: version)
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsp", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -368,6 +370,7 @@ class TestModeBinding:
         (crew_agent / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
         monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
         monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: (2, 33, 1))
+        monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _b, **_kw: (2, 33, 1))
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsh", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -1001,15 +1004,3 @@ class TestSessionNewModeId:
         )
         assert out is params
         assert activated == "kirocrew"
-
-    def test_a_cloud_sandbox_names_no_mode(self):
-        """The cloud harness activates nothing, so it names no mode either."""
-        caps = {"_meta": {"kiro": {"executionTargets": [CLOUD_SANDBOX_TARGET]}}}
-        out, activated = KasCloudSandboxHarness().session_request(
-            METHOD_SESSION_NEW,
-            _batch_request({"id": "kirocrew"}),
-            "kirocrew",
-            agent_capabilities=caps,
-        )
-        assert "modeId" not in out["_meta"]["kiro"]
-        assert activated is None

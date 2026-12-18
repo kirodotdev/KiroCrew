@@ -14,6 +14,7 @@ import {
   SessionRowWindowContext, WindowedSessionRow, useSessionRowWindowRoot,
   SESSION_ROW_STUB_DEFAULT_PX, SESSION_ROW_WINDOW_MARGIN_PX, sessionRowInitialMountBudget, _resetSessionRowWindowHeights,
 } from '../pages/chat/sessionRowWindow'
+import { pressMouse } from './mousePress'
 
 type Cb = (entries: Array<Partial<IntersectionObserverEntry>>) => void
 let observers: Array<{ cb: Cb; els: Set<Element>; opts?: IntersectionObserverInit }> = []
@@ -300,7 +301,7 @@ describe('WindowedSessionRow', () => {
   it('mounts a middle-clicked stub and forwards button 1 to the real row once', () => {
     render(<Lane ids={['a']} />)
     const stub = document.querySelector<HTMLElement>('[data-session-row="a"]')!
-    expect(fireEvent.mouseDown(stub, { button: 1 })).toBe(false)
+    expect(pressMouse(stub, { button: 1 })).toBe(false)
     fireEvent(stub, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))
 
     expect(screen.getByTestId('real-a')).toBeTruthy()

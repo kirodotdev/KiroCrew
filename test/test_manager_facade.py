@@ -170,9 +170,7 @@ def test_the_refusal_exception_keeps_the_facade_module() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:

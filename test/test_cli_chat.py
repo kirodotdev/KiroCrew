@@ -384,6 +384,63 @@ async def test_send_and_print_prints_a_finished_or_cancelled_turn(stop_reason, c
     assert "timed out" not in err
 
 
+def _chunks_provider(*chunks: str) -> SimpleNamespace:
+    async def stream(message, **_kw):
+        for chunk in chunks:
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=chunk)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    return SimpleNamespace(stream=stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "shown"),
+    [
+        # A colour pair, a carriage return over the line, and a window title cut by a chunk.
+        (
+            ("Here is the summary \x1b[31mRED\x1b[0m\rOVER \x1b]0;DUMMY-", "TITLE\x07 tail\n"),
+            "Here is the summary \x1b[31mRED\x1b[0mOVER  tail\n",
+        ),
+        # A colour code cut by a chunk, then a cursor move left unfinished at the end.
+        (("a \x1b[3", "2mgreen\x1b[0m b\x1b[2"), "a \x1b[32mgreen\x1b[0m b"),
+        (
+            ("A **plain** reply 👨\u200d👩\u200d👧,", "\tok\n"),
+            "A **plain** reply 👨\u200d👩\u200d👧,\tok\n",
+        ),
+    ],
+    ids=["title-and-overwrite", "split-colour", "plain"],
+)
+async def test_the_terminal_gets_the_reply_without_its_control_codes(chunks, shown, capsys):
+    await cli_chat._send_and_print(_chunks_provider(*chunks), "question")
+    assert capsys.readouterr().out == shown + "\n"
+
+
+def _timed_out_provider(chunk: str, partial: str) -> SimpleNamespace:
+    async def stream(message, **_kw):
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=chunk)
+        raise AcpTimeoutError(partial)
+
+    return SimpleNamespace(stream=stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunk", "shown"),
+    [
+        # A colour reset that ends the chunk is printed, not held and lost.
+        ("on \x1b[8mquiet\x1b[0m", "on \x1b[8mquiet\x1b[0m"),
+        # A window title still running is dropped, not run into the partial output.
+        ("ok \x1b]0;TITLE-", "ok "),
+    ],
+    ids=["finished-reset", "unfinished-title"],
+)
+async def test_a_timed_out_turn_prints_its_partial_output_after_the_reply(chunk, shown, capsys):
+    with pytest.raises(SystemExit):
+        await cli_chat._send_and_print(_timed_out_provider(chunk, "first line"), "question")
+    assert capsys.readouterr().out == shown + "first line\n"
+
+
 @pytest.mark.asyncio
 async def test_send_and_print_names_kas_login_first_when_kiro_is_signed_out(capsys):
     """A signed-out KAS turn names ``kirocrew kas login`` before the dashboard card:
@@ -465,4 +522,61 @@ def test_run_chat_prints_a_runtime_start_refusal_as_one_message(
     assert f"\n❌ {exc}\n" in err
     assert "Traceback" not in err
     send.assert_not_awaited()
+    provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "refused"),
+    [("no-such-model", "no-such-model"), ("fake-model-fast", "agent-pinned-model")],
+    ids=["the-named-model", "an-agent-pin-that-outranks-it"],
+)
+async def test_a_chat_model_the_backend_refused_exits_before_any_turn(
+    model, refused, monkeypatch, tmp_path, capsys
+) -> None:
+    """A pin the session refused at start under ``--model`` exits 1 naming the
+    refused id; no turn is sent."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    provider = _patch_provider(monkeypatch)
+
+    async def _start() -> None:
+        provider.model_pin_refused = refused
+
+    provider.start = AsyncMock(side_effect=_start)
+    monkeypatch.setattr(cli_chat, "_build_tool_gate", lambda agent, kiro_agent="": MagicMock())
+    send = AsyncMock()
+    monkeypatch.setattr(cli_chat, "_send_and_print", send)
+
+    with pytest.raises(SystemExit) as excinfo:
+        await cli_chat._chat("say ok", model)
+
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert f"{refused} is not a model this backend offers" in err
+    assert "kirocrew models" in err
+    send.assert_not_awaited()
+    provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "refused"),
+    [("fake-model-fast", ""), ("auto", "auto")],
+    ids=["no-refusal", "auto-pins-nothing"],
+)
+async def test_a_chat_model_the_backend_kept_sends_the_message(
+    model, refused, monkeypatch, tmp_path
+) -> None:
+    """No refusal at start, or ``--model auto``, which names no model to refuse:
+    the ``-m`` message is sent as before."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    provider = _patch_provider(monkeypatch)
+    provider.model_pin_refused = refused
+    monkeypatch.setattr(cli_chat, "_build_tool_gate", lambda agent, kiro_agent="": MagicMock())
+    send = AsyncMock()
+    monkeypatch.setattr(cli_chat, "_send_and_print", send)
+
+    await cli_chat._chat("say ok", model)
+
+    send.assert_awaited_once()
     provider.shutdown.assert_awaited_once()

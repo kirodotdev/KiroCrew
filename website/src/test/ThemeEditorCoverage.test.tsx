@@ -22,9 +22,10 @@
  *  - delete, which asks through the in-app dialog (never the browser's
  *    `confirm()`), names the theme, and must write nothing when declined.
  *
- * Fake timers are armed purely as a teardown guard: nothing in this tree
- * schedules one today, and an unhandled late callback would redden the run while
- * every test still reported as passing.
+ * Fake timers are armed as a teardown guard: some paths these tests drive
+ * schedule one (the copied-prompt flash, the in-app confirm's deferred open,
+ * and a colour name's hover tip would too), and an unhandled late callback
+ * would redden the run while every test still reported as passing.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
@@ -533,6 +534,17 @@ describe('ColorRow', () => {
 
     expect(screen.queryByLabelText('Panel color picker')).toBeNull()
     expect(screen.getByLabelText('Panel')).toHaveValue('linear-gradient(red, blue)')
+  })
+
+  it('shows a cut-off colour name in the tip on keyboard focus, never in a native title', () => {
+    render(<ColorRow label="Muted Strong" value="#abc" onChange={vi.fn()} />)
+    const name = screen.getByText('Muted Strong')
+    expect(name).toHaveAttribute('title', '')
+    expect(name).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(name)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Muted Strong')
+    fireEvent.blur(name)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 })
 

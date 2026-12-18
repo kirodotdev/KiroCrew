@@ -370,8 +370,13 @@ def _probe_filesystem_state(
     platform_name: str,
     home: Path,
     environ: MutableMapping[str, str],
-) -> tuple[dict[str, str], list[str]]:
-    """Collect path/candidate state on a worker thread."""
+) -> tuple[dict[str, str], list[str], str]:
+    """Collect path/candidate state on a worker thread.
+
+    The third value is the ``KIROCREW_KIRO_BIN`` override as the Windows resolver
+    spells its candidate (``realpath``), for the sign-in hint to recognise it
+    (:func:`kiro_crew.kiro_cli_bundle.login_commands`); ``""`` elsewhere.
+    """
 
     separator = ";" if platform_name == "win32" else os.pathsep
     # Setup discovery matches ACP resolution on every OS: a runnable Kiro CLI is
@@ -395,7 +400,11 @@ def _probe_filesystem_state(
         environ,
         include_inherited_path=True,
     )
-    return probe_environment, candidates
+    override = environ.get("KIROCREW_KIRO_BIN", "")
+    resolved_override = (
+        _canonical_candidate(override) if override and platform_name == "win32" else ""
+    )
+    return probe_environment, candidates, resolved_override
 
 
 # The system bin directories a login shell's PATH carries on Linux (Debian and

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from push_guard import (
+        _MERGE_TREE_GIT,
         REPLAY_HISTORY_WINDOW,
         Refused,
         _ask,
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
         err,
     )
     from push_guard_record import _unrecorded
+    from push_guard_squash import _git_version
 
 
 def _resquash_remedy(base):
@@ -74,6 +76,16 @@ def _check_single_on_base(base, git_dir, vouched=()):
     if parents[0] != pinned:
         behind = int(_ask(["git", "rev-list", "--count", parents[0] + ".." + pinned])[1] or 0)
         print("base moved:      {} commit(s) since HEAD's parent".format(behind))
+        version = _git_version()
+        if version < _MERGE_TREE_GIT:
+            err(
+                "REFUSED: git {}.{} cannot check that HEAD ({}) still merges into origin/{} "
+                "({}): git merge-tree --write-tree needs git {}.{} or later.\n"
+                "  To fix: upgrade git and re-run, or {}.".format(
+                    *version, head[:12], base, pinned[:12], *_MERGE_TREE_GIT, _resquash_remedy(base)
+                )
+            )
+            raise Refused()
         # 0: merges cleanly; 1: a conflict. A tree is written but nothing is checked out.
         rc, _ = _ask(["git", "merge-tree", "--write-tree", pinned, head], answers=(0, 1))
         if rc:

@@ -131,6 +131,8 @@ class TestLinuxServiceScopesUninstall:
                 "Result",
                 "-p",
                 "ExecMainStartTimestampMonotonic",
+                "-p",
+                "UnitFileState",
                 _UNIT,
             ]
         ], run.calls

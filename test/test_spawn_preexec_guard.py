@@ -102,9 +102,7 @@ def test_the_allowlist_still_describes_a_real_fallback():
     assert _ALLOWED <= set(live), sorted(_ALLOWED - set(live))
 
 
-# ---------------------------------------------------------------------------
 # Synchronous spawns
-# ---------------------------------------------------------------------------
 
 # ``subprocess`` entry points that spawn. ``run``/``call``/``check_call``/
 # ``check_output`` all funnel into ``Popen``, so every one of them reaches the

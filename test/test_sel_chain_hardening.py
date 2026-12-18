@@ -35,13 +35,11 @@ from kiro_crew.sel import SecurityEventLog, sel_hmac_key_path
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import default_timeout
 
-# ─────────────────────────────────────────────────────────────────────────
 # Audit-chain hardening regression tests (Track B):
 #   1. HMAC key length validation (reject empty/short keys — hard fail)
 #   2. HMAC key permission re-enforcement on load
 #   3. _read_last_hash does not reset the chain to genesis on a corrupt
 #      trailing line when prior complete records exist
-# ─────────────────────────────────────────────────────────────────────────
 
 
 class TestHmacKeyValidation:

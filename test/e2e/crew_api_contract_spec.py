@@ -40,11 +40,15 @@ from referencing.jsonschema import DRAFT202012
 OWNER = "owner"
 #: An app the owner approved through local authorization, with its access token.
 APP = "app"
+#: An app the owner approved with ``bots:chat`` and every Bot this Kiro Crew has.
+APP_WITH_BOTS = "app with Bots"
 #: No credential.
 ANONYMOUS = "anonymous"
 #: A Bearer this gateway never signed.
 INVALID = "invalid"
-CALLERS = (OWNER, APP, ANONYMOUS, INVALID)
+#: The embed page, holding the embed credential the owner signed it in for.
+EMBED = "embed"
+CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID, EMBED)
 
 #: ``Case.json`` when the request has no body.
 NO_BODY: Any = object()
@@ -54,10 +58,12 @@ NO_BODY: Any = object()
 class Case:
     """One call and the answer the spec gives for it.
 
-    ``json`` and ``path`` may be a function of the booted gateway, for a value only a
-    running gateway has (a model id, the id of something the case made first).
+    ``json``, ``path`` and ``query`` may be a function of the booted gateway, for a value
+    only a running gateway has (a model id, the id of something the case made first).
     ``before`` runs on the booted gateway ahead of the call, to make what the call needs.
     ``check`` receives the parsed body after every spec check passed.
+    ``multipart`` sends a ``multipart/form-data`` body in place of ``json``: a string
+    value is a field, a ``(filename, bytes, content type)`` tuple a file.
     """
 
     name: str
@@ -66,8 +72,30 @@ class Case:
     code: str = ""
     json: Any = NO_BODY
     path: Mapping[str, str] | Callable[[Any], Mapping[str, str]] = field(default_factory=dict)
+    query: Mapping[str, str] | Callable[[Any], Mapping[str, str]] = field(default_factory=dict)
     check: Callable[[Any], None] | None = None
     before: Callable[[Any], None] | None = None
+    multipart: Mapping[str, str | tuple[str, bytes, str]] | None = None
+
+
+def multipart_body(parts: Mapping[str, str | tuple[str, bytes, str]]) -> tuple[str, bytes]:
+    """The content type and the bytes of a ``multipart/form-data`` body of *parts*."""
+    boundary = "contract-" + "b" * 24
+    out = bytearray()
+    for name, value in parts.items():
+        out += f"--{boundary}\r\n".encode()
+        if isinstance(value, str):
+            out += f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            out += value.encode() + b"\r\n"
+        else:
+            filename, data, content_type = value
+            out += (
+                f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode()
+            out += data + b"\r\n"
+    out += f"--{boundary}--\r\n".encode()
+    return f"multipart/form-data; boundary={boundary}", bytes(out)
 
 
 #: Sent to every operation: the two refusals a credential check gives.
@@ -230,6 +258,18 @@ def _schema_problems(schema: Any, file: str, value: Any, what: str) -> list[str]
     ][:8]
 
 
+def _header_value(schema: Any, text: str) -> Any:
+    """A header's text as its schema's type: every header is text on the wire, so an
+    ``integer`` header is read as the number it spells, when it spells one."""
+    if (
+        isinstance(schema, dict)
+        and schema.get("type") == "integer"
+        and re.fullmatch(r"-?[0-9]+", text)
+    ):
+        return int(text)
+    return text
+
+
 def reply_problems(
     operation: Operation, case: Case, reply: Reply, sent_request_id: str
 ) -> list[str]:
@@ -261,10 +301,11 @@ def reply_problems(
     for name, header in response.get("headers", {}).items():
         if name.lower() in reply.headers:
             described, header_file = _resolved(header, file)
+            schema = described.get("schema", {})
             problems += _schema_problems(
-                described.get("schema", {}),
+                schema,
                 header_file,
-                reply.headers[name.lower()],
+                _header_value(schema, reply.headers[name.lower()]),
                 f"{name} header",
             )
     if reply.headers.get(REQUEST_ID.lower()) != sent_request_id:

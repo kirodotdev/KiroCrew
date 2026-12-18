@@ -17,10 +17,15 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from kiro_crew import __version__ as _local_version
 from kiro_crew import shutdown_event
 from kiro_crew.constants import crew_log_enabled
+from kiro_crew.dashboard import guide_tab as _guide_tab
 from kiro_crew.dashboard import redaction_audience as _redaction_audience
 from kiro_crew.dashboard import websocket_hub as _ws_hub
 from kiro_crew.dashboard import ws_chunk_scope as _ws_chunk_scope
 from kiro_crew.dashboard import ws_slot_diff as _ws_slot_diff
+from kiro_crew.dashboard.app_credential_cutoff import (
+    closed_for_lapsed_credential,
+    remember_socket_credential,
+)
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
 from kiro_crew.dashboard.origin import check_ws_origin as _check_ws_origin
 from kiro_crew.dashboard.skill_read_ahead import read_ahead as read_skills_ahead
@@ -45,6 +50,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
 )
 from kiro_crew.dashboard.warm_task_brief import handle_focus_frame, note_view_closed
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_CAPABILITY, SLOT_PATCH_WS_FLAG
+from kiro_crew.dashboard.ws_close_log import close_from_server, log_close, log_open, note_exception
 from kiro_crew.dashboard.ws_event_scope import (
     DASHBOARD_USER_AUDITEE,
     _audit_allow,
@@ -92,7 +98,7 @@ from kiro_crew.dashboard.ws_subagent_send import (  # noqa: F401 (re-exported)
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew import presence as shared_presence
-from kiro_crew.shared_crew.collab import FRAME_ACTIVITY
+from kiro_crew.shared_crew.collab import FRAME_ACTIVITY, FRAME_KEPT_DRAFT
 from kiro_crew.shared_crew.decisions import request_principal
 from kiro_crew.subagent_persistence import read_panel_records
 
@@ -153,7 +159,9 @@ async def _status_frame(state: DashboardState, *, dashboard_user: bool) -> dict[
     from the shared reader, and publishes an unknown count as ``null`` — a
     loading skeleton — instead of ``status_snapshot``'s inline on-loop fallback
     ever running here. The ``version``/``platform`` fields the periodic frame
-    carries are appended on top.
+    carries are appended on top, with ``server_now``: the gateway's epoch second
+    as the frame was built, from which the chat's live clocks take the offset
+    between the gateway's clock and the browser's.
 
     The client replaces its stored status with each frame, so the dashboard
     user's frame also carries the live auto-approve grant ``/api/status``
@@ -164,6 +172,7 @@ async def _status_frame(state: DashboardState, *, dashboard_user: bool) -> dict[
         **await cached_status_snapshot(state),
         "version": _local_version,
         "platform": sys.platform,
+        "server_now": round(time.time(), 3),
     }
     if dashboard_user:
         frame.update(yolo_grant_fields())
@@ -350,8 +359,9 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
 
     It is computed at replay time rather than replaying the original transition
     value: by reconnect the agent has usually been idle longer than it was when
-    flagged, and ``last_activity`` is already the field the reaper itself
-    measures. Clamped at 0 so a clock adjustment cannot produce a negative span.
+    flagged. It reads the reaper's own clock (``idle_since_activity``), so a
+    host sleep is not replayed as silence and the span matches the live event.
+    Clamped at 0 so a clock adjustment cannot produce a negative span.
 
     The key is OMITTED entirely when the agent is not stalled, so a client
     cannot attach an idle span to a healthy row — the reducer pairs the span
@@ -393,7 +403,9 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
     if isinstance(_bid, str) and _bid:
         data["batch_id"] = _bid
     if a.stalled:
-        data["idle_secs"] = max(0, int(ts - a.last_activity))
+        from kiro_crew.subagent import idle_since_activity
+
+        data["idle_secs"] = max(0, int(idle_since_activity(a, ts, time.monotonic())))
     data["started"] = a.started
     return data
 
@@ -509,18 +521,31 @@ def _handle_slot_focused(
     speculative ``session/load`` (resume prefetch), overlapping the
     multi-second transcript replay with the user reading that history in the
     UI. ``prev_task`` is the prefetch THIS socket's previous focus armed;
-    it is cancelled on every focus change so rapid tab flipping settles into
-    at most one pending prefetch per connection (a repeat frame for the slot
-    whose prefetch is still pending keeps it) — only the task this path
+    it is cancelled on every focus change unless its runtime start has begun,
+    so rapid tab flipping leaves at most one prefetch per connection that is
+    still debouncing or waiting for a start permit (a repeat frame for the
+    slot whose prefetch is still pending keeps it) — only the task this path
     created is touched, never one armed by the slot-create/project-set
     intent signals, and a reload's respawn (a resume start that reports its
-    end) is kept as it is. ``slot_key`` of ``None``/empty means blur (tab
-    hidden, no focused slot): cancel and do nothing else.
+    end) is kept as it is. A prefetch whose runtime start has begun is never
+    cancelled here: it finishes and the unclaimed-prefetch TTL and
+    population cap own the session, a focus prefetch or FOREGROUND start that
+    needs its room takes it back once it ends and no window has its slot
+    focused, and a later focus of its slot keeps it.
+    Starts that were kept can hold every start permit; the focused slot's
+    prefetch then waits for one instead of being skipped.
+    ``slot_key`` of ``None``/empty means blur (tab hidden, no focused slot):
+    cancel and do nothing else.
 
     Returns the task now pending for this socket, if any.
     """
     # circular import: ws -> chat_runner -> handlers/__init__ -> handlers/side -> ws
-    from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_runner import (
+        eager_spawn_is_starting,
+        hold_eager_spawn,
+        release_eager_spawn,
+        schedule_eager_spawn,
+    )
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
@@ -541,7 +566,10 @@ def _handle_slot_focused(
         # keep that load rather than restart it from the debounce.
         return prev_task
     if prev_task is not None and not prev_task.done():
-        prev_task.cancel()
+        if eager_spawn_is_starting(prev_task):
+            release_eager_spawn(prev_task)
+        else:
+            prev_task.cancel()
     if not isinstance(slot_key, str) or not slot_key:
         return None  # blur
     if slot is None or slot.running:
@@ -566,15 +594,22 @@ def _handle_slot_focused(
     # same load, and re-arming would cancel it and start over at the debounce,
     # dropping its priority and the row its reload posts. It is not this
     # socket's to cancel. Another window's focus prefetch is re-armed instead,
-    # so the window now focused tracks it and the other's blur cannot cancel it.
+    # unless its runtime start has begun, so the window now focused tracks it
+    # and the other's blur cannot cancel it.
     pending = getattr(slot, "_eager_spawn_task", None)
     reported = getattr(slot, "_eager_spawn_reported_resume", False)
     if pending is not None and not pending.done() and reported:
         return None
+    if pending is not None and not pending.done() and eager_spawn_is_starting(pending):
+        hold_eager_spawn(pending)
+        return pending
     # The owner came back to this chat (``owner`` was checked above): the load
     # stays BACKGROUND in the start queues and is done as one a person is about
     # to wait on (rule: ``acp.mcp_start_wait.person_waits``).
-    return schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    task = schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    if task is not None:
+        hold_eager_spawn(task)
+    return task
 
 
 async def _serve_ws(
@@ -600,8 +635,8 @@ async def _serve_ws(
         CHECK_STATUS_TTL_SECS,
         ensure_gitlab_hosts_loaded,
         gitlab_hosts_generation,
-        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
+        owner_view_for_request,
         schedule_visibility_refresh,
     )
     from kiro_crew.dashboard.source_providers.chip_refresh import schedule_tiered_check_refresh
@@ -613,11 +648,15 @@ async def _serve_ws(
     owner_request = is_owner_dashboard_request(request)
     # A Shared Crew teammate's socket gets every owner frame, but reads redacted while
     # the owner's switch is off: the owner's OFF covers what the owner alone sees.
-    owner_reader = is_host_owner_dashboard_request(request)
+    # The redaction reader: the machine owner, and not a socket the pane relay
+    # opened for a capability holder (relayed_by_pane).
+    owner_reader = owner_view_for_request(request)
     ws = LagTolerantWebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     from kiro_crew.shared_crew.teammate_access import TEAMMATE_WS_FLAG
 
+    # Every later frame reads it too (redaction_audience.socket_reads_as_owner), so a
+    # relayed socket is flagged like a teammate's: it gets the owner's frames, redacted.
     ws[TEAMMATE_WS_FLAG] = owner_request and not owner_reader
 
     # Warm the self-managed GitLab allowlist BEFORE the first serialization.
@@ -675,6 +714,13 @@ async def _serve_ws(
     # reads as soon as the handshake is answered, so a change after one of them must
     # reach this socket. The hub holds those frames until the connect snapshot is out
     # (``ws_snapshot_hold``), so the snapshot stays the first frame.
+    #
+    # A stop that began during the awaits above has already closed the sockets it
+    # found registered, so this one is closed here instead. No await between
+    # this check and ``register_ws``: the stop's sweep cannot run in between.
+    if shutdown_event.is_set():
+        await close_from_server(ws, WSCloseCode.GOING_AWAY, b"")
+        return ws
     hold_frames(ws)
     state.register_ws(ws, owner=owner_request)
     registered.append(ws)
@@ -686,12 +732,20 @@ async def _serve_ws(
     # ``api_ws`` without passing through that middleware, the flag defaults to
     # False and ``_send_ws_all`` keeps its deny-by-default behaviour.
     ws["_app"] = ws_app
+    # Never re-authenticated: judged against the app's token cutoff from here on.
+    remember_socket_credential(ws, request, ws_app)
+    log_open(ws, state.ws_client_count())
     ws["_is_dashboard_user"] = request.get("is_dashboard_user", False)
     # Shared Crew: the socket's trusted actor is the upgrade request's, as the
     # auth middleware published it. Frames never name a principal.
     from kiro_crew.shared_crew.identity import actor_of
 
     ws["_shared_crew_actor"] = actor_of(request)
+    # The tab this socket belongs to, so a guide link opens only in the
+    # presser's own tab (``guide_link._tab_is_callers_own``).
+    ws[_guide_tab.WS_GUIDE_TAB_KEY] = _guide_tab.clean_socket_tab(
+        (getattr(request, "query", None) or {}).get("tab")
+    )
     ws["_allowed_events"] = allowed_events
     # Presence is bound to the actor the auth middleware verified for this
     # upgrade request; an activity frame never names who sent it.
@@ -960,6 +1014,9 @@ async def _serve_ws(
                     # tokens and keeps the full snapshot; the SSE stream strips
                     # the same fields for its app readers with this helper.
                     strip_owner_only_status(data)
+                # Judged after the frame's await: a lapsed credential gets no Tier 0 either.
+                if await closed_for_lapsed_credential(ws):
+                    break
                 # Tier 0 admits every socket unconditionally, but the decision
                 # is still a grant per ``AUTOSDE.yaml`` -- this frame is sent
                 # directly rather than through the broadcast chokepoint, so
@@ -1152,6 +1209,9 @@ async def _serve_ws(
     _replay_queue: SubagentReplayQueue | None = None
     try:
         async for msg in ws:
+            # Every reply below goes to this socket without the broadcast chokepoint.
+            if await closed_for_lapsed_credential(ws):
+                break
             if msg.type == WSMsgType.TEXT:
                 try:
                     data = json.loads(msg.data)
@@ -1200,6 +1260,9 @@ async def _serve_ws(
                         state.subscribe_logs(ws)
                         # Replay log ring buffer
                         for entry in list(_log_ring):
+                            # Judged per entry, as each send yields; the close ends the loop.
+                            if await closed_for_lapsed_credential(ws):
+                                break
                             try:
                                 parsed = json.loads(entry)
                                 await ws.send_json({"type": "log", "data": parsed})
@@ -1673,6 +1736,33 @@ async def _serve_ws(
                             data,
                             dashboard_user=bool(ws.get("_is_dashboard_user", False)),
                         )
+                    elif msg_type == FRAME_KEPT_DRAFT:
+                        _kept_admitted = bool(ws.get("_is_dashboard_user", False))
+                        if not _kept_admitted:
+                            # SEL: only a dashboard user's socket may hold app sends.
+                            try:
+                                _audit_deny(
+                                    ws_app or "<unknown>", "kept_draft", "not_dashboard_user"
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "ws: SEL audit for kept_draft deny failed", exc_info=True
+                                )
+                        _kept_refused = shared_presence.kept_draft_refused_frame(
+                            data,
+                            shared_presence.handle_kept_draft_frame(
+                                state,
+                                presence_conn_id,
+                                presence_principal,
+                                data,
+                                dashboard_user=_kept_admitted,
+                            ),
+                        )
+                        if _kept_refused is not None:
+                            state._spawn_ws_send(
+                                ws,
+                                json.dumps({"type": _kept_refused["type"], "data": _kept_refused}),
+                            )
                     elif msg_type == "fold_watch":  # replaces the set; no-op unless capable
                         state.set_fold_watch(ws, data.get("slots"))
                     elif msg_type == "slots_resync":  # a diff missed its base
@@ -1762,8 +1852,8 @@ async def _serve_ws(
                     pass
             elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                 break
-    except (asyncio.CancelledError, Exception):
-        pass
+    except (asyncio.CancelledError, Exception) as exc:
+        note_exception(ws, exc)
     finally:
         status_task.cancel()
         if check_task is not None:
@@ -1771,8 +1861,7 @@ async def _serve_ws(
         if health_task is not None:
             health_task.cancel()
         # A prefetch still debouncing for a closed dashboard serves nobody.
-        if _focus_task is not None and not _focus_task.done():
-            _focus_task.cancel()
+        _focus_task = _handle_slot_focused(state, None, _focus_task, owner=True)
         if _replay_queue is not None:
             _replay_queue.cancel()
         note_view_closed(state, id(ws))
@@ -1787,7 +1876,7 @@ async def _serve_ws(
 
 
 async def api_ws(request: web.Request) -> web.StreamResponse:
-    """GET /api/ws: serve the socket, and unregister it on every exit.
+    """GET /api/ws: serve the socket, and unregister it and log its close on every exit.
 
     ``_serve_ws`` registers the socket before it sends the connect-time frames and
     hands it back through *registered*. Those frames are awaited before the
@@ -1795,12 +1884,26 @@ async def api_ws(request: web.Request) -> web.StreamResponse:
     handler: it runs on a clean close, on an exception, on the ``CancelledError`` a
     cancelled handler raises at any of its awaits, and on the ``GeneratorExit``
     that closes a suspended one.
+
+    Once a stop has begun no socket opens: the stop closes every socket first,
+    and a page that reconnected would read "online" from a gateway whose
+    listener is about to close. The browser reads the refused upgrade as an
+    outage and keeps retrying with its backoff.
     """
+    if shutdown_event.is_set():
+        return web.json_response(
+            {"error": "gateway is stopping", "code": "gateway_stopping"}, status=503
+        )
     registered: list[web.WebSocketResponse] = []
     try:
         return await _serve_ws(request, registered)
+    except BaseException as exc:
+        for ws in registered:
+            note_exception(ws, exc)
+        raise
     finally:
         if registered:
             state: DashboardState = request.app["state"]
             for ws in registered:
                 state.unregister_ws(ws)
+                log_close(ws, state.ws_client_count(), shutting_down=shutdown_event.is_set())

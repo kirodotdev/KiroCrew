@@ -735,7 +735,7 @@ class TestDispatchSubagentEvents:
         client._prompt_loop = _fake_loop  # type: ignore[assignment]
 
         events = []
-        async for ev in client._dispatch_events(req_id=1, timeout=1.0):
+        async for ev in client._dispatch_turn_events(req_id=1, timeout=1.0):
             events.append(ev)
 
         lists = [e for e in events if e.kind == EVENT_SUBAGENT_LIST]
@@ -744,9 +744,12 @@ class TestDispatchSubagentEvents:
         assert lists[0].subagents == subs
         # one tool-call activity (with toolCallId) + one text activity
         tc = [a for a in acts if a.tool_call_id == "tc-1"]
-        txt = [a for a in acts if a.text == "hello from sub"]
+        # The child's text streams through its own redactor, which may hold a tail
+        # until the turn's completion: read the text the child's card receives.
+        txt = [a for a in acts if a.text]
         assert len(tc) == 1 and tc[0].sub_session_id == "s1" and tc[0].title == "read"
-        assert len(txt) == 1 and txt[0].sub_session_id == "s1"
+        assert txt and all(a.sub_session_id == "s1" for a in txt)
+        assert "".join(a.text for a in txt) == "hello from sub"
 
     @pytest.mark.asyncio
     async def test_dispatch_ignores_activity_naming_this_session(self):
@@ -904,7 +907,7 @@ class TestDispatchSubagentEvents:
         client._prompt_loop = _fake_loop  # type: ignore[assignment]
 
         events = []
-        async for ev in client._dispatch_events(req_id=1, timeout=1.0):
+        async for ev in client._dispatch_turn_events(req_id=1, timeout=1.0):
             events.append(ev)
 
         acts = [e for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY]
@@ -915,9 +918,10 @@ class TestDispatchSubagentEvents:
         assert SAMPLE_AWS_SECRET not in tc[0].title
         assert "[REDACTED" in tc[0].title
         # Nested content.text was extracted (robustness) AND redacted (security).
-        assert len(txt) == 1 and txt[0].sub_session_id == "s1"
-        assert SAMPLE_AWS_SECRET not in txt[0].text
-        assert "[REDACTED" in txt[0].text
+        assert txt and all(a.sub_session_id == "s1" for a in txt)
+        card_text = "".join(a.text for a in txt)
+        assert SAMPLE_AWS_SECRET not in card_text
+        assert "[REDACTED" in card_text
 
     @pytest.mark.asyncio
     async def test_dispatch_subagent_text_edge_cases(self):
@@ -985,10 +989,10 @@ class TestDispatchSubagentEvents:
         client._prompt_loop = _fake_loop  # type: ignore[assignment]
 
         events = []
-        async for ev in client._dispatch_events(req_id=1, timeout=1.0):
+        async for ev in client._dispatch_turn_events(req_id=1, timeout=1.0):
             events.append(ev)
 
-        txt = [e.text for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY and e.text]
+        txt = "".join(e.text for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY and e.text)
         # (1) flat fallback surfaced when nested content.text is empty.
         assert "flat fallback output" in txt
         # (2) the reasoning block was never surfaced as sub-agent output.

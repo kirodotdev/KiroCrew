@@ -118,9 +118,7 @@ def patched_names(source: str) -> set[str]:
     return facade_mirror_scan.patched_names(source, {FACADE: FACADE}).get(FACADE, set())
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 #: Each spelling the patch scan must read, and each it must skip, keyed by case id.
@@ -181,9 +179,7 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 def _reach_gaps(names: set[str], index: _facade_mirror.MirrorIndex) -> list[str]:
@@ -234,9 +230,7 @@ def test_a_facade_write_of_the_pinned_walk_probe_reaches_every_reader() -> None:
     assert all(vars(m)["supports_pinned_walk"] is not sentinel for m in readers)
 
 
-# --------------------------------------------------------------------------- #
 # The owners and their layering
-# --------------------------------------------------------------------------- #
 
 
 def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward() -> None:
@@ -291,9 +285,7 @@ def test_the_layering_check_can_fail() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:
@@ -348,9 +340,7 @@ def test_the_facade_binds_every_public_name_its_owners_define() -> None:
     assert not any(name in _index().exports for name in public)
 
 
-# --------------------------------------------------------------------------- #
 # Static visibility
-# --------------------------------------------------------------------------- #
 
 
 def _home_imports() -> dict[str, tuple[str, str]]:
@@ -400,9 +390,7 @@ def test_every_served_name_type_checks_through_the_facade() -> None:
     assert sorted(set(_index().exports) - _statically_bound(_tree(pinned_fs))) == []
 
 
-# --------------------------------------------------------------------------- #
 # The hand-written export list and the refusal type
-# --------------------------------------------------------------------------- #
 
 #: ``__all__`` as the unsplit module wrote it, in its order: what ``import *`` binds.
 _BASE_ALL = (
@@ -478,9 +466,7 @@ def test_fd_real_path_is_the_primitives_object_and_keeps_the_facade_module() -> 
     assert pinned_fs.fd_real_path.__code__.co_filename == primitives.__file__
 
 
-# --------------------------------------------------------------------------- #
 # The import inventory
-# --------------------------------------------------------------------------- #
 
 
 def _read_names(source: str) -> set[str]:

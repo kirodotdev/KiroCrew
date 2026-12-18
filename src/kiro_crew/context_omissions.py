@@ -1,8 +1,8 @@
 """Record what the context composer left out, at the decision that left it out.
 
 Every budgeted block of an assembled prompt -- the two lesson tiers, the preference
-facts, the preferences file, the background pool, a member briefing and folder
-steering -- writes an omission notice INTO the prompt when it cuts. The model reads
+facts, the preferences file, the background pool, a member briefing, a member's
+guides and folder steering -- writes an omission notice INTO the prompt when it cuts. The model reads
 that notice and nothing else does, so a reader of the usage record could see how big
 a block was but not whether anything was dropped to reach that size. This module is
 the structured twin of those notices: the code that decides a cut and formats its
@@ -41,6 +41,7 @@ PREFERENCES_FILE: Final = "preferences_file"
 BACKGROUND: Final = "background"
 MEMBER_BRIEFING: Final = "member_briefing"
 FOLDER_STEERING: Final = "folder_steering"
+MEMBER_GUIDES: Final = "member_guides"
 
 #: Every block that can record a cut. The record is keyed by these names only.
 KINDS: Final[tuple[str, ...]] = (
@@ -51,6 +52,7 @@ KINDS: Final[tuple[str, ...]] = (
     BACKGROUND,
     MEMBER_BRIEFING,
     FOLDER_STEERING,
+    MEMBER_GUIDES,
 )
 
 #: Why a block was cut. ``budget`` is a character budget the block shares or owns,

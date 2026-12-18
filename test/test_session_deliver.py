@@ -313,6 +313,32 @@ class TestIdle:
         steer.assert_not_awaited()
         assert slot.messages == [] and slot._queue == []
 
+    @pytest.mark.asyncio
+    async def test_a_wake_on_a_running_slot_leaves_the_waiting_entries_queued(self, state):
+        slot = _running_slot(state)
+        slot.queue_append("waiting entry")
+        start = AsyncMock()
+        out = await sd.deliver(state, slot, WAKE_TEXT, sd.automation(3, "l1"), start_turn=start)
+        assert out == sd.NOT_DELIVERED
+        start.assert_not_awaited()
+        assert [entry["content"] for entry in slot._queue] == ["waiting entry"]
+
+    @pytest.mark.asyncio
+    async def test_a_wake_behind_only_a_restored_card_starts_its_own_turn(self, state):
+        """An unsent restored card waits for the person, so the drain starts nothing."""
+        from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+        slot = state.get_or_create_slot("idle")
+        slot.queue_append("restored card")
+        slot._queue[-1][RESTORED_QUEUE_KEY] = True
+        start = AsyncMock(return_value="the starter's answer")
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", AsyncMock()) as run_chat:
+            out = await sd.deliver(state, slot, WAKE_TEXT, sd.automation(3, "l1"), start_turn=start)
+        assert out == "the starter's answer"
+        start.assert_awaited_once()
+        run_chat.assert_not_called()
+        assert [entry["content"] for entry in slot._queue] == ["restored card"]
+
 
 class TestRunning:
     @pytest.mark.asyncio
@@ -524,9 +550,31 @@ class TestPeer:
         from kiro_crew.history import HUMAN_TURN_META_KEY
 
         slot = state.get_or_create_slot("idle")
+        ran: list[tuple[str, bool]] = []
+
+        async def _fake_run_chat(_state, _slot, prompt, **kwargs):
+            ran.append((prompt, kwargs.get("_sound_automation") is True))
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        assert ran == [("peer text", True)]
+        rows = [m for m in slot.messages if m.get("content") == "peer text"]
+        assert [r["role"] for r in rows] == ["user"]
+        assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
+
+    @pytest.mark.asyncio
+    async def test_a_peer_send_the_drain_starts_past_a_restored_card_counts_as_started(self, state):
+        """An unsent restored card waits for the person; the peer text behind it runs."""
+        from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+        slot = state.get_or_create_slot("idle")
+        slot.queue_append("restored card")
+        slot._queue[-1][RESTORED_QUEUE_KEY] = True
         ran: list[str] = []
 
-        async def _fake_run_chat(_state, _slot, prompt, **_kw):
+        async def _fake_run_chat(_state, _slot, prompt, **_kwargs):
             ran.append(prompt)
 
         with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
@@ -534,9 +582,7 @@ class TestPeer:
             await slot.task
         assert out == sd.DELIVERED_TURN
         assert ran == ["peer text"]
-        rows = [m for m in slot.messages if m.get("content") == "peer text"]
-        assert [r["role"] for r in rows] == ["user"]
-        assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
+        assert [entry["content"] for entry in slot._queue] == ["restored card"]
 
     @pytest.mark.asyncio
     async def test_a_steer_that_finds_the_turn_ended_delivers_nothing(self, state):
@@ -561,6 +607,7 @@ class TestPeer:
         steer.assert_not_awaited()
         assert slot._queue[0]["content"] == "later"
         assert slot._queue[0]["meta"]["sendOrigin"] == "x"
+        assert slot._queue[0]["meta"][sd.SOUND_AUTOMATION_META_KEY] is True
 
     @pytest.mark.asyncio
     async def test_a_running_slot_steers_a_peer_send_as_a_user_row(self, state):
@@ -577,6 +624,7 @@ class TestPeer:
         assert [r["role"] for r in rows] == ["user"]
         assert rows[0]["meta"]["steer"] is True
         assert "nudge" not in rows[0]["meta"]
+        assert slot._run_automation_started is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -590,6 +638,7 @@ class TestPeer:
             out = await sd.deliver(state, slot, "now", sd.peer(steer=True), admission={"a": 1})
         assert out == expected
         assert steer.await_args.kwargs["user_origin"] is False
+        assert steer.await_args.kwargs["automation_origin"] is True
         assert steer.await_args.kwargs["admission"] == {"a": 1}
         assert "nudge_meta" not in steer.await_args.kwargs
 

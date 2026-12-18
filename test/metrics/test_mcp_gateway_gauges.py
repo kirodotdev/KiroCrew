@@ -84,9 +84,7 @@ def _unbound():
     gauges._pool = None
 
 
-# ---------------------------------------------------------------------------
 # Pool gauges
-# ---------------------------------------------------------------------------
 
 
 def test_two_sessions_on_one_backend():
@@ -218,9 +216,7 @@ def test_classify_unknown_maps_to_other():
     assert gauges.classify("anything-else") == "third_party"
 
 
-# ---------------------------------------------------------------------------
 # gatewayd recorder init and export path
-# ---------------------------------------------------------------------------
 
 
 class _EditionTelemetry:
@@ -281,7 +277,7 @@ def gatewayd_env(monkeypatch, tmp_path):
 
     readers: list = []
 
-    def _reader_for(dest, cfg):
+    def _reader_for(dest, cfg, **_):
         reader = InMemoryMetricReader()
         reader.dest_name = dest.name
         readers.append(reader)

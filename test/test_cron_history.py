@@ -142,6 +142,85 @@ async def test_get_run_detail_missing_job(store: CronHistoryStore) -> None:
     assert await store.get_run_detail("nope", "run1") is None
 
 
+def _count_decodes(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    decoded: list[bytes] = []
+    real = cron_history_mod._served_row
+    monkeypatch.setattr(
+        cron_history_mod, "_served_row", lambda line: decoded.append(line) or real(line)
+    )
+    return decoded
+
+
+@pytest.mark.parametrize("rows", [10, 50, 100])
+def test_a_run_detail_decodes_only_the_row_that_holds_its_id(
+    store: CronHistoryStore, monkeypatch: pytest.MonkeyPatch, rows: int
+) -> None:
+    run_ids = [f"job1r{n:04d}" for n in range(rows)]
+    lines = [
+        json.dumps(
+            {
+                "run_id": run_id,
+                "job_id": "job1",
+                "status": "success",
+                "summary": "ok",
+                "trace": "x" * (2048 + (n * 491) % (48 * 1024)) + "\u00e9t\u00e9\n\tdone",
+            }
+        )
+        for n, run_id in enumerate(run_ids)
+    ]
+    (store._dir / "job1.jsonl").write_text("\n".join(lines) + "\n")
+    decoded = _count_decodes(monkeypatch)
+
+    for run_id in (run_ids[0], run_ids[rows // 2], run_ids[-1]):
+        decoded.clear()
+        detail = store._get_run_detail_sync("job1", run_id)
+        assert detail is not None and detail["run_id"] == run_id
+        assert len(decoded) == 1, f"{len(decoded)} of {rows} rows decoded for {run_id}"
+
+    decoded.clear()
+    assert store.has_run_sync("job1", "absent") is False
+    assert decoded == []
+
+
+def test_a_run_detail_answers_as_a_full_scan_does(store: CronHistoryStore) -> None:
+    lines = [
+        b'{"run_id": "a1", "summary": "first"}',
+        b"not json a1",
+        b'{"run_id": "a10", "summary": "other"}',
+        b'{"run_id": "a1", "summary": 7}',
+        b'{"run_id": "a1", "summary": "second"}',
+        b'{"run_id": "\\u0062b", "summary": "escaped"}',
+        b'{"run_id": "cc", "summary": "names a1 in its text"}',
+        b"\xff\xfe a1",
+        b'{"run_id": "d\\u0064", "summary": "escaped before the literal"}',
+        b'{"run_id": "dd", "summary": "literal after the escaped"}',
+        b'{"run_id": "\\u006Ae", "summary": "upper-case hex escape"}',
+        b'{"run_id": "je", "summary": "literal after the upper-case escape"}',
+        b'{"run_id": "g\\/h", "summary": "escaped slash"}',
+        b'{"run_id": "g/h", "summary": "literal slash"}',
+        b'{"run_id": "\\u00e9t\\u00e9", "summary": "escaped non-ASCII"}',
+        '{"run_id": "\u00e9t\u00e9", "summary": "literal non-ASCII"}'.encode(),
+        b'{"run_id": "trace", "trace": "\\\\u0074race"}',
+        b'{"run_id": "x\\ty", "summary": "control character"}',
+    ]
+    (store._dir / "j.jsonl").write_bytes(b"\n".join(lines) + b"\n")
+
+    def full_scan(run_id: str) -> dict | None:
+        for line in lines:
+            row = cron_history_mod._served_row(line)
+            if row is not None and row.get("run_id") == run_id:
+                return row
+        return None
+
+    rows = [cron_history_mod.parse_json_object_line(line) for line in lines]
+    stored_ids = {row["run_id"] for row in rows if row is not None}
+    for run_id in sorted(stored_ids) + ["a", "zz", ""]:
+        assert store._get_run_detail_sync("j", run_id) == full_scan(run_id), run_id
+        assert store.has_run_sync("j", run_id) is (full_scan(run_id) is not None), run_id
+    assert store._get_run_detail_sync("j", "dd")["summary"] == "escaped before the literal"
+    assert store._get_run_detail_sync("missing", "a1") is None
+
+
 # ── get_all_history ──────────────────────────────────────────────────────
 
 

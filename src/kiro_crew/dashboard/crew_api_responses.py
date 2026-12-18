@@ -1,4 +1,5 @@
-"""``POST /v1/responses``: run one turn for the machine owner, answered as JSON or a stream.
+"""``POST /v1/responses``: run one turn for the machine owner, or for an app with a Bot
+of its grant, answered as JSON or a stream.
 
 The Crew API's Responses subset (``docs/request-for-change/rfc-crew-api.md``, section
 3.3). Each request runs on a session of its own, through the engine entry every turn
@@ -8,8 +9,15 @@ end on that same object.
 
 What this route serves:
 
-* The machine owner alone. A Shared Crew teammate, an app credential and an internal
-  caller get ``403 owner_only``.
+* The machine owner, and an app credential of local authorization that holds
+  ``responses:write`` and ``bots:chat``, with a Bot of its grant as ``model``
+  (``crew_api_grant_turn``). A Bot outside the grant is ``404 model_not_found``, as
+  a name nobody has. The app's turn runs on a session that belongs to its grant
+  (``crew_api_app_turn``): every tool call waits for the owner's answer, the Bot's
+  memory is used as the grant's memory setting says, and the turn's conversation is
+  the grant's own, which no other Crew API caller reads; the owner's dashboard
+  still shows the session. A Shared Crew teammate, an installed
+  app's token and an internal caller get ``403 owner_only``.
 * A turn in a conversation (``crew_api_conversations``). ``conversation`` names one;
   ``previous_response_id`` names the one that turn ran in; with neither, the turn
   starts a new one. The session is still the request's own: a turn in a conversation
@@ -19,7 +27,12 @@ What this route serves:
   record, and no ``instructions`` of an earlier turn. Earlier turns and the new input
   together fit one prompt, or the turn is ``413 payload_too_large``. A conversation
   runs one turn at a time: a second one is ``409 response_in_progress``.
-* ``background``, tools and the phase 2 fields answer
+* An ``input_file`` part that names a text file the caller uploaded
+  (``crew_api_file_records``): the agent reads its text as context ahead of the
+  conversation, the part holds its ``[file: <file_id>]`` line, and the record keeps that
+  line alone, never the file's name or text
+  (:func:`_content_text`).
+* ``background``, tools and the other phase 2 fields answer
   ``422 capability_unavailable``: the endpoint exists and this Kiro Crew cannot do
   them yet.
 * A turn charged to its caller. Fair admission (``shared_crew.turn_gate``) judges the
@@ -27,15 +40,18 @@ What this route serves:
   engine and is answered ``200`` with ``status: failed`` and the capacity message.
 
 A turn that ended is kept as a record (``crew_api_response_records``) for the
-retention period, and ``crew_api_response_reads`` reads it back. The
-``Idempotency-Key`` header is not read.
+retention period, and ``crew_api_response_reads`` reads it back. A request with an
+``Idempotency-Key`` runs its turn once per key (``crew_api_idempotency``): a retry gets
+the kept turn again, as JSON or as its stream.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -46,18 +62,36 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard import crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (
     _retract_failed_newborn,
     stop_slot_turn,
     write_sse_or_abort,
 )
+from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
-from kiro_crew.dashboard.chat_utils import _sync_dashboard_slots
+from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    TEXT_INJECTED_META_KEY,
+    _sync_dashboard_slots,
+)
+from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
+from kiro_crew.dashboard.crew_api_approvals import (
+    ApprovalIndex,
+    gateway_approval_index,
+    record_raised,
+)
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
+    Caller,
     ConversationStore,
+    busy_is_callers,
     metadata_refusal,
 )
 from kiro_crew.dashboard.crew_api_errors import (
@@ -67,20 +101,34 @@ from kiro_crew.dashboard.crew_api_errors import (
     contract_error,
     request_id_for,
 )
+from kiro_crew.dashboard.crew_api_event_records import (
+    APPROVAL_DECIDED,
+    APPROVAL_REQUESTED,
+    MESSAGE_CREATED,
+    TURN_COMPLETED,
+    TURN_STARTED,
+    EventLog,
+)
+from kiro_crew.dashboard.crew_api_file_records import STORE_KEY as FILES_STORE_KEY
+from kiro_crew.dashboard.crew_api_file_records import FileStore
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_response_reads import replay_turn
 from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
+    belongs_to,
     is_conversation_id,
     is_response_id,
     request_bytes,
 )
 from kiro_crew.dashboard.crew_api_response_stream import Events, encode
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -88,10 +136,13 @@ from kiro_crew.dashboard.kiro_readiness import (
     turn_gate_target,
 )
 from kiro_crew.dashboard.openai_compat import (
+    _FENCE_NEUTRALIZED,
     _MAX_MESSAGES,
     _MAX_PROMPT_BYTES,
     _flatten_messages,
+    _neutralize_structural_markers,
     _redact,
+    _scrub_caller_fences,
     _TurnOutcome,
 )
 from kiro_crew.dashboard.state import (
@@ -104,6 +155,12 @@ from kiro_crew.dashboard.turn_dispatch import (
     TurnTimeoutError,
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
+)
+from kiro_crew.prompt_segments import (
+    SOURCE_INJECTED,
+    SegmentedPrompt,
+    segments_of,
+    sole_user_segment,
 )
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.admission_gate import actor_budget
@@ -171,7 +228,7 @@ _READ_FIELDS: Final = frozenset(
     }
 )
 _INPUT_ITEMS_NOT_SERVED: Final = frozenset({"function_call_output", "mcp_approval_response"})
-_CONTENT_PARTS_NOT_SERVED: Final = frozenset({"input_image", "input_file"})
+_CONTENT_PARTS_NOT_SERVED: Final = frozenset({"input_image"})
 _TOOLS_NOT_SERVED: Final = frozenset({"function", "mcp"})
 
 
@@ -200,6 +257,22 @@ def _not_served(what: str) -> Refusal:
     return Refusal(422, "capability_unavailable", f"{what} is not available on this Kiro Crew yet")
 
 
+#: What an ``input_file`` part names: the file's name and its UTF-8 text. Raises the
+#: :class:`Refusal` a file id is answered with. ``None`` serves no ``input_file``.
+FileReader = Callable[[str], tuple[str, str]]
+
+# The file block's own fence, kept out of the file's name and text so neither can end
+# its block early. Matched on the raw text, then on the markers module's normalized
+# view, as ``openai_compat._scrub_caller_fences`` matches its fences.
+_FILE_FENCE_RE: Final = re.compile(r"(?<!-)[-]{3,}\s*FILE\b", re.IGNORECASE)
+
+
+def _scrub_file_fences(text: str) -> str:
+    text = _FILE_FENCE_RE.sub(_FENCE_NEUTRALIZED, text)
+    spans = _marker_spans(text, (_FILE_FENCE_RE,), drop_controls=True)
+    return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
+
+
 @dataclass(frozen=True)
 class ParsedRequest:
     """A request this route serves: who runs it, the prompt, and what the answer echoes."""
@@ -209,8 +282,11 @@ class ParsedRequest:
     metadata: dict[str, str] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)
     stream: bool = False
-    #: The input items as sent, each its role and its text. ``instructions`` is not one.
+    #: The input items, each its role and its text: an ``input_file`` part is its
+    #: ``[file: <file_id>]`` line. ``instructions`` is not one.
     items: tuple[tuple[str, str], ...] = ()
+    #: File texts as injected context ahead of the conversation, in request order.
+    files: str = ""
     instructions: str = ""
     #: The request's ``conversation`` and ``previous_response_id``, as sent: neither
     #: is known to name anything yet.
@@ -232,7 +308,18 @@ def _switch(body: dict[str, Any], name: str) -> None:
         raise _not_served(f"{name}: true")
 
 
-def _content_text(content: object) -> str:
+def _content_text(
+    content: object, files: FileReader | None, role: str, read: list[int], blocks: list[str]
+) -> str:
+    """The text a message gives the agent and its record keeps.
+
+    An ``input_file`` part is its ``[file: <file_id>]`` line: a gateway-made id, so
+    no path or markup. The file's name and text go into *blocks* as injected
+    context, never a user segment. Only a user message takes one. *read* holds the
+    bytes of file text read so far for the whole request: past the input limit of
+    one turn the request is ``413`` at once, so no request holds more than one
+    file's text over that limit.
+    """
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -242,20 +329,40 @@ def _content_text(content: object) -> str:
         kind = part.get("type") if isinstance(part, dict) else None
         if isinstance(kind, str) and kind in _CONTENT_PARTS_NOT_SERVED:
             raise _not_served(f"an {kind} part")
+        if kind == "input_file":
+            if files is None:
+                raise _not_served("an input_file part")
+            file_id = part.get("file_id")
+            if set(part) != {"type", "file_id"} or not isinstance(file_id, str):
+                raise _invalid("an input_file part takes a file_id string only")
+            if role != "user":
+                raise _invalid("only a user message takes an input_file part")
+            filename, text = files(file_id)
+            read[0] += len(text.encode("utf-8"))
+            if read[0] > _MAX_PROMPT_BYTES:
+                raise Refusal(413, "payload_too_large", "the input is too large")
+            name, body = _scrub_file_fences(filename), _scrub_file_fences(text)
+            block = f"--- FILE {file_id}: {name} BEGIN ---\n{body}\n--- FILE {file_id} END ---\n"
+            blocks.append(_scrub_caller_fences(_neutralize_structural_markers(block)))
+            texts.append(f"[file: {file_id}]")
+            continue
         if kind != "input_text" or not isinstance(part.get("text"), str):
             raise _invalid("a content part must be input_text with a text string")
         texts.append(part["text"])
     return "\n".join(texts)
 
 
-def _messages(given: object) -> list[dict[str, str]]:
+def _messages(given: object, files: FileReader | None, blocks: list[str]) -> list[dict[str, str]]:
+    """The input's messages: each one's role for the prompt, the role it was sent
+    with (``sent_role``) and its text (``content``)."""
     if isinstance(given, str):
-        return [{"role": "user", "content": given}]
+        return [{"role": "user", "sent_role": "user", "content": given}]
     if not isinstance(given, list) or not given:
         raise _invalid("input must be a non-empty string or a non-empty list of items")
     if len(given) > _MAX_MESSAGES:
         raise _invalid(f"input holds too many items (at most {_MAX_MESSAGES})")
     messages: list[dict[str, str]] = []
+    read = [0]
     for item in given:
         if not isinstance(item, dict):
             raise _invalid("each input item must be an object")
@@ -267,7 +374,9 @@ def _messages(given: object) -> list[dict[str, str]]:
             raise _invalid(
                 "an input item must be a message from user, assistant, developer or system"
             )
-        messages.append({"role": role, "content": _content_text(item.get("content"))})
+        sender = str(sender)  # one of _ROLES' keys: checked above
+        text = _content_text(item.get("content"), files, sender, read, blocks)
+        messages.append({"role": role, "sent_role": sender, "content": text})
     return messages
 
 
@@ -311,8 +420,19 @@ def _output_format(body: dict[str, Any]) -> None:
         raise _invalid("text.format.type must be text")
 
 
-def parse_request(body: object) -> ParsedRequest:
-    """*body* as a request this route serves, or the :class:`Refusal` it is answered with."""
+def _with_files(files: str, prompt: str) -> str:
+    """Keep uploaded text out of user segments, including a plain-string prompt."""
+    if not files:
+        return prompt
+    return SegmentedPrompt([(SOURCE_INJECTED, files + "\n"), *segments_of(prompt)])
+
+
+def parse_request(body: object, files: FileReader | None = None) -> ParsedRequest:
+    """*body* as a request this route serves, or the :class:`Refusal` it is answered with.
+
+    *files* reads the caller's own files for ``input_file`` parts; it may block, so a
+    caller that passes one runs this off the event loop.
+    """
     if not isinstance(body, dict):
         raise _invalid("the body must be a JSON object")
     model = body.get("model")
@@ -336,13 +456,17 @@ def parse_request(body: object) -> ParsedRequest:
     instructions = body.get("instructions")
     if instructions is not None and not isinstance(instructions, str):
         raise _invalid("instructions must be a string")
-    messages = _messages(body.get("input"))
+    blocks: list[str] = []
+    messages = _messages(body.get("input"), files, blocks)
+    items = tuple((message["sent_role"], message["content"]) for message in messages)
     if instructions:
         # Context ahead of the conversation: it never replaces the agent's own prompt.
         messages.insert(0, {"role": "system", "content": instructions})
-    prompt = _flatten_messages(messages)
+    prompt = _flatten_messages([{"role": m["role"], "content": m["content"]} for m in messages])
     if not prompt:
         raise _invalid("input must hold a user message with text")
+    file_context = "".join(blocks)
+    prompt = _with_files(file_context, prompt)
     try:
         size = len(prompt.encode("utf-8"))
     except UnicodeEncodeError:
@@ -356,18 +480,12 @@ def parse_request(body: object) -> ParsedRequest:
         metadata=_metadata(body.get("metadata")),
         ignored=sorted(name for name in body if name not in _READ_FIELDS),
         stream=stream,
-        items=_sent_items(body["input"]),
+        items=items,
+        files=file_context,
         instructions=instructions or "",
         conversation=body.get("conversation"),
         previous_response_id=body.get("previous_response_id"),
     )
-
-
-def _sent_items(given: Any) -> tuple[tuple[str, str], ...]:
-    """The roles and texts of an input :func:`_messages` already accepted."""
-    if isinstance(given, str):
-        return (("user", given),)
-    return tuple((item["role"], _content_text(item.get("content"))) for item in given)
 
 
 def _input_items(parsed: ParsedRequest) -> list[dict[str, Any]]:
@@ -485,11 +603,14 @@ async def _answer(
     task: "asyncio.Task[Any]",
     answering: _Answering,
     said: "Callable[[str | None], Awaitable[None]] | None" = None,
+    turn_stream: "_TurnStream | None" = None,
 ) -> dict[str, Any]:
     """Read the turn's rows until it ends, and build the ``Response`` it is answered with.
 
     *said* is how a stream follows the turn: it is awaited with each piece of reply
     text as it is read, and with ``None`` when a wait ended with nothing new.
+    *turn_stream* is the turn's conversation stream, which is told of each tool
+    prompt as its row is read.
     """
     collected: list[str] = []
     outcome = _TurnOutcome()
@@ -500,17 +621,22 @@ async def _answer(
         task = slot.task or task
         # Read before the drain: a turn that ended meanwhile has written its last row.
         finished = task.done()
+        asked = False
         for row in slot.drain():
             outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
+            # The prompt's future is registered in the step that wrote its row.
+            asked = asked or row.get("role") == "permission"
             if row.get("role") == "chunk" or (row.get("role") == "assistant" and not collected):
                 collected.append(row.get("content") or "")
                 if said is not None:
                     await said(collected[-1])
         if ended or finished:
             break
+        if asked and turn_stream is not None:
+            await turn_stream.approvals_raised(state, slot.key)
         if _client_gone(request):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
@@ -555,6 +681,7 @@ async def _stream(
     task: "asyncio.Task[Any]",
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
+    turn_stream: "_TurnStream | None",
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
@@ -585,7 +712,7 @@ async def _stream(
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
-            final = await _answer(request, state, slot, task, answering, _said)
+            final = await _answer(request, state, slot, task, answering, _said, turn_stream)
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -628,7 +755,7 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
         return None
     harness_turn, turn_session = turn_gate_target(state, slot.key)
     blocked = await reject_if_kiro_unverified(
-        request, harness_turn=harness_turn, session_key=turn_session
+        request, harness_turn=harness_turn, session_key=turn_session, rewrites_history=False
     )
     if blocked is None:
         return None
@@ -644,8 +771,17 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
     return Refusal(503, "instance_unavailable", message)
 
 
-async def _audit(request: web.Request, response_id: str, slot_key: str, model: str) -> None:
+async def _audit(
+    request: web.Request, response_id: str, slot_key: str, model: str, grant: GrantTurn | None
+) -> None:
+    """The row that says a turn was let in: who asked, the turn, its session and its
+    ``model``; for a grant's turn also the grant, its app and the Bot's member id.
+    Never the request's text."""
     caller = str(request.get("user") or "unknown")
+    resources = f"response={response_id} slot={slot_key} model={model}"
+    if grant is not None:
+        # The app's client_id is in the credential's own row (``crew_api_auth``).
+        resources += f" grant={grant.grant_id} member={grant.member_id}"
 
     def write() -> None:
         sel().log_api_access(
@@ -653,7 +789,7 @@ async def _audit(request: web.Request, response_id: str, slot_key: str, model: s
             operation=OPERATION,
             outcome="allowed",
             source="crew_api",
-            resources=f"response={response_id} slot={slot_key} model={model}",
+            resources=resources,
         )
 
     try:
@@ -668,6 +804,7 @@ async def _record(
     response: dict[str, Any],
     items: list[dict[str, Any]],
     stream: dict[str, Any] | None,
+    caller: Caller,
 ) -> bool:
     """Keep the turn that ended as *response*, so it can be read back; whether a
     read finds it.
@@ -681,9 +818,8 @@ async def _record(
         "response": response,
         "input": items,
         "stream": stream,
-        # The owner's turn: no grant made it. Nothing reads these two yet; they are
-        # written so that a record can be told from another caller's later.
-        "created_by_grant": None,
+        # kept_turn uses this owner to decide which caller may read the turn.
+        "created_by_grant": caller.grant,
         "namespace": NAMESPACE,
     }
     try:
@@ -717,9 +853,9 @@ def _records_unreadable() -> Refusal:
 
 
 async def _conversation_of(
-    store: ResponseStore, conversations: ConversationStore, response_id: str
+    store: ResponseStore, conversations: ConversationStore, response_id: str, caller: Caller
 ) -> str:
-    """The conversation the turn *response_id* ran in, or the :class:`Refusal`.
+    """The conversation the turn *response_id* of *caller* ran in, or the :class:`Refusal`.
 
     A kept turn is one its conversation lists: a record the conversation does not
     list cannot be named, as it cannot be read back.
@@ -729,8 +865,11 @@ async def _conversation_of(
         raise missing
     # Read before the disk is, as a read of the turn does (``crew_api_response_reads``).
     running = store.live.get(response_id)
+    if running is not None and not belongs_to(running, caller.grant):
+        # Another caller's running turn reads as absent, as its record does.
+        running = None
     try:
-        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, OWNER)
+        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, caller)
     except OSError:
         raise _records_unreadable() from None
     found = kept if kept is not None else running
@@ -744,7 +883,7 @@ async def _conversation_of(
 
 
 async def _named_conversation(
-    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore
+    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore, caller: Caller
 ) -> str | None:
     """The id of the conversation the request asks to continue; ``None`` when it
     names none. The id has this gateway's shape and is not known to exist yet."""
@@ -753,7 +892,7 @@ async def _named_conversation(
         raise _no_conversation()
     if parsed.previous_response_id is None:
         return named
-    via = await _conversation_of(store, conversations, parsed.previous_response_id)
+    via = await _conversation_of(store, conversations, parsed.previous_response_id, caller)
     if named is not None and named != via:
         raise _invalid("conversation and previous_response_id name different conversations")
     return via
@@ -792,6 +931,7 @@ def _continued(
     conversation_id: str,
     conversations: ConversationStore,
     store: ResponseStore,
+    caller: Caller,
 ) -> str:
     """The prompt of a turn that continues *conversation_id*: its earlier turns as
     context, then the request's own input. Blocks: it reads the records.
@@ -802,7 +942,7 @@ def _continued(
     whose record is gone is a damaged or removed file: the turn is refused, never
     run with part of what came before.
     """
-    record = conversations.turn_started(conversation_id, OWNER, keep_turns=store.keep_with)
+    record = conversations.turn_started(conversation_id, caller, keep_turns=store.keep_with)
     if record is None:
         raise _no_conversation()
     messages: list[dict[str, str]] = []
@@ -830,7 +970,9 @@ def _continued(
         for item in kept["response"]["output"]:
             messages.append({"role": "assistant", "content": item["content"][0]["text"]})
     messages.extend({"role": _ROLES[role], "content": text} for role, text in parsed.items)
-    prompt = _flatten_messages(_replies_after_the_next_question(messages))
+    prompt = _with_files(
+        parsed.files, _flatten_messages(_replies_after_the_next_question(messages))
+    )
     if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
         raise Refusal(
             413,
@@ -841,12 +983,194 @@ def _continued(
     return prompt
 
 
+def _turn_ended_events(
+    events: EventLog, conversation_id: str, response_id: str, item_ids: list[str], result: str
+) -> None:
+    """Write what the conversation's stream holds of a turn that ended: one
+    ``message.created`` for each of its items the history now lists, then
+    ``turn.completed``. Blocks; never raises."""
+    for item_id in item_ids:
+        events.append(conversation_id, MESSAGE_CREATED, response_id, item_id=item_id)
+    events.append(conversation_id, TURN_COMPLETED, response_id, result=result)
+
+
+class _TurnStream:
+    """What one turn writes to its conversation's event stream. Event-loop only.
+
+    Each write is handed to a thread once the write before it has finished, and it
+    is handed whether or not the handler that asked for it is cancelled meanwhile.
+    Await what a method returns through ``asyncio.shield``. So a turn that was
+    announced always gets its end, and never ahead of its start.
+    """
+
+    def __init__(self, events: EventLog, conversation_id: str, response_id: str) -> None:
+        self._events = events
+        self._conversation_id = conversation_id
+        self._response_id = response_id
+        self._last: asyncio.Future[None] | None = None
+        self.ended = False
+        #: The ``apr_`` ids of the approvals this turn announced.
+        self._announced: set[str] = set()
+
+    def _then(self, write: Callable[[], None]) -> asyncio.Future[None]:
+        loop = asyncio.get_running_loop()
+        before = self._last
+        if before is None or before.done():
+            job: asyncio.Future[None] = loop.run_in_executor(None, write)
+        else:
+            job = loop.create_future()
+
+            def _finished(_written: asyncio.Future[None]) -> None:
+                if not job.done():
+                    job.set_result(None)
+
+            def _handed(_before: asyncio.Future[None]) -> None:
+                loop.run_in_executor(None, write).add_done_callback(_finished)
+
+            before.add_done_callback(_handed)
+        self._last = job
+        return job
+
+    def _append(self, kind: str, **data: Any) -> asyncio.Future[None]:
+        return self._then(
+            functools.partial(
+                self._events.append, self._conversation_id, kind, self._response_id, **data
+            )
+        )
+
+    def started(self) -> asyncio.Future[None]:
+        return self._append(TURN_STARTED)
+
+    async def approvals_raised(self, state: Any, slot_key: str) -> None:
+        """Announce each approval waiting on the turn's session that it has not
+        announced: ``approval.requested`` once its record is written, then
+        ``approval.decided`` once its ending is written too.
+
+        Records that cannot be read or written announce nothing and leave the stream
+        broken, as an event that cannot be written does. Never changes the turn.
+        """
+        try:
+            raised = await record_raised(state, slot_key)
+        except Exception as exc:
+            logger.warning(
+                "Crew API turn %s announced no approval: its record was not written (%s)",
+                self._response_id,
+                type(exc).__name__,
+            )
+            lost = functools.partial(self._events.lost, self._conversation_id)
+            await asyncio.shield(self._then(lost))
+            return
+        for record, future in raised:
+            if record["id"] in self._announced:
+                continue
+            self._announced.add(record["id"])
+            await asyncio.shield(self._append(APPROVAL_REQUESTED, approval_id=record["id"]))
+            # Runs after the record's own watcher and after a route's answer, both of
+            # which write the ending into *record*.
+            index = gateway_approval_index(state)
+            future.add_done_callback(functools.partial(self._decided, index, record))
+
+    def _decided(
+        self, index: ApprovalIndex, record: dict[str, Any], _future: Any, asked: bool = True
+    ) -> None:
+        """Write how the approval *record* names ended, once *index* has stored that
+        ending. A done callback of its request.
+
+        Its place in the stream is taken now, so the turn's end still comes after it.
+        Nothing is written for one still pending, which the gateway's stop cut and
+        the next process reads as ended by the restart, nor after the turn's end.
+        *asked* is false for an approval whose ``approval.requested`` is not in the
+        stream yet: it is then written first.
+        """
+        if record["state"] == "pending" or self.ended:
+            return
+        data = {"approval_id": record["id"], "state": record["state"]}
+        if record["expired_reason"] is not None:
+            data["expired_reason"] = record["expired_reason"]
+        self._last = asyncio.get_running_loop().create_task(
+            self._decided_once_stored(index, self._last, data, asked)
+        )
+
+    def ended_by_cancel(self, index: ApprovalIndex, record: dict[str, Any]) -> None:
+        """Announce the approval *record* names, which the cancel route has just ended.
+
+        Called in the step that refused its request, so no prompt the cancel ends is
+        missing from the stream. One the turn had announced is ended by its own done
+        callback; one it had not gets ``approval.requested`` and ``approval.decided``
+        here, in that order.
+        """
+        if record["id"] not in self._announced:
+            self._announced.add(record["id"])
+            self._decided(index, record, None, asked=False)
+
+    def _approval_events(self, data: dict[str, Any], asked: bool) -> None:
+        """Write ``approval.decided`` with *data*, after the approval's
+        ``approval.requested`` when it was not *asked* yet. Blocks; never raises."""
+        if not asked:
+            self._events.append(
+                self._conversation_id,
+                APPROVAL_REQUESTED,
+                self._response_id,
+                approval_id=data["approval_id"],
+            )
+        self._events.append(self._conversation_id, APPROVAL_DECIDED, self._response_id, **data)
+
+    async def _decided_once_stored(
+        self,
+        index: ApprovalIndex,
+        before: asyncio.Future[None] | None,
+        data: dict[str, Any],
+        asked: bool,
+    ) -> None:
+        """Write ``approval.decided`` with *data* after the write *before*, once *index*
+        stored the ending. An ending that cannot be stored is not announced: the stream
+        is marked broken in its place."""
+        write: Callable[[], None] = functools.partial(self._approval_events, data, asked)
+        try:
+            await index.store()
+        except Exception as exc:
+            logger.warning(
+                "Crew API approval %s ended; its ending was not stored, so it was not "
+                "announced (%s)",
+                data["approval_id"],
+                type(exc).__name__,
+            )
+            write = functools.partial(self._events.lost, self._conversation_id)
+        if before is not None and not before.done():
+            await asyncio.wait((before,))
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, write)
+        except RuntimeError as exc:
+            # The gateway is stopping and takes no more writes; the stream's open
+            # marker stays, so the next process takes the stream as broken.
+            logger.warning(
+                "Crew API approval %s ended; its end was not written to the event stream: %s",
+                data["approval_id"],
+                type(exc).__name__,
+            )
+
+    def ended_with(self, item_ids: list[str], result: str) -> asyncio.Future[None]:
+        """The turn ended as *result*, and the history now lists *item_ids* of it."""
+        self.ended = True
+        return self._then(
+            functools.partial(
+                _turn_ended_events,
+                self._events,
+                self._conversation_id,
+                self._response_id,
+                item_ids,
+                result,
+            )
+        )
+
+
 async def _note_turn(
     conversations: ConversationStore,
     store: ResponseStore,
     conversation_id: str,
     response: dict[str, Any],
     kept: bool,
+    caller: Caller,
 ) -> bool:
     """Tell the conversation its turn ended, and keep its turns as long as it is
     kept; whether the conversation's record now holds the turn.
@@ -859,7 +1183,7 @@ async def _note_turn(
         # turns' records first, so none of them goes before the conversation does.
         record = conversations.turn_ended(
             conversation_id,
-            OWNER,
+            caller,
             model=response["model"],
             kept=response["id"] if kept else None,
             keep_turns=store.keep_with,
@@ -908,15 +1232,72 @@ async def _unkeep(store: ResponseStore, response_id: str) -> None:
         )
 
 
+def _file_reader(request: web.Request) -> FileReader | None:
+    """Reads the caller's own uploads (``POST /v1/files``) for ``input_file`` parts.
+
+    The caller is the verified app credential's grant, or the machine owner. A file
+    another caller uploaded reads as one that does not exist: ``404 not_found``. So
+    does an expired or deleted one. A file whose bytes cannot be read right now, or
+    are not the UTF-8 text the upload checked, is ``503 instance_unavailable``. A
+    file that is not text (an image) is ``422``: no turn takes an image yet.
+    """
+    files = request.app.get(FILES_STORE_KEY)
+    if not isinstance(files, FileStore):
+        return None
+    credential = request.get(CREDENTIAL_KEY)
+    grant = None if credential is None else str(credential.grant_id)
+
+    def read(file_id: str) -> tuple[str, str]:
+        try:
+            found = files.content(file_id, grant)
+        except OSError:
+            raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
+        if found is None:
+            raise Refusal(404, "not_found", "no such file")
+        record, data = found
+        if not str(record["mime_type"]).startswith(("text/", "application/json")):
+            raise _not_served("a file that is not text in an input_file part")
+        try:
+            return str(record["filename"]), data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
+
+    return read
+
+
 async def _respond(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
     except ValueError:
         raise _invalid("the body must be JSON") from None
-    parsed = parse_request(body)
+    # Off the loop: an input_file part reads a file from disk.
+    parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
+    credential = request.get(CREDENTIAL_KEY)
+    grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
-    if parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
+    if credential is not None:
+        try:
+            # Off the loop: it reads the Bot roster and the grant record.
+            grant = await asyncio.to_thread(crew_api_grant_turn.admit, credential, parsed.model)
+        except crew_api_grant_turn.TurnRefused as refused:
+            raise Refusal(refused.status, refused.code, refused.message) from None
+    elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
+    # After the checks above, so they answer a retry as they answer any request. An
+    # app's keys are its grant's (``crew_api_idempotency._caller``).
+    return await idempotency.run_once(
+        request,
+        body,
+        lambda: _respond_parsed(request, parsed, grant),
+        result=idempotency.TURN,
+        replay=replay_turn,
+    )
+
+
+async def _respond_parsed(
+    request: web.Request, parsed: ParsedRequest, grant: GrantTurn | None
+) -> web.StreamResponse:
+    caller = OWNER if grant is None else Caller(grant.grant_id)
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
     # What the record will keep of the request. A request too large to keep is run
@@ -926,27 +1307,47 @@ async def _respond(request: web.Request) -> web.StreamResponse:
     sent = [text for _role, text in parsed.items]
     if request_bytes(sent, parsed.ignored) <= MAX_REQUEST_BYTES:
         items = await asyncio.to_thread(_input_items, parsed)
-    conversation_id = await _named_conversation(parsed, store, conversations)
+    if grant is not None and items is None:
+        # A turn that is not kept is not among the running turns a revoked grant's
+        # are stopped from (``crew_api_response_cancel``), so a grant runs none.
+        raise Refusal(413, "payload_too_large", "the input is too large")
+    conversation_id = await _named_conversation(parsed, store, conversations, caller)
     if conversation_id is None:
         # A new conversation: ``_run`` makes it once the turn is let in.
-        return await _run(request, parsed, parsed.prompt, items, None)
+        return await _run(request, parsed, parsed.prompt, items, None, caller, grant)
     if items is None:
         # Run and not kept, it would be missing from every later turn.
         raise Refusal(413, "payload_too_large", "the input is too large for a conversation")
     if not conversations.claim(conversation_id):
+        try:
+            mine = await busy_is_callers(conversations, conversation_id, caller)
+        except OSError:
+            raise _records_unreadable() from None
+        if not mine:
+            raise _no_conversation()
         raise Refusal(409, "response_in_progress", "the conversation already has a turn running")
     try:
         try:
             prompt = await asyncio.to_thread(
-                _continued, parsed, conversation_id, conversations, store
+                _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id)
+        return await _run(request, parsed, prompt, items, conversation_id, caller, grant)
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
         conversations.release(conversation_id)
+
+
+#: What a local grant's prompt row carries: every limit of its first run that
+#: ``chat_regenerate`` reads back from a row.
+_GRANT_ROW_MARKS: Final = (
+    TEXT_INJECTED_META_KEY,
+    CARD_ORIGIN_META_KEY,
+    COMMANDS_OFF_META_KEY,
+    EXPANSIONS_OFF_META_KEY,
+)
 
 
 async def _run(
@@ -955,8 +1356,14 @@ async def _run(
     prompt: str,
     items: list[dict[str, Any]] | None,
     conversation_id: str | None,
+    caller: Caller,
+    grant: GrantTurn | None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
+
+    *grant* is what a local grant's turn runs under, ``None`` for the owner's. Its
+    session belongs to the grant (``crew_api_app_turn.grant_of``) and runs in the
+    memory mode the grant's memory setting names.
 
     *conversation_id* is the conversation the caller holds for this turn; ``None``
     for a turn that starts one. That one is made here, after the session ceiling,
@@ -972,18 +1379,27 @@ async def _run(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
+    if grant is None:
+        slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
+    else:
+        slot = state.get_or_create_slot(
+            GRANT_SLOT_PREFIX + response_id.removeprefix("resp_"),
+            app=grant.claim,
+            memory_mode=session_memory_mode(grant.memory),
+        )
     # One request's session, removed when it returns: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = parsed.model
     task: asyncio.Task[Any] | None = None
     started: str | None = None
+    #: This turn's writes to its conversation's event stream, once it is announced.
+    stream_of_turn: _TurnStream | None = None
     try:
         refusal = await _engine_refusal(request, state, slot)
         if refusal is not None:
             _retract_failed_newborn(state, slot)
             raise refusal
-        await _audit(request, response_id, slot.key, parsed.model)
+        await _audit(request, response_id, slot.key, parsed.model, grant)
         # A request too large to keep starts no conversation: the conversation would
         # not hold the turn, and a later turn would run without it.
         if conversation_id is None and items is not None:
@@ -993,7 +1409,7 @@ async def _run(
                 if not conversations.claim(new_id):
                     raise ValueError("the conversation is already claimed")
                 started = new_id
-                await asyncio.to_thread(conversations.create, {}, OWNER, conversation_id=new_id)
+                await asyncio.to_thread(conversations.create, {}, caller, conversation_id=new_id)
             except Exception as exc:  # the record must never change the turn's answer
                 if started is not None:
                     conversations.release(started)
@@ -1008,7 +1424,23 @@ async def _run(
         # session may have been closed meanwhile.
         if state._slots.get(slot.key) is not slot or slot.is_closing:
             raise Refusal(500, "internal_error", "the turn could not be run")
-        slot.append("user", prompt, "msg msg-u")
+        # History lists this session once the request returns, and its answer can be
+        # regenerated from there. A row that holds the earlier conversation is marked,
+        # so that regenerate sends its text as context and reads only the last user
+        # message it keeps for skills. The owner's row also keeps the person's
+        # authority over session directives the turn below runs with. An app
+        # wrote a grant's, so it is always marked injected and a card's (no
+        # auto-approval), with commands and mentions off, and never the person's: the
+        # row is what a session reopened from History keeps, without the grant's owner.
+        if grant is not None:
+            meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
+        elif isinstance(prompt, SegmentedPrompt):
+            meta = {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
+            if (last_user := sole_user_segment(prompt)) is not None:
+                meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
+        else:
+            meta = None
+        slot.append("user", prompt, "msg msg-u", meta=meta)
         with slot.pending_consumer():
             # The turn is charged to its caller: fair admission judges it inside
             # ``_run_chat``, and an unnamed person's turn would go to a shared budget.
@@ -1020,7 +1452,7 @@ async def _run(
                         state,
                         slot,
                         prompt,
-                        _directive_user_origin=True,
+                        _directive_user_origin=grant is None,
                         # The prompt is composed from the request's items, not typed.
                         _message_is_typed=False,
                     ),
@@ -1038,28 +1470,66 @@ async def _run(
                         response_id,
                     )
                 else:
-                    kept = await _record(store, response, items, stream)
+                    kept = await _record(store, response, items, stream, caller)
                 if conversation_id is not None:
-                    noted = await _note_turn(conversations, store, conversation_id, response, kept)
+                    noted = await _note_turn(
+                        conversations, store, conversation_id, response, kept, caller
+                    )
                     if kept and not noted:
                         await _unkeep(store, response_id)
+                    # After the records: an event names only what can be read.
+                    listed = [*(items or []), *response["output"]] if kept and noted else []
+                    if stream_of_turn is not None:
+                        await asyncio.shield(
+                            stream_of_turn.ended_with(
+                                [item["id"] for item in listed], response["status"]
+                            )
+                        )
 
             if items is not None:
                 # Readable as in_progress until its record is written.
                 store.live[response_id] = {
                     "response": answering.response("in_progress"),
                     "input": items,
+                    # For the cancel route (``crew_api_response_cancel``): the session
+                    # to stop, what is set once this handler has kept the turn, and
+                    # the turn's conversation stream once it has one.
+                    "slot": slot,
+                    "ended": asyncio.get_running_loop().create_future(),
+                    "stream": None,
                 }
+                # Readable from here, so a retry that finds it running can be told it.
+                idempotency.note_result(request, response_id, stream=parsed.stream)
+            if conversation_id is not None:
+                stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
+                if items is not None:
+                    store.live[response_id]["stream"] = stream_of_turn
+                await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
-                return await _stream(request, state, slot, task, answering, _keep)
-            final = await _answer(request, state, slot, task, answering)
+                return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
+            final = await _answer(request, state, slot, task, answering, None, stream_of_turn)
             await _keep(final, None)
             return web.json_response(final)
     finally:
         if started is not None:
             # The caller of this function releases a conversation it named.
             conversations.release(started)
-        store.live.pop(response_id, None)
+        running = store.live.pop(response_id, None)
+        if running is not None:
+            running["ended"].set_result(None)
+        if stream_of_turn is not None and not stream_of_turn.ended:
+            # The turn was announced and this handler ends without its answer. Not
+            # awaited: a cancelled handler must not wait here, and the write never raises.
+            try:
+                stream_of_turn.ended_with([], "failed")
+            except RuntimeError as exc:
+                # The gateway is stopping and takes no more writes. The stream's open
+                # marker stays, so the next process takes the stream as broken.
+                logger.warning(
+                    "Crew API turn %s ended; its end was not written to the event stream: %s",
+                    response_id,
+                    type(exc).__name__,
+                )
         task = slot.task or task
         if task is not None and not task.done():
             task.cancel()
@@ -1068,9 +1538,11 @@ async def _run(
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:
-    denied = await _host_owner_refusal(request, OPERATION)
-    if denied is not None:
-        return denied
+    if request.get(CREDENTIAL_KEY) is None:
+        # Not a verified app credential: only the machine owner runs a turn.
+        denied = await _host_owner_refusal(request, OPERATION)
+        if denied is not None:
+            return denied
     try:
         return await _respond(request)
     except Refusal as refusal:
@@ -1083,5 +1555,7 @@ async def _create_response(request: web.Request) -> web.StreamResponse:
         )
 
 
-#: POST /v1/responses. Served by the owner gate, then by the machine-owner check above.
-api_responses = owner_route(_create_response, OPERATION)
+#: POST /v1/responses serves a verified app credential that holds ``responses:write``
+#: with a Bot of its grant (``crew_api_grant_turn``). Every other caller passes the
+#: owner gate, then the machine-owner check above.
+api_responses = owner_route(_create_response, OPERATION, app_route=ROUTE_KEY)

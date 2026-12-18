@@ -26,8 +26,7 @@ SEED_HOME_PY = Path(__file__).resolve().parents[2] / "scripts" / "gui-user-test"
 
 
 SHIPPED_SMOKE = {
-    "apps-discover-enable-notes",
-    "apps-discover-enable-research-lab",
+    "apps-discover-enable-auto-improvement",
     "artifacts-library-table-and-kind-filter",
     "auth-sign-in-card-signed-out",
     "capabilities-agents-list-and-open-editor",
@@ -94,8 +93,8 @@ class TestShippedScenarios:
             assert s.max_steps <= 14, s.name
         smoke_steps = sum(s.max_steps for s in smoke)
         smoke_seconds = sum(s.max_seconds for s in smoke)
-        assert smoke_steps == 321, f"smoke max_steps total is {smoke_steps}; re-pin"
-        assert smoke_seconds == 8720, f"smoke max_seconds total is {smoke_seconds}; re-pin"
+        assert smoke_steps == 307, f"smoke max_steps total is {smoke_steps}; re-pin"
+        assert smoke_seconds == 8420, f"smoke max_seconds total is {smoke_seconds}; re-pin"
 
     def test_nightly_includes_smoke(self) -> None:
         nightly = scenarios.select(scenarios.load_all(SCENARIOS_DIR), tier="nightly")
@@ -353,7 +352,7 @@ class TestShippedScenarios:
             "knowledge": ["knowledge-add-folder-source-and-scan"],
             "artifacts": ["artifacts-library-table-and-kind-filter"],
             "files": ["chat-files-side-panel-browse"],
-            "apps": ["apps-discover-enable-notes", "apps-discover-enable-research-lab"],
+            "apps": ["apps-discover-enable-auto-improvement"],
             "task-runner": ["taskrunner-projects-page-compose"],
             "schedule": [
                 "schedule-add-cron-job",
@@ -502,7 +501,9 @@ class TestShippedScenarios:
 
         A quoted label the dashboard does not draw fails the scenario on every
         nightly, at a model-call cost, so the quote is read from the same en
-        catalog the page renders and the retired readings are refused.
+        catalog the page renders and the retired readings are refused. The
+        memory scenario starts on About, so that page's subtitle must not
+        promise memory there either.
         """
         locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
         en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
@@ -537,10 +538,13 @@ class TestShippedScenarios:
 
         memory = text("memory-open-browser-from-overview")
         memory_tab = pages["overview"]["memoryTab"]
+        assert f'"{manual["settings"]["tabs"]["memory"]["label"]}"' in memory
+        assert f'"{manual["memoryPage"]["tab_settings"]}"' in memory
         assert f'"{memory_tab["consolidation_idle_hours"]}"' in memory
         assert f'"{memory_tab["memory_settings"]}"' in memory
-        assert f'"{pages["overview"]["memoryStoreCard"]["memory_store"]}"' in memory
-        assert "Consolidation idle" not in memory
+        for retired in ("View details", "Memory store", "Consolidation idle"):
+            assert retired not in memory, retired
+        assert "memory" not in manual["settings"]["tabs"]["about"]["description"].lower()
 
     def test_shortcuts_scenario_judges_everything_on_the_frame_it_lands_on(self) -> None:
         """The harness judges every expectation on the last screenshot.
@@ -621,6 +625,7 @@ class TestShippedScenarios:
         for key in (
             "documentation",
             "section_group_reference",
+            "security_model",
             "security_deep_dive",
             "security_module_spec",
         ):
@@ -1048,7 +1053,7 @@ class TestReport:
         md = report.render_features(catalog, _summary(), run_url="https://x/run")
         assert md.startswith("# GUI user-test feature catalog\n")
         assert (
-            f"_18 of {len(scenarios.FEATURES)} features covered · 44 scenarios (33 smoke / 11 nightly)._"
+            f"_18 of {len(scenarios.FEATURES)} features covered · 43 scenarios (32 smoke / 11 nightly)._"
             in md
         )
         assert (

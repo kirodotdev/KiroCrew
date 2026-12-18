@@ -43,9 +43,9 @@ import { ApiError } from '../../api/apiError'
 import { SecurityPanel } from './SecurityPanel'
 
 const GRANTED_AT = '2026-10-09T07:00:06+00:00'
-const RISK = 'A session could push code or sign commits under your name on GitHub and on any server your SSH keys open.'
-const WHAT = 'Lets sessions (the chats and tasks Kiro Crew runs for you) use the SSH keys loaded on this computer to reach GitHub and your own servers.'
-const PURPOSE = 'Turn this on if git push, git fetch over SSH, or commit signing fails inside a session.'
+const RISK = 'A session could push code or sign commits as you on GitHub and on any server your SSH keys open.'
+const WHAT = 'Sessions (the chats and tasks Kiro Crew runs for you) can use the SSH keys loaded on this computer to reach GitHub and your own servers.'
+const PURPOSE = 'Turn this on if git push, git fetch over SSH or commit signing fails in a session.'
 const LOAD_FAILED = 'Could not read whether sessions can use your SSH agent.'
 const SAVE_FAILED = 'Could not save the SSH agent setting.'
 const OWNER_ONLY = 'Only the dashboard owner can see or change whether sessions can use the SSH agent.'
@@ -147,12 +147,14 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
   it('leads with when to turn it on, then what is shared, then the risk', async () => {
     await renderSshAgent(consent())
 
+    // What is shared sits in the title's info button; when to turn it on and
+    // the risk stay in the open, in that order.
+    const what = screen.getByTitle(WHAT)
     const purpose = screen.getByText(PURPOSE)
-    const what = screen.getByText(WHAT)
     const risk = screen.getByText(RISK)
-    expect(purpose.compareDocumentPosition(what) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText(WHAT)).not.toBeInTheDocument()
+    expect(what.compareDocumentPosition(purpose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(purpose.compareDocumentPosition(risk) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(what.compareDocumentPosition(risk) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByTestId('ssh-agent-allow-benefit')).not.toBeInTheDocument()
   })
 
@@ -187,7 +189,7 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     // "Until you withdraw this" would be false: withdrawing changes nothing here.
     expect(screen.queryByText(/until you withdraw this/)).not.toBeInTheDocument()
     expect(within(row).getByTestId('ssh-agent-tier-forwards')).toHaveTextContent(
-      /already lets new sessions use your SSH agent, allowed here or not/,
+      /already gives new sessions your SSH agent\. This setting matters only at the strict level/,
     )
   })
 
@@ -213,7 +215,7 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     expect(within(row).queryByText('Kiro CLI', { exact: false })).not.toBeInTheDocument()
     expect(within(row).queryByText('Your SSH keys on this computer')).not.toBeInTheDocument()
     expect(within(row).getByTestId('ssh-agent-tier-forwards-some')).toHaveTextContent(
-      'This setting does not change the sessions your sandbox level already gives your SSH agent to. To stop that, choose the Strict level of Process Sandbox and leave this setting at Not allowed. Both apply to new sessions only.',
+      "Some sessions already get your SSH agent from their sandbox level, and this setting does not change that. To block it, set Process Sandbox to Strict and leave this at Not allowed. Both apply to new sessions only.",
     )
     expect(within(row).queryByText('whatever this setting says', { exact: false })).not.toBeInTheDocument()
     // "agent" on this card means the SSH agent only.
@@ -301,7 +303,7 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     expect(screen.getByTestId('ssh-agent-revoke')).toHaveTextContent(/^Stop allowing SSH agent$/)
     // What sessions get at this level, then what the permission still decides.
     expect(within(row).getByTestId('ssh-agent-revoke-tier-help')).toHaveTextContent(
-      'At this sandbox level, sessions get your SSH agent anyway. Without your permission, they will not get it once you switch Process Sandbox to Strict.',
+      "At this sandbox level, sessions get your SSH agent anyway. At Strict, they won't without your permission.",
     )
   })
 
@@ -320,7 +322,7 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
 
     const row = screen.getByTestId('ssh-agent-row')
     expect(within(row).getByText('Allowed')).toBeInTheDocument()
-    expect(within(row).getByText("Allowed outside this page, in Kiro Crew's settings file. You can remove it here too.")).toBeInTheDocument()
+    expect(within(row).getByText("Allowed in Kiro Crew's settings file. You can remove it here too.")).toBeInTheDocument()
     expect(within(row).queryByText(/Since /)).not.toBeInTheDocument()
   })
 

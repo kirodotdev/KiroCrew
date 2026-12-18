@@ -370,9 +370,10 @@ def project_agent_view(
                     entry[key] = original_core[key]
             view.setdefault("mcpServers", {})["kirocrew-core"] = entry
             tools = view.get("tools", [])
-            if tools != "*" and isinstance(tools, list):
-                if not any(t in tools for t in ("*", "@kirocrew-core", _SEARCH_TOOL)):
-                    view["tools"] = [*tools, _SEARCH_TOOL]
+            if isinstance(tools, list) and not any(
+                t in tools for t in ("*", "@kirocrew-core", _SEARCH_TOOL)
+            ):
+                view["tools"] = [*tools, _SEARCH_TOOL]
             if not inherited_only:
                 search = True
     _relaunch_reserved_servers(view)
@@ -537,12 +538,11 @@ def prepare_native_skill_projection(
                 # already has a valid view does NOT get to keep reusing it above
                 # the ceiling on this path: no projection is prepared at all, so
                 # every agent of this spawn runs under its authored name until the
-                # backlog drains. That is deliberate -- it matches
-                # ``enabled=False`` exactly and needs no per-agent accounting on
-                # the hot path -- and the recorded choice in the PR. A healthy
-                # host never reaches here; see the ceiling constant. The fallback
-                # still prunes below (``ceiling_tripped``) so the count can fall
-                # back under the ceiling without a restart.
+                # backlog drains. That is deliberate: it matches ``enabled=False``
+                # exactly and needs no per-agent accounting on the hot path. A
+                # healthy host never reaches here; see the ceiling constant. The
+                # fallback still prunes below (``ceiling_tripped``) so the count
+                # can fall back under the ceiling without a restart.
                 _warn_ceiling_fallback_once(directory, view_count, ceiling)
                 enabled = False
                 ceiling_tripped = True
@@ -683,10 +683,9 @@ def prepare_native_skill_projection(
     # decides what every agent inherits.
     registry_ceiling = session_mcp.registry_withholds_control_plane()
     if registry_ceiling:
-        # Make the degradation observable: the old path aborted loudly with
-        # "Cannot bind skill_search", so a silent fallback would be a regression
-        # in its own right. One line names that skill_search is withheld and
-        # that discovery falls back to kiro-cli's native resource inheritance.
+        # The degradation is logged, never silent: one line names that
+        # skill_search is withheld and that discovery falls back to kiro-cli's
+        # native resource inheritance.
         logger.warning(
             "skill projection: registry mode active, an admin registry may govern "
             "this sign-in and the security policy does not set "
@@ -694,19 +693,44 @@ def prepare_native_skill_projection(
             "element can bind under the admin catalog); agents are left as authored and skill "
             "discovery falls back to kiro-cli's native resource inheritance."
         )
+    # The Bot conductor and worker live where kiro-cli never looks
+    # (``paths.mate_agents_dir``), so their view is the only way kiro-cli can select
+    # them. That folder's copy wins over a same-named user-level file, as it does in
+    # the KAS projection (``kas_spec_projection.resolve_projected_spec``). Call-time
+    # imports, as below: a module-level name would be served by the facade as well.
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_files import MATE_SERVICE_AGENT_FILENAMES
+    from kiro_crew.config.paths import mate_agents_dir
+
+    mate_dir = mate_agents_dir()
+    # The scope of a Bot service spec's row: its file is in ``mate_dir``.
+    scope_mates = "mates"
+    mate_rows = [
+        SimpleNamespace(name=filename[: -len(".json")], filename=filename, scope=scope_mates)
+        for filename in MATE_SERVICE_AGENT_FILENAMES
+        if (mate_dir / filename).is_file()
+    ]
+    mate_names = {row.name for row in mate_rows}
+    rows: list[Any] = [
+        agent for agent in list_agents(project_dir=str(work_dir)) if agent.name not in mate_names
+    ]
     # The host state every agent's default servers read (the edition's servers) is
     # the same for all of them, so it is read once for the whole pass.
     with one_pass():
-        for agent in list_agents(project_dir=str(work_dir)):
+        for agent in [*rows, *mate_rows]:
             if not agent.filename:
                 continue
-            source_dir = (
-                project_agents_dir(str(work_dir)) if agent.scope == SCOPE_PROJECT else directory
-            )
+            if agent.scope == scope_mates:
+                source_dir = mate_dir
+            elif agent.scope == SCOPE_PROJECT:
+                source_dir = project_agents_dir(str(work_dir))
+            else:
+                source_dir = directory
             filename = agent.filename
             # A pinned name goes through the resolver even with one file left: the pin
             # may name a file that is gone, which refuses rather than view another one.
-            if agent.scope != SCOPE_PROJECT and (
+            if agent.scope not in (SCOPE_PROJECT, scope_mates) and (
                 agent.name in contested or _has_spec_pin(agent.name)
             ):
                 chosen = _pinned_source(directory, agent.name, errors, refusals)
@@ -743,7 +767,9 @@ def prepare_native_skill_projection(
             if view is None:
                 errors[agent.name] = refusal or ""
                 continue
-            if governed_names is None or agent.name in governed_names:
+            # A Bot service spec's view is always governed: the KAS projection
+            # re-applies the ceiling to it too, and no crew binding names it.
+            if governed_names is None or agent.name in governed_names or agent.scope == scope_mates:
                 agent_mod.govern_shared_template_view(agent.name, view)
             # kiro-cli has no `autoApprove` field, so a verb governance keeps runs without
             # a prompt only as an `allowedTools` entry. Every agent's view gets that grant,
@@ -771,11 +797,10 @@ def prepare_native_skill_projection(
         )
         if on_lock_unavailable is not None:
             on_lock_unavailable(exc)
-        # `local` was read before agent enumeration and lock acquisition. A
-        # concurrent projection can write a newer overlay or unrelated setting
-        # while this process waits, so writing this stale snapshot would clobber
-        # that update. Keep the current file byte-for-byte; a later successful
-        # preparation or explicit rollback can update it under normal ownership.
+        # The workspace settings are neither read nor rolled back on this path,
+        # so the file is kept byte-for-byte: when the lock is busy, its holder
+        # may be writing a newer overlay or unrelated setting. A later successful
+        # preparation or explicit rollback updates it under normal ownership.
         return None
     with alias_lock:
         try:

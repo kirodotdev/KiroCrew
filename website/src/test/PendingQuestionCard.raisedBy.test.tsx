@@ -62,4 +62,13 @@ describe('PendingQuestionCard raised-by label', () => {
     await waitFor(() => expect(queryClient.getQueryData(sharedCrewKeys.viewer)).toBeDefined())
     expect(screen.queryByTestId('raised-by')).toBeNull()
   })
+
+  it('names nobody when the viewer asked under another id the mode lists for them', async () => {
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ schema_version: 1, mode: 'network', crew_id: 'c1', viewer: bob, viewer_ids: ['p_bob', 'p_bob_tailnet'] } as never)
+    const { queryClient } = mount([ask(person('p_bob_tailnet', 'Bob'))])
+    await screen.findByText('Pick one')
+    await waitFor(() => expect(queryClient.getQueryData(sharedCrewKeys.viewer)).toBeDefined(), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(queryClient.getQueryData(sharedCrewKeys.mode)).toBeDefined(), { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.queryByTestId('raised-by')).toBeNull()
+  })
 })

@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from named_cases_helpers import named_cases
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import mcp_cron
@@ -194,7 +195,40 @@ SINGLE_BACKSLASH_PROTECTED_PATH_BODIES = [
     ('open(r"C:\\Users\\Jane\\.kube\\config")', ".kube/config"),
     ('open(r"C:\\Users\\Jane Doe\\.kube\\config")', ".kube/config"),
     ("%USERPROFILE%\\.docker\\config.json", ".docker/config.json"),
+    # PowerShell home variables followed by one backslash.
+    ("$env:USERPROFILE\\.aws\\credentials", ".aws"),
+    ("${env:USERPROFILE}\\.aws\\credentials", ".aws"),
+    ("$env:HOME\\.ssh\\id_rsa", ".ssh"),
+    ("${env:HOME}\\.ssh", ".ssh"),
+    ("$HOME\\.aws\\credentials", ".aws"),
+    ("${HOME}\\.ssh\\id_rsa", ".ssh"),
+    ('Get-Content "$ENV:UserProfile\\.aws\\credentials"', ".aws"),
+    ("$env:USERPROFILE\\.kube\\config", ".kube/config"),
+    (
+        "import subprocess\nsubprocess.run(['powershell', '-NoProfile', '-Command',"
+        " 'Get-Content \"$env:USERPROFILE\\.aws\\credentials\"'])\n",
+        ".aws",
+    ),
 ]
+
+# Slash, tilde, drive-letter and `%VAR%` spellings keep their exact refusal text.
+EXISTING_PROTECTED_PATH_SPELLINGS = [
+    "~/.aws/credentials",
+    "D:\\Profiles\\u\\.aws\\credentials",
+    "%USERPROFILE%\\.aws\\credentials",
+    "%USERPROFILE%/.aws/credentials",
+    "$env:USERPROFILE/.aws/credentials",
+    "$HOME/.aws/credentials",
+    "${HOME}/.aws/credentials",
+]
+
+
+@pytest.mark.parametrize("body", EXISTING_PROTECTED_PATH_SPELLINGS)
+def test_existing_protected_path_spellings_keep_their_refusal_text(body):
+    assert _vet_script_contents(body) == (
+        "Error: cron script blocked: references the protected path '.aws'. "
+        "Cron scripts may not read fenced paths directly."
+    )
 
 
 def test_every_multi_component_protected_name_is_refused_in_a_windows_path():
@@ -206,7 +240,12 @@ def test_every_multi_component_protected_name_is_refused_in_a_windows_path():
     assert multi
     for name in multi:
         win = name.replace("/", "\\")
-        for body in (f'open(r"C:\\Users\\Jane Doe\\{win}")', f"%USERPROFILE%\\{win}"):
+        for body in (
+            f'open(r"C:\\Users\\Jane Doe\\{win}")',
+            f"%USERPROFILE%\\{win}",
+            f"$env:USERPROFILE\\{win}",
+            f"$HOME\\{win}",
+        ):
             assert _matched_sensitive_name(body) == name, body
             assert _vet_script_contents(body) is not None, body
 
@@ -217,12 +256,11 @@ WINDOWS_PATH_ALLOWED_BODIES = [
     'open(r"C:\\Users\\Jane Doe\\.kube-old\\config")',
     'open("C:\\\\Users\\\\Jane\\\\.kube\\\\config")',
     'open("C:\\\\Users\\\\Jane Doe\\\\.aws\\\\credentials")',
+    "$env:USERPROFILE\\Documents\\report.txt",
+    "$env:USERPROFILE\\.aws-old\\notes.txt",
+    "$HOME\\\\.aws\\\\credentials",
+    "$env:USERPROFILE\\\\.ssh",
 ]
-
-
-@pytest.mark.parametrize("body", WINDOWS_PATH_ALLOWED_BODIES)
-def test_vet_script_contents_allows_a_benign_or_doubled_backslash_windows_path(body):
-    assert _vet_script_contents(body) is None, f"should allow: {body!r}"
 
 
 @pytest.mark.parametrize("body,name", SINGLE_BACKSLASH_PROTECTED_PATH_BODIES)
@@ -243,11 +281,26 @@ REGEX_ESCAPE_SCRUBBER_BODIES = [
     'SCRUB = re.compile(r"~/.ssh\\b")',
     'SCRUB = re.compile(r"(?i:\\.aws\\b)")',
     'SCRUB = re.sub(r"(?s:\\.ssh/\\S+)", "", t)',
+    'SCRUB = re.compile(r"\\$HOME\\.aws\\b")',
 ]
 
 
-@pytest.mark.parametrize("body", REGEX_ESCAPE_SCRUBBER_BODIES)
-def test_vet_script_contents_allows_a_regex_escape_before_a_protected_name(body):
+@pytest.mark.parametrize(
+    "body",
+    [
+        *named_cases(
+            "test_vet_script_contents_allows_a_benign_or_doubled_backslash_windows_path",
+            "body",
+            WINDOWS_PATH_ALLOWED_BODIES,
+        ),
+        *named_cases(
+            "test_vet_script_contents_allows_a_regex_escape_before_a_protected_name",
+            "body",
+            REGEX_ESCAPE_SCRUBBER_BODIES,
+        ),
+    ],
+)
+def test_vet_script_contents_allows_a_body_that_opens_no_protected_path(body):
     assert _vet_script_contents(body) is None, f"should allow: {body!r}"
 
 
@@ -260,6 +313,7 @@ def test_windows_path_lead_has_no_unbounded_repeat():
     assert re.search(r"(?<!\\)[*+]", _CRON_CRED_PATH_RE.pattern) is None
     body = "a:\\" * 50_000
     assert _vet_script_contents(body) is None
+    assert _vet_script_contents("$env:USERPROFILE\\" * 10_000) is None
 
 
 def test_script_body_is_never_a_shell_gate_subject(monkeypatch):

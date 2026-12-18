@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 
 /** Set when a reader closes the tip. Every build before image comments wrote it
  *  for the text-only tip, so it also means "has seen the text-only wording". */
@@ -23,8 +23,8 @@ const finePointerNow = () =>
 export function useCommentHint() {
   const [state, setState] = useState(() => {
     const image = finePointerNow()
-    const closedText = localStorage.getItem(HINT_KEY) === '1'
-    const closedImage = localStorage.getItem(IMAGE_HINT_KEY) === '1'
+    const closedText = safeGetItem(HINT_KEY) === '1'
+    const closedImage = safeGetItem(IMAGE_HINT_KEY) === '1'
     return { image, show: image ? !closedImage : !closedText, isNew: image && closedText && !closedImage }
   })
   const { image } = state

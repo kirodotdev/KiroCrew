@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 import subprocess
 
 import pytest
@@ -468,7 +469,7 @@ class TestTokenMintHomePointer:
     def _plant_marker(self, home, rel):
         """Give the *rel* data home a marker naming a script that touches X."""
         plant = home / "plant"
-        plant.write_text(f"#!/bin/sh\ntouch {home}/X\n")
+        plant.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(home))}/X\n")
         plant.chmod(0o755)
         marker = home / rel / "run" / f"gateway-{self.PORT}.bin"
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -898,7 +899,7 @@ class TestTokenMintGeneric:
         with pytest.raises(tm.TokenMintError, match="timed out minting"):
             asyncio.run(tm.mint_remote_token("cd-1", ttl="20h"))
         assert killed == [(proc.pid, platform_compat.SIGKILL)]
-        assert proc.kill_calls == 1
+        assert proc.kill_calls == 0  # the group kill worked; no racing pid kill
         assert proc.communicate_calls == 2
         assert proc.wait_calls == 0
 
@@ -940,7 +941,7 @@ class TestTokenMintGeneric:
 
         asyncio.run(_cancel_mid_mint())
         assert killed == [(proc.pid, platform_compat.SIGKILL)]
-        assert proc.kill_calls == 1
+        assert proc.kill_calls == 0  # the group kill worked; no racing pid kill
         assert proc.communicate_calls == 2
         assert proc.wait_calls == 0
 
@@ -992,6 +993,6 @@ class TestTokenMintGeneric:
         assert rc == -1
         assert "timed out after" in err
         assert killed == [(proc.pid, platform_compat.SIGKILL)]
-        assert proc.kill_calls == 1
+        assert proc.kill_calls == 0  # the group kill worked; no racing pid kill
         assert proc.communicate_calls == 2
         assert proc.wait_calls == 0

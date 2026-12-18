@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -87,7 +87,13 @@ def persisted_hook_store() -> ScriptHookStore:
     return store
 
 
-def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict | None:
+def hook_tool_input(
+    raw_params: dict | None,
+    display_input: str | None,
+    *,
+    mcp_server: str = "",
+    tool_identity: str = "",
+) -> dict | None:
     """The ``tool_input`` a PreToolUse hook's stdin payload carries, or ``None``.
 
     The invariant: the hook never sees more than the approval card shows. Built from
@@ -111,6 +117,12 @@ def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict 
     read regardless of ``raw_params_trusted`` as that property reads it: the flag
     gates durable grants, not what a hook is told about the call.
 
+    A Tool Search deferred call's envelope
+    (:func:`kiro_crew.session_directive.deferred_call_arguments`) gives its inner
+    ``arguments``, the object the server receives, taken from the redacted text,
+    only when ``tool_id`` names the call the harness-written *mcp_server* and
+    *tool_identity* resolved to (``server::tool`` or resource-v2 ``tool::server::tool``).
+
     Without structured params the already-redacted *display_input* is parsed;
     text that does not parse is logged, so the gap is visible in the
     log, and yields ``None``.
@@ -119,7 +131,14 @@ def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict 
         # circular import: the agent backend imports kiro_crew.hooks at load time.
         from kiro_crew.agent_sdk import tool_row_text
         from kiro_crew.security.redaction_switch import always_scan
+        from kiro_crew.session_directive import deferred_call_arguments
 
+        call = f"{mcp_server}::{tool_identity}"
+        deferred = (
+            bool(mcp_server and tool_identity)
+            and deferred_call_arguments(raw_params) is not None
+            and raw_params["tool_id"] in (call, f"tool::{call}")
+        )
         try:
             dump = json.dumps(raw_params, indent=2)
         except (TypeError, ValueError, RecursionError):
@@ -138,6 +157,8 @@ def hook_tool_input(raw_params: dict | None, display_input: str | None) -> dict 
                 parsed = json.loads(whole)
             except ValueError:
                 return None
+            if deferred and isinstance(parsed, dict):
+                parsed = parsed.get("arguments")
             if not isinstance(parsed, dict):
                 return None
 
@@ -289,6 +310,7 @@ async def permission_pre_tool_block(
     acp_session_id: str | None = None,
     session_key: str | None = None,
     raw_tool_params: dict | None = None,
+    on_policy_refused: Callable[[], None] | None = None,
 ) -> str | None:
     """Run the PreToolUse hooks on a subagent, task-runner or channel permission request.
 
@@ -327,6 +349,11 @@ async def permission_pre_tool_block(
     session.
     The payload's ``tool_input`` is built from *raw_tool_params*, the call's
     structured params, when given (:func:`hook_tool_input`).
+
+    *on_policy_refused*, when given, is called once, just before a block is
+    returned, when the hook that blocks is one a policy refused to run
+    (:attr:`ScriptHookResult.refused`). The returned reason cannot say so, and a
+    cron run's verdict tells that setup fault apart from a hook's own verdict.
     """
     if hook_store is None:
         # No store registered in this process: the saved hooks still apply.
@@ -345,7 +372,9 @@ async def permission_pre_tool_block(
         mcp_server=mcp_server,
         harness_tool_id=harness_tool_id,
     )
-    tool_input = hook_tool_input(raw_tool_params, event_tool_input)
+    tool_input = hook_tool_input(
+        raw_tool_params, event_tool_input, mcp_server=mcp_server, tool_identity=tool_identity
+    )
     try:
         results = await hook_store.fire(
             HOOK_EVENT_PRE_TOOL_USE,
@@ -358,6 +387,7 @@ async def permission_pre_tool_block(
             extra_hooks=spec_hooks,
             extra_hooks_cwd=spec_hooks_cwd,
             extra_hooks_tool_names=spec_names,
+            extra_hooks_tool_id=harness_tool_id or None,
             tool_match_names=match_names,
             acp_session_id=acp_session_id,
         )
@@ -381,6 +411,8 @@ async def permission_pre_tool_block(
             from kiro_crew.constants import HOOK_DENY_REASON_MAX_CHARS
 
             return f"{r.hook_name}: {r.stderr[:HOOK_DENY_REASON_MAX_CHARS] if r.stderr else 'hook denied'}"
+        if r.refused and on_policy_refused is not None:
+            on_policy_refused()
         return f"{r.hook_name}: {r.failure_detail}"
     return None
 
@@ -590,6 +622,14 @@ async def _run_one_lane_hook(hook: ScriptHook, context: str, payload: dict) -> N
     has to do the same or the completed run is lost and the Hooks page restores the
     previous persisted values.
     """
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # The moved session is the one in scope or not; no key names nobody, so a
+    # scoped hook does not run.
+    if is_scoped(hook) and not await asyncio.to_thread(
+        hook_in_scope, hook, session_key=str(payload.get("session_key") or "")
+    ):
+        return
     if hook.matcher:
         matched = await asyncio.to_thread(
             _context_matches, hook.matcher, hook.matcher_mode, context

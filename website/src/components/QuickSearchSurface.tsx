@@ -1,10 +1,11 @@
 import { Component, Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
-import CommandPalette from './CommandPalette'
+import { lazyRetry } from './lazyRetry'
 import { OverlayPortal } from './overlayRoot'
 import { getBuiltinOverlay, type LazyOverlay } from '../apps/overlayRegistry'
 import type { SlotOwners } from '../apps/overlaySlots'
-import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { useVisualViewport } from '../hooks/useVisualViewport'
 import { i18nT } from '../i18n/t'
 
@@ -153,6 +154,62 @@ function TypeAheadInput({
 const CommandBarOverlay: LazyOverlay = lazy(() => import('./commandBar/CommandBarOverlay'))
 
 /**
+ * The shell's palette and its providers (the settings registry among them), a
+ * chunk that loads on the first open. Keys typed before it lands go to the
+ * type-ahead field and become its opening query, as for an overlay.
+ */
+const CommandPalette = lazyRetry(() => import('./CommandPalette'), {
+  layout: 'block',
+  title: () => i18nT('components.chatHistorySearch.load_failed'),
+  scope: 'command-palette',
+})
+
+/**
+ * Where the palette's chunk-failure notice shows: over the page, at the place the
+ * bar opens, as the type-ahead field does. lazyRetry draws the notice where the
+ * palette would have been, which here is the page flow after the shell, and the
+ * shell's full-height `overflow-hidden` layout would hide it. The loaded palette
+ * and the type-ahead field portal themselves elsewhere, so the panel is empty and
+ * hidden until a failure notice is in it.
+ */
+function PaletteFrame({ children }: { children: ReactNode }) {
+  const vv = useVisualViewport()
+  return (
+    <OverlayPortal>
+      <div
+        data-relay-pane-overlay=""
+        className="fixed left-safe right-safe z-[9999] flex items-start justify-center pointer-events-none"
+        style={{ top: vv.offsetTop, height: vv.height }}
+      >
+        <div
+          data-testid="palette-failure-frame"
+          className="pointer-events-auto w-full max-w-[680px] mx-4 bg-card border border-border rounded-xl shadow-xl pb-2 empty:hidden"
+          style={{ marginTop: Math.round(vv.height * 0.12) }}
+        >
+          {children}
+        </div>
+      </div>
+    </OverlayPortal>
+  )
+}
+
+/**
+ * Mounted only beside the palette's failure notice: Escape closes the bar there as
+ * it does in the palette and the type-ahead field. Answered on the Escape stack,
+ * because focus went back to the opener when the type-ahead field unmounted; the
+ * stack also stands the layer down while the local Crew is hidden.
+ */
+function CloseOnEscape({ onClose }: { onClose: () => void }) {
+  const ime = useDocumentImeLatch()
+  useEscapeLayer(true, e => {
+    // An Escape that cancels an IME candidate list is the IME's.
+    if (!ime.claimKey(e)) return 'yield'
+    onClose()
+  }, ESCAPE_PRIORITY.dialog)
+  return null
+}
+
+/**
  * What the quick-search gesture opens.
  *
  * The gesture itself stays in the shell; the surface behind it is a table read. While
@@ -193,9 +250,21 @@ export default function QuickSearchSurface({
   }, [open])
   // The palette also renders when the overlay's chunk fails to load, and keys caught
   // before that failure belong to it just as they would to the overlay.
-  const palette = (
-    <CommandPalette open={open} onClose={onClose} openShortcuts={openShortcuts} initialQuery={typeAhead} />
-  )
+  // Mounted only while open, like the overlay: each open starts from its own query.
+  const palette = open ? (
+    <PaletteFrame>
+      <CommandPalette
+        open
+        onClose={onClose}
+        openShortcuts={openShortcuts}
+        initialQuery={typeAhead}
+        loading={<TypeAheadInput onCommit={setTypeAhead} onClose={onClose} />}
+        keepOnFailure={<CloseOnEscape onClose={onClose} />}
+        // The hand-off opens a chat, which this card would otherwise stay over.
+        onHandoff={onClose}
+      />
+    </PaletteFrame>
+  ) : null
   if (!Overlay) return palette
   if (!open) return null
   return (

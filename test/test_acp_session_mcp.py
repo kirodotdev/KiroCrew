@@ -25,7 +25,7 @@ from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import session_mcp
+from kiro_crew.acp import client_claude_seed, session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 from kiro_crew.providers.mirrors import claude_code as claude_mirror
@@ -1180,11 +1180,12 @@ class TestLocalSettingsSeed:
         assert "model" not in data
         assert folded in data["availableModels"]
 
-    def test_no_permission_mode_leaves_the_adapter_default(self, tmp_path):
+    def test_no_permission_mode_seeds_the_asking_mode(self, tmp_path):
+        """claude-agent-acp 0.101.0 and later start in ``auto`` when no file names a mode."""
         client = self._client(tmp_path)
         client._write_claude_local_settings()
         data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
-        assert "permissions" not in data
+        assert data["permissions"]["defaultMode"] == "default"
 
     def test_permission_mode_is_written_when_requested(self, tmp_path):
         client = self._client(tmp_path, permission_mode="default")
@@ -1230,6 +1231,16 @@ class TestLocalSettingsSeed:
         # disabledTools cannot ride along in the mcpServers array, so dropping it
         # while still forwarding the server would widen the tool surface.
         assert "mcp__srv__danger" in data["permissions"]["deny"]
+
+    def test_a_claude_builtin_in_excluded_tools_reaches_the_deny_list(self, tmp_path, agents_dir):
+        excluded = ["@builtin/Workflow", "@builtin/shell", "@builtin/use_aws", "@builtin/*"]
+        excluded += ["@builtin/Web*", "@builtin/Bash(rm:*)"]
+        spec = {"name": "kirocrew", "excludedTools": excluded}
+        (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+        self._client(tmp_path, agent="kirocrew")._write_claude_local_settings()
+        data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        # Only the plain Claude Code name is a rule; kiro-cli names, globs and forms add none.
+        assert data["permissions"].get("deny") == ["Workflow"]
 
     def test_a_file_crew_created_is_removed_on_reset(self, tmp_path):
         client = self._client(tmp_path)
@@ -1300,7 +1311,7 @@ class TestLocalSettingsSeed:
         assert not (elsewhere / "settings.local.json").exists()
 
     def test_a_sensitive_resolved_target_is_refused(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(client_mod, "is_sensitive_path", lambda _p: True)
+        monkeypatch.setattr(client_claude_seed, "is_sensitive_canonical_path", lambda _p: True)
         c = self._client(tmp_path)
         c._write_claude_local_settings()
         assert not (tmp_path / ".claude" / "settings.local.json").exists()
