@@ -10162,12 +10162,23 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
   `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
   that declares every built-in; the refusal is one "refused by task limits" row before a
-  session opens. The spec judged is the one the task runs: on kiro-cli an unattended
-  task's own launch copy (`publish_app_agent_launch(..., unattended=True)`, a name of its
-  own), which keeps only the MCP tools and servers the app declared
-  (`agent_launch._declared_tools_only`), so the gateway's added
-  `@kirocrew-core/skill_search` is neither run nor judged, and the agent gets no skill
-  search; on KAS the registered file.
+  session opens. The spec judged is the one the task runs, and an MCP server entry Kiro
+  Crew wrote into the registered file (one carrying its authorship marker,
+  `mcp_provenance.is_marked`, such as a server an edition adds to app agents) is not what
+  the app declared, so neither holds it or a `tools` ref to it
+  (`agent_launch.unattended_view`): on kiro-cli an unattended task's own launch copy
+  (`publish_app_agent_launch(..., unattended=True)`, a name of its own), which keeps only
+  the MCP tools and servers the app declared (`agent_launch._declared_tools_only`), so
+  the gateway's added `@kirocrew-core/skill_search` is neither run nor judged, and the
+  agent gets no skill search; on KAS that view of the registered file, which the task's
+  session binding projects (`bind_session_app_agent(..., unattended=True)`,
+  `read_bound_app_spec`) with no template additions merged at spawn. On either engine
+  the task's session takes no broker stub (`agent_launch.unattended_session_stubs`, on
+  `session/new` and `session/load`): a stub mounts the server its overlay was written
+  from, whatever the view holds, so the engine starts the view's servers itself, as it
+  does any server the broker does not route (an app server's `secret://` env value then
+  reaches it as the reference text; the task can call none of its tools). An attended
+  session keeps the entry and its stub.
 
 `ctx.turns.run`, `run_oneshot` and `run_member_turn` are unchanged. Writers:
 `apps/agent_turn_unattended.py`, `apps/flag_grant.py`, `apps/unattended_grant.py`,
