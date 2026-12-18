@@ -549,8 +549,13 @@ class ChannelHost:
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
+        pre_route: Callable[[dict[str, Any]], Awaitable[bool | str]] | None = None,
     ):
-        """*routed* names the servers whose events are routed per session, each with its routes."""
+        """*routed* names the servers whose events are routed per session, each with its routes.
+
+        *pre_route* asks the policy before a routed event is given a session: True
+        routes it, ``DROPPED`` takes it with no session, anything else holds it.
+        """
         self.state_root = state_root
         self.deliver = deliver
         self._cursor_stores: dict[str, CursorStore] = {}
@@ -560,6 +565,7 @@ class ChannelHost:
             ServerProcess(s, state_root, resolve_env, permitted, bot_permitted) for s in specs
         ]
         self.routed = dict(routed or {})
+        self.pre_route = pre_route
         self.deliveries = {
             name: Delivery(queue_file(state_root, name), self._deliver_for(name))
             for name in self.routed
@@ -607,6 +613,15 @@ class ChannelHost:
                     return True
                 delivery = self.deliveries[server.spec.name]
                 try:
+                    if self.pre_route is not None:
+                        # Asked before routing: a conversation the policy refuses
+                        # opens no session and takes no seat of the Bot's cap. The
+                        # delivery asks again, for a policy changed while queued.
+                        allowed = await self.pre_route(event)
+                        if allowed is DROPPED:
+                            return True
+                        if allowed is not True:
+                            return False
                     # Routed and queued as one step (see ``Routes.admit``). False (no
                     # session yet, a failed write): left unacked, tried again.
                     return await routes.admit(

@@ -51,6 +51,9 @@ PENDING_PREFIX = "route-pending:"
 #: The queue file's entry for moves under way: ``{new session: old session}``.
 MOVING_KEY = "__moving__"
 MOVING_TEXT = "waiting for the closed session's earlier messages to move here"
+#: ``last_error`` while a delivered event's removal from the queue file is not on
+#: disk yet: it is written again, not delivered again.
+SAVE_TEXT = "a delivered message is still in the queue file; writing it again"
 
 
 def pending_key(bot: str, channel: str) -> str:
@@ -337,10 +340,9 @@ class Delivery:
                 taken, error = False, type(exc).__name__
             if taken:
                 _remove(queue, item)
-                try:
-                    await self._commit()
-                except Exception:  # noqa: BLE001 - the disk copy is redelivered after a restart
-                    logger.exception("channel host: queue write for %r failed", session_key)
+                # Nothing is reported, and nothing after it delivered, until the
+                # removal is on disk: a restart before then would deliver it again.
+                await self._save_until_written(session_key, row, len(queue) + 1)
                 now = time.time()
                 queued = float(item.get("queued_at") or now)
                 row.update(
@@ -352,6 +354,13 @@ class Delivery:
                 delay = RETRY_FIRST_SECS
                 if not queue:
                     await self._queue_skipped_note(session_key)
+                    while session_key in self.skipped and not queue:
+                        # The note's write failed: tried again, not left to the
+                        # next message, which may never come.
+                        row["last_error"] = SAVE_TEXT
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, RETRY_CAP_SECS)
+                        await self._queue_skipped_note(session_key)
                 continue
             row["last_error"] = error
             wake = self._wake.setdefault(session_key, asyncio.Event())
@@ -363,6 +372,21 @@ class Delivery:
                 pass
             delay = min(delay * 2, RETRY_CAP_SECS)
         row["pending"] = 0
+
+    async def _save_until_written(
+        self, session_key: str, row: dict[str, Any], pending: int
+    ) -> None:
+        """Write the queues until the write succeeds, showing *pending* and the error meanwhile."""
+        delay = RETRY_FIRST_SECS
+        while True:
+            try:
+                await self._commit()
+                return
+            except Exception:  # noqa: BLE001 - written again; the event is not delivered again
+                logger.exception("channel host: queue write for %r failed", session_key)
+            row.update(last_error=SAVE_TEXT, pending=pending)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RETRY_CAP_SECS)
 
     async def _queue_skipped_note(self, session_key: str) -> None:
         """Queue one note for the events a full queue skipped, if there were any."""

@@ -320,6 +320,65 @@ class TestRouting:
         await delivery.stop()
 
     @pytest.mark.asyncio
+    async def test_a_delivered_event_s_failed_removal_is_written_again_not_replayed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A removal that did not reach the disk would be delivered again after a
+        # restart: it is written again, and the status says so until it lands.
+        from kiro_crew.channel_host import routing
+
+        monkeypatch.setattr(routing, "RETRY_FIRST_SECS", 0.01)
+        delivered: list[str] = []
+
+        async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool:
+            delivered.append(event["eventId"])
+            return True
+
+        real = routing.atomic_write
+        gate = {"fail": False, "failed": 0}
+        written = asyncio.Event()
+
+        def flaky(*a: Any, **k: Any) -> None:
+            if gate["fail"]:
+                gate["failed"] += 1
+                written.set()
+                raise OSError("disk full")
+            real(*a, **k)
+
+        monkeypatch.setattr(routing, "atomic_write", flaky)
+        path = tmp_path / "q.json"
+        delivery = Delivery(path, deliver)
+        held = asyncio.Event()
+        real_deliver = delivery.deliver
+
+        async def deliver_then_fail(bot: str, session: str, event: dict[str, Any]) -> bool:
+            await held.wait()
+            taken = await real_deliver(bot, session, event)
+            gate["fail"] = True
+            return taken
+
+        delivery.deliver = deliver_then_fail
+        assert await delivery.put("dashboard:a", "momo", _event("a", 1)) is True
+        held.set()
+        await asyncio.wait_for(written.wait(), 5)
+
+        async def written_again() -> None:
+            while gate["failed"] < 2:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(written_again(), 5)
+        row = delivery.status["dashboard:a"]
+        assert row["last_error"] == routing.SAVE_TEXT and row["pending"] == 1
+        # A restart now would find it on disk; it is delivered once all the same.
+        gate["fail"] = False
+        task = delivery._running["dashboard:a"]
+        await asyncio.wait_for(task, 5)
+        assert delivered == ["bot-messaging:default:1"]
+        assert json.loads(path.read_text())["dashboard:a"] == []
+        assert row["last_error"] is None and row["pending"] == 0
+        await delivery.stop()
+
+    @pytest.mark.asyncio
     async def test_an_event_joins_its_queue_only_once_its_write_succeeded(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

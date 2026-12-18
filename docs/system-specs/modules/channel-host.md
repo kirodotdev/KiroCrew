@@ -171,7 +171,14 @@ longer its parent.
   pending key (`routing.pending_key`), whose drain retries the opening, so the
   Bot's one feed and its other channels never wait on it; while that queue holds
   anything, the channel's new events join it, so none overtakes it. A membership event is
-  taken before routing and opens no session. While a closed session's backlog
+  taken before routing and opens no session. The channels policy is asked before
+  routing too (`ChannelHost(pre_route=...)`, `boot.admit`): a conversation it refuses
+  is taken and opens no session, so it takes no seat of the Bot's cap, and a held
+  one stays unacked; the delivery asks again, for a policy changed while queued.
+  A delivered event leaves the queue only once its removal is on disk: a failed
+  write is tried again with back-off (`last_error` says so, and nothing after it is
+  delivered meanwhile), never delivered again, and so is the note of skipped events.
+  While a closed session's backlog
   moves, the new session is held (`Delivery.begin_move`, kept in the queue file
   so a restart keeps it): it may queue newer events but hears nothing until the
   backlog lands ahead of them. A queue

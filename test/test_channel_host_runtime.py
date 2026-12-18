@@ -473,6 +473,46 @@ class TestServerProcess:
         assert opened == [] and routes.all() == {}
 
     @pytest.mark.asyncio
+    async def test_a_conversation_the_policy_refuses_opens_no_session(self, tmp_path: Path) -> None:
+        # Asked before routing: a refused channel would otherwise take a seat of
+        # the Bot's session cap with a session that never hears anything.
+        from kiro_crew.channel_host.routing import Routes
+
+        opened: list[str] = []
+        verdict: dict[str, Any] = {"c": host.DROPPED}
+
+        async def open_session(crew_bot: str, channel: str) -> str:
+            opened.append(channel)
+            return f"dashboard:{channel}"
+
+        async def deliver(*a: Any) -> bool:
+            return True
+
+        async def pre_route(event: dict[str, Any]) -> bool | str:
+            return verdict[event["data"]["conversation_id"]]
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", open_session, str)
+        channel_host = host.ChannelHost(
+            [spec], tmp_path, deliver, dict, routed={spec.name: routes}, pre_route=pre_route
+        )
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        shim = channel_host._shim(server, "momo", "")
+        event = {"eventId": "e1", "data": {"kind": "message", "conversation_id": "c"}}
+        # Dropped: taken, with no session and nothing queued.
+        assert await shim.deliver(event) is True
+        verdict["c"] = False
+        # Held: left unacked, still with no session.
+        assert await shim.deliver({**event, "eventId": "e2"}) is False
+        assert opened == [] and routes.all() == {}
+        verdict["c"] = True
+        assert await shim.deliver({**event, "eventId": "e3"}) is True
+        assert opened == ["c"]
+        await channel_host.deliveries[spec.name].stop()
+
+    @pytest.mark.asyncio
     async def test_a_server_that_never_listens_is_reaped_and_gives_up_its_port(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

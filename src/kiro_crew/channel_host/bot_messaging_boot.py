@@ -137,6 +137,7 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         permitted_now,
         bot_permitted,
         routed={bot_messaging.SERVER: chat.routes},
+        pre_route=lambda event: admit(permitted, bot_messaging.SERVER, event),
     )
     chat.host = host
 
