@@ -138,7 +138,7 @@ importer left; dropping it is a follow-up.
 Measured 2026-12-15 on a 48-core Linux cloud desktop, headless Chromium with
 SwiftShader (software WebGL, no GPU), the dashboard served by the Vite dev server
 for both builds, the same synthetic graph answered for `/api/knowledge/graph`, dark
-theme. Before is main `c97315ecdd` (sigma); after is the implementation PR's head.
+theme. Before is main `c97315ecdd` (sigma); after is the implementation PR's head then, `66dc0548a0`.
 Desktop is a 1280 x 900 viewport, phone a 390 x 844 touch viewport at 2x. Render is
 from the press on the Graph View tab to two frames after the canvas and its names
 are up; pan is frames per second while a mouse drag pans the graph for about two
@@ -157,7 +157,35 @@ At 200 entities panning holds 60 fps on a phone and drops 2 fps on a desktop
 is slower: about the same on a desktop at 200, 177 ms slower on a phone at 200, and
 0.5 to 0.7 s slower at 2000. My guess, not yet profiled: starting cosmos.gl's WebGL
 device and its lazy chunk, which sigma does not have, plus measuring every name for
-placement. Goal 4's first-frame half is not met on a phone; see open question 3.
+placement. On that head goal 4's first-frame half is not met on a phone; section
+8.1 re-measures it on the head the PR now has.
+
+### 8.1 Re-measured on `009379b408`
+
+Measured 2026-12-18, 12:15 to 12:28 UTC, on #53343's head `009379b408` against main
+`c97315ecdd`, both builds in the same run on a 32-vCPU Linux cloud desktop, with the
+method above: headless Chromium with SwiftShader, the Vite dev server, dark theme,
+1280 x 900 desktop and 390 x 844 phone at 2x. The synthetic graph has the six
+extracted types and about 1.5 links per entity; render runs from the press on the
+Graph View tab to two frames after the canvas (and, after, its names) are up; pan
+is frames per second during a two-second circular mouse drag. Each cell is the
+median of six fresh page loads over two passes, after one warm-up load that is
+dropped. The host's one-minute load was 12 to 15 at each start and under 18
+throughout. Absolute numbers differ from the 12-15 table (a different graph and
+drag), so compare within this table only.
+
+| Entities | Viewport | Render, before | Render, after | Pan fps, before | Pan fps, after |
+|---|---|---|---|---|---|
+| 200 | desktop | 558 ms | 550 ms | 58 | 58 |
+| 200 | phone | 574 ms | 454 ms | 54 | 60 |
+| 2000 | desktop | 1247 ms | 1377 ms | 11 | 18 |
+| 2000 | phone | 1224 ms | 1148 ms | 9 | 22 |
+
+At the 200 entities the page reads, goal 4 is met on `009379b408`: the first frame
+is no slower (8 ms faster on a desktop, 120 ms on a phone) and panning holds the
+frame rate (58 → 58 fps on a desktop, 54 → 60 on a phone). At 2000 panning is
+faster on both, and the first frame is 130 ms slower on a desktop and 76 ms faster
+on a phone.
 
 ## 9. Security considerations
 
@@ -196,7 +224,7 @@ to 5.4. What it shows, read from its description and tests at head `009379b408`:
 | 1. Names a person can read | Names wrap over two lines and none overlap on 390 px and 1280 px, dark and light. A name with no break that fits (Chinese, Japanese, a long identifier) is broken by character, its second line ending in "…". |
 | 2. A tap lists the entity's documents | Phone: a small card under the source filter, whose Details opens a sheet. Desktop: the side panel, with the graph fitted left of it. Each row leads with the file name, then `source · passage title`, and opens that document in List View. The list also shows while the graph loads, and for an entity the graph does not draw. |
 | 3. The Memory graph's look and motion | It uses the Memory graph's canvas setup, names, fit and zoom controls, gestures, card and panel. Each extracted entity type has its own shape. Physics and Recenter are gone; Fit replaces Recenter. |
-| 4. No slower to first frame or pan | Pan at 200 entities: phone met (60 → 60 fps), desktop not met (58 → 56 fps). Pan at 2000: higher on both (34 → 45 desktop, 17 → 46 phone). First frame: not met, 759 → 777 ms desktop and 574 → 751 ms phone at 200 (section 8). |
+| 4. No slower to first frame or pan | Met at 200 entities, re-measured on `009379b408` (section 8.1): first frame 558 → 550 ms desktop, 574 → 454 ms phone; pan 58 → 58 fps desktop, 54 → 60 fps phone. At 2000: pan higher on both (11 → 18, 9 → 22 fps), first frame 1247 → 1377 ms desktop, 1224 → 1148 ms phone. The 12-15 run on `66dc0548a0` (section 8) had missed both halves. |
 
 Bundle (`vite build --mode analyze`): first load stays at 6.87 MB, and the
 KnowledgeGraph lazy chunk drops from 628 KB to 564 KB; the size gates pass.
@@ -212,6 +240,7 @@ Stills, after, from #53343 at `009379b408`:
 - Desktop, an entity opened, dark: ![desktop dark entity](https://github.com/user-attachments/assets/8521b3a2-c483-461b-8c08-4f4c408411fe)
 - Desktop, an entity opened, light: ![desktop light entity](https://github.com/user-attachments/assets/c6df9c01-a55b-42a8-91da-be3c7a4c4c50)
 
-Accepting this RFC answers open question 3 and accepts both misses of goal 4: the
-later first frame and the 2 fps lower desktop pan at 200 entities in section 8 are
-accepted for readable names and a usable tap. Open questions 1 and 2 stay open.
+Accepting this RFC answers open question 3: on `009379b408` the first frame at 200
+entities is no later than before (section 8.1), so no start-up profiling is needed
+before #53343 merges. The 130 ms later desktop first frame at 2000 entities is
+accepted; the page reads 200. Open questions 1 and 2 stay open.
