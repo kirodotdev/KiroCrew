@@ -1289,7 +1289,12 @@ or a store error answered as the record route answers it, puts the record back. 
 (`mark_mcp_config_changed`, applied by `apply_pending_mcp_reinjection` at the next
 turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. A
 fixed automation notice built from the names is queued and an idle worker is
-drained, so it holds without the conductor sending anything. A delivery that raises
+drained (on those three the holder keeps one callback per slot, so `deliver` keeps the
+notices still owed per slot on the state, `_work_grant_owed_notices`, told once by
+whichever callback survives; a withdrawal drops them unsaid, a `gone` answer drops only that call's own
+notice, or the key's whole list when the slot under the key is no longer this one; a slot that
+leaves with no `gone` answer keeps its list until the next `deliver` call, and a new slot
+that takes the same key first is told what is still owed under it), so it holds without the conductor sending anything. A delivery that raises
 after both writes answers 200 with `delivery: not_delivered` and a `note` that the grant
 stands and the notice was not delivered, never a 500. No `allowedTools` or
 `autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does

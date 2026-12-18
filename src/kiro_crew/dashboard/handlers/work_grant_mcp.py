@@ -63,6 +63,9 @@ AT_TURN_END = "at_turn_end"
 AT_NEXT_START = "at_next_start"
 NOT_DELIVERED = "not_delivered"
 
+#: The attribute on the gateway state holding ``{slot key: [notices owed at the reload]}``.
+_OWED_NOTICES = "_work_grant_owed_notices"
+
 #: The row a reload host's session shows when a reload adds a grant, and when one
 #: drops the grants (:func:`deliver`'s *reload_row*).
 GRANTED_ROW = "Session reloaded to add MCP servers its conductor granted. The conversation is kept."
@@ -201,13 +204,32 @@ async def deliver(
             _tell(state, slot, notice)
         return delivery
 
+    # Owed notices live here (the reload holder keeps one callback per slot), told once.
+    key = getattr(slot, "key", "")
+    pending = getattr(state, _OWED_NOTICES, None)
+    if not isinstance(pending, dict):
+        pending = {}
+        setattr(state, _OWED_NOTICES, pending)
+    slots = getattr(state, "_slots", None)
+    for gone in [k for k in pending if isinstance(slots, dict) and k not in slots]:
+        del pending[gone]
+    owed = pending.pop(key, []) if not notice else pending.setdefault(key, [])
+    added = bool(notice) and notice not in owed
+    if added:
+        owed.append(notice)
+
     def on_reloaded() -> None:
-        if notice:
-            _tell(state, slot, notice)
+        for text in pending.pop(key, []):
+            _tell(state, slot, text)
 
     outcome = await reload_mod.reload_if_idle(
         state, slot, notice=reload_row, on_reloaded=on_reloaded
     )
+    # GONE drops only this call's notice, unless the slot itself is gone or replaced.
+    if outcome == reload_mod.GONE and getattr(state, "_slots", {}).get(key) is not slot:
+        pending.pop(key, None)
+    elif outcome == reload_mod.GONE and added and notice in owed:
+        owed.remove(notice)
     return {
         reload_mod.RELOADED: NOW,
         reload_mod.BUSY: AT_TURN_END,
