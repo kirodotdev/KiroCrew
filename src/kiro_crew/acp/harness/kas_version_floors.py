@@ -57,7 +57,7 @@ def kiro_cli_update_step(
         windows = _ON_WINDOWS
     if is_bundled_kiro_cli(binary, environ):
         return "To update that copy, update the Kiro Crew app, then restart it."
-    real = _normalized(os.path.realpath(binary))
+    real = _normalized(_real_path(binary))
     if "/caskroom/" in real or (
         # A cask's app lands in the system Applications folder; one a person
         # copied into their own ``~/Applications`` is not the cask's.
@@ -86,6 +86,11 @@ def kiro_cli_update_step(
     return f"To update that copy, run this, then {then}:\n{command}"
 
 
+def _real_path(path: str) -> str:
+    """The real path of *path*; the one place this module resolves links."""
+    return os.path.realpath(path)
+
+
 def _normalized(path: str) -> str:
     """*path* with forward slashes, lower-cased, for folder-name matching."""
     return path.replace("\\", "/").lower()
@@ -109,7 +114,7 @@ def _in_toolbox(real: str, *, windows: bool) -> bool:
     root = _windows_toolbox_root(os.path.expanduser("~"), None)
     if not root:
         return False
-    return real.startswith(_normalized(os.path.realpath(root)).rstrip("/") + "/")
+    return real.startswith(_normalized(_real_path(root)).rstrip("/") + "/")
 
 
 def _kiro_cli_cask_installed() -> bool:

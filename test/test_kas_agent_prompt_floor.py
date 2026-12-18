@@ -39,8 +39,13 @@ PINNED = "/home/u/.local/bin/kiro-cli"
 
 @pytest.fixture(autouse=True)
 def _posix_step(_floor_monkeypatch):
-    """The notice text here is the POSIX spelling; the Windows one has its own test."""
+    """The notice text here is the POSIX spelling; the Windows one has its own test.
+
+    The fixture paths are literal POSIX or Windows spellings, so they are taken as
+    already real: resolving one on the other OS would prefix a drive or the cwd.
+    """
     _floor_monkeypatch.setattr(kas_version_floors, "_ON_WINDOWS", False)
+    _floor_monkeypatch.setattr(kas_version_floors, "_real_path", lambda path: path)
 
 
 def _header(path: Path) -> dict:
