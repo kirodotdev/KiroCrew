@@ -3912,6 +3912,31 @@ specified compatibility change.
   host without kiro-cli answers. First run keeps the probe, because the harness
   chooser offers Kiro CLI. `update-cli` refuses with
   `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it.
+  **An LTS build never asks for kiro-cli** (RFC crew-lts-edition D4).
+  Its snapshot carries `kiro_cli_offered: false` and `kas_bundle_route` (KAS
+  configured AND on Crew's own engine, `agent_sdk.kas_bundle.kas_bundle_route`),
+  the non-owner payload and the handler's probe-failure fallback included (the
+  fallback adds `status_check_failed: true`, because its sandbox and spec facts
+  are unknown); an `oss` snapshot has none of these keys. With
+  `kiro_cli_offered: false` the gate (`KiroPrerequisiteGate.tsx`) offers no Kiro
+  CLI install or sign-in: the edition-neutral status-error screen (remembered
+  for a later load whose status read fails), a non-owner screen
+  that asks the owner to finish setup, no "Use Kiro CLI instead" in the
+  other-agents picker, and in place of the Get Kiro CLI card the configured
+  harness's own reason. With `kas_bundle_route` that is a Kiro Agent card
+  (`KiroPrerequisiteKasSetup.tsx`), which also replaces the Kiro CLI-worded spec
+  cards (a rejected spec keeps its file names and the loader's reason), and the
+  Update Kiro CLI card and kiro-cli probe-error screen are skipped (with the
+  Update card's probing poll), unless the status read itself failed. On
+  kiro-cli's relay that kiro-cli runs, so its Update card stays. It shows the engine download while `GET /api/kas-bundle` reports one
+  running, its error with Retry when it failed (no Retry on a host that cannot
+  run the engine), a notice when that read fails, and otherwise the setup
+  check's reason (sandbox, agent specs, engine missing or unverified); for a
+  spec problem, on a first run or an established install, its Check again runs
+  the spec repair. The other-agents picker stays under it. The one kiro-cli text
+  left is `lts_boot.KAS_FIX_ENGINE_UNAVAILABLE`, on a host that cannot run the
+  engine.
+  `kirocrew setup` prints no kiro-cli line in an LTS build.
   **Probing is boot-and-explicit-action only.** The readiness probe
   (`--version`, `whoami`, `acp --help`, plus one `agent validate` per spec when
   signed in or the local KAS spec-loading check when signed out) runs ONCE per gateway, in `warm_up()` shortly after start,

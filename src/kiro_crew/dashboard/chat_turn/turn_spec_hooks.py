@@ -350,7 +350,7 @@ async def _prepare_spec_hooks(
         logger.debug("user hook files could not be merged; none added", exc_info=True)
     if is_new and lost:
         text = _redact_display_text(_spec_keys_notice(agent, lost))
-        if _session_notice_is_new(slot, text):
+        if text and _session_notice_is_new(slot, text):
             append_and_surface(
                 state,
                 slot,
@@ -939,7 +939,7 @@ async def _notice_tools_settings_applied_nowhere(
         return
     if unapplied:
         text = _redact_display_text(_spec_keys_notice(agent, unapplied))
-        if _session_notice_is_new(slot, text):
+        if text and _session_notice_is_new(slot, text):
             append_and_surface(
                 state,
                 slot,

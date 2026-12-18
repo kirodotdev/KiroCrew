@@ -2426,7 +2426,9 @@
       "check_again_for_kiro_cli": "Check again for Kiro CLI",
       "check_sign_in_again": "Check sign-in again",
       "setup_completion_not_recorded": "Setup completion wasn't recorded",
-      "setup_marker_retry_body": "{{productName}} opened the dashboard, but couldn't record that setup is complete. Other browsers and people on this gateway may still see the setup screen until this succeeds."
+      "setup_marker_retry_body": "{{productName}} opened the dashboard, but couldn't record that setup is complete. Other browsers and people on this gateway may still see the setup screen until this succeeds.",
+      "ask_the_owner_to_finish_setup": "Ask the {{productName}} owner to finish setup on this gateway. This dashboard will open for you as soon as the gateway is ready.",
+      "set_up_kiro_agent": "Set up {{name}}"
     },
     "linkedSurfacesSection": {
       "connect_failed": "Could not connect to {{label}}: {{reason}}",

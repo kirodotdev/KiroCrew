@@ -640,7 +640,10 @@ heading only (the Work account button has no caption under it, like the AWS Buil
 and Company SSO buttons),
 through `POST /api/kas-login/loopback {provider: "external_idp"}` with the
 optional portal lookup hints `external_idp_domain` (a work e-mail domain; a whole
-address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL) and
+address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL; a `kiro.dev/start/<slug>` one
+pasted without its scheme and with no `@`, as Kiro's profile page copies it, gets
+`https://` from the Identity Center start-URL normaliser, and the form sends it as a
+start URL; a value with an `@` stays an e-mail address) and
 `region` (the control-plane region the profile is resolved in, default `us-east-1`):
 
 ```

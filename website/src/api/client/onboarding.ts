@@ -47,6 +47,19 @@ export interface KiroPrerequisiteStatus {
    */
   lts_sign_in_only?: boolean
   /**
+   * LTS build only: the configured harness is KAS on Crew's own engine (the
+   * bundle route), which needs no kiro-cli. The setup screen then names why KAS
+   * cannot start (sandbox, agent specs, engine) and never offers Kiro CLI.
+   */
+  kas_bundle_route?: boolean
+  /** LTS build only, always false: no screen offers Kiro CLI or its sign-in. */
+  kiro_cli_offered?: boolean
+  /**
+   * LTS build only: the status could not be read at all (the handler's
+   * fallback), so its sandbox and spec facts are unknown.
+   */
+  status_check_failed?: boolean
+  /**
    * Set with `lts_sign_in_only` when the stored sign-in has lapsed: it is still
    * stored, so the sign-in status reads as signed in and the form must open over it.
    */

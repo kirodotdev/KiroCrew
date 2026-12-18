@@ -5579,9 +5579,11 @@ may still compact before answering. No tool-dispatch gate guarantees reply order
 
 Every responsive turn receives gateway-owned, prompt-only principles: write the
 first sentence to the person within the first few lines of thought, before
-planning tool calls or the full answer (a one-line acknowledgement when the answer
-needs work or a tool call follows; when the first reply already answered, the text
-after the tools adds only what is new or changed, or nothing), then delegate
+planning tool calls or the full answer (when a tool will check or find the
+answer, that sentence says only what will be checked and the answer comes once,
+after the tools, unless that tool's own instructions ask for no text before it; text
+after the tools never restates an answer already given, only what is new or one
+short line that nothing changed), then delegate
 substantial remaining work within existing permissions, answer a burst of messages
 with one reply that adds only what is new (the reference marks the interrupted
 turn's assistant rows as already shown), and inspect the existing

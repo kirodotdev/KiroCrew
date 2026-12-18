@@ -36,7 +36,14 @@ own column. A conversation continued under another kind counts once per kind, as
 With ``by_tier`` (``kirocrew usage models --by-tier``) a run is also one difficulty tier: the
 ``routed_tier`` ``model.route`` put the sub-agent's start in, blank when the start was not
 routed or the row predates the stamp. Tiers sort easiest first, the blank one last, and the
-split combines with the other two.
+split combines with the other two. Each row then also carries ``limit_stops``: how many of
+its error runs ended at a limit stop (``max_tokens`` or ``max_turn_requests``), where the
+model ran out of output room or of requests in one turn. Those are the two endings
+``model.route`` reads as a tier set too low; a refusal, a provider error and an unknown
+reason are errors that say nothing about the tier. Both are stops the backend reports. A
+run Kiro Crew ends at its own turn limit is not one: its cancelled prompt leaves a row
+only when its terminal reports billing, and the run ends as its newest stored row says
+(partial for a ``cancelled`` row) or, with no stored row, is not in the result.
 """
 
 from __future__ import annotations
@@ -54,6 +61,8 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_CLASS_SUCCEEDED,
+    STOP_REASON_MAX_TOKENS,
+    STOP_REASON_MAX_TURN_REQUESTS,
     classify_stop_reason,
 )
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
@@ -71,6 +80,9 @@ from kiro_crew.jsonl_util import bounded_records
 SUBAGENT_SURFACE = "subagent"
 #: Stop classes of a run cut before it finished.
 _PARTIAL_CLASSES = frozenset({STOP_CLASS_STALLED, STOP_CLASS_RECOVERING, STOP_CLASS_CANCELLED})
+#: The limit stops: the reply reached the model's output limit, or the turn made the most
+#: requests one turn may make. Both class as ``failed``, so each is one of a row's errors.
+_LIMIT_STOPS = frozenset({STOP_REASON_MAX_TOKENS, STOP_REASON_MAX_TURN_REQUESTS})
 #: Decimals a credits figure keeps in the result.
 _CREDIT_DECIMALS = 6
 
@@ -145,15 +157,18 @@ def model_outcomes(
         order = (-math.inf if ts is None else ts, index)
         if run["order"] is None or order > run["order"]:
             run["order"], run["ending"] = order, _ending(row)
+            run["limit"] = _text(row, "stop_reason") in _LIMIT_STOPS
     cells: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for (model, effort, kind, tier, _key), run in runs.items():
         cell = cells.setdefault(
             (model, effort, kind, tier),
-            {"runs": 0, "clean": 0, "partial": 0, "error": 0, "credits": [], "ms": []},
+            {"runs": 0, "clean": 0, "partial": 0, "error": 0, "limit": 0, "credits": [], "ms": []},
         )
         cell["runs"] += 1
         if run["ending"] is not None:
             cell[run["ending"]] += 1
+        if run["limit"]:
+            cell["limit"] += 1
         cell["credits"].append(math.fsum(run["credits"]))
         cell["cost"] = cell.get("cost", 0.0) + run["cost"]
         if run["duration"] > 0:
@@ -176,6 +191,7 @@ def model_outcomes(
             | ({"task_kind": kind} if by_kind else {})
             | ({"routed_tier": tier} if by_tier else {})
             | {k: cell[k] for k in ("runs", "clean", "partial", "error")}
+            | ({"limit_stops": cell["limit"]} if by_tier else {})
             | {"credits": shown, "credits_per_clean": None if shown is None else per_clean}
             | {"median_duration_ms": statistics.median(cell["ms"]) if cell["ms"] else None}
         )
@@ -228,7 +244,7 @@ def print_view(
 
     *by_effort* (``--by-effort``) splits each model's row by reasoning effort, *by_kind*
     (``--by-kind``) by the kind of work the spawn named and *by_tier* (``--by-tier``) by the
-    tier ``model.route`` put the start in.
+    tier ``model.route`` put the start in, with a ``Limit`` column for the row's limit stops.
     """
     rows = model_outcomes(
         read_rows(days, today), by_effort=by_effort, by_kind=by_kind, by_tier=by_tier
@@ -245,13 +261,19 @@ def print_view(
         print("No sub-agent runs recorded in this window.")
         return
     names = [name.capitalize() for name in split]
-    header = names + ["Runs", "Clean", "Partial", "Error", "Credits", "Per clean", "Median"]
+    header = (
+        names
+        + ["Runs", "Clean", "Partial", "Error"]
+        + (["Limit"] if by_tier else [])
+        + ["Credits", "Per clean", "Median"]
+    )
     table = [header] + [
         [row["model"] or _UNATTRIBUTED_LABEL]
         + ([row["effort"] or _UNATTRIBUTED_LABEL] if by_effort else [])
         + ([row["task_kind"] or _UNATTRIBUTED_LABEL] if by_kind else [])
         + ([row["routed_tier"] or _UNATTRIBUTED_LABEL] if by_tier else [])
         + [str(row[f]) for f in ("runs", "clean", "partial", "error")]
+        + ([str(row["limit_stops"])] if by_tier else [])
         + [_figure(row[f], _MONEY_DECIMALS) for f in ("credits", "credits_per_clean")]
         + ["-" if (ms := row["median_duration_ms"]) is None else f"{ms / 1000:.1f}s"]
         for row in rows

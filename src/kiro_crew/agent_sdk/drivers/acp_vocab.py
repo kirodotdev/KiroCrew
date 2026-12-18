@@ -63,6 +63,7 @@ from kiro_crew.acp.session_handle_native_children import (
 )
 from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
+    AcpRuntimeDead,
     AcpRuntimeError,
     AcpScopeAdmissionTimeout,
 )
@@ -149,6 +150,8 @@ __all__ = [
     "WAIT_REASON_INPUT",
     "AcpError",
     "AcpRequestTimeout",
+    # A runtime whose process is gone, raised by an off-queue request on it.
+    "AcpRuntimeDead",
     # The runtime family outside ``AcpError``: a session start the backend
     # refuses (a KAS engine that cannot be fetched) raises it.
     "AcpRuntimeError",

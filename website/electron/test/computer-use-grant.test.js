@@ -171,7 +171,7 @@ test("the bridge hears a change in the readings with no payload, and unsubscribe
 
 test("main registers it behind the registrar's gate before the first dashboard window", () => {
   const registered = MAIN_SOURCE.indexOf("registerComputerUseGrant({");
-  const firstWindow = MAIN_SOURCE.indexOf("windows.createMainWindow()");
+  const firstWindow = MAIN_SOURCE.indexOf("windows.createMainWindow(");
   assert.ok(registered > 0 && firstWindow > registered, "registered before createMainWindow");
   const call = MAIN_SOURCE.slice(registered, MAIN_SOURCE.indexOf("});", registered));
   assert.match(call, /assertLocalDashboard: ipcRegistrar\.assertLocalDashboard,/);
