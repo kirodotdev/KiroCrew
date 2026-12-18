@@ -588,7 +588,8 @@ def _register_own_host_warm(app: web.Application) -> None:
     thread and returns at once: nothing is awaited in front of the listener
     (``no-new-work-on-gateway-boot-path``).  The netlink dump is a kernel-local
     read of about a millisecond, so it has published long before an agent's
-    first command; until it does, the floor stays fail-closed.
+    first command; until it does, the floor stays fail-closed.  Off Linux there
+    is no netlink table, so ``warm_own_host_names`` returns at once (#55036).
     """
 
     async def _own_host_warm(_app: web.Application) -> None:

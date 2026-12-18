@@ -529,6 +529,53 @@ class TestSandboxEscapeSshSelfOwnHost:
             asyncio.run(_run())
         assert "own-address read failed at startup" in caplog.text
 
+    @staticmethod
+    def _netlink_flag_at_import(platform, has_netlink):
+        """``_NETLINK_ADDRS_PUBLISHED`` as a fresh import on *platform* sets it."""
+        import importlib.util
+
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(sys, "platform", platform)
+            if has_netlink:
+                m.setattr(socket, "AF_NETLINK", 16, raising=False)
+            else:
+                m.delattr(socket, "AF_NETLINK", raising=False)
+            spec = importlib.util.spec_from_file_location(
+                "kiro_crew.security._argv_floor_hosts_platform_copy", _argv_floor_hosts.__file__
+            )
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module._NETLINK_ADDRS_PUBLISHED
+
+    @pytest.mark.parametrize(
+        ("platform", "has_netlink", "reads"),
+        [("darwin", False, False), ("linux", True, True)],
+    )
+    def test_gateway_startup_reads_own_names_only_on_linux(
+        self, monkeypatch, platform, has_netlink, reads
+    ):
+        # The startup read exists for the Linux netlink window.  On macOS its
+        # getfqdn / getaddrinfo lookups of this machine's own names go out as
+        # mDNS and raise the Local Network prompt at gateway start (#55036), so
+        # there the hook starts no read and the first host check starts it.
+        published = self._netlink_flag_at_import(platform, has_netlink)
+        monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", published)
+        reads_started: "list[bool]" = []
+        monkeypatch.setattr(
+            _argv_floor, "_own_host_names", lambda: reads_started.append(True) or frozenset()
+        )
+        _server, app = self._hook(monkeypatch, _argv_floor.warm_own_host_names)
+
+        async def _run():
+            await app.on_startup[0](app)
+            await async_wait_until(
+                lambda: not _server._OWN_HOST_WARM_TASKS,
+                describe=lambda: f"tasks={_server._OWN_HOST_WARM_TASKS}",
+            )
+
+        asyncio.run(_run())
+        assert bool(reads_started) is reads
+
     def test_repeated_netlink_misses_log_one_warning(self, monkeypatch, caplog):
         monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
         with caplog.at_level("WARNING", logger=_argv_floor.logger.name):

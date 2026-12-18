@@ -860,11 +860,20 @@ def warm_own_host_names() -> None:
     synchronous seed, schedules the worker and reads the share-host set the path
     checks fold with (``paths_resolver._own_share_hosts``); the gateway startup hook
     calls it through ``asyncio.to_thread`` so those reads stay off the event loop.
+
+    With no netlink table to wait for (every platform but Linux, where the flag
+    starts True) it reads only the share-host set and returns without starting
+    the worker: the worker's ``getfqdn`` / ``getaddrinfo`` lookups of this
+    machine's own names go out as mDNS on macOS and raise the Local Network
+    prompt at gateway start (#55036).  They run at the first host check instead
+    (an ssh, scp, sftp or rsync target, or a git or tar remote).
     """
     from kiro_crew.security.paths_resolver import _own_share_hosts
 
-    _own_host_names()
     _own_share_hosts()
+    if _NETLINK_ADDRS_PUBLISHED:
+        return
+    _own_host_names()
 
 
 def _publish_netlink_addresses(addrs: "set[str]") -> None:
