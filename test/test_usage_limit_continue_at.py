@@ -764,3 +764,13 @@ class TestTheSlotSummary:
         limit_continue.arm(state, armed_slot, START + 3600)
         assert state.serialize_slot(armed_slot)["limit_continue_at"] == _iso(START + 3660)
         assert "limit_continue_at" not in state.serialize_slot(idle_slot)
+
+
+class TestAnInstantPastTheCalendar:
+    def test_a_reset_in_the_last_minute_of_year_9999_is_not_a_readable_time(self):
+        row = {
+            "role": "error",
+            "content": "limit",
+            "meta": {"kind": "usage_limit", "reset_at": "9999-12-31T23:59:59+00:00"},
+        }
+        assert limit_continue.limit_reset_of([row]) is None

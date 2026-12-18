@@ -74,6 +74,9 @@ STARTED_TTL_SECS = 300
 #: The most chats whose started continue is remembered at once; the oldest goes first.
 STARTED_CAP = 64
 
+#: 9999-12-31T23:59:59Z, the last second a ``datetime`` can print.
+_LAST_EPOCH = 253402300799
+
 
 @dataclass
 class _Armed:
@@ -126,9 +129,13 @@ def _instant(raw: object) -> float | None:
         return None
     try:
         moment = datetime.fromisoformat(raw)
-    except ValueError:
+        epoch = moment.timestamp() if moment.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
         return None
-    return moment.timestamp() if moment.tzinfo is not None else None
+    # The resume time (reset plus margin) is printed as a UTC date, which stops at year 9999.
+    if epoch is None or epoch > _LAST_EPOCH - RESUME_MARGIN_SECS:
+        return None
+    return epoch
 
 
 #: System notice kinds that follow a person's own change to the chat, so they
