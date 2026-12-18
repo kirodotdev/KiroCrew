@@ -11,6 +11,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
+import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { BOT_MESSAGING_MOCK, botMessagingApi, type Conversation, type ListenMode, type NewChannel } from './botMessagingApi'
@@ -37,7 +38,9 @@ const keys = {
 function useLive() {
   const qc = useQueryClient()
   const on = useBotMessagingOn()
-  useEffect(() => on ? botMessagingApi.subscribe(() => { void qc.invalidateQueries({ queryKey: KEY }) }) : undefined, [qc, on])
+  // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
+  // left to finish (and followed by one more), never cancelled tick after tick.
+  useEffect(() => on ? botMessagingApi.subscribe(() => { refreshDashboardReads(qc, KEY) }) : undefined, [qc, on])
 }
 
 export function useBotMessagingUsers() {
@@ -99,7 +102,7 @@ export function useBotMessagingStatusFailed(): boolean {
 export function useBotMessagingActions() {
   const qc = useQueryClient()
   const after = async <T>(p: Promise<T>): Promise<T> => {
-    try { return await p } finally { void qc.invalidateQueries({ queryKey: KEY }) }
+    try { return await p } finally { refreshDashboardReads(qc, KEY) }
   }
   return {
     post: (id: string, text: string) => after(botMessagingApi.postMessage(id, text)),

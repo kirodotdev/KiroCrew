@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
-import { ChannelPane } from './BotMessagingView'
+import { ChannelPane, NewChannelDialog } from './BotMessagingView'
 import { BotMessagingColumn } from './BotMessagingColumn'
 import { RosterChannelRows } from './BotMessagingRosterChannels'
 import { botMessagingView, setBotMessagingDraft, useOpenChannel } from './useBotMessaging'
@@ -159,6 +159,26 @@ describe('Bot messaging channel pane', () => {
     expect(input().value).toBe('')
     await act(async () => { fail(new Error('offline')) })
     await waitFor(() => expect(input().value).toBe('in flight'))
+  })
+
+  it('a create that answers after its dialog was closed leaves the new draft alone', async () => {
+    let answer: (c: Conversation) => void = () => {}
+    vi.spyOn(botMessagingApi, 'createChannel').mockImplementation(() => new Promise<Conversation>(r => { answer = r }))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    const nameBox = () => screen.getByPlaceholderText('e.g. review') as HTMLInputElement
+    fireEvent.change(nameBox(), { target: { value: 'first' } })
+    await act(async () => { screen.getByTestId('bot-messaging-create').click() })
+    await act(async () => { screen.getByRole('button', { name: 'Cancel' }).click() })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    fireEvent.change(nameBox(), { target: { value: 'second' } })
+    await act(async () => { answer({ ...TEAM, id: 'first', name: 'first' }) })
+    expect(nameBox().value).toBe('second')
+    let open: string | null = 'unset'
+    function Probe() { open = useOpenChannel(); return null }
+    await act(async () => { renderIn(<Probe />) })
+    expect(open).toBeNull()
+    await act(async () => { botMessagingView.setNewOpen(false) })
   })
 
   it('a failed read says so', async () => {

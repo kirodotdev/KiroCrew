@@ -567,14 +567,20 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
   // Why the last create failed: the name was taken, or anything else.
   const [error, setError] = useState<'taken' | 'failed' | null>(null)
   const fixed = [me, ...(bot ? [bot] : [])]
-  const close = () => { botMessagingView.setNewOpen(false); setName(''); setPicked([]); setPriv(false); setError(null) }
+  // Each submit and each close takes a new number: a create that answers after
+  // its dialog was closed (and maybe refilled) touches nothing.
+  const attempt = useRef(0)
+  const close = () => { attempt.current += 1; botMessagingView.setNewOpen(false); setName(''); setPicked([]); setPriv(false); setError(null) }
   const toggle = (id: string) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
   const create = async () => {
+    const mine = ++attempt.current
     try {
       const c = await actions.createChannel({ name, members: [...fixed, ...picked], private: priv })
+      if (attempt.current !== mine) return
       close()
       botMessagingView.openChannel(c.id)
     } catch (e) {
+      if (attempt.current !== mine) return
       // `createChannel` names a refused name `name_taken` or `bad_name`.
       setError(e instanceof Error && (e.message === 'name_taken' || e.message === 'bad_name') ? 'taken' : 'failed')
     }
