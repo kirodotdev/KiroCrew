@@ -1285,11 +1285,11 @@ def main() -> None:
         _pod(args)
     elif args.command == "update":
         if getattr(args, "action", None) == "approve":
-            from kiro_crew.cli_server import _update_approve
+            from kiro_crew.cli_server_requests import _update_approve
 
             _update_approve()
         else:
-            from kiro_crew.cli_server import _update
+            from kiro_crew.cli_server_update import _update
 
             _update(force=args.force, release=args.release)
             # A manual update that finished is the fix for a failed boot apply.
@@ -1301,7 +1301,7 @@ def main() -> None:
                 pass  # the notice stays; the update itself succeeded
     elif args.command == "stop":
         from kiro_crew import kept_grants
-        from kiro_crew.cli_server import _stop
+        from kiro_crew.cli_server_stop import _stop
 
         if args.expect_pid is not None or getattr(args, "keeps_grants", False):
             # The desktop app's pid-pinned stop, which it runs before an update and to
@@ -1336,7 +1336,7 @@ def main() -> None:
 
             _restart_when_idle(args.port, max_wait_secs=args.max_wait)
         else:
-            from kiro_crew.cli_server import _restart
+            from kiro_crew.cli_server_restart import _restart
 
             _restart(args.port)
     elif args.command == "resume":
@@ -1344,7 +1344,7 @@ def main() -> None:
 
         resume_cmd(args)
     elif args.command == "gateway-pid":
-        from kiro_crew.cli_server import _gateway_pid
+        from kiro_crew.cli_server_stop import _gateway_pid
 
         _gateway_pid(args.port)
     elif args.command == "mcp":
@@ -1385,7 +1385,7 @@ def main() -> None:
 
         _token(args)
     elif args.command == "grants":
-        from kiro_crew.cli_server import _grants
+        from kiro_crew.cli_server_requests import _grants
 
         _grants(args)
     elif args.command == "connected-computer":
@@ -1397,7 +1397,7 @@ def main() -> None:
 
         sys.exit(cmd_open(args))
     elif args.command == "logout":
-        from kiro_crew.cli_server import _logout, resolve_client_port
+        from kiro_crew.cli_server_requests import _logout, resolve_client_port
 
         # An omitted --link (None) revokes everything and a given one, blank
         # included, is passed on for `_logout` to judge, so the two stay apart.
