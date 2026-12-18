@@ -280,7 +280,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 if summary not in await asyncio.to_thread(applied_summaries, slug):
                     continue
                 await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
-                text = await _summarize(state, summary, inputs, slot)
+                text = await _summarize(state, summary, inputs, slot, slug)
             if not text:
                 continue
             if not await asyncio.to_thread(
@@ -356,7 +356,30 @@ def _mark_attempt(slug: str, name: str, at: float, names: frozenset[str]) -> Non
         _write_book(book)
 
 
-async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any], slot: str) -> str:
+class _NotSent(RuntimeError):
+    """The summary's prompt is not sent: the page, the switch or the pause changed."""
+
+
+async def _confirm_still_wanted(slug: str, summary: dict[str, Any], slot: str) -> None:
+    """Raise :class:`_NotSent` unless *summary* may still go to the model right now.
+
+    ``run_bg_oneliner``'s ``confirm_session``: awaited once the session is had and just
+    before the prompt is sent, since getting a session can take seconds in which the
+    Crew Dashboard can be switched off, the Bot paused, or the page replaced.
+    """
+    from kiro_crew.members import crew_panel_enabled
+
+    if not await asyncio.to_thread(crew_panel_enabled):
+        raise _NotSent("the Crew Dashboard is off")
+    if await _paused(slot):
+        raise _NotSent("the Bot is paused")
+    if slug and summary not in await asyncio.to_thread(applied_summaries, slug):
+        raise _NotSent("the page in force has another definition")
+
+
+async def _summarize(
+    state: Any, summary: dict[str, Any], inputs: dict[str, Any], slot: str, slug: str = ""
+) -> str:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.llm_helpers import run_bg_oneliner
 
@@ -374,7 +397,11 @@ async def _summarize(state: Any, summary: dict[str, Any], inputs: dict[str, Any]
             timeout=TIMEOUT_S,
             crew_log_kind="summary",
             crew_log_session_key=slot,
+            confirm_session=lambda _session: _confirm_still_wanted(slug, summary, slot),
         )
+    except _NotSent as exc:
+        logger.info("page summary %r: not sent: %s", summary.get("name"), exc)
+        return ""
     except Exception:
         logger.warning("page summary %r: the model call failed", summary.get("name"), exc_info=True)
         return ""

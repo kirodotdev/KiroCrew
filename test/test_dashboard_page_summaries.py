@@ -78,7 +78,7 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
     monkeypatch.setattr(page_summaries, "latest_records", lambda _slot: world["latest"])
 
-    async def summarize(_state, summary, inputs, _slot):
+    async def summarize(_state, summary, inputs, _slot, *_rest):
         world["calls"].append(inputs)
         return f"CI is {inputs['ci']['state']}."
 
@@ -144,7 +144,7 @@ def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) ->
 
 
 def test_a_failed_attempt_waits_out_the_floor(wired, monkeypatch) -> None:
-    async def fails(_state, _summary, inputs, _slot):
+    async def fails(_state, _summary, inputs, _slot, *_rest):
         wired["calls"].append(inputs)
         return ""
 
@@ -206,7 +206,7 @@ def test_a_tick_during_a_run_is_run_after_it(wired, monkeypatch) -> None:
     two = {**SUMMARY, "name": "deploys_summary", "from": ["deploys"]}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY, two])
 
-    async def summarize(_state, summary, inputs, _slot):
+    async def summarize(_state, summary, inputs, _slot, *_rest):
         wired["calls"].append(summary["name"])
         if summary["name"] == "ci_summary":
             # The second source lands while this call is in flight, and its tick comes.
@@ -250,7 +250,7 @@ def test_a_result_for_a_definition_replaced_during_the_call_is_dropped(wired, mo
     applied = [[SUMMARY]]
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
 
-    async def summarize(_state, _summary, inputs, _slot):
+    async def summarize(_state, _summary, inputs, _slot, *_rest):
         wired["calls"].append(inputs)
         applied[0] = [{**SUMMARY, "prompt": "Say it shorter."}]  # a new page lands meanwhile
         return "stale answer"
@@ -329,7 +329,7 @@ def test_a_later_summary_reads_the_fold_as_it_stands_after_an_earlier_call(
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY, two])
     wired["latest"]["deploys"] = {"data": {"state": "green"}}
 
-    async def summarize(_state, summary, inputs, _slot):
+    async def summarize(_state, summary, inputs, _slot, *_rest):
         wired["calls"].append(inputs)
         if summary["name"] == "ci_summary":
             wired["latest"]["deploys"] = {"data": {"state": "red"}}  # lands during the call
@@ -372,7 +372,7 @@ def test_a_multi_line_key_in_the_model_reply_is_masked_before_its_lines_are_join
 
 
 def test_an_answer_for_data_that_changed_during_the_call_is_dropped(wired, monkeypatch) -> None:
-    async def summarize(_state, _summary, inputs, _slot):
+    async def summarize(_state, _summary, inputs, _slot, *_rest):
         wired["calls"].append(inputs)
         wired["latest"]["ci"] = {"data": {"state": "red"}}  # a refresh lands meanwhile
         return "CI is green."
@@ -416,7 +416,7 @@ def test_a_definition_removed_during_an_earlier_call_is_not_sent(wired, monkeypa
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
     wired["latest"]["deploys"] = {"data": {"ok": 3}}
 
-    async def summarize(_state, summary, inputs, _slot):
+    async def summarize(_state, summary, inputs, _slot, *_rest):
         wired["calls"].append(summary["name"])
         applied[0] = [SUMMARY]  # the owner applies a page without the second one
         return "ok"
@@ -424,3 +424,37 @@ def test_a_definition_removed_during_an_earlier_call_is_not_sent(wired, monkeypa
     monkeypatch.setattr(page_summaries, "_summarize", summarize)
     _tick()
     assert wired["calls"] == ["ci_summary"]
+
+
+@pytest.mark.parametrize("change", ["switch_off", "paused", "page_replaced"])
+def test_nothing_is_sent_when_things_change_while_a_session_is_had(monkeypatch, change) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import crew_pause, llm_helpers, members
+    from kiro_crew.config import loader
+
+    cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+    monkeypatch.setattr(members, "crew_panel_enabled", lambda: True)
+    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
+    sent: list[str] = []
+
+    async def model(_sessions, prompt, *, confirm_session=None, **_kw):
+        # The session is had; the change lands before the prompt goes out.
+        if change == "switch_off":
+            monkeypatch.setattr(members, "crew_panel_enabled", lambda: False)
+        elif change == "paused":
+            monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: True)
+        else:
+            monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [])
+        if confirm_session is not None:
+            await confirm_session(object())
+        sent.append(prompt)
+        return "answer"
+
+    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
+    text = asyncio.run(
+        page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "s1", "ada-bot")
+    )
+    assert text == "" and sent == []
