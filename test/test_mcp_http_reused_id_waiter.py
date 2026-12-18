@@ -45,16 +45,18 @@ async def test_a_reused_live_id_is_refused_and_the_first_call_keeps_its_answer()
     session, reader, written = _session()
     first = asyncio.ensure_future(session.request(_call(7)))
     await asyncio.sleep(0)  # one loop pass: the first call's waiter is stored
-    refused = await session.request(_call(7))
+    refused = await await_until(
+        asyncio.ensure_future(session.request(_call(7))), what="the refusal"
+    )
     assert refused["id"] == 7 and refused["error"]["code"] == -32600
     assert len(written) == 1  # the refused call never reached the server
     _answer(reader, 7, "first")
-    assert (await first)["result"] == {"tag": "first"}
+    assert (await await_until(first, what="the first answer"))["result"] == {"tag": "first"}
     assert session.waiters == {} and session.events.empty()
     again = asyncio.ensure_future(session.request(_call(7)))  # free again once answered
     await asyncio.sleep(0)
     _answer(reader, 7, "again")
-    assert (await again)["result"] == {"tag": "again"}
+    assert (await await_until(again, what="the second answer"))["result"] == {"tag": "again"}
     session.close()
 
 
@@ -63,7 +65,9 @@ async def test_close_fails_every_waiter():
     session, _reader, _written = _session()
     calls = [asyncio.ensure_future(session.request(_call(i))) for i in (1, 2)]
     await asyncio.sleep(0)
-    refused = await session.request(_call(1))
+    refused = await await_until(
+        asyncio.ensure_future(session.request(_call(1))), what="the refusal"
+    )
     assert "error" in refused
     session.close()
     for call in calls:
