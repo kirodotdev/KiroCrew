@@ -34,7 +34,7 @@ function Shell() {
   const topSentinelRef = useRef<HTMLDivElement | null>(null)
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
   return (
-    <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}} loadingOlder={false}
+    <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}}
       virt={{ topSentinelRef, bottomSentinelRef, offsetBefore: 0, offsetAfter: 0 }}>
       <div data-display-index="0"><p data-b="a">above the line</p><p data-b="b">the line the reader is on</p><p data-b="c">below</p></div>
     </TranscriptScrollShell>

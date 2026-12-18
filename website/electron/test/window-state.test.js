@@ -113,7 +113,7 @@ test("the main window restores a saved fullscreen on macOS only", () => {
   const source = require("node:fs")
     .readFileSync(require("node:path").join(__dirname, "..", "window-lifecycle.js"), "utf8")
     .replace(/\r\n/g, "\n");
-  const createWindow = source.match(/function createWindow\(\) \{([\s\S]*?)\n  \}\n/);
+  const createWindow = source.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
   assert.ok(createWindow, "createWindow missing");
   assert.match(
     createWindow[1],
@@ -276,7 +276,7 @@ test("the main window maximizes after construction when its saved state says so"
   const source = require("node:fs")
     .readFileSync(require("node:path").join(__dirname, "..", "window-lifecycle.js"), "utf8")
     .replace(/\r\n/g, "\n");
-  const createWindow = source.match(/function createWindow\(\) \{([\s\S]*?)\n  \}\n/);
+  const createWindow = source.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
   assert.ok(createWindow, "createWindow missing");
   const body = createWindow[1];
   const built = body.indexOf("mainWindow = new BaseWindow(opts);");

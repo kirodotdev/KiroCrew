@@ -152,6 +152,9 @@ class LLMProvider(ABC):
     #: task run's own process); its unshared ACP runtime is then built
     #: ``background_qos`` (``kiro_crew.windows_background_qos``).
     background_qos: bool = False
+    #: True when the session layer starts this provider for a process other sessions
+    #: run on (a task run's); its KAS spawn then keeps every MCP tool loaded.
+    hosts_other_sessions: bool = False
 
     #: True only on a provider whose ``supports_effort()`` reports the live
     #: model. The base ``supports_effort()`` returns a placeholder False, so a
@@ -1313,6 +1316,12 @@ class LLMProvider(ABC):
     async def change_effort(self, level: str) -> bool:
         """Change reasoning effort live for the current model. Returns True on success,
         False when effort is unsupported. Default False."""
+        return False
+
+    async def apply_turn_effort(self, level: str) -> bool:
+        """Run the next turn at *level* live and store nothing; ``""`` puts the session's
+        own level back. Returns True when that ran, False when the session cannot take a
+        turn's level. Default False."""
         return False
 
     async def clear_effort(self) -> bool | None:

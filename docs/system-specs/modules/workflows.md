@@ -2333,6 +2333,12 @@ use the same strict identity rule. `workflow_status` reports the same
 reports, each appended only when it is a positive integer and naming the
 `workflow_result` field that holds the detail, so a `finished` run whose agent
 calls failed does not read as clean and a clean run's line is unchanged.
+`workflow_status`'s description names all five run statuses and marks `running` and
+`paused` as not ended. The cancel route answers `cancelled: false` both for a run
+that ended and for an id the registry does not hold, so on that answer
+`workflow_cancel` reads the run once and says `no such run` only when the read
+route answers its own 404 body; any other read answer keeps "not cancellable
+(already done?)", and a cancel that takes effect makes one request.
 Durable create and update operations
 are deliberately absent from the model-facing MCP surface: only the dashboard's
 explicit human management, the completed-session confirmation flow and the

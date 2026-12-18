@@ -91,7 +91,7 @@
   "reviewers": [
     {
       "name": "gpt",
-      "model": "gpt-6.1-sol",
+      "model": "gpt-6.2-sol",
       "model_tier": "gpt-6.x",
       "contract": ".github/workflows/codex-review.yml",
       "rubric": null

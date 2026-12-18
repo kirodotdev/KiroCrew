@@ -179,6 +179,24 @@ def engine_reads_session_mcp_timeout(harness: object) -> bool:
     return parsed is not None and parsed >= SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION
 
 
+#: First engine release that speaks SEP-3415 MCP Events to its servers: it
+#: negotiates ``io.modelcontextprotocol/events`` and polls or streams the
+#: subscriptions a session configures (``_meta.kiro.eventSubscriptions``) or its
+#: model makes. The first engine tag that carries it is ``candidate/0.66.172``; 0.66.168 (bundled with kiro-cli 3.11.0) has none of it.
+#: The engine announces nothing for it at ``initialize``, so the version is the
+#: only signal.
+MCP_EVENTS_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 172)
+
+
+def engine_speaks_mcp_events(version: str | None) -> bool:
+    """Whether an engine at *version* is KNOWN to speak MCP Events. Unknown is False."""
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
+
+    text = version.split("-node", 1)[0] if isinstance(version, str) and version else ""
+    parsed = parse_kiro_cli_version(text) if text else None
+    return parsed is not None and parsed >= MCP_EVENTS_MIN_ENGINE_VERSION
+
+
 #: Oldest engine release measured to start its shell tool's PowerShell with
 #: ``-NoProfile`` on Windows: 0.66.33, 0.66.104 and 0.66.117, each with and
 #: without pwsh 7, ran no per-user profile.

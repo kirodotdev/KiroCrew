@@ -11,7 +11,7 @@ import { dispatchMcNotification, dispatchLiveNotification } from './notification
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
 import {
-  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
+  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
   takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
@@ -25,7 +25,7 @@ import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
-import type { Notification, TodoList, McpSessionReport } from '../types'
+import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 import { MCP_GATEWAY_STATUS_QUERY_KEY } from '../pages/overview/mcpShareRefusedQuery'
@@ -118,7 +118,7 @@ export { __resetRedactionHealForTests, __resetTurnEndCronRefreshForTests, healRe
 // prefix would let a refresh reach a different cache entry from the frame.
 export { MEMBER_DASHBOARD_QUERY_PREFIX, SESSION_DASHBOARD_QUERY_PREFIX, handleDashboardMoved } from './websocket/serverState'
 export { DASHBOARD_FIELDS_FRAME, subscribeDashboardFields } from './websocket/dashboardFields'
-export { identityOf, askIdsOf, reconcileQuestions, staleAskIds } from './websocket/composerCards'
+export { identityOf, askIdsOf, reconcileQuestions, staleAskIds, useComposerCards } from './websocket/composerCards'
 export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
@@ -719,7 +719,7 @@ export function useWebSocket() {
             // the server's own record — the question is genuinely unanswered
             // again. Harmless when the cancelled message was not an answer: the
             // snapshot then lists nothing for the slot and adds nothing.
-            cards.syncPendingQuestions()
+            cards.syncPendingQuestions(data.slot)
             break
           case 'queue_edit':
             // The frame's `meta` is the entry's post-edit attachment lists;
@@ -822,7 +822,10 @@ export function useWebSocket() {
             break
           }
           case 'subagent_tool':
-            dispatch(sseSubagentTool(data as { slot: string; id: string; tool: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }))
+            dispatch(sseSubagentTool(data as { slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }))
+            break
+          case 'subagent_tool_result':
+            dispatch(sseSubagentToolResult(data as SubagentToolCallRecord & { slot: string; id: string }))
             break
           case 'subagent_stalled':
             dispatch(sseSubagentStalled(data as { slot: string; id: string; stalled: boolean; idle_secs?: number }))

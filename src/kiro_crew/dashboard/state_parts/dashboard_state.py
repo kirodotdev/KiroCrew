@@ -474,6 +474,9 @@ class DashboardState:
         self.workflow_service: Any = None  # published only after complete recovery
         self.workflow_startup_status = "pending"
         self.workflow_startup_stopping = False
+        # True while the start reads the last stop's interrupted background jobs; a
+        # stop then keeps that file (``slack/gateway_runtime/exit_path.py``).
+        self._interrupted_restore_pending = False
         self.workflow_startup_task: asyncio.Task[None] | None = None
         self.kas_workflow_hooks_task: asyncio.Task[None] | None = None
         self.context_builder = context_builder
@@ -932,6 +935,9 @@ class DashboardState:
         # on save (`sidebar_stores._boards_to_persist`).
         self._hidden_board_tag_ids: dict[str, list[list[str]]] = {}
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
+        # Chats the boot's resume after restart took from the records and has not
+        # handed to a resume run yet; a restart or stop records them as cut.
+        self._boot_resume_held: list[str] = []
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart

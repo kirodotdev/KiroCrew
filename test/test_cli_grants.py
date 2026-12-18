@@ -485,6 +485,18 @@ def test_approve_sends_what_the_owner_chose(gateway, person, capsys) -> None:
     assert "Memory       none" in out and "Chat titles  hidden" in out
 
 
+def test_approve_turns_the_global_memory_switch_on_only_when_asked(gateway, person, capsys) -> None:
+    assert _run("approve", REQUEST, "--memory-global") == 0
+    assert gateway.decisions() == [{"decision": "approve", "memory_global": True}]
+    assert "Global memory readable" in capsys.readouterr().out
+
+
+def test_approve_says_global_memory_is_not_readable_by_default(gateway, person, capsys) -> None:
+    assert _run("approve", REQUEST) == 0
+    assert "memory_global" not in gateway.decisions()[0]
+    assert "Global memory not readable" in capsys.readouterr().out
+
+
 def test_the_typed_code_may_differ_in_case_and_outer_spaces_only(gateway, person) -> None:
     person["types"] = f"  {CODE.lower()} "
     assert _run("approve", REQUEST) == 0

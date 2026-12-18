@@ -144,6 +144,8 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "derive_messages_chained_full_with_keys": ("function", "81471b1c6628", "history_derivation"),
     "_read_messages_with_rotated_head": ("function", "d4d3f09b758c", "history_derivation"),
     "_derive_settled_chain_rows": ("function", "5b8db63436a5", "history_derivation"),
+    "_settled_chain_hold": ("function", "23516d88bc0c", "history_derivation"),
+    "derive_within_chain": ("function", "e6dc3f2f3657", "history_derivation"),
     "derive_recent": ("function", "cac529f460f5", "history_derivation"),
     "get_cached_intent_summary": ("function", "ffa13bebb6bc", "history_summaries"),
     "get_cached_summary": ("function", "4b576121a346", "history_summaries"),

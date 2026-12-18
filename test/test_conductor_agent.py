@@ -677,7 +677,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         ``spawn_run`` batch, and hands a line that needs its own PR back as a
         ``question`` the conductor decides, never as a person's ask."""
         worker = " ".join(agent._WORKER_SYSTEM_PROMPT.split())
-        assert "one `spawn_run(tasks=[...])` batch: at most 3 tasks" in worker
+        assert "one `spawn_run(tasks=[...])` batch the host's memory can hold" in worker
         assert "spawned bare (no `agent`) with `model` pinned" in worker
         assert "report `question` without `needs_human`" in worker
 

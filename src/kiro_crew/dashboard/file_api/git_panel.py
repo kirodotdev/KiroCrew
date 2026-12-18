@@ -39,13 +39,16 @@ if TYPE_CHECKING:
         is_sensitive_canonical_path,
         is_sensitive_path,
         load_window_off_loop,
+        nested_repo_config_keys,
         no_index_diff,
         patch_hunks,
+        platform_compat,
         popen_limited,
         redact,
         redact_path_segments,
         require_owner_dashboard_request,
         rows_omit_files,
+        run_sandboxed_git,
         sandboxed_spawn_argv,
         session_runs_remotely,
         slot_history_key,
@@ -165,7 +168,10 @@ def _run_git_bounded(
     Returns ``(returncode, captured_text, truncated)``. When the process
     outlives ``timeout`` or overflows ``cap`` it is killed and reported as
     truncated with a nonzero returncode -- callers already treat nonzero as
-    "no data", which is the safe degraded answer for a pathological repo.
+    "no data", which is the safe degraded answer for a pathological repo. On
+    Windows the kill takes the processes it started too: the process started is
+    Git for Windows' ``cmd\\git.exe`` launcher, and the real ``git.exe`` behind
+    it holds the output pipe.
 
     ``decode_errors`` is ``"replace"`` for display-bound output. A caller
     whose output names a filesystem path fed to an ``os`` call passes
@@ -238,12 +244,12 @@ def _run_git_bounded(
         reader.join(timeout)
         timed_out = reader.is_alive()
         if timed_out or overflow:
-            proc.kill()
+            platform_compat.kill_popen_tree(proc)
             reader.join(5)
         try:
             rc = proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            platform_compat.kill_popen_tree(proc)
             rc = -9
         if timed_out or overflow:
             rc = rc or -9
@@ -340,6 +346,16 @@ def _repo_filter_refusal_cause(git_cmd: list[str], base: str, env: dict) -> str:
     probe failure refuses: an unreadable scope cannot be proven filter-free.
     The probe itself is safe — ``git config`` reads files and never runs
     drivers.
+
+    The same rule holds for each initialized submodule, recursively: ``status``
+    starts a child git in each one, from any folder of the work tree, and that
+    child reads the submodule's OWN config, which no scope above covers and no
+    ``-c`` pin reaches for a driver name the submodule picks. Those keys come from
+    the shared nested-repository walk
+    (:func:`kiro_crew.platform.update_governance.nested_repo_config_keys`, whose
+    probe gits run in the OS sandbox like the calls here) and are matched against
+    the same filter-driver keys; a walk that did not finish, or whose config
+    listings together pass ``_GIT_PANEL_STDOUT_CAP``, is ``"unreadable"``.
     """
     scopes = ["--local"]
     # --local is load-bearing: git takes the extension from the REPO config
@@ -376,7 +392,62 @@ def _repo_filter_refusal_cause(git_cmd: list[str], base: str, env: dict) -> str:
         for key in out.splitlines():
             if _GIT_FILTER_KEY_RE.match(key.strip()):
                 return "declared"
-    return ""
+
+    # The walk's config listings, whose keys it keeps, share the one cap a
+    # listing above has; past it the answer is "unreadable", as above.
+    budget = _GIT_PANEL_STDOUT_CAP
+    spilled = False
+
+    def _sandboxed_run(
+        argv: list[str],
+        *,
+        cwd: str,
+        env: dict[str, str],
+        timeout: float,
+        capture_output: bool = True,
+        input: bytes | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        nonlocal budget, spilled
+        if spilled:
+            return subprocess.CompletedProcess(argv, -9, b"", b"")
+        if argv[1:2] == ["config"]:
+            rc, text, truncated = _run_git_bounded(
+                list(argv),
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+                cap=budget,
+                decode_errors="surrogateescape",
+                stdin=input,
+            )
+            out = text.encode("utf-8", "surrogateescape")
+            if not truncated:
+                budget -= len(out)
+                return subprocess.CompletedProcess(argv, rc, out, b"")
+            if len(out) < budget:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            spilled = True
+            return subprocess.CompletedProcess(argv, -9, b"", b"")
+        # An index listing grows with the repo's own files; the walk keeps only its gitlinks.
+        rc, out, err = run_sandboxed_git(
+            sandboxed_spawn_argv,
+            list(argv),
+            mode="strict",
+            env=env,
+            cwd=cwd,
+            stdin=input,
+            timeout=timeout,
+        )
+        return subprocess.CompletedProcess(argv, rc, out, err)
+
+    try:
+        nested = nested_repo_config_keys(base, git="git", run=_sandboxed_run, env=env)
+    except RuntimeError:
+        # A probe git the sandbox did not start (``ConfigHookScanError`` is one).
+        return "unreadable"
+    if spilled or nested is None:
+        return "unreadable"
+    return "declared" if any(_GIT_FILTER_KEY_RE.fullmatch(key) for key in nested) else ""
 
 
 async def api_project_git_status(request: web.Request) -> web.Response:

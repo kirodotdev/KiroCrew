@@ -378,10 +378,13 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_control_parts/session_status.py", "created_session_status"),
                 ("session_control_parts/session_status.py", "read_messages"),
                 ("session_control_parts/session_status.py", "read_summary"),
-                # The same snapshot supplies the worker list, board and keyed
-                # work-ledger probes. Even a turn-only answer reads both facts
-                # while constructing that shared snapshot.
+                # The same snapshot supplies the worker list, its timeline lanes,
+                # the board and keyed work-ledger probes. Even a turn-only answer
+                # reads both facts while constructing that shared snapshot.
                 ("handlers/crew_workers.py", "api_crew_workers"),
+                ("handlers/crew_workers.py", "_lane_head"),
+                # A Bot thread's list reads its app wake turns' live rows the same way.
+                ("handlers/crew_workers.py", "_wake_rows"),
                 ("handlers/work_ledger_board.py", "_build_board"),
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),

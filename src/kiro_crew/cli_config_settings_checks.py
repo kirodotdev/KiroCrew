@@ -53,6 +53,8 @@ def settings_value_error(key: str, value: object) -> str | None:
     if spec is None or spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
         return None
     low, high = spec.get("min", 0), spec.get("max", 999999)
+    if "exclusive_min" in spec and not spec["exclusive_min"] < value <= high:
+        return f"must be more than {spec['exclusive_min']} and at most {high}"
     if value < low or value > high:
         return f"must be between {low} and {high}"
     return None

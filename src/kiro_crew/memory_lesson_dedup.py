@@ -68,6 +68,7 @@ from kiro_crew import jsonl_util
 from kiro_crew import memory_kind_routing as _kind_log
 from kiro_crew.config.memory_sections import member_lesson_dedup_mode_from
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC, authored_lesson_applies
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import (
     SAME_ITEM_COSINE,
     TIER_FINDINGS,
@@ -142,10 +143,10 @@ def automatic_writes_off() -> bool:
 
 
 def _decode(value_json: object) -> object:
-    try:
-        return json.loads(value_json) if isinstance(value_json, str) else None
-    except ValueError:
+    if not isinstance(value_json, str):
         return None
+    value = decode_lesson_value(value_json)
+    return None if value is UNREADABLE else value
 
 
 def lesson_item(

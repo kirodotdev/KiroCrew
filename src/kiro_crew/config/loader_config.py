@@ -1544,7 +1544,8 @@ class KiroCrewConfig:
         """Return a factory that creates LLMProvider instances from config.
 
         Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving
-        the kiro-cli backend. The factory accepts an optional ``session_key`` to
+        the harness ``agent.acp_backend`` selects (KAS when it holds no
+        choice). The factory accepts an optional ``session_key`` to
         create a per-session subdirectory under ``workspace_root()``.
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider

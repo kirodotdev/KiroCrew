@@ -1475,7 +1475,11 @@ class ScriptHookStore:
                         "Hook %s (%s) failed: %s", hook.name, event, result.failure_detail
                     )
                 else:
-                    logger.info(
+                    # Exit 0 is the routine case (a PostToolUse hook fires after every
+                    # tool call it matches), so it is DEBUG; the SEL still records each
+                    # fire's governance decision. A block (exit 2) stays INFO.
+                    log = logger.debug if result.exit_code == 0 else logger.info
+                    log(
                         "Hook %s (%s): %s in %dms (exit=%d)",
                         hook.name,
                         event,

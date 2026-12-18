@@ -937,7 +937,7 @@ def user_tool_bin_dirs(home: str, pinned_home: str | None = None) -> list[str]:
 
 
 def _extra_path_templates() -> tuple[str, ...]:
-    """:data:`_EXTRA_PATH_DIRS`, minus the ones that name nothing on Windows.
+    """:data:`_EXTRA_PATH_DIRS`, minus the ones that do not belong on this OS.
 
     ``/opt/homebrew/bin``, ``/usr/local/bin`` and Linuxbrew's
     ``/home/linuxbrew/.linuxbrew/bin`` name nothing on Windows, where
@@ -946,11 +946,16 @@ def _extra_path_templates() -> tuple[str, ...]:
     create. ``{home}/.toolbox/bin`` is not Toolbox's folder there either
     (:func:`_windows_toolbox_bin_dir` is), so it would only rank a folder
     nothing installs into ahead of the real one.
+
+    On macOS ``/home`` is the automount point, so each command lookup that
+    misses in Linuxbrew's system prefix is a directory-service query.
     """
     if platform_compat.IS_WINDOWS:
         return tuple(
             d for d in _EXTRA_PATH_DIRS if not d.startswith("/") and d != "{home}/.toolbox/bin"
         )
+    if platform_compat.IS_MACOS:
+        return tuple(d for d in _EXTRA_PATH_DIRS if not d.startswith("/home/"))
     return _EXTRA_PATH_DIRS
 
 

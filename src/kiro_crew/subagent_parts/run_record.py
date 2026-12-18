@@ -473,6 +473,12 @@ class SubagentInfo:
     # The run's reasoning so far, stream-redacted and bounded
     # (``cap_streaming_text``); shown in its live status read, never the result.
     streaming_thinking: str = ""
+    # The run's newest finished tool calls, each the redacted, bounded row its card's
+    # ``subagent_tool_result`` frame carried, with the call's title
+    # (``subagent_manager.card_tool_results``); read back by its live status read.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+    # Writes to the run folder's record of those calls since it was last rewritten to them.
+    tool_call_appends: int = field(default=0, repr=False, compare=False)
     elapsed: float = 0.0
     # Deadline captured when execution starts (``0`` until then). A config
     # reload changes the manager default for future runs only; it never
@@ -774,6 +780,8 @@ class SubagentInfo:
     _exec_timeout: Any = None
     # True while the run waits for a spent usage limit's reset: the stall flag skips it.
     _usage_limit_wait: bool = False
+    # True while the run waits for its own background jobs to end: the stall flag skips it.
+    _jobs_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).

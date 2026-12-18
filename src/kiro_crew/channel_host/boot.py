@@ -1,8 +1,9 @@
 """Start and stop the channel host from the gateway.
 
 Called once the built-in channel transports have started, and again at exit.
-With the ``channel_servers`` Feature Preview off (the default) neither does
-anything, and the built-in channels never depend on this package.
+With the ``slack_v2`` Feature Preview off (the default), or with ``mcp_events``,
+which it requires, off, neither does anything, and the built-in channels never
+depend on this package.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ logger = logging.getLogger(__name__)
 STATE_DIRNAME = "channel-host"
 
 #: ``dashboard.feature_previews.<this>``: the host's on/off switch, read at start.
-PREVIEW_NAME = "channel_servers"
+#: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).
+PREVIEW_NAME = "slack_v2"
 #: The host's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "channel-host"
 
@@ -40,7 +42,7 @@ host_grants: dict[str, dict[str, dict[str, Any]]] = {}
 
 
 def preview_at_start() -> bool:
-    """Whether this gateway started with the ``channel_servers`` switch on."""
+    """Whether this gateway started with the ``slack_v2`` switch on and in force."""
     return started_with_preview
 
 
@@ -65,12 +67,12 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
         return
-    from kiro_crew.edition_locks import preview_on
+    from kiro_crew.edition_locks import preview_gate
 
     global started_with_preview
     root = getattr(orch, "_cfg", None)
     cfg = getattr(root, "channel_servers", None)
-    started_with_preview = root is not None and preview_on(PREVIEW_NAME, root)
+    started_with_preview = root is not None and preview_gate(PREVIEW_NAME, root, logger)
     # shortcut: read at start only, so a switch takes effect after a restart (its
     # Settings row says so); a live start/stop needs the dashboard to reach the
     # orchestrator, which config_watch cannot today.
@@ -111,6 +113,19 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
 
     members = {s.name: s.policy_member for s in allowed}
 
+    def workflows_on() -> bool:
+        """Whether Kiro Workflows can run at all, read per message from the live config.
+
+        A workflow step follows its chat's Trust or YOLO whatever turn started the
+        run, so while the switch is on a chat message is held under either grant.
+        shortcut: holds every chat under a grant, not only one that starts a run;
+        drop it once a run keeps the mark of the turn that started it.
+        """
+        from kiro_crew.config import live
+        from kiro_crew.kas_workflows.engine import kas_workflows_enabled
+
+        return kas_workflows_enabled(live.snapshot() or orch._cfg)
+
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         # Asked per message, as the built-in channels do: a deny added after the
         # start holds new messages without a restart (the cursor stays put).
@@ -126,7 +141,10 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
         return await deliver_to_session(
-            lambda: orch.dashboard_state, session_key, event_text(server, event)
+            lambda: orch.dashboard_state,
+            session_key,
+            event_text(server, event),
+            hold_under_grants=workflows_on(),
         )
 
     async def conversation_ok(member: str, conversation: str) -> bool:

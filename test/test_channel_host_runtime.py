@@ -521,7 +521,7 @@ class TestHost:
 class TestBootWiring:
     def _orch(self) -> Any:
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
         return SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
 
@@ -542,7 +542,11 @@ class TestBootWiring:
         delivered: list[tuple[str, str]] = []
         stopped: list[str] = []
 
-        async def deliver_to_session(get_state: Any, session_key: str, text: str) -> bool:
+        async def deliver_to_session(
+            get_state: Any, session_key: str, text: str, *, hold_under_grants: bool
+        ) -> bool:
+            # Kiro Workflows is off here, so a chat message is held under no grant.
+            assert hold_under_grants is False
             delivered.append((session_key, text))
             return True
 
@@ -637,7 +641,7 @@ class TestChannelServersConfigured:
             monkeypatch.setattr(
                 handlers_system.KiroCrewConfig, "load", staticmethod(lambda c=cfg: c)
             )
-            assert handlers_system._channel_servers_configured() is want
+            assert handlers_system._slack_v2_configured() is want
 
 
 class TestPreviewAtStart:
@@ -676,7 +680,7 @@ class TestPreExecStop:
         monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)
         monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
         await boot.start_channel_host(orch, lambda member: True)

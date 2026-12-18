@@ -363,6 +363,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through the shared credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Memory read responses",
+        "dashboard/handlers/memory_kiro.py",
+        "The Kiro agent engine's own memories (list, one memory, sync status) "
+        "served to the machine owner's dashboard. Every string and every key of "
+        "a data-keyed map passes through the memory redactor before egress.",
+    ),
+    (
         "Memory record editor responses",
         "dashboard/handlers/memory_edit.py",
         "Record detail, correction previews, and bulk operation results served to "
@@ -1085,8 +1092,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
         "the machine owner, user text included, and each mcp_call item's tool name, "
-        "server label, arguments, output and refusal text. Each passes the "
-        "exfiltration-URL scanner, then the credential scanner.",
+        "server label, arguments, output and refusal text. For the owner's own dashboard "
+        "(the owner however the dashboard signed in, not an Authorization credential, not an "
+        "app or a teammate, and not pane-relayed) each gets only "
+        "the dashboard's own display pass for the same field, which follows the owner's "
+        "redaction setting and leaves the user's own text as the slot detail shows it; for "
+        "every other caller each passes the exfiltration-URL scanner, then the credential "
+        "scanner in full, whatever the setting.",
     ),
     (
         "Crew API knowledge search",
@@ -1095,6 +1107,18 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "the owner and to an app that holds knowledge.read and knowledge:read, pass the "
         "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
         "cut to its length cap. The score is a number and source_id an id; the query is "
+        "never logged or audited.",
+    ),
+    (
+        "Crew API memory recall",
+        "dashboard/crew_api_memory.py",
+        "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
+        "app that holds memory.read, memory.global, memory:read and the grant's Global "
+        "memory switch, is checked with the memory redactor at every JSON-escape layer, "
+        "before and after invisible characters are removed: a row that holds a "
+        "credential, including one inside a link, is withheld whole, and so is a row the "
+        "recall cut short; ordinary links are kept. Only Global memory's facts "
+        "and episodes are read; source is the kind alone and score a number; the query is "
         "never logged or audited.",
     ),
     (
@@ -1390,5 +1414,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "their way to the chat's `background_task_update` frames and its notice rows. "
         "Each string becomes one printable line and passes the credential and "
         "exfiltration-URL redactors before it is stored in the record.",
+    ),
+    (
+        "A background job's output",
+        "dashboard/handlers/background_tasks.py",
+        "The lines a chat's background-job output route returns from Kiro Agent's "
+        "job output, on their way to the browser. They pass the host's credential "
+        "policy (`redact_via_context`) as one text, read with lines above the asked "
+        "window so a key is seen whole; a key the read cut is withheld, and a "
+        "redaction that fails shows nothing.",
     ),
 )

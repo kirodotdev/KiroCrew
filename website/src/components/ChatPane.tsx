@@ -32,6 +32,7 @@ import { crewmateFollowUps } from './chat/crewmateChips'
 import { AWAITING_REPLY_ACTIVITY, useCrewmateAwaitingReply } from './chat/useCrewmateAwaitingReply'
 import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption'
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
+import { currentThinking, thoughtLine } from './chat/liveThought'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
 import { useUnreadLanding } from './chat/useUnreadLanding'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
@@ -212,6 +213,11 @@ export default function ChatPane({
   const listRef = useRef<VirtualTranscriptHandle | null>(null)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const scrollToBottom = useCallback(() => { listRef.current?.scrollToBottom() }, [])
+  // A wheel or touch move on the pinned prompt card is forwarded to the
+  // scroller, so the scroller's own listeners never see it. Tell the pane's
+  // older-history walk it was the reader, or a flick on the card that reaches
+  // the top would never load earlier messages.
+  const noteReaderInput = useCallback(() => { listRef.current?.noteReaderInput?.() }, [])
   // Pinned-prompt banner — the same hook the main chat's transcript controller
   // wears (chat-core P5-d). The list to index comes from ChatMessageList
   // (`onDisplayItems` turns its row indexing on); with only the viewport
@@ -482,6 +488,17 @@ export default function ChatPane({
     delegatedOnly: (showsSubagentWork(paneSlot) || paneQueued) && !paneSlot?.running,
     stopping: !!paneSlot?.stopping,
   })
+  // What it is thinking about, for the caption's thinking line: read from the
+  // live reasoning rows the slot keeps and this chat does not draw. The
+  // reasoning text follows the main chat's own choice for reasoning rows
+  // (Settings → Chat → Show Thinking Inline, stored inverted as
+  // `collapseAllSteps`): with it off, the default, the line keeps its step and
+  // count and shows no reasoning text.
+  const reasoningInline = !useChatSetting('collapseAllSteps')
+  const liveThought = useMemo(
+    () => (crewmate && crewmateLive && reasoningInline ? thoughtLine(currentThinking(allMessages)) : ''),
+    [crewmate, crewmateLive, reasoningInline, allMessages],
+  )
   // The host declares the conversation surface; only the gateway decides
   // how to prioritize the human's message on the validated member DM.
   const composerBusyMode = crewmate ? 'responsive' : busyMode
@@ -1196,6 +1213,7 @@ export default function ChatPane({
                 onCollapsedHeight={pin.onPinCollapsedHeight}
                 promptKey={pinCandidateKey(pinnedState.idx, pinnedState.ts)}
                 scrollTranscriptBy={pin.scrollTranscriptBy}
+                onReaderInput={noteReaderInput}
               />
             </div>
           )}
@@ -1296,6 +1314,8 @@ export default function ChatPane({
                       // to name (the slot's status record is the last turn's),
                       // so the caption says it is working on it.
                       activity={crewmateLive ? liveActivity : AWAITING_REPLY_ACTIVITY}
+                      thought={liveThought}
+                      reasoning={reasoningInline}
                       streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
                       streamTick={
                         messages[messages.length - 1]?.role === 'streaming'

@@ -99,6 +99,7 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { resetCrewChatIdCache } from './chatCrewApi'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
@@ -268,7 +269,7 @@ export type {
   ConnectionOAuthClientSave,
   ConnectionTestResult,
 } from './client/connections'
-export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
+export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderModelsCode, StrandsProviderModelsResult, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
 export type { MonitorWrite, MonitorResponse } from './client/monitors'
 export type {
   ChannelFolderBackfillMoved,
@@ -1490,6 +1491,7 @@ let callerGeneration = 0
 function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
+  resetCrewChatIdCache()
 }
 
 /**

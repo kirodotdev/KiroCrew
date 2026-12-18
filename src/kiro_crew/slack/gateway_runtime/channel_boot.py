@@ -421,6 +421,10 @@ async def _start_channel_transports(
     from kiro_crew.channel_host.boot import start_channel_host
 
     await start_channel_host(self, _channel_transport_permitted)
+    # Auto MCP-events shim (``mcp_events`` preview, off by default).
+    from kiro_crew.channel_host.auto_boot import start_auto_events
+
+    await start_auto_events(self)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

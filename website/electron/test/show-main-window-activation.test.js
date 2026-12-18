@@ -142,7 +142,7 @@ describe("a focused showMainWindow is reached only from user gestures", () => {
     }
     assert.deepEqual(sites, {
       "close-hide-notice.js": 1,
-      "main.js": 3,
+      "main.js": 4,
       "relay-crew-handoff.js": 1,
       "window-lifecycle.js": 1,
     });
@@ -184,6 +184,21 @@ describe("a focused showMainWindow is reached only from user gestures", () => {
       read("relay-crew-handoff.js"),
       /handOff\(endpointId\) \{\s*if \(!target \|\| target\.isDestroyed\(\)\) return \{ ok: false, error: "UNAVAILABLE" \};\s*showMainWindow\(\{ focus: true \}\);/,
       "opening a relay Crew from another dashboard window",
+    );
+    // The permission guide's "Ask the agent": raised in that click's own IPC
+    // call (`permission-guide:handoff`), before any await, and only once the
+    // prompts went to the main window's dashboard. Its answer is awaited after.
+    assert.match(mainJs, /\n {4}showMainWindow: \(\) => windows\?\.showMainWindow\(\{ focus: true \}\),\n/, "the permission guide's Ask the agent");
+    const guide = read("runtime/permission-guide/index.js");
+    assert.match(
+      guide,
+      /function handOff\(prompts\) \{(?:(?!await)[^])*?main\.send\(HANDOFF_STAGE_CHANNEL, \{ id, prompts \}\);(?:(?!await)[^])*?showMainWindow\(\);/,
+      "the guide's hand-off raises the main window after sending to it, in the same turn",
+    );
+    assert.match(
+      read("runtime/permission-guide/ipc.js"),
+      /ipcMain\.handle\("permission-guide:handoff", async \(event, value\) => \{(?:(?!await)[^])*?return \(await handoff\(prompts\)\) === true;/,
+      "with no await before it in the click's IPC call",
     );
   });
 });

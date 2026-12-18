@@ -94,6 +94,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
+from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -105,11 +106,6 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import kas_offered, unavailable_mode_explanation
-from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_session_key
-from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
-from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
-from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
-from kiro_crew.kas_workflows.launch_setting import apply_pick as kas_apply_launch_pick
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -434,7 +430,7 @@ async def create_session(
     mcp_json: tuple[str, ...] = ()
     # The servers the spec writer dropped for a command not found, read in the same hop.
     spec_dropped: tuple[PrunedServer, ...] = ()
-    # The KAS crewmate worker's stub names, set beside its one overlay lookup.
+    # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
     member_withheld = False
     if member_session_key:
@@ -716,27 +712,38 @@ async def create_session(
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (kiro_crew.kas_workflows.chat). Only a runtime with a workflow sink can
-    # route the runs it would start, so no sink means the setting stays off.
+    # (kiro_crew.kas_workflows.chat). Only a runtime whose workflow sink routes
+    # runs can route the ones it would start (``workflow_sink.routes_runs``, which
+    # builds the router for a runtime that has none yet, so it is asked only for
+    # such a chat and a router that fails to build leaves the setting off).
     # The agent's allowlist filters KAS's native tools too, so the wire copy
     # of the active agent names the workflow tools the setting turns on.
     # Asked only on a harness that brings the engine (Kiro Agent): every other
     # harness's start is the one it was without workflows (harness-parity H13).
-    native_workflows = self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS
-    kas_wants = native_workflows and await kas_chat_wants_workflows(session_key)
-    kas_workflows_on = self._workflow_sink is not None and kas_wants
+    wire_agents = kas_agents
+    workflow_setting: dict[str, Any] | None = None
+    kas_workflows_on = False
+    if self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS:
+        # Imported only here, so a runtime on another harness loads no workflow module.
+        from kiro_crew.kas_workflows import chat as kas_chat
+
+        kas_wants = await kas_chat.wants_workflows(session_key)
+        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
+        kas_chat.record_session_workflows(session_key, kas_workflows_on)
+        if kas_workflows_on:
+            wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
+        if kas_chat.is_chat_session_key(session_key):
+            # A chat's start states the setting, on or off: KAS saves it on the
+            # session record and keeps it on any later load that states none.
+            workflow_setting = kas_chat.workflow_settings(kas_workflows_on)
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,
-        kas_custom_agents=(
-            kas_with_workflow_tools(kas_agents, active_agent) if kas_workflows_on else kas_agents
-        ),
+        kas_custom_agents=wire_agents,
         kas_memory_mode=kas_memory_mode,
     )
-    if native_workflows and kas_is_chat_session_key(session_key):
-        # A chat's start states the setting, on or off: KAS saves it on the
-        # session record and keeps it on any later load that states none.
-        params = with_client_meta_settings(params, kas_workflow_settings(kas_workflows_on))
+    if workflow_setting is not None:
+        params = with_client_meta_settings(params, workflow_setting)
     if self._harness.client_meta_settings:
         params = with_client_meta_settings(params, jobs_settings(kas_jobs))
     # The host's last word on the request and on the agent it activates
@@ -1734,7 +1741,10 @@ async def _finish_create_session(
     # "Use workflows" pick here, while still unclaimed, so its first prompt waits
     # for it (kas_workflows.launch_setting).
     if kas_workflows_on:
-        await kas_apply_launch_pick(handle, session_key)
+        # Imported only here, so a runtime on another harness loads no workflow module.
+        from kiro_crew.kas_workflows import launch_setting
+
+        await launch_setting.apply_pick(handle, session_key)
 
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)

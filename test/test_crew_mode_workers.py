@@ -1199,6 +1199,72 @@ async def test_the_worker_list_reads_a_looping_idle_worker_as_working(_open_gate
     assert by_key["w2"]["group"] == "approval"
 
 
+_USER = {"role": "user", "content": "Build the fix"}
+_REPLY = {"role": "assistant", "content": "Working on it"}
+_ERROR = {"role": "error", "content": "Required MCP server did not become ready in time."}
+_STOP = {"role": "system", "content": "Stopped", "kind": "stop_event"}
+
+
+@pytest.mark.parametrize(
+    ("messages", "group"),
+    [
+        # The turn ended on an error before any reply: the worker never started.
+        ([_USER, _ERROR], "interrupted"),
+        # It streamed partway, then died: still no finished reply.
+        ([_USER, _REPLY, _ERROR], "interrupted"),
+        # An error, then a new turn that finished: waiting, as any replied worker.
+        ([_USER, _ERROR, _USER, _REPLY], "waiting"),
+        # A deliberate Stop ends the turn; it does not interrupt it.
+        ([_USER, _STOP], "waiting"),
+        ([_USER, _REPLY], "waiting"),
+        # No turn yet.
+        ([], "waiting"),
+    ],
+)
+def test_an_idle_worker_whose_last_turn_got_no_reply_is_interrupted(messages, group):
+    from kiro_crew.dashboard.handlers import crew_workers
+    from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
+
+    interrupted = is_turn_interrupted(messages)
+    assert crew_workers._group("idle", "", interrupted=interrupted) == group
+
+
+@pytest.mark.parametrize(
+    ("status", "progress", "looping", "group"),
+    [
+        ("needs_approval", "", False, "approval"),
+        ("working", "", False, "working"),
+        ("closed", "", False, "done"),
+        ("idle", "done", False, "done"),
+        ("idle", "with_conductor", False, "with_conductor"),
+        ("asking", "", False, "with_conductor"),
+        ("idle", "", True, "working"),
+    ],
+)
+def test_every_other_signal_outranks_an_interrupted_turn(status, progress, looping, group):
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    assert crew_workers._group(status, progress, looping, interrupted=True) == group
+
+
+@pytest.mark.asyncio
+async def test_the_worker_list_reads_an_interrupted_idle_worker_as_interrupted(
+    _open_gate, monkeypatch
+):
+    monkeypatch.setattr(_open_gate, "_looping", lambda key: False)
+    rows = [
+        *_TREE,
+        _row("w3", created_by="root", title="Never started", interrupted=True),
+        _row("w4", created_by="root", title="Replied"),
+    ]
+    resp = await _open_gate.api_crew_workers(
+        _req("GET", "/api/chat/slots/root/crew-workers", _state(rows), {"slot": "root"})
+    )
+    by_key = {w["key"]: w for w in json.loads(resp.text)["workers"]}
+    assert (by_key["w3"]["status"], by_key["w3"]["group"]) == ("idle", "interrupted")
+    assert by_key["w4"]["group"] == "waiting"
+
+
 @pytest.mark.parametrize(
     ("fields", "progress"),
     [

@@ -176,6 +176,45 @@ class TestCredentialAskRules:
         assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
 
+    def test_over_stdin_the_budget_drops_none_of_them(self, tmp_path, monkeypatch, caplog):
+        """On claude-agent-acp 0.114.0 and newer the settings go over stdin, which
+        has no argument-length limit, so an exclusion past the budget keeps every ask."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.115.0"
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options["settingsDelivery"] == "initialize"
+        ask = options["settings"]["permissions"]["ask"]
+        assert set(_CREDENTIAL_ASKS) <= set(ask) and "Bash(git push:*)" in ask
+        assert not _logged(caplog, _BUDGET_WARNING)
+
+    def test_a_seed_cut_before_the_handshake_picked_stdin_keeps_every_ask(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """A wrapper's adapter upgraded past 0.114.0 under a running gateway: the seed
+        reads the last handshake's 0.113.0, the new handshake picks stdin, and the
+        envelope still carries the credential-path and write-protected asks."""
+        write_asks = ("Edit(//fake-home/.kiro/crew/config.json)",)
+        monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: write_asks)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.113.0"
+        _seeded(client)
+        assert client._claude_local_settings_excluded is True
+        client._agent_version_read, client._agent_version = True, "0.115.0"
+        with caplog.at_level(logging.WARNING):
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options["settingsDelivery"] == "initialize"
+        ask = options["settings"]["permissions"]["ask"]
+        assert {*_CREDENTIAL_ASKS, *write_asks, "Bash(git push:*)"} <= set(ask)
+        assert not _logged(caplog, _BUDGET_WARNING)
+
     def test_the_budget_counts_a_lone_surrogate_as_the_frame_sends_it(self, monkeypatch):
         settings = {"disabledMcpjsonServers": ["ordinary", chr(0xD800)]}
         sent = json.dumps(
@@ -258,7 +297,9 @@ class TestCredentialAskRules:
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
         project_asks = [f"Read(//project/secret-{n}/**)" for n in range(20)]
         _project_owned(tmp_path, {"permissions": {"allow": ["Bash(rm:*)"], "ask": project_asks}})
+        # The session already sends settings in the flag, so the argv budget applies.
         client = _client(tmp_path)
+        client._claude_settings_in_flag = True
         client._claude_adapter_disk_version = "0.114.0"
         client._claude_stdin_settings_refused = True
         _seeded(client)
@@ -319,6 +360,11 @@ class TestCredentialAskRules:
 _STDIN_REFUSAL = (
     "Internal error: Error: --initialize-fields=settings cannot be used with --settings."
 )
+#: A Claude Code older than 2.1.328, as claude-agent-acp 0.115.0 keeps its text.
+_OLD_CLI_REFUSAL = (
+    "Internal error: The Claude Code is too old. "
+    "error: unknown option '--initialize-fields=settings'"
+)
 
 
 def _start_with(client, monkeypatch, failures):
@@ -339,12 +385,15 @@ def _start_with(client, monkeypatch, failures):
 
 
 class TestStdinSettingsRefusal:
+    @pytest.mark.parametrize(
+        "refusal", [_STDIN_REFUSAL, _OLD_CLI_REFUSAL], ids=["launcher", "old-cli"]
+    )
     def test_a_refused_start_past_the_budget_starts_again_with_the_project_rules_loaded(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, refusal
     ):
         client = _client(tmp_path)
         client._claude_rules_past_budget = True
-        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
+        calls = _start_with(client, monkeypatch, [client_mod.AcpError(refusal)])
 
         assert calls == [False, True]
         assert client._claude_stdin_settings_refused is True

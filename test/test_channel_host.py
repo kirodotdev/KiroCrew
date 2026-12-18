@@ -335,40 +335,32 @@ class TestDeliver:
         assert not await deliver.deliver_to_session(lambda: _state(), "dashboard:chat-1-a", "hi")
 
     @pytest.mark.asyncio
-    async def test_a_session_the_dashboard_yolo_grant_reaches_takes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("grant", ["yolo", "trust"])
+    @pytest.mark.parametrize("hold", [False, True])
+    async def test_a_live_grant_holds_an_mcp_event_but_never_a_chat_message(
+        self, monkeypatch: pytest.MonkeyPatch, grant: str, hold: bool
     ) -> None:
         from kiro_crew.dashboard import session_deliver
 
-        async def fake_deliver(*args: Any, **kw: Any) -> str:
-            raise AssertionError("a held message is never delivered")
+        calls: list[Any] = []
 
-        monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
-        monkeypatch.setattr(
-            deliver,
-            "_resolve_slot",
-            _returning(SimpleNamespace(running=False, is_closing=False, key="dashboard:chat-1-a")),
-        )
-        # Held even when the grant does not reach this slot now: that answer can change
-        # while the turn runs.
-        state = _state(is_yolo_active=lambda: True, yolo_reaches=lambda slot: False)
-        assert not await deliver.deliver_to_session(lambda: state, "dashboard:chat-1-a", "hi")
-
-    @pytest.mark.asyncio
-    async def test_a_session_that_trusts_all_tools_takes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew.dashboard import session_deliver
-
-        async def fake_deliver(*args: Any, **kw: Any) -> str:
-            raise AssertionError("a held message is never delivered")
+        async def fake_deliver(state: Any, slot: Any, text: str, origin: Any, **kw: Any) -> str:
+            calls.append(origin)
+            return session_deliver.DELIVERED_TURN
 
         monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
         slot = SimpleNamespace(
-            running=False, is_closing=False, key="dashboard:chat-1-a", _trust=True
+            running=False, is_closing=False, key="dashboard:chat-1-a", _trust=grant == "trust"
         )
         monkeypatch.setattr(deliver, "_resolve_slot", _returning(slot))
-        assert not await deliver.deliver_to_session(lambda: _state(), "dashboard:chat-1-a", "hi")
+        state = _state(is_yolo_active=lambda: grant == "yolo")
+        took = await deliver.deliver_to_session(
+            lambda: state, "dashboard:chat-1-a", "hi", hold_under_grants=hold
+        )
+        # A chat message starts its turn under either grant, untrusted; an MCP
+        # event's wake (``hold_under_grants``) waits.
+        assert took is not hold
+        assert [(o.steer, o.untrusted) for o in calls] == ([] if hold else [(False, True)])
 
     @pytest.mark.asyncio
     async def test_a_closed_session_takes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -411,7 +403,7 @@ class TestBoot:
     @pytest.mark.asyncio
     async def test_a_denied_server_is_not_started(self) -> None:
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None)
         await boot.start_channel_host(orch, lambda name: False)
@@ -526,7 +518,7 @@ class TestBoot:
     @pytest.mark.asyncio
     async def test_every_bot_entry_of_a_denied_app_is_not_started(self) -> None:
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {
             "chat-a": _server(channel_type="chat"),
             "chat-b": _server(channel_type="chat"),
@@ -857,6 +849,36 @@ class TestConversationPosture:
             {"ok": True, "leaf": ""},
             {"ok": True, "leaf": ""},
         ]
+
+
+class TestScrubGate:
+    def test_the_posture_gate_also_scrubs_args_lines(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew.channel_host import posture_gate, scrub_gate
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        monkeypatch.setattr(posture_gate, "check", lambda member, ids: (True, ""))
+        token = github_classic()
+        out = io.BytesIO()
+        lines = io.BytesIO(
+            json.dumps({"args": {"text": f"key {token}", "n": 3}}).encode()
+            + b"\n"
+            + json.dumps({"ids": {"allowed_team_ids": "T1"}}).encode()
+            + b"\n"
+            + json.dumps({"args": [1]}).encode()
+            + b"\n"
+            + b"x" * (scrub_gate.MAX_REQUEST + 10)
+            + b"\n"
+            + json.dumps({"args": {"text": "plain"}}).encode()
+            + b"\n"
+        )
+        posture_gate.serve("slack", lines, out)
+        got = [json.loads(x) for x in out.getvalue().splitlines()]
+        assert len(got) == 5, "one answer per request, an overlong one included"
+        assert got[0]["ok"] is True and token not in got[0]["args"]["text"]
+        assert got[0]["args"]["n"] == 3
+        assert got[1] == {"ok": True, "leaf": ""}
+        assert got[2] == {"ok": False} and got[3] == {"ok": False}
+        assert got[4] == {"ok": True, "args": {"text": "plain"}}
 
 
 def test_no_two_names_share_a_state_path(tmp_path: Path) -> None:

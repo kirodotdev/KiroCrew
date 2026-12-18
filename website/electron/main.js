@@ -26,6 +26,7 @@ const { findConfiguredDashboardPort } = require("./data-home");
 const { onQuitForUpdate } = require("./close-action");
 const { defaultedPort } = require("./gateway-auth-hint");
 const {
+  appBundlePath,
   classifyBundleLocation,
   containingDirForBundle,
   shouldOfferRelocation,
@@ -124,8 +125,11 @@ const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
 const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
-const { registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
+const { createGrantReadings, registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
 const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { init: initPermissionGuide } = require("./runtime/permission-guide/index");
+const { createAskAppOpener } = require("./runtime/desktop-agent/ask-app");
+const { readFrontApp } = require("./runtime/desktop-agent/front-app");
 const { parseRecordedHotkey } = require("./global-hotkey");
 const { shellShortcutReservations } = require("./shell-shortcut-reservations");
 const { createDownloadExpectations } = require("./download-expectations");
@@ -349,6 +353,8 @@ let desktopMetricsRecorder = null;
 let windows = null;
 // The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
 let desktopAgent = null;
+// The guide an Allow shows under System Settings (runtime/permission-guide/).
+let permissionGuide = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
 // The window a start-time update apply shows while its command runs.
@@ -548,8 +554,14 @@ if (!app.requestSingleInstanceLock()) {
   // listener is mounted), so a link that LAUNCHED the app is applied once the
   // SPA can take it. Registered here, before `whenReady`, because macOS
   // delivers a launching URL through `open-url` during startup and drops it
-  // when no listener is attached.
-  deepLinks = createDeepLinkHandler({ deliver: deliverDeepLink, log: glog });
+  // when no listener is attached. The Ask app's `kirocrew://ask` goes to the
+  // desktop agent, composed later, so it is read when each link arrives.
+  deepLinks = createDeepLinkHandler({
+    deliver: deliverDeepLink,
+    desktopAgent: { ask: (request) => desktopAgent?.ask(request) === true },
+    frontApp: () => readFrontApp(),
+    log: glog,
+  });
   installDeepLinks({ app, handler: deepLinks, log: glog });
   // The close notice's click waits for the same ack (close-hide-notice.js).
   installNavigateReady({
@@ -572,14 +584,19 @@ if (!app.requestSingleInstanceLock()) {
     // link launches a second copy with the URL in argv; route to it. Otherwise
     // a relaunch is explicit intent to see the existing window. The window owner
     // cancels a pending fullscreen/tray hide before restore/show/focus.
+    // Before the main window exists the show reaches nothing, so the window
+    // owner notes it and builds that window shown (an Ask launch included).
     installSplash.raise();
     if (deepLinks && deepLinks.handleArgv(argv)) return;
+    windows?.noteShowRequest();
     windows?.showMainWindow({ focus: true });
   });
   // macOS reopens a running app (Dock, Finder) through `activate`, not
   // `second-instance`, and the boot's own activate handler exists only after
-  // the apply.
+  // the apply. A reopen before the main window exists is a show request the
+  // window owner keeps for that window; once it exists this does nothing.
   app.on("activate", () => installSplash.raise());
+  app.on("activate", () => windows?.noteShowRequest());
 }
 
 // Factories are created at module load, before any renderer can change settings.
@@ -970,8 +987,25 @@ app.whenReady().then(async () => {
   });
   // Behind the same gate, and before the first dashboard window so its first
   // click is seen; see computer-use-grant.js. One real-input watch serves both
-  // asks that need a setup click.
+  // asks that need a setup click. This app's own grant readings serve the
+  // grant channels and the permission guide, which shows after an Allow.
   const realInput = watchRealInput({ app });
+  const grantReadings = createGrantReadings({ systemPreferences: electron.systemPreferences, platform: process.platform });
+  permissionGuide = initPermissionGuide({
+    electron,
+    app,
+    platform: process.platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: path.join(__dirname, "preload.js"),
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+    admitLocalSurface: ipcRegistrar.admitLocalSurface,
+    isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
+    readState: () => grantReadings.state(),
+    // The guide's "Ask the agent" lands in the main window's chat, as a deep link does.
+    mainContents: () => mainDashboardContents(),
+    showMainWindow: () => windows?.showMainWindow({ focus: true }),
+    log: glog,
+  });
   registerComputerUseGrant({
     ipcMain: electron.ipcMain,
     app,
@@ -979,7 +1013,11 @@ app.whenReady().then(async () => {
     getGatewayOwnership: () => gateway.getGatewayOwnership(),
     ownsLocalListener: () => gateway.ownsLocalListener(),
     systemPreferences: electron.systemPreferences,
+    desktopCapturer: electron.desktopCapturer,
     platform: process.platform,
+    readings: grantReadings,
+    openPane: (url) => openExternalSafely(shell.openExternal, url, glog),
+    showGuide: (grant, asker) => permissionGuide.show(grant, asker),
     log: glog,
     inputWatch: realInput,
   });
@@ -1000,14 +1038,32 @@ app.whenReady().then(async () => {
     getGatewayOwnership: () => gateway.getGatewayOwnership(),
     ownsLocalListener: () => gateway.ownsLocalListener(),
     inputWatch: realInput,
+    frontApp: () => readFrontApp(),
     parseRecordedHotkey,
     reservations: shellShortcutReservations,
     refreshTrayMenu: () => windows.refreshTrayMenu(),
     openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
+    openAskApp: createAskAppOpener({
+      appBundle: () => appBundlePath(process.resourcesPath),
+      readdir: (dir) => fs.readdirSync(dir),
+      openPath: (target) => shell.openPath(target),
+      log: glog,
+    }).open,
     log: glog,
   });
   windows.syncTray();
-  const mainWindow = windows.createMainWindow();
+  // A launch for the Ask app's `kirocrew://ask` builds the dashboard window
+  // hidden and connects it without a reveal: the person asked for the panel,
+  // not the window, which stays hidden until they open it. Read once, here:
+  // a link that arrives later never hides a window this launch showed. A Dock
+  // click or a relaunch during the waits above already asked for the window,
+  // so the window owner builds it shown then (noteShowRequest).
+  const askLaunch = deepLinks?.askLaunch() === true;
+  const mainWindow = windows.createMainWindow({ show: !askLaunch });
+  // Opening it is a Dock click or a reopen, so on this launch that shows it
+  // from here on, during the boot below too; every other launch's window is
+  // already showing, and its handler keeps the late spot at the end.
+  if (askLaunch) app.on("activate", () => windows.activateMainWindow());
   // Only now: destroying the hidden install window while it is the last one
   // fires window-all-closed, which quits the app on Windows and Linux.
   installSplash.close();
@@ -1088,6 +1144,7 @@ app.whenReady().then(async () => {
   // marks a first or upgraded launch, whose gateway can answer before it can
   // serve the dashboard, so that one load also waits while it is starting.
   await gateway.connect(mainWindow, BACKEND_URL, {
+    hidden: askLaunch,
     beforeNavigate: async () => {
       const cleared = await clearCacheOnUpgrade({
         session: session.defaultSession,
@@ -1106,6 +1163,11 @@ app.whenReady().then(async () => {
       glog(`first load: gateway ${readiness} after ${waitedMs} ms`);
     },
   });
+  // Whether the desktop agent is offered is known once this app's gateway
+  // serves: only then does a held `kirocrew://ask` show the panel, or open
+  // the agent's setup page.
+  await desktopAgent.refresh();
+  deepLinks?.desktopAgentReady();
   // After the window's crew answers, so the host's first SSH use never races
   // the launch's own tunnel. Never with the preview off (no desktopSharing);
   // false (nothing started) off Linux or with no Remote Crew configured; the
@@ -1189,10 +1251,12 @@ app.whenReady().then(async () => {
 
   // Preserve the historical registration point: the main window's activation
   // starts being handled only after boot and optional companion initialization
-  // finish.
-  app.on("activate", () => {
-    windows.activateMainWindow();
-  });
+  // finish. An Ask launch registered its handler when it built the window.
+  if (!askLaunch) {
+    app.on("activate", () => {
+      windows.activateMainWindow();
+    });
+  }
 });
 
 app.on("before-quit", () => {
@@ -1241,6 +1305,7 @@ app.on("before-quit", () => {
 app.on("will-quit", () => {
   ipcRegistrar.unregisterGlobalHotkey();
   desktopAgent?.dispose();
+  permissionGuide?.dispose();
 });
 
 app.on("window-all-closed", () => {

@@ -341,6 +341,11 @@ from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402
     api_memory_graph_search,
     api_memory_graph_select,
 )
+from kiro_crew.dashboard.handlers.memory_kiro import (  # noqa: E402, F401
+    api_memory_kiro_item,
+    api_memory_kiro_list,
+    api_memory_kiro_sync,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
@@ -1092,6 +1097,11 @@ from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
     api_computer_use_live_ack,
     api_computer_use_live_visibility,
     bind_computer_use_live_hub,
+)
+
+# System Settings' window frame for the macOS app's permission guide.
+from kiro_crew.dashboard.handlers.computer_use_settings_window import (  # noqa: E402, F401
+    api_desktop_agent_settings_window,
 )
 
 # Computer use setup (the first-use dialog and the Settings status card).

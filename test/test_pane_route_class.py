@@ -67,6 +67,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
         ("DELETE", "/api/members/{slug}/channels/{kind}"),
+        # The crew_api_data preview reads items only after slot detail gives the host
+        # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
+        ("GET", "/v1/crew/chats/{chat_id}/items"),
         # Kiro Workflows' routes and a chat's Use workflows pick stay deny-other in
         # the baseline: a relayed pane does not read or drive the remote's workflow
         # runs. Its engine read fails, so the Kiro Workflows panels there show as

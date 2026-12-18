@@ -511,14 +511,12 @@ async def test_a_refused_pick_leaves_the_session_on_the_agents_value(monkeypatch
 @pytest.fixture
 def applied(monkeypatch):
     """Each pick a session start applies, as ``(session id, chat's session key)``."""
-    from kiro_crew.acp import runtime_session_create
-
     calls: list[tuple[str, str]] = []
 
     async def _apply(handle, session_key: str) -> None:
         calls.append((handle.session_id, session_key))
 
-    monkeypatch.setattr(runtime_session_create, "kas_apply_launch_pick", _apply)
+    monkeypatch.setattr(launch_setting, "apply_pick", _apply)
     return calls
 
 

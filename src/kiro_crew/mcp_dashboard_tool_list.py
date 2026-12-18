@@ -21,7 +21,11 @@ from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
 from kiro_crew.mcp_instructions import SESSION_CONTROL
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
-from kiro_crew.validation_parts.input_bounds import MAX_TRIGGER_SKILL_KEY_LEN, MAX_TRIGGER_SKILLS
+from kiro_crew.validation_parts.input_bounds import (
+    MAX_LONG_STRING,
+    MAX_TRIGGER_SKILL_KEY_LEN,
+    MAX_TRIGGER_SKILLS,
+)
 
 SERVER_NAME = "kirocrew-dashboard"
 SERVER_VERSION = "1.0.0"
@@ -753,6 +757,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "message": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "First message for the new session, delivered through "
                         "session_send's own path (same authorization, size limit and "
@@ -760,7 +765,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "session_send would refuse is refused here before any session "
                         "is opened. If the session opens but delivery fails, the reply "
                         "still gives the key plus the delivery error; the session is "
-                        "kept, so you can session_send to it."
+                        "kept, so you can session_send to it. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
             },
@@ -1028,7 +1034,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "note": {
                     "type": "string",
-                    "description": "The note text, a short declarative statement.",
+                    "maxLength": MAX_LONG_STRING,
+                    "description": (
+                        "The note text, a short declarative statement. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
+                    ),
                 },
             },
             "required": ["target", "note"],
@@ -1211,10 +1221,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "message": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "The message to deliver. It becomes the target's next "
                         "user-role turn, so write it as you would type into "
-                        "that session's composer."
+                        f"that session's composer. HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
                 "steer": {
@@ -1283,9 +1294,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "seed": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "The seed prompt: the item's whole contract, sent with "
-                        "session_send once the bind succeeded."
+                        "session_send once the bind succeeded. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
                 "model": {"type": "string", "description": "As session_create takes it."},
@@ -1345,12 +1358,14 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
             "properties": {
                 "message": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "The message every target receives. It becomes each "
                         "one's next user-role turn and is tagged as a "
                         "broadcast in their transcripts, so a worker can tell "
                         "an instruction its siblings also got from one aimed "
-                        "at it alone. Write it so it is true for all of them."
+                        "at it alone. Write it so it is true for all of them. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
                 "mode": {

@@ -222,6 +222,16 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
         _floor_monkeypatch.setattr(store, "STORE", store.BackgroundTaskStore())
         # What each session start stated, which the operating contract reads.
         _floor_monkeypatch.setattr(store, "_STARTED_WITH_JOBS", {})
+    # The runs that read their own jobs.
+    settle = sys.modules.get("kiro_crew.agent_sdk.background_settle")
+    if settle is not None:
+        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN"):
+            _floor_monkeypatch.setattr(settle, attr, {})
+        _floor_monkeypatch.setattr(settle, "_STOPPING", set())
+        _floor_monkeypatch.setattr(settle, "_LAST_STAMP", [0.0])
+    dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
+    if dash is not None:
+        _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
 
 
 _DASH = "kiro_crew.dashboard."

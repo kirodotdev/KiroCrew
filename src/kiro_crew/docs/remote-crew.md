@@ -107,6 +107,15 @@ launcher registers that record for you, and the task runs no gateway to reach.
    crew whose tunnel dropped keeps retrying on its own for up to an hour.
 3. Click **Connect**. The hub opens the tunnel and mints the token.
 
+A crew that was connected when the hub gateway stopped is connected again when it
+starts. If that first try fails, for example because the SSH agent or a
+short-lived SSH certificate is not ready yet, the hub tries again, up to
+`instances.max_recovery_attempts` tries in all with at most
+`instances.recover_backoff_max_secs` between them (about 90 seconds of waiting
+with the defaults), and then stops. A crew that you disconnect, disable, stop or
+remove in that time stays closed. A crew that still fails keeps its last error,
+and **Retry** connects it again.
+
 The registry file (`~/.kiro/crew/instances.json`) holds connection coordinates
 only. No key, password or token is ever written there.
 
@@ -719,8 +728,8 @@ over a normal link.
 | `instances.ssh_compression` | `true` | Compresses the tunnel. The whole remote dashboard travels over it, so this usually wins; turn it off on a fast local link. |
 | `instances.connect_timeout_secs` | SSH 15s, SSM 25s | How long to wait for a tunnel to start accepting connections. Raise it for a host behind a jump host or `ProxyCommand`. |
 | `instances.mint_timeout_secs` | SSH 30s, SSM 90s | How long to wait for the remote to mint a token. |
-| `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. |
-| `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. |
+| `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. A crew that the hub reconnects at startup gets the same number of tries. |
+| `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. Must be more than 0: `kirocrew config set` and Settings refuse 0 or less and write nothing. |
 | `instances.probe_failure_threshold` | `3` | How many failed health probes tear down a tunnel that has stopped forwarding. |
 
 ```bash

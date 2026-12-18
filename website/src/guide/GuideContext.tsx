@@ -299,6 +299,17 @@ export function reconcilePending(prev: readonly Guide[] | undefined, fresh: read
 }
 const stepKey = (g: Guide) => `${g.guide_id}:${g.action_index}:${g.step_index}`
 
+/**
+ * Whether the guide is a tour: several stops, each pointing at one place
+ * (`ui.show` or `ui.find`), like the first Bot's walk through its tabs. A
+ * tour stop also ends when the person presses the place, as Next does, and a
+ * `ui.show` stop's card is the place's name over the agent's note.
+ */
+export function isGuideTour(view: Pick<GuideView, 'resolved'>): boolean {
+  return view.resolved.ok && view.resolved.actions.length > 1
+    && view.resolved.actions.every(a => a.id === 'ui.show' || a.id === 'ui.find')
+}
+
 export function GuideProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()

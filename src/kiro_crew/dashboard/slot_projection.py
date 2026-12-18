@@ -10,6 +10,7 @@ from typing import Any
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
+from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
@@ -584,6 +585,18 @@ class SlotProjection:
                 # relays it shows its text beside the approving choice, or offers none.
                 if meta.get("aws_first_use") == "1":
                     pending_approval_info["aws_first_use"] = "1"
+                if meta.get("soft_confirm"):
+                    # A held irreversible cloud command (``security.soft_confirm``),
+                    # as the coordinator branch below carries it, so a card that
+                    # relays the request shows its warning.
+                    pending_approval_info["soft_confirm"] = redact(str(meta["soft_confirm"]))
+                    pending_approval_info["soft_confirm_why"] = redact(
+                        str(meta.get("soft_confirm_why") or "")
+                    )
+                if any(str(k).startswith("deny_override_") for k in meta):
+                    # A deny-rule override: its own decisions, which only its own
+                    # card in the session's chat sends.
+                    pending_approval_info["deny_override"] = "1"
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending
@@ -849,6 +862,11 @@ class SlotProjection:
             # a join that trusted the claim alone would nest a session under
             # whoever a transcript happened to name.
             "lineage_minted": bool(getattr(slot, "_lineage_minted", False)),
+            # The open tab the host owner named as this one's parent, only when THIS
+            # process set it at mint (``_nest_minted``); "" otherwise, including for a
+            # value read back from the metadata line. The lineage join nests the row
+            # there for display (``nest_parent``).
+            "nest_parent": witnessed_nest_parent(slot),
             # Shared Crew creator (``shared_crew.attribution``), public shape:
             # no issuer or subject. Legacy and unstamped slots read as Unknown.
             "attribution": public_attribution_of_slot(slot),

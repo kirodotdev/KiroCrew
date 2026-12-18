@@ -7,12 +7,10 @@ import type { BotChannelConnection, BotChannelSave, BotChannelsRead } from '../.
 import { apiErrorCode } from '../../api/apiError'
 import { Btn, Input, PanelSectionHeader } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import StatusNotice from '../../components/StatusNotice'
-import { uiLocationCopies } from '../../guide/liveRegistry'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
-import { PREVIEW_CHANNEL_SERVERS } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
 import { Row, RowGroup, RowIcon, RowText } from './profileRow'
 import { slackChannelCreateAppUrl } from './slackChannelManifest'
 
@@ -73,7 +71,10 @@ function statusLine(c: BotChannelConnection, t: TFn): string {
  * A hand-written `config.json` entry is listed, not edited.
  */
 export default function BotChannelsSection({ slug, member, name }: { slug: string; member: string; name: string }) {
-  const on = usePreviewFlag(PREVIEW_CHANNEL_SERVERS)
+  // Slack v2 is in force only while MCP events, which it requires, is on too.
+  const slackV2 = usePreviewFlag(PREVIEW_SLACK_V2)
+  const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
+  const on = slackV2 && mcpEvents
   const { t } = useTranslation()
   const queryKey = botChannelsQueryKey(slug, member)
   const read = useQuery({
@@ -99,24 +100,6 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
         message={read.isError ? t('pages.membersPage.bot_channels_load_error') : null}
         askAgent
         testId="bot-channels-load-error"
-      />
-      {/* The channel host holds every message for a chat that trusts all tools, and
-          a Bot with no approval mode opens its chat in Trust: say so, and open the
-          Settings page on this card where that mode is changed. */}
-      <StatusNotice
-        message={read.data?.trust_holds_messages
-          ? t('pages.membersPage.bot_channels_trust_holds', { trust: t('components.approvalModePicker.trust_label') })
-          : null}
-        testId="bot-channels-trust-holds"
-        footer={
-          <Btn
-            className="mt-2"
-            onClick={() => uiLocationCopies('members.settings')[0]?.click()}
-            data-testid="bot-channels-open-settings"
-          >
-            {t('pages.membersPage.bot_channels_open_settings')}
-          </Btn>
-        }
       />
       {read.isSuccess && (
         <RowGroup caption={t('pages.membersPage.bot_channels_restart_caption')} testId="bot-channels-group">
