@@ -80,10 +80,10 @@ from kiro_crew.kas_workflows.mirror import (
     MAX_TERMINAL_RUNS,
     RunMirror,
 )
+from kiro_crew.kas_workflows.recipe_steps import definition_steps
 
 # Every name router_base defines, so ``router.<name>`` keeps resolving for the
 # callers and tests that read it there.
-from kiro_crew.kas_workflows.recipe_steps import definition_steps
 from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     _MAX_DISPLAY_CHARS,
     _MAX_OPTION_NAME,
