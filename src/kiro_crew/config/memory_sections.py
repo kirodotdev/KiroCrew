@@ -900,8 +900,8 @@ class MemoryConfig:
         default="off",
         metadata=_meta(
             "Lessons Per Message",
-            "On each follow-up message, add up to three stored lessons that match it "
-            "and have not been shown in the session yet. The session-start block "
+            "On each message, a new session's first included, add up to three stored lessons "
+            "that match it and have not been shown in the session yet. The session-start block "
             "holds only what fits its budget; this adds the rest as the topic "
             "reaches them. 'off' (default) adds nothing. 'shadow' adds nothing "
             "either and records, in the local injection receipts, which lessons "

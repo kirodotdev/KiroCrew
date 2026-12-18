@@ -1385,15 +1385,23 @@ def build_message(
                 )
 
     # Per-message lessons (``memory.inject_lessons_per_turn``, off by
-    # default): stored lessons that match this follow-up message and were
-    # not shown earlier in the session. For every agent, like the
-    # session-start lessons block, and never for a temporary session.
+    # default): stored lessons that match this message and were not shown
+    # earlier in the session. A first message is checked against the
+    # session-start block this build just recorded, so it gets what that
+    # block's budget left out; a slim resume still gets none.
+    # For every agent, like the session-start lessons block, and never for a
+    # temporary session.
     # Matched against the user's own text (the ``user_text_range`` slice,
     # or a transform hook's output), never the context a dispatcher
     # prefixed to the turn: every pick is recorded as shown, so a match on
     # a prefixed notice would withhold the lesson from the later turn the
     # user actually types about it.
-    if not is_new_session and not minimal_context and not blocks_reads and session_key:
+    if (
+        _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
+        and not minimal_context
+        and not blocks_reads
+        and session_key
+    ):
         user_turn_text = (
             hook_result.text
             if hook_result.action == ctx.HOOK_MODIFY
