@@ -16,8 +16,10 @@
  *    the tie. One list can still carry the palette's literal spellings and short
  *    fragments. Give every setting at least one phrase of two or more words
  *    that find_ui keeps.
- * Other languages' words for a setting live in SEARCH_TERMS
- * (src/uiLocations/descriptors.ts), which refuses English ones for a setting.
+ * Other languages' words for a setting live in settingsSearchTerms.ts beside
+ * this file. The settings scorer reads the active locale there, and
+ * src/uiLocations/descriptors.ts re-keys the same rows as `setting:<id>` for
+ * find_ui, which refuses English ones for a setting.
  *
  * Write what a person would type or ask ("turn off auto update", "scroll to
  * bottom"), not a restatement of the label. At most 16 words per setting once
