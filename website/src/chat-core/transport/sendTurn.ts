@@ -20,6 +20,18 @@ export { mintSendId } from '../../utils/sendDelivery'
  *  error shapes. */
 export const SEND_ABORT_MS = 10_000
 
+/** The deadline for a send that carries the `steer` flag. The gateway answers a
+ *  person's steer only once the running turn can take it: while the turn is still
+ *  starting it holds the POST for up to `STEER_HOLD_SECS` (20 s,
+ *  `chat_delivery_turn_probes.py`), and then for up to `CLEAR_GATE_WAIT_SECS`
+ *  (6 s, `steer_retract.py`) while a take-back's clear is answered. A steer that
+ *  gave up at the plain deadline inside that window would settle as
+ *  `response-late`: its bubble drops and its text comes back to the composer,
+ *  while the gateway still delivers it into the turn. This deadline leaves a
+ *  whole plain deadline after both waits, which `test_steer_hold_until_prompt.py`
+ *  pins against the gateway's values. */
+export const STEER_SEND_ABORT_MS = 40_000
+
 /**
  * Every outcome a send can have, normalized. This is the receipt contract that
  * used to be re-derived (differently) at each hand-rolled call site. Parsing
@@ -188,6 +200,19 @@ export function settleUnderSignal<T>(
   })
 }
 
+/** Wires that carry a question into a slot's SIDE conversation (Side Chat's
+ *  `/side/open` + `/side/turn`), not into the slot's own chat. A send on one
+ *  is not a message in that chat, so `sendTurn` leaves the slot's chat
+ *  bookkeeping alone for it: the Crewmates row's "just written to" stamp and
+ *  the Crew Mode steer note, which only a send into the chat may set or clear. */
+const sideConversationWires = new WeakSet<SendWire>()
+
+/** Mark `wire` as a side-conversation wire (see `sideConversationWires`). */
+export function sideConversationWire(wire: SendWire): SendWire {
+  sideConversationWires.add(wire)
+  return wire
+}
+
 /** The dashboard client's wire: `POST /api/chat?ws=1` with the session key. */
 const dashboardSendWire: SendWire = (payload, signal) =>
   payload.launchOrigin
@@ -302,19 +327,22 @@ export function holdForStop(slot: string): AbortController {
  * `POST /api/chat?ws=1` RESOLVES on HTTP failure (the fetch promise rejects
  * only on transport-level errors or abort), the body's verdict is read through
  * the shared `readSendReceipt` classifier, and a hung POST is bounded by
- * `SEND_ABORT_MS`. Callers branch on `receipt.status`; how to REACT (error
- * rows, composer restore, optimistic confirms, drafts) stays host policy at
- * the surface.
+ * `SEND_ABORT_MS`, or `STEER_SEND_ABORT_MS` for a steer. Callers branch on
+ * `receipt.status`; how to REACT (error rows, composer restore, optimistic
+ * confirms, drafts) stays host policy at the surface.
  *
  * Never rejects: every outcome, including transport failure, is a receipt.
  */
 export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
   const { stopHold } = opts
   const controller = stopHold ?? new AbortController()
-  const timeout = setTimeout(() => controller.abort(), SEND_ABORT_MS)
+  const timeout = setTimeout(() => controller.abort(), opts.steer ? STEER_SEND_ABORT_MS : SEND_ABORT_MS)
   const wire = opts.wire ?? dashboardSendWire
+  // The slot whose chat this send is a message in: none for a side question.
+  const sideQuestion = sideConversationWires.has(wire)
+  const chatSlot = sideQuestion ? undefined : opts.slot
   // The old note goes on submit, so this send's own failure frame stays.
-  if (opts.slot) clearCrewSteerNotice(opts.slot)
+  if (chatSlot) clearCrewSteerNotice(chatSlot)
   const answered = () => {
     if (!opts.slot || !stopHold) return
     const sends = pendingSends.get(opts.slot)
@@ -355,10 +383,10 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
     // bubble: the busy branch sets BOTH flags, so `ok` alone proves nothing.
     // Accepted either way: the send is the DM's newest message, which the
     // Crewmates list orders by.
-    noteUserChat(queryClient, opts.slot)
+    if (!sideQuestion) noteUserChat(queryClient, opts.slot)
     // A person's steer into a Crew Mode worker says whether it reached the
     // worker's ledger; a delivered-but-unrecorded one is shown under its composer.
-    if (opts.slot) noteCrewSteerReceipt(opts.slot, body)
+    if (chatSlot) noteCrewSteerReceipt(chatSlot, body)
     if (confirmedDelivered(body)) return { status: 'dispatched', body }
     return { status: 'queued', body }
   } catch (e: unknown) {

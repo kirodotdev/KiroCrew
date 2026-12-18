@@ -21,13 +21,20 @@ try:
 except ImportError:  # a server started without OpenSSL (kiro_crew.mcp_no_openssl)
     ssl = None  # type: ignore[assignment]
 
-try:  # macOS and Windows dependency (setup.cfg marker); absent on other platforms.
-    import truststore
+# macOS and Windows dependency (setup.cfg marker), and only used there. Elsewhere
+# another package may still pull it in (mcp -> httpx2 on Linux); not imported then.
+_TRUSTSTORE_IMPORT_ERROR: str | None
+if sys.platform in ("darwin", "win32"):
+    try:
+        import truststore
 
-    _TRUSTSTORE_IMPORT_ERROR: str | None = None
-except ImportError as _exc:
+        _TRUSTSTORE_IMPORT_ERROR = None
+    except ImportError as _exc:
+        truststore = None  # type: ignore[assignment]
+        _TRUSTSTORE_IMPORT_ERROR = str(_exc) or type(_exc).__name__
+else:
     truststore = None  # type: ignore[assignment]
-    _TRUSTSTORE_IMPORT_ERROR = str(_exc) or type(_exc).__name__
+    _TRUSTSTORE_IMPORT_ERROR = f"not used on {sys.platform}"
 
 logger = logging.getLogger(__name__)
 

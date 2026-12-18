@@ -6,6 +6,7 @@ stubbed, so it runs on every CI platform.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -351,3 +352,58 @@ def test_a_start_relocks_a_policy_file_that_was_there_first_and_rewrites_nothing
 
     assert str(policy) not in written and str(denied) not in written
     assert [windows_acl.read_carried_dacl(path) for path in (policy, denied)] == before
+
+
+@pytest.mark.parametrize(
+    ("me", "locked", "fix"),
+    [
+        (
+            "S-1-5-21-ME",
+            True,
+            "run this once in a terminal opened as administrator, then start again:\n"
+            '   icacls "{folder}" /grant "*S-1-5-21-ME:(OI)(CI)F" /T',
+        ),
+        (
+            None,
+            True,
+            "give your account full control of it from a terminal opened as administrator, "
+            "then start again.",
+        ),
+        ("S-1-5-21-ME", False, ""),
+    ],
+    ids=["named account", "own SID unreadable", "folder this account can open"],
+)
+def test_the_gateway_refuses_a_cron_store_folder_this_account_cannot_open(
+    monkeypatch, capsys, tmp_path, me, locked, fix
+):
+    """A run as administrator of an earlier version made the folder with no entry for
+    this account: the start stops at once, naming it and the fix, before any cron read."""
+    from kiro_crew import cli
+
+    home = _windows_home(
+        monkeypatch, tmp_path, ("profile", ".kiro", "crew"), "S-1-5-21-ME", True, me=me
+    )
+    folder = home.resolve() / "cron-store"
+    folder.mkdir(parents=True)
+    real_scandir = os.scandir
+
+    # os.scandir is patched process-wide, and tmp_path's own teardown lists folders by file
+    # descriptor before this patch is undone: deny only this one folder by its path.
+    def _scandir(path):
+        if locked and path == folder:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(data_home_owner.os, "scandir", _scandir)
+    if not fix:
+        cli._refuse_unpersistable_data_home()
+        assert capsys.readouterr().err == ""
+        return
+    with pytest.raises(SystemExit) as excinfo:
+        cli._refuse_unpersistable_data_home()
+    assert excinfo.value.code == 1
+    assert capsys.readouterr().err == (
+        f"❌ Kiro Crew will not start on {home.resolve()}: this account can't open {folder}, "
+        f"which a run as administrator of an earlier version made. To fix it, "
+        f"{fix.format(folder=folder)}\n"
+    )

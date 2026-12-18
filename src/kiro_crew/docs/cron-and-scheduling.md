@@ -213,6 +213,8 @@ Preview a script cron locally with real MCP tools. Notifications are printed ins
 kirocrew cron preview ~/.kiro/crew/crons/my.py:run --message "arguments for ctx.message"
 ```
 
+Run the preview from your own terminal. On macOS, a preview started inside a sandbox, such as an agent's shell, cannot start a local MCP server's own sandbox inside it, so its `ctx.call_tool` calls to local servers fail, and the preview ends with a note on stderr that says so, even when the script caught the error. An agent tests a script with a one-shot `cron_add` job or with `cron_trigger` instead; both are real runs, made by the gateway.
+
 ### A long job that must outlive the chat
 
 A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` included, belongs to the agent's runtime. That runtime can be recycled between turns while nobody is watching, and the process stops with it without any notice. A job that fits in an hour can run as a one-shot command cron instead:

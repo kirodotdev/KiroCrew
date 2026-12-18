@@ -575,10 +575,17 @@ async def _watchdog_loop(self: TaskRunner, run: Project) -> None:
                 f"No progress in {int(since_last / 60)} min",
                 run=run,
             )
-            try:
-                await self._sessions.reset(step_key)
-            except Exception:
-                logger.debug("Watchdog reset failed", exc_info=True)
+            # Every running step, not only the last starter: a parallel group stalls together.
+            keys = {step_key} | {
+                f"{_SESSION_PREFIX}:{run.task_id}:task{t.index}"
+                for t in run.tasks
+                if t.status == TaskStatus.IN_PROGRESS
+            }
+            for key in sorted(keys):
+                try:
+                    await self._sessions.reset(key)
+                except Exception:
+                    logger.debug("Watchdog reset failed", exc_info=True)
         elif since_last >= _STALL_TIMEOUT and not stall_notified:
             stall_notified = True
             logger.warning("Watchdog: no task progress in %d min", int(since_last / 60))

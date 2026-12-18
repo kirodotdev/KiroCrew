@@ -439,3 +439,12 @@ def test_the_workflow_writes_issues_from_the_report_job_alone():
     assert 'if [ "$REPORT_EXIT" = 3 ]' in act["run"]
     # Mondays, before KAS Node Watch's 15:00 run reads the same labels.
     assert workflow[True]["schedule"] == [{"cron": "0 12 * * 1"}]
+
+
+def test_the_smoke_sessions_ask_no_permission_mode():
+    # The permission scenario checks the mode Crew's own seed starts claude in, the
+    # one every Crew caller gets, so the driver must not choose one itself.
+    source = (_ROOT / "test/real_adapters/harness_probe/harness_smoke.py").read_text(
+        encoding="utf-8"
+    )
+    assert "permission_mode" not in source

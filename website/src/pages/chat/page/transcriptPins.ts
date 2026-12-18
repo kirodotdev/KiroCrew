@@ -1,4 +1,5 @@
 import { useMemo, useCallback, useState, useRef, useEffect, type MutableRefObject, type RefObject, type Dispatch, type SetStateAction } from 'react'
+import { flushSync } from 'react-dom'
 import type { MarkJump, MarkStep } from './jumpMark'
 import type { AppDispatch } from '../../../store'
 import { loadOlderMessages, isSupersededPagingRejection, openActivityPanel } from '../../../store/chatSlice'
@@ -478,6 +479,16 @@ export function useTranscriptPins({
     ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
     : null)
   const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  // While any jump (the pinned card, a search hit, a quote, a link, a pin)
+  // waits for older messages and their rows (a far one can take many pages),
+  // the transcript's older-messages spinner shows; the reader's own
+  // deliberate scroll ends the jump.
+  const pageWalkShown = !!pendingPinnedJump
+  // Committed at once: the caller aborts the jump's page right after, and the
+  // store's update of that abort renders on its own, ahead of a state update a
+  // scroll event queued. Left queued, that render still saw the jump waiting
+  // with no page in flight and asked for the same page again.
+  const cancelPageWalk = useCallback(() => { flushSync(() => setPendingPinnedJump(null)) }, [])
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)
@@ -497,6 +508,6 @@ export function useTranscriptPins({
 
   return {
     messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
-    handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
+    handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, pageWalkShown, cancelPageWalk, quoteJumpFor, quoteMark,
   }
 }

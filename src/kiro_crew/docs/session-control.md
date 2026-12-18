@@ -851,6 +851,17 @@ Also refused: `auto` and `Auto (decision model)` (`model_owner_only`), because w
 preview on a slot on `auto` hands each turn's model to Jev routing, which only the
 owner may arm; and a read-only relay archive (`relay_archive_read_only`).
 
+A model the target's harness does not serve is refused with `model_rejected`, and
+the target keeps its model. The refusal names the model and some of the models the
+harness serves. The check uses the model list the harness last sent (for Kiro CLI,
+the list the model picker shows): an id that is not on it under any spelling the
+session start accepts, and that the model registry does not know, is refused, and
+so is an id another harness's list holds. Without such a refusal the target's next
+turn would run on the harness's default model. When no list is known yet, or the
+target runs on Claude Code, which takes model names and aliases as written, the pick
+is accepted. A model that is on the list but that the account cannot run is still
+accepted; the target's next turn then runs on the default and its chat says why.
+
 ### `session_reload`
 
 | Argument | Required | Meaning |

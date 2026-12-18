@@ -111,8 +111,8 @@ CLAUDE_CODE_BIN = "claude"
 #: nothing.
 CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
-# with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
-# project dependency); resolution also accepts a copy under a project-local
+# with ``CLAUDE_ACP_TESTED_INSTALL`` (``acp/client_claude_session.py``) or add it as a
+# project dependency; resolution also accepts a copy under a project-local
 # ``node_modules`` so no global install is strictly required.
 CLAUDE_ACP_NPM_PKG = ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]
 # Entry script relative to the installed package directory (its package.json
@@ -654,10 +654,13 @@ async def _resolve_claude_argv() -> list[str]:
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
+        # Read at call time: the claude session module imports this one.
+        from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
+
         raise AcpError(
             f"{CLAUDE_ACP_BIN} not found "
             f"({describe_search_path(acp_search_path)}). Install it with "
-            f"'npm i -g {CLAUDE_ACP_NPM_PKG}' (or add it as a project "
+            f"'{CLAUDE_ACP_TESTED_INSTALL}' (or add it as a project "
             f"dependency), or set CLAUDE_AGENT_ACP_BIN to its entry script."
         )
     return list(claude_argv)

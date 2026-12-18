@@ -1454,10 +1454,13 @@ class VectorMemoryStore:
 
         V1: an access timestamp on episodic rows, debounced per row. V2: any
         ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        Neither inside ``memory_usage.untracked()``.
         """
-        if self.algorithm_version == "v2":
-            from kiro_crew import memory_usage
+        from kiro_crew import memory_usage
 
+        if memory_usage.is_untracked():
+            return None
+        if self.algorithm_version == "v2":
             memory_usage.note(self, mem_ids)
             return None
         return _episodic_search.touch_last_accessed(self, mem_ids)

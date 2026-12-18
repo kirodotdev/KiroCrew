@@ -81,6 +81,25 @@ UNGUARDED_GET: dict[str, tuple[int, str]] = {
         "a vendor's OAuth redirect back to a pod's DCR sign-in; admitted only by a pending "
         "sign-in's state, else a fixed 400 page",
     ),
+    "/embed": (
+        200,
+        "the embed page an app on this machine frames; static, reads nothing until it holds "
+        "an embed credential, served only to a direct local request",
+    ),
+    "/embed/embed.js": (200, "the embed page's script, static"),
+    "/embed/embed.css": (200, "the embed page's style, static"),
+    "/embed/sign-in.js": (200, "the embed sign-in window's script, static"),
+    "/embed/confirm": (
+        200,
+        "the window the embed page opens to confirm an Allow; static, reads nothing until "
+        "the page that opened it hands it the embed credential",
+    ),
+    "/embed/confirm.js": (200, "the embed confirm window's script, static"),
+    "/embed/sign-in": (
+        200,
+        "the window where the owner signs the embed page in; static, reads nothing; its "
+        "script's one POST needs the host owner's dashboard sign-in",
+    ),
 }
 
 #: Routes whose authenticated GET holds the connection open (SSE, long-poll):

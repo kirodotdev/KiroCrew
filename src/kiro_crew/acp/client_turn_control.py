@@ -28,7 +28,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Collection
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard, launch_tuning, pi_steer_turn, transport_framing
 from kiro_crew.acp.client_claude_session import (  # noqa: F401 -- CLAUDE_ACP_TESTED_VERSION
@@ -87,12 +87,19 @@ from kiro_crew.acp.types import (
     wrap_user_message,
 )
 from kiro_crew.agent_sdk.backend_cards import LINE_MID_TURN_STEER, card_for
-from kiro_crew.agent_sdk.backends import (
+from kiro_crew.agent_sdk.backends import (  # noqa: F401 -- callers import the pins here
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_LAUNCH,
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
+    CODEX_ACP_TESTED_INSTALL,
+    CODEX_ACP_TESTED_RANGE,
+    CODEX_ACP_TESTED_VERSION,
+    GOOSE_TESTED_RANGE,
+    GOOSE_TESTED_VERSION,
+    PI_ACP_TESTED_RANGE,
+    PI_ACP_TESTED_VERSION,
 )
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER, steer_params
 from kiro_crew.executors import subprocess_executor
@@ -139,7 +146,7 @@ GOOSE_STEER_MIN_VERSION = (1, 38, 0)
 _STEER_MIN_VERSIONS: dict[str, tuple[tuple[int, int, int], str]] = {
     ACP_BACKEND_CLAUDE: (
         CLAUDE_ACP_STEERING_MIN_VERSION,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]}",
+        CLAUDE_ACP_TESTED_INSTALL,
     ),
     ACP_BACKEND_GOOSE: (
         GOOSE_STEER_MIN_VERSION,
@@ -168,26 +175,6 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
     )
 
 
-#: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.62.0 for every capture,
-#: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.62.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
-#: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
-#: every goose capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.62.0"
-GOOSE_TESTED_RANGE = ((1, 62, 0), (1, 63, 0))
-
-#: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
-#: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
-#: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.13.0"
-CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
-
-#: The pi-acp release the same lane pins (spawning pi 1.8.0), which the live pi captures
-#: report. It is 0.0.x, where each patch can break, so the range is that release.
-PI_ACP_TESTED_VERSION = "0.0.35"
-PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
-
 #: The kiro-cli releases Crew's kiro-cli and KAS relay contract was recorded on. No
 #: lane runs a live kiro-cli (it needs a sign-in), so the range is held to what the
 #: captures under ``test/fixtures/acp_frames/kiro`` and ``kas`` were taken on:
@@ -209,17 +196,8 @@ DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
 #: Per backend: the tested range and the command that installs the tested release.
 #: Opt-in by membership, as :data:`_STEER_MIN_VERSIONS`.
 _TESTED_VERSION_RANGES: dict[str, tuple[tuple[tuple[int, int, int], tuple[int, int, int]], str]] = {
-    ACP_BACKEND_GOOSE: (
-        GOOSE_TESTED_RANGE,
-        ACP_BACKEND_LAUNCH[ACP_BACKEND_GOOSE].install_command.replace(
-            "| bash", f"| GOOSE_VERSION={GOOSE_TESTED_VERSION} bash"
-        ),
-    ),
-    ACP_BACKEND_CODEX: (
-        CODEX_ACP_TESTED_RANGE,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CODEX]}"
-        f"@{CODEX_ACP_TESTED_RANGE[0][0]}",
-    ),
+    ACP_BACKEND_GOOSE: (GOOSE_TESTED_RANGE, ACP_BACKEND_LAUNCH[ACP_BACKEND_GOOSE].install_command),
+    ACP_BACKEND_CODEX: (CODEX_ACP_TESTED_RANGE, CODEX_ACP_TESTED_INSTALL),
     ACP_BACKEND_CLAUDE: (CLAUDE_ACP_TESTED_RANGE, CLAUDE_ACP_TESTED_INSTALL),
     ACP_BACKEND_PI: (
         PI_ACP_TESTED_RANGE,
@@ -611,7 +589,7 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
         # append or a stall must not refresh the activity clock the
         # wedged-turn probes read.
         if outcome == "drained":
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
         logger.debug("cancel_session: wrote session/cancel notification (%s)", outcome)
     except Exception:
         logger.debug("Cancel notification failed", exc_info=True)

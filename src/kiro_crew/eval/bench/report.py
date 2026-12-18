@@ -223,6 +223,14 @@ def build(
 def _paired(run: BenchRun, results: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each provider pair, per dimension, on the queries both answered."""
     k = str(min(run.options.k, key=lambda v: abs(v - 10)))
+    # A provider's dimension with any judged query shows judge accuracy over the judged
+    # queries only (``_provider_section``), so its unjudged queries have no value here.
+    judged = {
+        (row.get("provider"), dim)
+        for row in results
+        if row.get("correct") is not None
+        for dim in row.get("dims") or []
+    }
 
     def score(row: dict[str, Any], dim: str) -> float | None:
         """The per-query value of the metric :func:`_provider_section` reports for *dim*."""
@@ -240,6 +248,8 @@ def _paired(run: BenchRun, results: Sequence[dict[str, Any]]) -> list[dict[str, 
                 return 0.0 if row["leaked"] else 1.0
             return None
         if dim in ("M9", "M10", "M11", "M12"):
+            return None
+        if (row.get("provider"), dim) in judged:
             return None
         if "r" in row and k in row["r"]:
             return float(row["r"][k]["recall_all" if dim == "M2" else "recall_any"])

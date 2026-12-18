@@ -856,6 +856,7 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: E402
     _rehydrate_title_origin,
     _rehydrate_title_refresh_mark,
     _restore_app_agent_owner,
+    _restore_created_by,
     _restore_dismissed_source_links,
     _restore_executor,
     _restore_fork_lineage,

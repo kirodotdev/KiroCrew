@@ -52,7 +52,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections.py` | The facade other specs and tests name for the section DTOs below and for the three domain owners after them: it re-exports every name they define as the same object, and defines nothing of its own. |
 | `config/sections_defaults.py` | `SectionReader`, which resolves a builder's omitted key and coercer fallback to the DTO field's declared default, and the named defaults a DTO field and a load fallback share (`DEFAULT_MODEL`, `DEFAULT_POOL_SIZE`, ...). |
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
-| `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
+| `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
@@ -1550,7 +1550,10 @@ left out, since the typed name does not load at all.
 
 `overlay_pins(*key_path)` (`loader_locations`) answers only whether the overlay sets
 a key, and `overlay_entry(*key_path)` adds the value it holds there, read the same
-best-effort way. Neither can say who wrote the entry: a person's own `config set
+best-effort way. Both read through the loader's Windows sharing-violation retry
+(`atomic_write.retry_read_sharing_window`), so a file another process holds open for
+a moment still answers; a hold that outlasts the retry still reads as "not set".
+Neither can say who wrote the entry: a person's own `config set
 --local` and an edition's boot-time seed go through the same writer. So
 `overlay_owners.overlay_pin(*key_path)` also asks the owner a downstream edition
 registered for that key (`register_overlay_owner`, an edition seam described in
@@ -6022,9 +6025,14 @@ off value rather than clamp it (a 35-day `monitoring.max_runtime_secs` runs as t
 shipped 7 days, a `monitoring.budget_notice_pct` of 100 and a
 `messaging.daily_reset_hour` of 24 as off, an `instances.tunnel_base_port` of 0 as
 7778), so a save past it would answer 200 and then run as another value. A number
-whose loader replaces only `0` (`work_ledger.remote_dispatch_memory_gb`, for one)
-declares nothing, since a declared side is inclusive, so a save of `0` there still
-runs as the default. Another number the loader clamps to a narrower range than
+whose loader runs `0` or less as the default but keeps a small value above it
+(`work_ledger.remote_dispatch_memory_gb`, `work_ledger.remote_dispatch_disk_gb`,
+`work_ledger.remote_dispatch_retire_minutes`, `instances.recover_backoff_max_secs`)
+declares `exclusive_min=0` instead, since a declared side is inclusive
+(`_declared_exclusive_mins`): its rule and `allSettings` record carry
+`exclusive_min` in place of `min`, and a save at or
+below it, or above the rule's `max`, is refused as `must be more than 0.0 and at
+most ...`. Another number the loader clamps to a narrower range than
 `10**12` (`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
 save outside the loader's range reads back clamped.
 `_SENTINEL_FLOORS` lowers the floor for an integer whose loader takes a negative

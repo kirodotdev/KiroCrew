@@ -528,9 +528,11 @@ def test_the_moved_names_keep_their_base_shapes() -> None:
 
 
 #: SHA-256 of the same ``"<name> <kind> <signature>"`` lines for the helpers of
-#: ``_FACADE_DEFS``, captured from the server module before they moved to their homes.
+#: ``_FACADE_DEFS``, captured from the server module before they moved to their homes,
+#: except ``_retake_hops_then_revive`` and ``_revive_intended_instances``, which also
+#: take the keyword-only startup budget ``max_attempts`` and ``backoff_max_secs``.
 #: The two entrypoints are left out: their ``port`` default reads ``KIROCREW_PORT``.
-_FACADE_HELPER_SHAPE_DIGEST = "0952dafb87df8d73c3c54e406f8028bf9043f91c08354f04d8a015faf2d76936"
+_FACADE_HELPER_SHAPE_DIGEST = "a5e50f3abc6d976999536b62e3044130b9e77bc9d114ff1b15293495459988ab"
 
 
 def test_the_moved_facade_helpers_keep_their_base_shapes() -> None:

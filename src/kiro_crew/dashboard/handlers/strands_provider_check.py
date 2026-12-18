@@ -53,8 +53,11 @@ def _request_for(
     base = entry["base_url"].rstrip("/")
     model = entry["models"][0]
     wire = entry["wire"]
+    # The entry's own extra headers first: their names never collide with the ones
+    # set below, which the entry rules reserve.
+    extra: dict[str, str] = dict(shape.get("headers") or {})
     if wire == "anthropic":
-        headers = {"anthropic-version": "2023-06-01"}
+        headers = {**extra, "anthropic-version": "2023-06-01"}
         if key:
             if shape.get("bearer"):
                 headers["Authorization"] = f"Bearer {key}"
@@ -77,7 +80,7 @@ def _request_for(
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         return f"{base}/v1/messages", headers, body
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    headers = {**extra, **({"Authorization": f"Bearer {key}"} if key else {})}
     if wire == "openai-chat":
         # No max_tokens: the chat session sends none, and newer OpenAI models refuse
         # it (they take only max_completion_tokens), which would fail a good entry.
@@ -262,11 +265,14 @@ async def api_strands_provider_test(request: web.Request) -> web.Response:
         )
     try:
         shape, key = await asyncio.to_thread(strands_provider_request_shape, entry)
-    except ValueError:
-        return web.json_response({"ok": False, "code": "no_key"})
+    except ValueError as exc:
+        # A header's value, not the key: the remedy names a different field.
+        code = "header_unusable" if type(exc).__name__ == "StrandsHeaderUnusable" else "no_key"
+        return web.json_response({"ok": False, "code": code})
     url, headers, body = _request_for(entry, key, shape)
     key = ""
     verdict = await _send(entry, url, headers, body)
     headers.clear()
+    shape.get("headers", {}).clear()
     logger.info("strands provider test: entry=%r code=%s", entry_id, verdict.get("code", "ok"))
     return web.json_response(verdict)

@@ -279,6 +279,47 @@ async def get_approval(
     return result
 
 
+async def decide_approval(
+    t: AsyncTransport,
+    approval_id: str,
+    body: m.ApprovalDecisionRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.Approval:
+    """Answer an approval (embed credential only)
+
+    Public, embed credential only: accepts only the embed credential, and only for the connector conversation it is bound to. A delegated credential gets 403 approval_requires_first_party. Spends no quota and returns no quota headers. The first answer wins; later ones get 409 approval_already_resolved. The owner answers (including allow_always) through the Owner approval endpoint. Proposed amendment, 2026-12-16: the owner's or a teammate's session and an internal caller get 403 approval_requires_first_party too; an approval of another conversation is 404 not_found, as one nobody raised is; a grant that no longer works is 401 token_revoked; an allow on an approval whose arguments were cut (arguments.truncated in the Owner read) is 403 approval_requires_dashboard, and deny still works. The gateway takes the credential only in the X-Crew-Embed-Credential header, only from a page on its own origin, on the same machine, and records the answer as the owner's with via embed. It sets no cookie: a cookie of a loopback host is sent to every port of that host, so an app's own server on this machine would receive it.
+    """
+    result: m.Approval = await t.call(
+        "POST",
+        "/v1/crew/approvals/{approval_id}/decision",
+        path_params={"approval_id": approval_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["header:X-Crew-Embed-Credential"],
+        ok={200: m.Approval},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_artifacts(
     t: AsyncTransport,
     *,
@@ -777,7 +818,7 @@ async def list_chat_items(
 ) -> m.ChatItemList:
     """Read one chat's messages and tool calls, paged
 
-    Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284).
+    Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting.
     """
     result: m.ChatItemList = await t.call(
         "GET",
@@ -986,6 +1027,45 @@ async def search_knowledge(
         body_kind="json",
         auth=["bearer"],
         ok={200: m.KnowledgeResult},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def search_memory(
+    t: AsyncTransport,
+    body: m.RecallRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.RecallResult:
+    """Memory recall (off by default)
+
+    Needs the entitlements memory.read and memory.global, the scope memory:read and the grant's memory_global=true. Recall reads only Global memory, so without memory.global the answer is 403 entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global off on the grant, 403 insufficient_scope. Recall never reads a Bot's private memory. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-16: (1) The machine owner may call it, and so may a delegated credential that holds both entitlements, the scope and the switch; the switch is read from the grant on every call, so dropping memory.global, a pause or a revoke stops the next call. (2) It runs the recall the dashboard runs on Global memory, with no session or project, and answers at most limit rows of its facts and episodes, best first; lessons, memory files and a memory provider's rows are not returned. A query that matches nothing is 200 with an empty results. (3) A row carries text, source, which is fact or episode and never where the memory came from, and score. The text of a fact or summary that holds a credential, including one inside a link, is withheld whole as [REDACTED: withheld memory], and a row the recall cut short is [REDACTED: truncated memory]; other text and links come back as stored. (4) The query is not written to any log or audit row, and a recall from the Crew API counts as no use of a memory. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a recall changes nothing. (7) Global memory that is not ready, a recall that fails or one past the recall deadline is 503 instance_unavailable.
+    """
+    result: m.RecallResult = await t.call(
+        "POST",
+        "/v1/crew/memory/recall",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.RecallResult},
         errors={
             400: m.Error,
             401: m.Error,
@@ -1774,6 +1854,132 @@ async def create_entry_token(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+async def list_workflow_runs(
+    t: AsyncTransport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+) -> m.WorkflowRunList:
+    """List workflow runs started by this grant
+
+    Proposed, 2026-12-16. Newest first. The machine owner lists every run this gateway holds. List rows carry no result; read the run for it.
+    """
+    result: m.WorkflowRunList = await t.call(
+        "GET",
+        "/v1/crew/workflows/runs",
+        path_params={},
+        query={"after": after, "limit": limit},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.WorkflowRunList},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def create_workflow_run(
+    t: AsyncTransport,
+    body: m.CreateWorkflowRunRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.WorkflowRun:
+    """Start a workflow run
+
+    Only saved workflows the user marked "allow third parties". Spends credits and runs several agents in parallel; watched by the gateway's monitor. Proposed, 2026-12-16. (1) The machine owner may start any saved workflow by its slug or id. A delegated credential needs the entitlement workflows.run and the scope workflows:run, and may start only a saved Python workflow whose current revision the owner allowed for apps; the owner allows the revision current at that moment, so a later revision is not allowed until the owner allows it again. Any other workflow is 404 not_found, the answer a name no workflow has. (2) A body field the request does not name, an empty workflow, args that are not an object, input that is not a string and any budget_total field (null included) are 400 invalid_request with param naming the field; budget_total is not served yet; a body over 1 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (3) An app's run reads and writes no memory, regardless of the grant's memory setting; it is not kept across a gateway restart, and its id then answers 404. (4) A run starts at once or is refused, so queued is never served. (5) When the grant is revoked or paused, its running runs are cancelled. (6) Idempotency-Key is honoured. (7) The grant quota is not served yet. (8) An owner starting a saved task-plan workflow while Task Runner is off receives 409 app_disabled with the service's refusal message.
+    """
+    result: m.WorkflowRun = await t.call(
+        "POST",
+        "/v1/crew/workflows/runs",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={202: m.WorkflowRun},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def get_workflow_run(
+    t: AsyncTransport,
+    run_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.WorkflowRun:
+    """Read status and result
+
+    Proposed, 2026-12-16. A delegated credential reads only the runs its own grant started; the machine owner reads every run. Any other id is 404 not_found. A paused run reads running; result is sent once the run finished, error once it failed or was cancelled; usage is null.
+    """
+    result: m.WorkflowRun = await t.call(
+        "GET",
+        "/v1/crew/workflows/runs/{run_id}",
+        path_params={"run_id": run_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.WorkflowRun},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def cancel_workflow_run(
+    t: AsyncTransport,
+    run_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.WorkflowRun:
+    """Cancel a workflow run
+
+    Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is the run as it reads then; a run that had ended answers unchanged. Idempotency-Key is accepted and not used.
+    """
+    result: m.WorkflowRun = await t.call(
+        "POST",
+        "/v1/crew/workflows/runs/{run_id}/cancel",
+        path_params={"run_id": run_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.WorkflowRun},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

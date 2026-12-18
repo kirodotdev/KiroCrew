@@ -152,6 +152,8 @@ describe('pages/chat/page owners', () => {
       'useBusyTurnControls',
       'useJumpMark',
       'useTranscriptPins',
+      'useEndJumpOnScroll',
+      'useReaderScrollBy',
       'useTranscriptJumps',
       'useReplyUnreadMark',
       'useTranscriptRendering',

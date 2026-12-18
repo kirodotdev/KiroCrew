@@ -228,6 +228,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _attempt_usage,
         _billing_stat_holders,
         _billing_stats,
+        _interaction_request_fields,
         _provider_label,
         _sum_usage,
         provider_last_turn_usage,
@@ -264,6 +265,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LLMProvider,
         TurnUsage,
         advertised_model_ids,
+        merge_request_ids,
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401

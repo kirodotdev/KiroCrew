@@ -182,8 +182,8 @@ describe('notification panel navigation leave guard', () => {
     openBell()
     // The detail panel takes its own `navigate`, so wiring the bell's footer
     // says nothing about it: every button in here is a separate exit.
-    fireEvent.click(await screen.findByText('Backup finished'))
-    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }))
+    fireEvent.click(await screen.findByText('Backup finished', {}, LAZY_ROUTE_CHUNK))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }, LAZY_ROUTE_CHUNK))
     expect(confirmSpy).toHaveBeenCalled()
     expect(draftValue()).toBe('half-written prompt')
     expect(screen.queryByTestId('schedule-page')).toBeNull()
@@ -195,8 +195,8 @@ describe('notification panel navigation leave guard', () => {
     await paneReady()
     typeDraft('half-written prompt')
     openBell()
-    fireEvent.click(await screen.findByText('Backup finished'))
-    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }))
+    fireEvent.click(await screen.findByText('Backup finished', {}, LAZY_ROUTE_CHUNK))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }, LAZY_ROUTE_CHUNK))
     await waitFor(() => expect(screen.getByTestId('schedule-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
   it('asks the gateway to mark an opened note read ONCE, even when the ack is refused', async () => {
@@ -211,7 +211,7 @@ describe('notification panel navigation leave guard', () => {
     renderDashboard(store)
     await paneReady()
     openBell()
-    fireEvent.click(await screen.findByText('Backup finished'))
+    fireEvent.click(await screen.findByText('Backup finished', {}, LAZY_ROUTE_CHUNK))
     await waitFor(() => expect(mockAckNotification).toHaveBeenCalledTimes(1))
     // Let the rejection land and any re-render settle.
     await waitFor(() => expect(store.getState().notifications.items[0].acked).toBe(false))

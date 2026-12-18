@@ -450,8 +450,11 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
   )
 }
 
-/** The row of file cards, drawn above the message text like the composer tray. */
-const CARD_ROW = 'flex flex-wrap gap-2 my-1 first:mt-0 last:mb-0'
+/** The row of file cards, drawn above the message text like the composer tray.
+ *  `justify-end` lines the cards up at the end edge, where a sent image sits
+ *  (`ms-auto` in ImgWithFallback), so one message's attachments share an edge.
+ *  A flex row's main axis follows the writing direction, so this is RTL-correct. */
+const CARD_ROW = 'flex flex-wrap justify-end gap-2 my-1 first:mt-0 last:mb-0'
 
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
