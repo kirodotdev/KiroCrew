@@ -88,13 +88,11 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
         targets |= {anchor(home_real, entry) for entry in home_dirs}
     if roots.logical_home.casefold() != home.casefold():
         targets |= {anchor(roots.logical_home, entry) for entry in home_dirs}
+    # Git's home: its own leaves, lexical here; their resolved forms ride on the roots.
     floor = [entry for entry in paths_targets._GIT_HOME_LEAVES if entry in home_dirs]
     for git_home in roots.git_home:
         targets |= {anchor(git_home, entry) for entry in floor}
-    for entry in floor if roots.git_home else ():
-        full_real = resolve(os.path.join(roots.git_home[-1], *segments(entry)))
-        if full_real is not None:
-            targets.add(full_real.casefold())
+    targets |= {real.casefold() for entry, real in roots.git_home_leaves if entry in floor}
     if roots.crew_home:
         for entry in home_dirs:
             for prefix in paths_lists._CREW_HOME_PREFIXES:
@@ -201,10 +199,12 @@ def test_a_git_for_windows_home_builds_the_reference_set(monkeypatch, tmp_path):
     assert roots.git_home
     sets = _assert_same_set(roots)
     assert str(git_home / ".ssh").casefold() in sets["read"]
-    # Only the read floor and publish-artifact parents, never a write-only row.
-    write_only = set(paths_lists._WRITE_PROTECTED_HOME_PATHS) - set(paths_targets._GIT_HOME_LEAVES)
-    assert write_only
-    for entry in write_only:
+    # Only Git's own leaves: every other floor or write row stays unanchored there.
+    others = (
+        set(paths_lists._SENSITIVE_HOME_DIRS) | set(paths_lists._WRITE_PROTECTED_HOME_PATHS)
+    ) - set(paths_targets._GIT_HOME_LEAVES)
+    assert ".docker/config.json" in others
+    for entry in others:
         assert str(git_home.joinpath(*entry.split("/"))).casefold() not in sets["write"]
 
 

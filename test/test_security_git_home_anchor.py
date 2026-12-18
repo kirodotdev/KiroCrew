@@ -138,6 +138,38 @@ def test_a_git_home_stall_is_reported_as_a_root_stall(homes, monkeypatch) -> Non
     assert info.value.prefix == paths._stall_prefix(str(git_home))
 
 
+def test_only_gits_own_files_are_guarded_under_git_home(homes, monkeypatch) -> None:
+    """Other floor rows under Git's home, such as a Docker config, stay readable."""
+    _profile, git_home = homes
+    docker = git_home / ".docker" / "config.json"
+    docker.parent.mkdir()
+    docker.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(git_home))
+    assert not security.is_sensitive_path(str(docker))
+    masked = set(paths.sandbox_credential_targets())
+    assert not any(str(p) in masked for p in (docker, docker.parent))
+    assert _covered(git_home) == [True, True, True]
+
+
+def test_the_target_build_never_touches_git_home(homes, monkeypatch) -> None:
+    """Git's leaves resolve in Git's home's own call, so a hang there never charges $HOME."""
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    real = paths._realpaths_or_none
+    batches: list[list[str]] = []
+
+    def recording(batch: list[str]) -> list[str | None]:
+        batches.append(list(batch))
+        return real(batch)
+
+    monkeypatch.setattr(paths, "_realpaths_or_none", recording)
+    assert security.is_sensitive_path(str(git_home / ".netrc"))
+    assert not security.is_sensitive_path(str(profile / "notes.txt"))
+    for batch in batches:
+        if batch[0] != str(git_home):
+            assert not any(p.startswith(str(git_home)) for p in batch), batch
+
+
 def test_a_relative_home_adds_no_root(homes, monkeypatch) -> None:
     profile, _git_home = homes
     monkeypatch.setenv("HOME", "githome")

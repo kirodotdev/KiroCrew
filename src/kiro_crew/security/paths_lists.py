@@ -1536,3 +1536,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
     f"{prefix}/panel-templates"
     for prefix in _CREW_HOME_PREFIXES
 ]
+
+
+#: The entries anchored under Git for Windows' home: the files Git itself reads
+#: there, its credential store, ``.netrc`` and SSH keys, and nothing else.
+_GIT_HOME_LEAVES = (".git-credentials", ".netrc", ".ssh")
