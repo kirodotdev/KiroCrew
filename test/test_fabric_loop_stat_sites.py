@@ -1,0 +1,182 @@
+"""With the runtime fabric on, these sites stat or read the store off the event loop.
+
+Each test records the thread every stat or read runs on and asserts none ran on the
+loop's own thread, and that the caller's answer is the one the read on the loop gave:
+for a bound key, an unbound key, an unreadable store and a key the store refuses.
+Covers ``fabric_runtime_session_setup.ensure_joined_folder`` (the workspace root's
+read), ``worker_recovery.stop_waits`` and ``hold_instead_of_sleep`` (``is_bound``) and
+the batch dispatch route's board (``work_ledger.conductor_dir``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from test_batch_dispatch_guidance import _ACCEPT, CONDUCTOR, _gateway, _post  # noqa: F401
+
+from kiro_crew import work_ledger
+from kiro_crew.acp.fabric_runtime_session_setup import ensure_joined_folder
+from kiro_crew.config import loader_locations
+from kiro_crew.dashboard import worker_recovery as wr
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+KEYS = ["bound", "unbound", "unreadable", "refused"]
+
+
+def _recording_binding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str) -> list[int]:
+    """``work_ledger.binding_path`` for one *kind* of key, noting each call's thread."""
+    threads: list[int] = []
+    (tmp_path / "bound").write_text("{}", encoding="utf-8")
+
+    def _path(_key: str) -> Path:
+        threads.append(threading.get_ident())
+        if kind == "unreadable":
+            raise OSError("store unreadable")
+        if kind == "refused":
+            raise work_ledger.WorkLedgerError("refused key", code="invalid_value")
+        return tmp_path / kind
+
+    monkeypatch.setattr(work_ledger, "binding_path", _path)
+    return threads
+
+
+# -- M1: the joined folder's workspace root read ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "where, made", [("crew", True), ("elsewhere", False), ("unreadable", False)]
+)
+def test_the_joined_folder_reads_the_root_off_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, made: bool
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    threads: list[int] = []
+
+    def _root(create: bool = True) -> Path:
+        threads.append(threading.get_ident())
+        if where == "unreadable":
+            raise OSError("no workspace root")
+        return root
+
+    monkeypatch.setattr(loader_locations, "workspace_root", _root)
+    folder = (root if where == "crew" else tmp_path / "persons-own") / "cron_job"
+    asyncio.run(ensure_joined_folder(SimpleNamespace(_work_dir=str(tmp_path / "founder")), folder))
+    assert folder.is_dir() is made
+    assert threads and threading.get_ident() not in threads
+
+
+def test_the_founder_s_own_folder_reads_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loader_locations, "workspace_root", pytest.fail)
+    asyncio.run(ensure_joined_folder(SimpleNamespace(_work_dir=str(tmp_path)), tmp_path))
+
+
+# -- M2: is_bound at a Stop on an idle chat and at a throttle hold -----------------
+
+
+@pytest.mark.parametrize("kind", KEYS)
+def test_a_stop_on_an_idle_chat_stats_the_binding_off_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    threads = _recording_binding(monkeypatch, tmp_path, kind)
+    told: list[tuple[str, str]] = []
+    tasks: list[asyncio.Task[Any]] = []
+    monkeypatch.setattr(wr, "_track", lambda _state, task: tasks.append(task))
+    monkeypatch.setattr(wr, "_session_key", lambda slot: slot.session_key)
+
+    async def _resume(self: Any, name: str, reason: str, *_a: Any) -> None:
+        told.append((name, reason))
+
+    monkeypatch.setattr(wr._Recovery, "_resume", _resume)
+    slot = SimpleNamespace(key="s", session_key="chat-1-1", _turns_started=1, messages=[])
+
+    async def main() -> Any:
+        answer = wr.recovery(SimpleNamespace()).stop_waits(slot, False)
+        await asyncio.gather(*tasks)
+        return answer
+
+    assert asyncio.run(main()) is None
+    assert told == ([("s", "stopped")] if kind == "bound" else [])
+    assert threads and threading.get_ident() not in threads
+
+
+@pytest.mark.parametrize("kind", KEYS)
+def test_a_throttle_hold_stats_the_binding_off_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    threads = _recording_binding(monkeypatch, tmp_path, kind)
+    turn = SimpleNamespace(
+        state=SimpleNamespace(), session_key="chat-1-1", slot=SimpleNamespace(key="s")
+    )
+    held = asyncio.run(wr.hold_instead_of_sleep(turn, 1.0))
+    assert held is (kind == "bound")
+    assert ("s" in wr.recovery(turn.state).holds) is held
+    assert threads and threading.get_ident() not in threads
+
+
+# -- M4: the batch dispatch route's board ------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["ok", "unreadable", "refused"])
+def test_the_batch_route_finds_its_board_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The board is the first ``conductor_dir`` after the batch's ids are minted: that
+    call is the one made to fail, so the failure is the route's own board read's."""
+    real, mint, threads, armed = work_ledger.conductor_dir, work_ledger.mint_item_id, [], [False]
+
+    def _mint() -> str:
+        armed[0] = True
+        return mint()
+
+    def _board(key: str) -> Path:
+        threads.append(threading.get_ident())
+        if armed[0] and kind != "ok":
+            raise (
+                OSError("store unreadable")
+                if kind == "unreadable"
+                else work_ledger.WorkLedgerError("refused key", code="invalid_value")
+            )
+        return real(key)
+
+    assert _post("/api/work-ledger/record", {"action": "goal", "goal": "g"})[0] == 200
+    monkeypatch.setattr(work_ledger, "conductor_dir", _board)
+    monkeypatch.setattr(work_ledger, "mint_item_id", _mint)
+    body = {"title": "w {{n}}", "acceptance": _ACCEPT, "agent": "kirocrew-worker"}
+    body |= {"seed": "do {{n}}", "items": [{"n": "1"}]}
+    if kind == "ok":
+        status, answer = _post("/api/work-ledger/dispatch", body)
+        assert status == 200 and answer["created"] == 1, answer
+    else:
+        error = OSError if kind == "unreadable" else work_ledger.WorkLedgerError
+        with pytest.raises(error):
+            _post("/api/work-ledger/dispatch", body)
+    assert threads and threading.get_ident() not in threads
+
+
+# -- A5: the watch route's module loads at its first request, not at boot ----------
+
+
+@pytest.mark.asyncio
+async def test_the_watch_route_answers_on_and_loads_its_module_on_first_request() -> None:
+    """On, the route is registered and its handler answers (a bare app's caller is not
+    internal: 403 from the handler, not the router's 404). Whether registering loads
+    the module is pinned in a fresh interpreter (``test_runtime_fabric_routes_off``)."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import server
+
+    app = web.Application()
+    server._register_mcp_routes(app)
+    async with TestClient(TestServer(app)) as client:
+        reply = await client.post("/api/agent-ask/watch", json={"asks": []})
+        assert (reply.status, (await reply.json())["code"]) == (403, "internal_callers_only")

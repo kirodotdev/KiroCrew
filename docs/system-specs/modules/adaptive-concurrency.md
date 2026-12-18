@@ -702,7 +702,7 @@ retry, and this pause with a person's cap cut in place of an agent throttle's lo
 level) until that last claim ends. Only three kinds are ever held: a sub-agent's or workflow step's
 key (`runtime_spread.is_busy_key`), a session running the Bot worker agent now
 (`kas_projected_agent == MATE_WORKER_AGENT`), or a work-item-bound session (a stat of
-its binding, run last). The hold point asks the kind before `takes_return`, so a turn
+its binding, run last and in a worker thread, never on the loop). The hold point asks the kind before `takes_return`, so a turn
 of any other kind never joins the line or the width's count, and asks it only of a turn
 `could_take` (memory only) says the budget could take: an agent turn back from a park
 and not in a retry. A person's or a conductor's turn, and one that never parked, pays

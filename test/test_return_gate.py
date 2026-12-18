@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -791,15 +792,42 @@ async def test_a_binding_written_in_the_data_home_is_read_by_the_real_functions(
 
 
 def test_a_wrong_name_in_the_binding_read_is_not_read_as_unbound(monkeypatch):
-    from kiro_crew.acp import session_handle_kas
+    from kiro_crew import turn_class
 
     def _broken(_key):
         raise AttributeError("renamed")
 
     monkeypatch.setattr("kiro_crew.work_ledger.binding_path", _broken)
-    handle = SimpleNamespace(kas_projected_agent="")
     with pytest.raises(AttributeError):
-        session_handle_kas._held_kind(handle, "r-5")
+        turn_class.holds_binding("r-5")
+
+
+@pytest.mark.parametrize(
+    "binding, held",
+    [("bound", True), ("unbound", False), ("unreadable", False), ("refused", False)],
+)
+@pytest.mark.asyncio
+async def test_the_binding_stat_of_a_returned_turn_runs_off_the_loop(
+    held_budget, monkeypatch, tmp_path, binding, held
+):
+    """The ``postToolUse`` list's binding stat runs in a worker thread, never on the loop,
+    and the hold it decides is the one the stat on the loop decided."""
+    from kiro_crew import work_ledger
+
+    loop_thread, threads = threading.get_ident(), []
+    (tmp_path / "bound").write_text("{}")
+
+    def _path(_key):
+        threads.append(threading.get_ident())
+        if binding == "unreadable":
+            raise OSError("store unreadable")
+        if binding == "refused":
+            raise work_ledger.WorkLedgerError("refused key", code="invalid_value")
+        return tmp_path / binding
+
+    monkeypatch.setattr("kiro_crew.work_ledger.binding_path", _path)
+    assert _held(await _returned_handle(held_budget, agent="kirocrew-worker")) is held
+    assert threads and loop_thread not in threads
 
 
 @pytest.mark.asyncio

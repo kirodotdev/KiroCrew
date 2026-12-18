@@ -368,7 +368,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     # item, and retry_unbound starts only items, so it is never dispatched.
     minted = {i: work_ledger.mint_item_id() for i, p in enumerate(specs) if not isinstance(p, str)}
     batch_id = work_ledger.mint_item_id().replace("it_", "b_")
-    board = work_ledger.conductor_dir(key)
+    board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # an lstat: off the loop
     if minted:
         planned_specs = {minted[i]: specs[i] for i in minted}
         await asyncio.to_thread(batch.store_specs, board, batch_id, template, planned_specs)

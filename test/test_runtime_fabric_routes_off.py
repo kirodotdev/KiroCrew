@@ -149,7 +149,8 @@ async def test_the_fabric_routes_are_unknown_paths_off(fabric):
 
 
 #: Registers main's route table in a fresh interpreter and prints what the fabric
-#: added there: the watch handler's module, and the worker-seed startup hook.
+#: added there: the watch handler's module (loaded at its first request, so never
+#: here), and the worker-seed startup hook.
 _FRESH_REGISTER = """
 import sys
 from aiohttp import web
@@ -164,7 +165,8 @@ print(any(getattr(h, "__module__", "") == "kiro_crew.dashboard.quiet_workers" fo
 @pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
 def test_route_registration_imports_and_hooks_no_fabric_work_off(on, tmp_path):
     """Off, registering the table imports no fabric handler module and appends no
-    fabric startup hook: both are boot work main does not have."""
+    fabric startup hook: both are boot work main does not have. On, the watch route's
+    module is not imported either (``_deferred``): only the hook is added."""
     import os
     import subprocess
     import sys
@@ -182,4 +184,4 @@ def test_route_registration_imports_and_hooks_no_fabric_work_off(on, tmp_path):
         timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert res.returncode == 0, res.stderr
-    assert res.stdout.split() == [str(on), str(on)]
+    assert res.stdout.split() == ["False", str(on)]
