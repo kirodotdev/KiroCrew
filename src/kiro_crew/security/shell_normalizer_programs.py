@@ -13,9 +13,9 @@ from __future__ import annotations
 import re
 
 #: Interpreter names that accept ``-m <module>``. Versioned spellings (``python3``,
-#: ``python3.12``) and the Windows launcher included; ``.exe`` is stripped by
-#: ``_program_basename`` before this is applied.
-_PYTHON_PROGRAM_RE = re.compile(r"\Apy(?:thon)?[0-9.]*(?:\.exe)?\Z")
+#: ``python3.12``), the Windows launcher and the windowed ``pythonw`` / ``pyw`` included;
+#: ``.exe`` is stripped by ``_program_basename`` before this is applied.
+_PYTHON_PROGRAM_RE = re.compile(r"\Apy(?:thon)?[0-9.]*w?(?:\.exe)?\Z")
 
 
 #: Interpreter flags that consume the NEXT token as their operand. Their operand must be
