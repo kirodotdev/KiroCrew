@@ -391,8 +391,9 @@ export function parseReminder(input: string, now: Date, fallbackText = 'Reminder
   const text = cleanText(original, spans) || fallbackText
 
   // A typed time that is not one ("13pm") must be corrected, whatever else the
-  // text schedules; no default, interval or delay may stand in for it.
-  if (hasOutOfRangeMeridiem(masked.join(''))) {
+  // text schedules; no default, interval or delay may stand in for it. A valid
+  // clock in the same text wins ("at 9am ... iPhone 13 PM").
+  if (!findClock(masked.join('')) && hasOutOfRangeMeridiem(masked.join(''))) {
     return { text, fireAt: null, recurrence: null, needsSchedule: true }
   }
 
