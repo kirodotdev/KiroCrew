@@ -659,6 +659,8 @@ class DashboardConfig:
             "off. Takes effect on the next create; no restart. Read only with the "
             "runtime_fabric feature preview on; with it off the window is a fixed 20, "
             "every create counts, and a create past it is refused.",
+            min=0,
+            max=10_000,
         ),
     )
     import_agent_files: bool = field(

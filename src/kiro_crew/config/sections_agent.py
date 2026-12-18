@@ -1515,6 +1515,8 @@ class AgentConfig:
             "run with no concurrency of its own runs at once; the rest wait in line. "
             "Bounded by the gateway's agent budget. Clamped to 1..256. With it off, "
             "this setting is not read.",
+            min=1,
+            max=256,
         ),
     )
     workflow_run_timeout_secs: int = field(

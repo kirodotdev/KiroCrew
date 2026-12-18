@@ -534,6 +534,8 @@ class WorkLedgerConfig:
             "10 min. A worker's own report starts its count again; for a chat, a completed "
             "turn or the person's message does. A restart does not. Clamped to 1-20. "
             "Read at each try. Used only with the runtime_fabric feature preview on.",
+            min=AUTO_RESUME_TRIES_MIN,
+            max=AUTO_RESUME_TRIES_MAX,
         ),
     )
     remote_dispatch: bool = field(
