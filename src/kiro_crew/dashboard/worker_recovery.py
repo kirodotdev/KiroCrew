@@ -1141,7 +1141,10 @@ async def resume_after_start(state: Any) -> None:
     from kiro_crew.dashboard import transient_resume, work_dispatch_batch
 
     # One classification, off the loop, for both paths below.
-    flags = await asyncio.to_thread(lambda: [is_bound(key) for _, key in names])
+    try:
+        flags = await asyncio.to_thread(lambda: [is_bound(key) for _, key in names])
+    except Exception:  # noqa: BLE001 - the hop failed: classify here, so no chat loses its resume
+        flags = [is_bound(key) for _, key in names]
     bound = [n for n, f in zip(names, flags) if f]
     unbound = [n for n, f in zip(names, flags) if not f]
     # Its own task: neither it nor the steps below can stop or delay the other.

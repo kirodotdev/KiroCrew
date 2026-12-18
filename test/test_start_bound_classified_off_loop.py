@@ -7,13 +7,18 @@ import asyncio
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.dashboard import chat_resume_all, transient_resume, work_dispatch_batch
 from kiro_crew.dashboard import worker_recovery as wr
 
 N = 6
 
 
-def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(monkeypatch) -> None:
+@pytest.mark.parametrize("hop_fails", [False, True])
+def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
+    monkeypatch, hop_fails: bool
+) -> None:
     monkeypatch.setattr("kiro_crew.edition_locks.runtime_fabric_on", lambda: True)
     names = [(f"chat-{i}", f"key-{i}") for i in range(N)]
     slots = [(name, SimpleNamespace(key=name)) for name, _ in names]
@@ -53,6 +58,17 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(monkeypatch
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", start_pass)
     monkeypatch.setattr(transient_resume, "reschedule_after_start", resched)
 
+    real_to_thread = asyncio.to_thread
+    hops: list[int] = []
+
+    async def to_thread(fn, *args, **kwargs):
+        hops.append(1)
+        if hop_fails and len(hops) == 1:  # the classification hop
+            raise RuntimeError("no thread")
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(wr.asyncio, "to_thread", to_thread)
+
     async def run() -> None:
         loop_thread.append(threading.get_ident())
         state = SimpleNamespace(_slots={})
@@ -63,7 +79,7 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(monkeypatch
 
     asyncio.run(run())
     assert len(checked) == N  # once per worker, not once per path
-    assert all(tid != loop_thread[0] for _, tid in checked)
+    assert hop_fails or all(tid != loop_thread[0] for _, tid in checked)
     assert scheduled == ["chat-0", "chat-2", "chat-4"]
     assert unbound_seen == [[("chat-1", "key-1"), ("chat-3", "key-3"), ("chat-5", "key-5")]]
 
