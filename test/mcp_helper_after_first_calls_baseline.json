@@ -297,6 +297,7 @@
    "kiro_crew.cron_script_paths",
    "kiro_crew.cron_script_procs",
    "kiro_crew.cron_script_redaction",
+   "kiro_crew.cron_script_verified",
    "kiro_crew.cron_service",
    "kiro_crew.cron_service.auto_vouch",
    "kiro_crew.cron_service.claims",

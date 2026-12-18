@@ -21,7 +21,7 @@ describe('DashboardRefreshBar', () => {
   })
 
   it('a teammate sees the ages with no button and no owner-only step', async () => {
-    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
       sources: [source('ci'), source('alarms', { off: true })],
       wait_s: 0,

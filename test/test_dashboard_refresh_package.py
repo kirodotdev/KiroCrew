@@ -9,6 +9,7 @@ import pytest
 
 from kiro_crew.artifact_store import dashboard_package as pkg
 from kiro_crew.artifact_store.model import ArtifactValidationError
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SCRIPT = "def refresh(ctx):\n" '    ctx.crew_log_append("ci", {"state": "green"}, max_age_s=1200)\n'
 
@@ -51,6 +52,7 @@ def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
     [
         ({"type": "c i", "every_min": 10, "script": SCRIPT}, "custom record type"),
         ({"type": "app__ci", "every_min": 10, "script": SCRIPT}, "reserved for app records"),
+        ({"type": github_classic(), "every_min": 10, "script": SCRIPT}, "credential"),
         ({"type": "ci", "every_min": 1, "script": SCRIPT}, "every_min"),
         ({"type": "ci", "every_min": True, "script": SCRIPT}, "every_min"),
         ({"type": "ci", "every_min": 10, "script": "def other(ctx):\n    pass\n"}, "def refresh"),

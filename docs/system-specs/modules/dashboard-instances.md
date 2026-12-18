@@ -133,7 +133,9 @@ under `refresh`. The state read is gated like the page read (owner or relay team
 and a record written by a retired job keeps its data but not its failure.
 Syncs of one Bot run one at a time, each reading the version in force inside its lock,
 so the later of two transitions installs the newer version. Types that differ only in
-case are refused, since their files would collide on a case-insensitive disk. The sync is
+case are refused, since their files would collide on a case-insensitive disk. A type the
+credential redactor would rewrite is refused too, since types are served to the page's
+readers and name its jobs; the state read scrubs each type as it does the label. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
 jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
 right now keeps its jobs, and a pinned page that cannot be read changes no job), and deleting a Bot removes its jobs with its goal

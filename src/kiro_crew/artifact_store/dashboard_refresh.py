@@ -109,6 +109,16 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
                 "ctx.crew_log_append(type, ...) takes",
             )
         assert isinstance(type_name, str)  # custom_type_name_ok holds only for a str
+        # A type is served to the page's readers and named in its job: one the
+        # credential redactor would rewrite is refused, as a field name is, and the
+        # refusal names it by its redacted spelling.
+        from kiro_crew.platform.context import redact_via_context
+        from kiro_crew.security import refuses
+
+        if refuses(type_name, redact_via_context):
+            raise _refuse(
+                f"{path}.type", f"{redact_via_context(type_name)!r} is shaped like a credential"
+            )
         if "__" in type_name:
             # The record door refuses it too: '__' spells an installed app's key.
             raise _refuse(f"{path}.type", "must not contain '__', reserved for app records")
