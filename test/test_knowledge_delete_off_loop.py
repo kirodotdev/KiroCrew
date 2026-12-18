@@ -305,7 +305,9 @@ async def test_finalizer_runs_even_when_cancelled_while_queued():
 
 
 @pytest.mark.asyncio
-async def test_duplicate_gate_reingests_when_the_holder_vanishes_before_the_lock(tmp_path):
+async def test_duplicate_gate_reingests_when_the_holder_vanishes_before_the_lock(
+    tmp_path, monkeypatch
+):
     """A holder deleted between the probe and the write lock must not dedupe.
 
     The gate reads a holder and makes the target depend on it, so both steps are one
@@ -352,7 +354,9 @@ async def test_duplicate_gate_reingests_when_the_holder_vanishes_before_the_lock
             return []
 
         store.find_doc_by_content_hash = probe  # type: ignore[method-assign]
-        store.find_doc_holders_by_content_hash = vanished  # type: ignore[method-assign]
+        monkeypatch.setattr(
+            "kiro_crew.knowledge.ingestion._doc_holders_by_content_hash", vanished
+        )
 
         job = await pipeline.ingest_text("shared body", title="T",
                                          source_id=target, old_item_ids=[])

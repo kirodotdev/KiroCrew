@@ -60,30 +60,6 @@ def find_doc_by_content_hash(
     return dict(row) if row else None
 
 
-def find_doc_holders_by_content_hash(
-    self: KnowledgeStore, content_hash: str, exclude_source_id: str | None = None
-) -> list[dict]:
-    """Every source holding this exact content, first-written first.
-
-    The rows :func:`find_doc_by_content_hash` picks its first from, one per
-    source, so a caller can pass over a holder it may not attach to (another
-    audience's copy) and reach the next one.
-    """
-    if not content_hash:
-        return []
-    sql = (
-        "SELECT i.source_id, s.source_type, s.name AS source_name "
-        "FROM items i JOIN sources s ON s.id = i.source_id "
-        "WHERE i.content_hash = ?"
-    )
-    params: list[str] = [content_hash]
-    if exclude_source_id:
-        sql += " AND i.source_id != ?"
-        params.append(exclude_source_id)
-    sql += " GROUP BY i.source_id ORDER BY MIN(i.rowid)"
-    return [dict(r) for r in self.db.execute(sql, tuple(params)).fetchall()]
-
-
 def _now_stamp() -> str:
     """Local time with its offset, so the stamp names one instant even in a repeated hour.
 

@@ -370,6 +370,28 @@ def _summary_shaped(value: object) -> bool:
     return isinstance(value, dict) and not _SUMMARY_PAYLOAD_KEYS.isdisjoint(value)
 
 
+def _doc_holders_by_content_hash(
+    store: KnowledgeStore, content_hash: str, exclude_source_id: str | None = None
+) -> list[dict]:
+    """Every source holding this exact content, first-written first.
+
+    The rows ``find_doc_by_content_hash`` picks its first from, one per source,
+    so the duplicate gate can pass over a holder it may not join (another
+    audience's copy) and reach the next one.
+    """
+    sql = (
+        "SELECT i.source_id, s.source_type, s.name AS source_name "
+        "FROM items i JOIN sources s ON s.id = i.source_id "
+        "WHERE i.content_hash = ?"
+    )
+    params: list[str] = [content_hash]
+    if exclude_source_id:
+        sql += " AND i.source_id != ?"
+        params.append(exclude_source_id)
+    sql += " GROUP BY i.source_id ORDER BY MIN(i.rowid)"
+    return [dict(r) for r in store.db.execute(sql, tuple(params)).fetchall()]
+
+
 class IngestionPipeline:
     """Orchestrates: read file -> chunk -> extract entities -> store."""
 
@@ -513,8 +535,8 @@ class IngestionPipeline:
             # None left (vanished between the probe and the lock, or none for
             # this audience): fall through to a normal ingest.
             holder_items = None
-            for holder in self.store.find_doc_holders_by_content_hash(
-                    content_hash, exclude_source_id=source_id):
+            for holder in _doc_holders_by_content_hash(
+                    self.store, content_hash, exclude_source_id=source_id):
                 if self._outranks_holder(source_id, str(holder.get("source_type") or "")):
                     continue
                 items = [row["id"] for row in self.store.db.execute(

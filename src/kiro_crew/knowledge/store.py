@@ -638,7 +638,6 @@ class KnowledgeStore:
 
     # Item rows and deletes: ``kiro_crew.knowledge.store_parts.item_rows``.
     find_doc_by_content_hash = _item_rows.find_doc_by_content_hash
-    find_doc_holders_by_content_hash = _item_rows.find_doc_holders_by_content_hash
     add_item = _item_rows.add_item
     get_item = _item_rows.get_item
     _serialize_item = staticmethod(_item_rows._serialize_item)

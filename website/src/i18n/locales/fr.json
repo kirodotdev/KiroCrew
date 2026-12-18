@@ -22643,7 +22643,7 @@
     "copy_reason_restored": "Arrêtée : la mémoire de {{store}} a été restaurée depuis une sauvegarde. Copie à nouveau pour continuer.",
     "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer.",
     "knowledge_docs_failed": "Impossible de lire les sources Knowledge de ce Bot.",
-    "knowledge_docs": "Connaissances de ce Bot: {{formatted}}"
+    "knowledge_docs": "Connaissances de ce Bot : {{formatted}}"
   },
   "uiLocations": {
     "description": {
