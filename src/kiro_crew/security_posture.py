@@ -439,6 +439,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "subagent_manager/admission/gate.py",
         "subagent_manager/continuation.py",
         "subagent_manager/monitoring.py",
+        "subagent_manager/orphan_notice_fields.py",
         "subagent_manager/run.py",
         "subagent_manager/run_lifecycle.py",
         "subagent_manager/run_turn.py",

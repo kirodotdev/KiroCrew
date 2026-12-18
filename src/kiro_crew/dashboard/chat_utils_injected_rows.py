@@ -482,12 +482,25 @@ WORKFLOW_FOLLOWUP_KIND = "workflow_followup"
 #: drains as an ``inject`` row (``injectKind: heartbeat``), never the person's bubble.
 HEARTBEAT_PROMPT_KIND = "heartbeat_prompt"
 
+#: A running sub-agent's health notice to its parent's chat
+#: (``subagent_manager/health_notice``): the run stalled or has run long, and the
+#: parent decides whether to wait, steer or stop it. The gateway's words, so it
+#: drains as an ``inject`` row (``injectKind: subagent_health``), never the
+#: person's bubble. Not kept across a restart: the run it describes is gone.
+SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
+
+#: Entry meta key of a queued health notice: ``{"id": <run id>, "reason": <reason>}``,
+#: the fact the notice states. The queue drain drops the entry once that fact has
+#: passed (``steer_queue._drop_stale_health_notices``).
+SUBAGENT_HEALTH_META = "subagentHealth"
+
 #: The gateway prompts ``_ChatSlot.enqueue_or_run_prompt`` can carry, each mapped
 #: to the ``injectKind`` of the row it writes on the run arm and drains to when
 #: queued, so both arms draw the same row.
 GATEWAY_PROMPT_INJECT_KINDS = {
     WORKFLOW_FOLLOWUP_KIND: "workflow",
     HEARTBEAT_PROMPT_KIND: "heartbeat",
+    SUBAGENT_HEALTH_PROMPT_KIND: "subagent_health",
 }
 
 #: Provenance banner wrapped around every app-originated message. Structural
