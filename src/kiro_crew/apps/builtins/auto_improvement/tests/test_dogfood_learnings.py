@@ -1306,35 +1306,27 @@ class TestPostAgentRepositorySafety:
         from kiro_crew.apps.builtins.auto_improvement.spine.driver import Driver
 
         cycle = inspect.getsource(Driver.run_cycle)
-        assert (
-            cycle.index("self.profile.discover(")
-            < cycle.index('self._retire_if_unsafe("discovery")')
-            < cycle.index("self._fan_out_checked(")
-        )
+        assert cycle.index("self.profile.discover(") < cycle.index(
+            'self._retire_if_unsafe("discovery")'
+        ) < cycle.index("self._fan_out_checked(")
 
         fan_out = inspect.getsource(Driver._fan_out_checked)
-        assert (
-            fan_out.index("self.proposer.fan_out(")
-            < fan_out.index('self._retire_if_unsafe("proposal")')
-            < fan_out.index("if error is not None:")
-        )
+        assert fan_out.index("self.proposer.fan_out(") < fan_out.index(
+            'self._retire_if_unsafe("proposal")'
+        ) < fan_out.index("if error is not None:")
 
         candidate = inspect.getsource(Driver._work_one_proposal_checked)
-        assert (
-            candidate.index("self._work_one_proposal(")
-            < candidate.index('self._retire_if_unsafe("candidate gate/measure")')
-            < candidate.index("if error is not None:")
-        )
-        assert candidate.index(
+        assert candidate.index("self._work_one_proposal(") < candidate.index(
             'self._retire_if_unsafe("candidate gate/measure")'
-        ) < candidate.index("self._record(prop, L.STATUS_ERROR")
+        ) < candidate.index("if error is not None:")
+        assert candidate.index('self._retire_if_unsafe("candidate gate/measure")') < candidate.index(
+            "self._record(prop, L.STATUS_ERROR"
+        )
 
         push = inspect.getsource(Driver._direct_push)
-        assert (
-            push.index("self._prepush_review_clean(")
-            < push.index('self._retire_if_unsafe("pre-push review")')
-            < push.index('if not sha or sha == "-"')
-        )
+        assert push.index("self._prepush_review_clean(") < push.index(
+            'self._retire_if_unsafe("pre-push review")'
+        ) < push.index('if not sha or sha == "-"')
         assert "elif pushed is False" in inspect.getsource(Driver._apply_verdict)
         assert "elif pushed is False" in inspect.getsource(Driver._apply_bug_winner)
 

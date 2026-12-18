@@ -34,7 +34,8 @@ def _no_prompt(env) -> bool:
     return (
         env is not None
         and env.get("GIT_TERMINAL_PROMPT") == "0"
-        and env.get("GIT_ASKPASS") == ""
+        and env.get("GIT_ASKPASS") == os.environ.get("GIT_ASKPASS")
+        and env.get("SSH_ASKPASS_REQUIRE") == "never"
         and env.get("GCM_INTERACTIVE") == "never"
     )
 

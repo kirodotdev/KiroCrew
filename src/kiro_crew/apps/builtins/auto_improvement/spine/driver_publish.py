@@ -52,16 +52,16 @@ def _no_prompt_env() -> dict[str, str]:
     """The process environment with git's and Git Credential Manager's prompts off.
 
     A run is unattended, so a helper that needs a person fails at once rather than waiting
-    for an answer nobody gives. An empty ``GIT_ASKPASS`` is set on purpose: git reads that
-    variable first and falls back to ``core.askPass`` and then ``SSH_ASKPASS`` only when it
-    is unset, so an empty value turns every askpass program off, and
-    ``GIT_TERMINAL_PROMPT=0`` then makes git fail instead of asking.
+    for an answer nobody gives. ``GIT_ASKPASS`` and ``core.askPass`` are left alone, as in
+    the prepare-pr push guard's ``NO_PROMPT_ENV``: an askpass program is also how a
+    credential source that needs no person is wired, and one that does wait is held to
+    :data:`_PUSH_TIMEOUT_S` like any other child.
     """
     return {
         **os.environ,
         "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ASKPASS": "",
         "GCM_INTERACTIVE": "never",
+        "SSH_ASKPASS_REQUIRE": "never",
     }
 
 
