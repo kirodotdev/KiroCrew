@@ -41,7 +41,6 @@ from kiro_crew.history_index import (
     SessionSearchIndex,
     fold_texts,
 )
-from kiro_crew.history_index_hold import index_session
 from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _CREW_CATALOG_FIELDS,
     _FALLBACK_SCAN_CHARS,
@@ -1307,6 +1306,10 @@ class SessionCatalogProjection:
         See :func:`kiro_crew.history_index_hold.index_session`: the read and the
         row's derivation take no lock, the write takes it.
         """
+        # Imported here: only the index worker indexes, and the MCP servers that
+        # load this module for search never need it.
+        from kiro_crew.history_index_hold import index_session
+
         return index_session(self, key)
 
     def backfill_index(self, *, budget_secs: float = 5.0) -> dict[str, int]:
