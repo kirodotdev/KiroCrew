@@ -83,6 +83,7 @@ from kiro_crew.kas_workflows.mirror import (
 
 # Every name router_base defines, so ``router.<name>`` keeps resolving for the
 # callers and tests that read it there.
+from kiro_crew.kas_workflows.recipe_steps import definition_steps
 from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     _MAX_DISPLAY_CHARS,
     _MAX_OPTION_NAME,
@@ -1732,7 +1733,15 @@ class KasWorkflowRouter:
             definition = await asyncio.to_thread(_read_definition, path)
             if definition is not None:
                 available = True
-                steps = _definition_steps(definition)
+                # Each prompt redacted here, where the answer is built, then capped.
+                steps = [
+                    (
+                        {**step, "prompt": _redact_plan(step["prompt"])[:MAX_PROMPT_CHARS]}
+                        if step["prompt"]
+                        else step
+                    )
+                    for step in definition_steps(definition)
+                ]
         return {
             "recipe": recipe.to_payload(project),
             "steps": steps,
@@ -1822,38 +1831,6 @@ _MEMBER_OWNERS = frozenset(
     }
 )
 own_methods(KasWorkflowRouter, _MEMBER_OWNERS)
-
-
-def _definition_steps(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every step of a recipe definition with its agent and prompt text, in plan order."""
-    out: list[dict[str, Any]] = []
-
-    def walk(nodes: Any, depth: int) -> None:
-        if depth > wire.MAX_PLAN_DEPTH or len(out) >= MAX_PATHS_PER_DEFINITION:
-            return
-        for raw in wire.as_list(nodes):
-            node = wire.as_mapping(raw)
-            if node is None:
-                continue
-            node_id = wire.as_str(node.get("id")) or wire.as_str(node.get("nodeId"))
-            if wire.as_str(node.get("type")) == wire.NODE_TYPE_STEP and node_id:
-                prompt = wire.as_str(node.get("prompt"))
-                out.append(
-                    {
-                        "nodeId": node_id,
-                        "agent": wire.as_str(node.get("agent")),
-                        "prompt": (
-                            _redact_plan(prompt[: MAX_PROMPT_CHARS * 2])[:MAX_PROMPT_CHARS]
-                            if prompt
-                            else None
-                        ),
-                    }
-                )
-            for key in ("steps", "children", "branches"):
-                walk(node.get(key), depth + 1)
-
-    walk(definition.get("steps"), 0)
-    return out
 
 
 async def reconnect_from_turn(slot_key: str, message: str, provider: Any) -> str | None:
