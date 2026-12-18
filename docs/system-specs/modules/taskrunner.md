@@ -32,7 +32,8 @@ Ordinary tasks without a member retain their existing V1 memory behavior.
 **MCP servers.** `start_background(mcp_servers=...)` (the `task_run` tool's
 `mcp_servers`, forwarded by `POST /api/taskrunner` only when named, and refused
 `invalid_field_type` when it is not a list of names) scopes the run's record once, at
-start, through `automated_mcp_scope.step_execution`, for a run an agent starts by
+start, through `automated_mcp_scope.step_execution` (its names checked against the
+spec of the start's `workspace_dir` when it names one, else of no dir), for a run an agent starts by
 tool (`source` `mcp` from `task_run`, or `cron`) or one that names servers
 (`automated_mcp_scope.scopes_task_run`). A run a person starts from a surface that
 cannot name servers (`/task run`, the Tasks page) keeps its servers as before. On the

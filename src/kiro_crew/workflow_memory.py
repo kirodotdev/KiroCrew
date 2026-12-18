@@ -414,6 +414,7 @@ class WorkflowScope:
         mcp_servers: list[str] | None = None,
         backend: str | None = None,
         session: str | None = None,
+        cwd: str | None = None,
     ) -> str:
         """Bind the run's record to *key*.
 
@@ -422,7 +423,8 @@ class WorkflowScope:
 
         A step (*step_agent* given, ``""`` for the run's template) binds the record
         its MCP servers make (``automated_mcp_scope.step_execution``: what the call
-        names in *mcp_servers*, nothing else on the default agent). A call without
+        names in *mcp_servers*, nothing else on the default agent; *cwd* is where the
+        step starts, whose spec the names are checked against). A call without
         *step_agent* (the turn's own re-bind, the author turn) keeps a step's record
         already on *key*, so it never widens a step back to the run's set.
         """
@@ -437,7 +439,7 @@ class WorkflowScope:
             from kiro_crew.workflow_memory_fabric import bind_step  # noqa: PLC0415
 
             await asyncio.to_thread(
-                bind_step, key, execution, step_agent, mcp_servers, backend, session
+                bind_step, key, execution, step_agent, mcp_servers, backend, session, cwd
             )
         else:
             await asyncio.to_thread(bind_session_execution, key, execution)

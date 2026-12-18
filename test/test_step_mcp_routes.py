@@ -129,6 +129,39 @@ async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_d
 
 
 @pytest.mark.asyncio
+async def test_a_task_runs_names_are_checked_in_its_workspace_override(
+    tmp_path, monkeypatch, runtime_fabric_on
+):
+    """A run given a workspace dir runs its steps there, so that dir's spec is read."""
+    from kiro_crew import automated_mcp_scope
+
+    dirs: list[object] = []
+
+    def step_execution(execution, mcp_servers, **kw):
+        dirs.append(kw.get("cwd"))
+        return execution
+
+    monkeypatch.setattr(automated_mcp_scope, "step_execution", step_execution)
+    runner = _task_runner(tmp_path)
+
+    async def fake_run(_spec_path, *, task_id, **_kwargs):
+        return None
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Step 1\nsearch the code", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    await runner.start_background(
+        spec, source="mcp", mcp_servers=["slack"], workspace_dir=str(repo)
+    )
+    await runner.start_background(spec, source="mcp", mcp_servers=["slack"])
+
+    assert dirs == [str(repo.resolve()), None]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "source,names", [("task_run", None), ("dashboard", ["slack"])], ids=["tool", "named"]
 )

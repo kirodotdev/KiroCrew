@@ -638,7 +638,14 @@ def build_agent_fn(
                 from kiro_crew.workflow_memory_fabric import prepare_step
 
                 await prepare_step(
-                    memory_scope, context_builder, key, opts, default_agent, backend_kwargs, session
+                    memory_scope,
+                    context_builder,
+                    key,
+                    opts,
+                    default_agent,
+                    backend_kwargs,
+                    session,
+                    cwd=step_cwd or cwd,
                 )
             else:
                 await memory_scope.prepare(context_builder, key)

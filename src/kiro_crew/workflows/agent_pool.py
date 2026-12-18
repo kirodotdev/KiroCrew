@@ -251,10 +251,14 @@ class _WorkflowSessionWorker:
         if self._memory_scope is not None:
             if self._fabric:
                 await self._memory_scope.prepare(
-                    self._context_builder, self._key, step_agent=self._agent or ""
+                    self._context_builder, self._key, step_agent=self._agent or "", cwd=self._cwd
                 )
             else:
                 await self._memory_scope.prepare(self._context_builder, self._key)
+        if self._fabric and self._budget_parent:  # a reset's start borrows from the run
+            from kiro_crew.workflow_memory_fabric import relink
+
+            relink(self._key, self._budget_parent)
         # Read before the session is acquired: a start cancelled in an await after
         # the acquisition would leave the session held with no worker to release it.
         delete_delay = await self._configured_delete_delay()
@@ -425,7 +429,7 @@ class _WorkflowSessionWorker:
         if self._memory_scope is not None:
             if self._fabric:
                 await self._memory_scope.prepare(
-                    self._context_builder, self._key, step_agent=self._agent or ""
+                    self._context_builder, self._key, step_agent=self._agent or "", cwd=self._cwd
                 )
             else:
                 await self._memory_scope.prepare(self._context_builder, self._key)
@@ -770,7 +774,14 @@ def build_pooled_agent_fn(
                 from kiro_crew.workflow_memory_fabric import prepare_step
 
                 await prepare_step(
-                    memory_scope, context_builder, key, opts, default_agent, backend_kwargs, named
+                    memory_scope,
+                    context_builder,
+                    key,
+                    opts,
+                    default_agent,
+                    backend_kwargs,
+                    named,
+                    cwd=opts.get("cwd") or cwd,
                 )
             else:
                 await memory_scope.prepare(context_builder, key)

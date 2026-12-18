@@ -234,3 +234,77 @@ def test_a_real_sized_record_gives_its_true_generation(tmp_path: Path, monkeypat
     blob = json.dumps(lists, sort_keys=True, separators=(",", ":"), default=str)
     expected = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
     assert kas_mcp_lazy_launch.list_generation(_KEY) == expected
+
+
+def test_a_launcher_that_never_answers_does_not_hold_the_shared_ask(tmp_path, monkeypatch) -> None:
+    """The ask every start of a key joins asks the next launcher after a silent one.
+
+    A launcher that accepts and never answers held the shared ask for good: every
+    later start waited its whole ``ASK_WAIT_SECS`` and the next launcher was never asked.
+    """
+    import asyncio
+
+    from kiro_crew import kas_mcp_lazy
+    from kiro_crew.acp import kas_mcp_list_ask
+    from kiro_crew.testing.wait import finished
+
+    monkeypatch.chdir(tmp_path)  # short socket paths
+    monkeypatch.setattr(kas_mcp_list_ask, "ASK_WAIT_SECS", 0.05)  # flake-ok: the bound under test
+    monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 0.05)  # flake-ok: the bound under test
+    monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda key: [Path("a"), Path("b")])
+
+    async def _silent(reader, writer) -> None:
+        await reader.read()  # until the asker hangs up; never answers
+
+    async def _answers(reader, writer) -> None:
+        writer.write(b"1\n")
+        await writer.drain()
+        writer.close()
+
+    async def _run() -> bool:
+        silent = await asyncio.start_unix_server(_silent, "a")
+        answers = await asyncio.start_unix_server(_answers, "b")
+        ask = kas_mcp_list_ask._shared_ask(_KEY)
+        try:
+            return await finished(asyncio.shield(ask), "the shared ask")
+        finally:
+            ask.cancel()  # a held ask would keep the silent launcher's connection open
+            silent.close()
+            answers.close()
+
+    assert asyncio.run(_run()) is True
+
+
+def test_a_launcher_that_answers_inside_its_own_wait_is_heard(tmp_path, monkeypatch) -> None:
+    """The ask waits for a launcher as long as the launcher waits for its server.
+
+    A server whose answers come after a start's ``ASK_WAIT_SECS`` but inside the
+    launcher's ``_ASK_ANSWER_SECS`` still gives the starts that join the ask its lists.
+    """
+    import asyncio
+
+    from kiro_crew import kas_mcp_lazy
+    from kiro_crew.acp import kas_mcp_list_ask
+    from kiro_crew.testing.wait import finished
+
+    monkeypatch.chdir(tmp_path)  # short socket paths
+    monkeypatch.setattr(kas_mcp_list_ask, "ASK_WAIT_SECS", 0.05)  # flake-ok: a start's wait
+    monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 5.0)  # flake-ok: the launcher's
+    monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda key: [Path("a")])
+
+    async def _slow(reader, writer) -> None:
+        await asyncio.sleep(0.3)  # flake-ok: past a start's wait, inside the launcher's
+        writer.write(b"1\n")
+        await writer.drain()
+        writer.close()
+
+    async def _run() -> bool:
+        server = await asyncio.start_unix_server(_slow, "a")
+        ask = kas_mcp_list_ask._shared_ask(_KEY)
+        try:
+            return await finished(asyncio.shield(ask), "the shared ask")
+        finally:
+            ask.cancel()
+            server.close()
+
+    assert asyncio.run(_run()) is True

@@ -623,6 +623,8 @@ class AgentBudget:
             return
         key, parent = canonical_key(key), canonical_key(parent)
         if key and parent and key != parent:
+            if self._parents.get(key, "").startswith(workflow_run_key("")):
+                return  # a run's step stays its run's child on whatever process it opens
             self._parents[key] = parent
             if len(self._parents) > _MAX_PARENTS:
                 self._parents.pop(next(iter(self._parents)))

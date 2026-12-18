@@ -21,6 +21,7 @@ def bind_step(
     mcp_servers: list[str] | None,
     backend: str | None,
     session: str | None = None,
+    cwd: str | None = None,
 ) -> None:
     """:meth:`WorkflowScope.prepare`'s bind with the runtime fabric on. Blocking.
 
@@ -45,7 +46,7 @@ def bind_step(
             if first is not None and mcp_servers is None:
                 return
         execution = automated_mcp_scope.step_execution(
-            execution, mcp_servers, agent=step_agent, backend=backend
+            execution, mcp_servers, agent=step_agent, backend=backend, cwd=cwd
         )
         if first is not None:
             if first == execution:
@@ -84,14 +85,20 @@ def run_parent(run_id: str) -> str:
     return workflow_run_key(run_id)
 
 
+def relink(key: str, budget_parent: str) -> None:
+    """Giving the slot back dropped *key*'s link; its next claim borrows from the run."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    AGENT_BUDGET.note_parent(key, budget_parent)
+
+
 async def claim_turn(key: str, budget_parent: str) -> None:
     """Take *key*'s agent-budget slot for one turn, as the run's child."""
     from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CHILD
     from kiro_crew.turn_class import engine_price
 
     if budget_parent:
-        # Giving the slot back dropped the link; the turn borrows from the run.
-        AGENT_BUDGET.note_parent(key, budget_parent)
+        relink(key, budget_parent)
     own = engine_price(key, None, False)  # asked when it is granted
     await AGENT_BUDGET.acquire(key, priority=PRIORITY_CHILD, own_engine=own)
 
@@ -111,9 +118,10 @@ async def prepare_step(
     default_agent: Optional[str],
     backend_kwargs: dict,
     session: Optional[str],
+    cwd: Optional[str],
 ) -> None:
     """Bind the step's own record to *key* (``WorkflowScope.prepare`` with its
-    ``step_agent``, MCP servers, backend and named session)."""
+    ``step_agent``, MCP servers, backend, named session and start dir)."""
     await memory_scope.prepare(
         context_builder,
         key,
@@ -121,4 +129,5 @@ async def prepare_step(
         mcp_servers=opts.get("mcp_servers"),
         backend=backend_kwargs.get("backend_override"),
         session=session,
+        cwd=cwd,
     )

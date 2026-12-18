@@ -862,3 +862,22 @@ async def test_the_blind_window_a_shared_reading_adds_is_at_most_its_age(
     await turn.run(600.0)
 
     assert turn.cancelled_at == cancelled_at
+
+
+@pytest.mark.asyncio
+async def test_the_pace_runs_on_the_awake_clock_not_the_monotonic_one(clock, proc, monkeypatch):
+    """The pace deadline is compared with ``awake_now()``, so it is stamped on it.
+
+    On Windows ``time.monotonic()`` counts a host sleep and ``awake_now()`` does not:
+    a deadline stamped on the first would defer every later consult by the sleep.
+    """
+    slept = 10_000.0
+    monkeypatch.setattr(
+        session_handle, "time", types.SimpleNamespace(monotonic=lambda: clock.now + slept)
+    )
+    _add_child(proc)
+    turn = _Turn(clock, proc)
+
+    await turn.run(600.0)
+
+    assert turn.consults == _paced(600.0)
