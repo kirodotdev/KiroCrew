@@ -29,7 +29,6 @@ from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
-from kiro_crew.acp import claude_code_release
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
 from kiro_crew.acp.transport_framing import _repair_lone_surrogates
@@ -439,363 +438,124 @@ def _below_a_held_root(tmp_path, _floor_monkeypatch, root_rules=()):
     return client
 
 
+def _compact_bytes(settings) -> int:
+    return len(json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode())
+
+
 def _held_inline_bytes(client) -> int:
     """The bytes of the inline settings the hold carries: Crew's seed and the held rules."""
     from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules
 
     hold = client._claude_project_settings_hold
-    settings = carry_held_rules(json.loads(json.dumps(client._claude_project_settings_seed)), hold)
-    return len(json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode())
-
-
-def _sent_settings_bytes(client) -> int:
-    """The bytes of the finished settings the envelope sends, every rule in full."""
-    settings = client._claude_session_meta()["claudeCode"]["options"]["settings"]
-    return len(json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode())
-
-
-def _list_bytes(rules) -> int:
-    """What *rules* add to a compact JSON list, each with its separating comma."""
-    return sum(len(json.dumps(rule)) + 1 for rule in rules)
-
-
-#: The ``//path/**`` twins of the fake credential rules, which their bare forms cover.
-_TWIN_ASKS = [rule for rule in _CREDENTIAL_ASKS if rule.endswith("/**)")]
-_SHORT_ASKS = [rule for rule in _CREDENTIAL_ASKS if rule not in _TWIN_ASKS]
-
-
-def _budget(monkeypatch, client, *, short_form_fits: bool) -> None:
-    """Put the budget just under the finished settings, or under their short form."""
-    full = _sent_settings_bytes(client)
-    budget = full - 1 if short_form_fits else full - _list_bytes(_TWIN_ASKS) - 1
-    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
-
-
-def _route_version_child(monkeypatch, run) -> None:
-    """Run the version child through *run*, behind a pass-through sandbox wrap."""
-    from kiro_crew import sandbox
-
-    def wrap(argv, mode, **_options):
-        return list(argv), {"PATH": "/usr/bin"}, None
-
-    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", wrap)
-    monkeypatch.setattr(sandbox, "run_limited", run)
-
-
-def _claude_code_release(monkeypatch, printed) -> None:
-    """Make ``claude --version`` print *printed*; ``None`` makes it time out."""
-    import subprocess
-
-    def run(argv, **kwargs):
-        assert argv[1:] == ["--version"]
-        if printed is None:
-            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
-        return subprocess.CompletedProcess(argv, 0, stdout=printed, stderr="")
-
-    _route_version_child(monkeypatch, run)
-    monkeypatch.setattr(
-        "kiro_crew.acp.harness.claude._resolve_claude_code_executable", lambda: "/opt/claude"
+    return _compact_bytes(
+        carry_held_rules(json.loads(json.dumps(client._claude_project_settings_seed)), hold)
     )
 
 
-def _refused_with_crews_rules_named(client, monkeypatch) -> None:
-    """The refused start is raised as it is, and its message names Crew's own rules."""
+def _budget(monkeypatch, client, *, fits_without_own_asks: bool) -> None:
+    """Put the budget one byte under the finished settings, and above or below what
+    they come to without Crew's own file asks."""
+    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 10**9)
+    sent = client._claude_session_meta()["claudeCode"]["options"]["settings"]
+    own = set(client._claude_credential_asks) | set(client._claude_write_asks)
+    own_bytes = sum(len(json.dumps(r)) + 1 for r in sent["permissions"]["ask"] if r in own)
+    full = _compact_bytes(sent)
+    budget = full - 1 if fits_without_own_asks else full - own_bytes - 1
+    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+
+
+def _refused_hint(client, monkeypatch) -> str:
+    """Refuse the start over stdin; it is raised as it is with no retry. The chat's hint."""
     from kiro_crew.acp.client_turn_control import startup_failure_hint
 
     refusal = client_mod.AcpError(_STDIN_REFUSAL)
     with pytest.raises(client_mod.AcpError, match="initialize-fields"):
         _start_with(client, monkeypatch, [refusal])
+    assert client._claude_stdin_settings_refused is False
     monkeypatch.setattr(
         "kiro_crew.acp.client_turn_control._client_harness_release",
         lambda _client: ("claude", "0.114.0"),
     )
-    hint = startup_failure_hint(client, refusal, scheduled=False)
-    assert "Crew's ask rules for this computer's credential files" in hint
-    assert "Run a claude that adds no --settings" in hint
-    assert "remove most of the permission rules" not in hint
+    return startup_failure_hint(client, refusal, scheduled=False)
 
 
-def _side_chat_below_a_held_root(tmp_path, monkeypatch, _floor_monkeypatch):
-    client = _below_a_held_root(tmp_path, _floor_monkeypatch)
-    client._side_read_only = True
-    asyncio.run(client._prepare_claude_side_read_denies())
-    _claude_code_release(monkeypatch, "2.1.347 (Claude Code)")
-    return client
-
-
-def _side_chat_budget(monkeypatch, client, *, short_form_fits: bool) -> None:
-    """Like :func:`_budget`, for a Side Chat, whose finished settings hold its deny rules."""
-    _budget(monkeypatch, client, short_form_fits=short_form_fits)
+def _names_crews_rules(hint: str) -> bool:
+    return (
+        "Crew's ask rules for this computer's credential and write-protected files" in hint
+        and "Run a claude that adds no --settings" in hint
+        and "remove most of the permission rules" not in hint
+    )
 
 
 class TestHeldRootSeedPastTheBudget:
-    def test_crews_seed_past_the_budget_goes_whole_until_stdin_is_refused(
+    def test_crews_seed_past_the_budget_goes_whole_with_every_rule(
         self, tmp_path, monkeypatch, _floor_monkeypatch
     ):
         client = _below_a_held_root(tmp_path, _floor_monkeypatch)
-        _budget(monkeypatch, client, short_form_fits=True)
+        _budget(monkeypatch, client, fits_without_own_asks=True)
         options = client._claude_session_meta()["claudeCode"]["options"]
 
         assert "local" not in options["settingSources"]
         assert set(_CREDENTIAL_ASKS) <= set(options["settings"]["permissions"]["ask"])
         assert "settingsDelivery" not in options
-        assert client._claude_held_settings_past_budget is True
         assert client._claude_own_asks_past_budget is True
 
-    def test_a_refused_start_starts_again_with_crews_own_file_asks_in_short_form(
+    def test_a_refused_start_keeps_every_rule_and_names_crews_rules(
         self, tmp_path, monkeypatch, _floor_monkeypatch
     ):
         root_rules = ["Read(//repo/secret/**)"]
         client = _below_a_held_root(tmp_path, _floor_monkeypatch, root_rules)
-        _budget(monkeypatch, client, short_form_fits=True)
-        _claude_code_release(monkeypatch, "2.1.347 (Claude Code)")
-        # The first start's envelope, which the refusal below answers.
+        _budget(monkeypatch, client, fits_without_own_asks=True)
         client._claude_session_meta()
-        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
-        assert calls == [False, True]
-        options = client._claude_session_meta()["claudeCode"]["options"]
 
-        asks = options["settings"]["permissions"]["ask"]
-        assert "local" not in options["settingSources"]
-        assert set(root_rules) <= set(asks)
-        assert set(_SHORT_ASKS) <= set(asks)
-        assert not set(_TWIN_ASKS) & set(asks)
-        assert options["settingsDelivery"] == "argv"
+        assert _names_crews_rules(_refused_hint(client, monkeypatch))
+        asks = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"]
+        assert {*_CREDENTIAL_ASKS, *root_rules} <= set(asks["ask"])
 
-    def test_settings_past_the_budget_only_after_the_seed_still_start_again_in_short_form(
+    def test_rules_added_after_the_seed_count_when_the_settings_are_measured(
         self, tmp_path, monkeypatch, _floor_monkeypatch
     ):
-        # The seed and held rules fit; the rules and keys added after them do not.
+        # The seed and the held rules fit; the rules and keys added after them do not.
         client = _below_a_held_root(tmp_path, _floor_monkeypatch)
-        _budget(monkeypatch, client, short_form_fits=True)
+        _budget(monkeypatch, client, fits_without_own_asks=True)
         assert (
             _held_inline_bytes(client) <= client_claude_session._CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
         )
-        _claude_code_release(monkeypatch, "2.1.347 (Claude Code)")
-        client._claude_session_meta()
-        assert client._claude_held_settings_past_budget is True
-        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
-        assert calls == [False, True]
-        options = client._claude_session_meta()["claudeCode"]["options"]
-
-        assert not set(_TWIN_ASKS) & set(options["settings"]["permissions"]["ask"])
-        assert options["settingsDelivery"] == "argv"
-
-    def test_a_refused_side_chat_starts_again_keeping_crews_asks_in_short_form(
-        self, tmp_path, monkeypatch, _floor_monkeypatch
-    ):
-        client = _side_chat_below_a_held_root(tmp_path, monkeypatch, _floor_monkeypatch)
-        _side_chat_budget(monkeypatch, client, short_form_fits=True)
-        client._claude_session_meta()
-        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
-        assert calls == [False, True]
-        options = client._claude_session_meta()["claudeCode"]["options"]
-        permissions = options["settings"]["permissions"]
-
-        assert set(_SHORT_ASKS) <= set(permissions["ask"])
-        assert not set(_TWIN_ASKS) & set(permissions["ask"])
-        assert permissions["deny"]
-        assert options["settingsDelivery"] == "argv"
-
-    def test_a_side_chat_too_long_with_its_deny_rules_keeps_the_refusal(
-        self, tmp_path, monkeypatch, _floor_monkeypatch
-    ):
-        client = _side_chat_below_a_held_root(tmp_path, monkeypatch, _floor_monkeypatch)
-        _side_chat_budget(monkeypatch, client, short_form_fits=False)
         client._claude_session_meta()
 
-        assert client._claude_held_settings_past_budget is False
-        _refused_with_crews_rules_named(client, monkeypatch)
-        options = client._claude_session_meta()["claudeCode"]["options"]
-        assert set(_CREDENTIAL_ASKS) <= set(options["settings"]["permissions"]["ask"])
-
-    def test_crews_asks_too_long_even_in_short_form_stay_and_the_refusal_names_them(
-        self, tmp_path, monkeypatch, _floor_monkeypatch
-    ):
-        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
-        _budget(monkeypatch, client, short_form_fits=False)
-        _claude_code_release(monkeypatch, "2.1.347 (Claude Code)")
-        client._claude_session_meta()
-
-        assert client._claude_held_settings_past_budget is False
         assert client._claude_own_asks_past_budget is True
-        _refused_with_crews_rules_named(client, monkeypatch)
+        assert _names_crews_rules(_refused_hint(client, monkeypatch))
 
-    @pytest.mark.parametrize(
-        "printed",
-        ["2.1.346 (Claude Code)", "claude (unknown build)", "", None],
-        ids=["older", "no-release", "empty", "timeout"],
-    )
-    def test_a_claude_code_not_measured_keeps_the_refusal_and_every_rule(
-        self, tmp_path, monkeypatch, _floor_monkeypatch, printed
-    ):
-        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
-        _budget(monkeypatch, client, short_form_fits=True)
-        _claude_code_release(monkeypatch, printed)
-        client._claude_session_meta()
-
-        assert client._claude_held_settings_past_budget is True
-        _refused_with_crews_rules_named(client, monkeypatch)
-        assert client._claude_stdin_settings_refused is False
-        options = client._claude_session_meta()["claudeCode"]["options"]
-        assert set(_CREDENTIAL_ASKS) <= set(options["settings"]["permissions"]["ask"])
-
-    def test_held_rules_alone_past_the_budget_are_raised_as_they_are(
+    def test_a_side_chat_past_the_budget_keeps_its_deny_rules_and_names_crews_rules(
         self, tmp_path, monkeypatch, _floor_monkeypatch
     ):
-        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 300)
-        root_rules = [f"Read(//repo/secret-{n}/**)" for n in range(20)]
-        client = _below_a_held_root(tmp_path, _floor_monkeypatch, root_rules)
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        client._side_read_only = True
+        asyncio.run(client._prepare_claude_side_read_denies())
+        _budget(monkeypatch, client, fits_without_own_asks=True)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options["settings"]["permissions"]["deny"]
+        assert options["settings"]["disableAllHooks"] is True
+        assert client._claude_own_asks_past_budget is True
+        assert _names_crews_rules(_refused_hint(client, monkeypatch))
+
+    def test_settings_too_long_without_crews_asks_get_the_folder_message(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        _budget(monkeypatch, client, fits_without_own_asks=False)
         client._claude_session_meta()
 
-        assert client._claude_held_settings_past_budget is False
         assert client._claude_own_asks_past_budget is False
-        with pytest.raises(client_mod.AcpError, match="initialize-fields"):
-            _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
+        hint = _refused_hint(client, monkeypatch)
+        assert not _names_crews_rules(hint)
+        assert "remove most of the permission rules" in hint
 
+    def test_settings_within_the_budget_go_by_argv(self, tmp_path, monkeypatch, _floor_monkeypatch):
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 10**9)
+        options = client._claude_session_meta()["claudeCode"]["options"]
 
-class TestShortFormOfOwnFileAsks:
-    def test_only_a_twin_whose_bare_rule_crew_also_built_is_left_out(self, tmp_path):
-        client = _client(tmp_path)
-        client._claude_credential_asks = (
-            "Read(//h/.aws)",
-            "Read(//h/.aws/**)",
-            "Read(//h/lone/**)",
-        )
-        client._claude_write_asks = ("Edit(//**/.claude/**)",)
-        project = {"Read(//p/x/**)"}
-        inline = {
-            "permissions": {
-                "ask": [
-                    "Bash",
-                    "Read(//h/.aws)",
-                    "Read(//h/.aws/**)",
-                    "Read(//h/lone/**)",
-                    "Edit(//**/.claude/**)",
-                    "Read(//p/x/**)",
-                ]
-            }
-        }
-
-        client_claude_file_asks._compact_inline_own_file_asks(client, inline, project)
-
-        assert inline["permissions"]["ask"] == [
-            "Bash",
-            "Read(//h/.aws)",
-            "Read(//h/lone/**)",
-            "Edit(//**/.claude/**)",
-            "Read(//p/x/**)",
-        ]
-
-    def test_a_project_rule_that_matches_a_twin_stays(self, tmp_path):
-        client = _client(tmp_path)
-        client._claude_credential_asks = ("Read(//h/.aws)", "Read(//h/.aws/**)")
-        inline = {"permissions": {"ask": ["Read(//h/.aws)", "Read(//h/.aws/**)"]}}
-
-        client_claude_file_asks._compact_inline_own_file_asks(client, inline, {"Read(//h/.aws/**)"})
-
-        assert inline["permissions"]["ask"] == ["Read(//h/.aws)", "Read(//h/.aws/**)"]
-
-
-class TestClaudeCodeRelease:
-    @pytest.mark.parametrize(
-        ("printed", "covers"),
-        [
-            ("2.1.347 (Claude Code)", True),
-            ("claude 2.1.347.1972 (Vendored Claude Code, channel stable)", True),
-            ("2.2.0 (Claude Code)", True),
-            ("2.1.346 (Claude Code)", False),
-            ("1.9.999 (Claude Code)", False),
-            ("Claude Code", False),
-            (None, False),
-        ],
-    )
-    def test_only_a_measured_release_or_newer_takes_the_short_form(
-        self, tmp_path, monkeypatch, printed, covers
-    ):
-        _claude_code_release(monkeypatch, printed)
-        client = _client(tmp_path)
-
-        assert claude_code_release._claude_code_covers_paths_below_rules(client) is covers
-
-    def test_a_pinned_build_is_the_one_asked(self, tmp_path, monkeypatch):
-        import subprocess
-
-        asked = []
-
-        def run(argv, **_kwargs):
-            asked.append(argv[0])
-            return subprocess.CompletedProcess(argv, 0, stdout="2.1.400", stderr="")
-
-        _route_version_child(monkeypatch, run)
-        client = _client(tmp_path)
-        client._claude_code_pinned = "/pinned/claude"
-
-        assert claude_code_release._claude_code_covers_paths_below_rules(client) is True
-        assert asked == ["/pinned/claude"]
-
-    def test_no_executable_or_one_that_cannot_start_reads_as_not(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(
-            "kiro_crew.acp.harness.claude._resolve_claude_code_executable", lambda: None
-        )
-        client = _client(tmp_path)
-        assert claude_code_release._claude_code_covers_paths_below_rules(client) is False
-
-        def run(argv, **_kwargs):
-            raise FileNotFoundError(argv[0])
-
-        _route_version_child(monkeypatch, run)
-        client._claude_code_pinned = "/gone/claude"
-        assert claude_code_release._claude_code_covers_paths_below_rules(client) is False
-
-    def test_the_version_child_runs_in_the_sessions_sandbox(self, tmp_path, monkeypatch):
-        import subprocess
-
-        from kiro_crew import sandbox
-
-        launcher = tmp_path / "launcher"
-        launcher.write_text("")
-        spawned = []
-
-        def wrap(argv, mode, **options):
-            assert options.get("strip_python_env") is True
-            assert options["env"]["PATH"] == "/version-manager/node/bin:/usr/bin"
-            return ["/sandbox", mode, *argv], {"PATH": "/usr/bin"}, str(launcher)
-
-        def run(argv, **kwargs):
-            spawned.append((argv, kwargs["env"]))
-            return subprocess.CompletedProcess(argv, 0, stdout="2.1.400", stderr="")
-
-        monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", wrap)
-        monkeypatch.setattr(sandbox, "run_limited", run)
-        monkeypatch.setenv("PATH", "/usr/bin")
-        monkeypatch.setattr(
-            client_mod, "augmented_path", lambda base: f"/version-manager/node/bin:{base}"
-        )
-        client = _client(tmp_path)
-        client._claude_code_pinned = "/pinned/claude"
-
-        assert claude_code_release._claude_code_covers_paths_below_rules(client) is True
-        assert spawned == [
-            (
-                ["/sandbox", client.sandbox_mode, "/pinned/claude", "--version"],
-                {"PATH": "/usr/bin"},
-            )
-        ]
-        assert not launcher.exists()
-
-    def test_no_sandbox_reads_as_not(self, tmp_path, monkeypatch):
-        from kiro_crew import sandbox
-
-        def wrap(argv, mode, **_options):
-            raise sandbox.SandboxUnavailableError("no backend", "no_backend", "probe said no")
-
-        def run(argv, **_kwargs):
-            raise AssertionError("the version child must not run outside the sandbox")
-
-        monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", wrap)
-        monkeypatch.setattr(sandbox, "run_limited", run)
-        client = _client(tmp_path)
-        client._claude_code_pinned = "/pinned/claude"
-
-        assert claude_code_release._claude_code_covers_paths_below_rules(client) is False
+        assert client._claude_own_asks_past_budget is False
+        assert options["settingsDelivery"] == "argv"

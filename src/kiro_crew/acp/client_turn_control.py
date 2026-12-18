@@ -360,15 +360,16 @@ def startup_failure_hint(client: object, error: BaseException, *, scheduled: boo
         and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
     ):
         if getattr(client, "_claude_own_asks_past_budget", False):
-            # Crew's own credential and write-protected ask rules are what is too long,
-            # and they are not dropped to fit, so no folder edit helps.
+            # The settings would fit without Crew's own credential and write-protected
+            # ask rules, which this envelope does not drop to fit, so the message names
+            # those rules rather than the folder's.
             return (
                 f"This {'job' if scheduled else 'chat'} couldn't start. The claude "
                 "program Crew runs adds a --settings of its own, so Claude Code refused "
                 f"the settings the Claude adapter {release[1]} sent it at startup, which "
                 "are too long for the command line because they carry Crew's ask rules "
-                "for this computer's credential files. Run a claude that adds no "
-                f"--settings, then {'run the job again' if scheduled else 'start a new chat'}."
+                "for this computer's credential and write-protected files. Run a claude "
+                f"that adds no --settings, then {'run the job again' if scheduled else 'start a new chat'}."
             )
         return (
             f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "

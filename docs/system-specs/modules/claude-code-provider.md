@@ -416,29 +416,15 @@ In the flag:
 - A session below a repository root whose `settings.local.json` the folder's settings
   hold leaves out carries Crew's own seed inline, its credential-path and
   write-protected asks with it, which can take the envelope past the budget with no
-  long project file at all. Those go whole over stdin until a start is refused for
-  it. None of them is dropped to fit. Claude Code matches `Tool(//path)` against the
-  path and everything under it (measured on 2.1.347), so the `Tool(//path/**)` twin
-  of each of Crew's own rules is redundant beside it; leaving the twins out
-  (`client_claude_file_asks._compact_inline_own_file_asks`) halves the credential
-  rules without narrowing them. The envelope records whether that short form fits
-  (`_claude_held_settings_past_budget`), measured on the finished settings just before
-  their delivery is named, so every rule and key added after the seed counts. Only after the refusal, the retry runs the
-  resolved Claude Code with `--version` in the session's own sandbox, off the event
-  loop (5 s timeout), and takes the first X.Y.Z
-  (`claude_code_release._claude_code_covers_paths_below_rules`, a tool child started
-  through the sandbox chokepoint, apart from the session leader's own start); when
-  that release is 2.1.347
-  or newer, the same retry starts once more with the short form
-  (`_fit_held_seed_after_stdin_refusal`), keeping the held files' own rules as written
-  and their tier out. A Side Chat's retry keeps Crew's file asks in that short form too,
-  and its fit is measured with the Side Chat's own deny rules in. When the release is older, unknown or does not
-  answer in time, or the short form is still too long, but the held files' rules alone
-  fit (`_claude_own_asks_past_budget`), the refusal stands with every rule and its
-  message names Crew's credential rules and asks for a claude that adds no
-  `--settings`. When the held files' rules alone are too long, the refusal stands with
-  the folder-rules message. Pinned by `TestHeldRootSeedPastTheBudget`,
-  `TestShortFormOfOwnFileAsks` and `TestClaudeCodeRelease`.
+  long project file at all. Those go whole over stdin, every rule kept, and are never
+  shortened to fit, so behind a launcher that adds its own `--settings` that start is
+  refused and not retried. The envelope records, on its finished settings just before
+  their delivery is named, whether they would fit without Crew's own file asks
+  (`_claude_own_asks_past_budget`, `_note_own_asks_past_budget`); when they would,
+  the refusal's message names Crew's credential and write-protected file rules and
+  asks for a claude that adds
+  no `--settings`, instead of pointing at the folder's rules. Pinned by
+  `TestHeldRootSeedPastTheBudget`.
 - A start that Claude Code refuses with that `--initialize-fields=settings` message is
   named as that refusal (`client_turn_control.startup_failure_hint`), not as an adapter
   release outside the tested range, whatever release answered the handshake. Pinned by
