@@ -450,7 +450,13 @@ not start or check that server itself.
 
 Kiro Crew passes the pointer on to every Kiro CLI session unchanged. To see
 whether it connected, run `kiro-cli mcp list`, or ask an agent to use one of its
-tools. Sessions on the Claude or KAS backends do not load registry servers.
+tools. Sessions on the Claude backend do not load registry servers. On the KAS
+backend the engine starts the server once your organization's registry lists
+it, but only for an agent that loads it. The `kirocrew` agent does. Any other
+agent needs the server in its own `mcpServers` or `"includeMcpJson": true` in
+its file (or `"useLegacyMcpJson": true` if it has that key; never both), and
+`tools` that reach it. Details: "Your own MCP servers in registry mode" in
+`docs/guides/enterprise-mcp-governance.md`.
 
 ### A remote MCP server shows "Not verified"
 

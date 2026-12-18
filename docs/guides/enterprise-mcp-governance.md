@@ -396,6 +396,11 @@ data home aligned, but the code does not.
 Keep the registry `version` in step with your fleet's installed version. If your
 organisation pins Kiro Crew centrally, that pin now governs the MCP side too.
 
+The same holds for any other server in the catalog: for a package entry such
+as `pypi`, the catalog's `version` is the exact package version the engine
+installs and runs. Set it to a current release of that package, not a value
+copied from an example; an old release may no longer start.
+
 ## Session identity for Kiro Crew's own tools: an admin opt-in, off by default
 
 Many `kirocrew-core` tools act for *one session* — `artifact_save`, `spawn_run`,
@@ -576,6 +581,21 @@ once the registry's catalog lists it, and the notice says so. To keep one of
 your own servers under a registry, the administrator adds it to the registry's
 catalog and you install it from there: Kiro IDE and the Kiro CLI write that
 entry into `~/.kiro/settings/mcp.json`.
+
+The chat's agent must also load that server. On KAS, Kiro Crew excludes a
+`mcp.json` server that the agent does not name in its own `mcpServers`, unless
+the agent file sets `"includeMcpJson": true` (or its older spelling,
+`"useLegacyMcpJson": true`). The `kirocrew` agent names them: Kiro Crew copies
+the pointers in `~/.kiro/settings/mcp.json` into its `mcpServers`. For a custom
+agent, add the same `"<name>": {"type": "registry"}` entry to its `mcpServers`,
+or set the spelling its file already has (`includeMcpJson` when it has neither)
+to `true`, which lets it load every `mcp.json` server. Never set both: kiro-cli
+refuses an agent file with both keys. Either way, its `tools` must reach the
+server (`"*"` or `"@<name>"`). An agent file in `~/.kiro/agents` that already
+existed when Kiro Crew first ran a KAS session with this rule, and that sets
+neither `includeMcpJson` nor `useLegacyMcpJson`, keeps loading them (see
+`includeMcpJson` in
+[agent-spec-fields.md](../../src/kiro_crew/docs/agent-spec-fields.md)).
 
 ### When the organization requires Kiro's sandbox for MCP servers
 
