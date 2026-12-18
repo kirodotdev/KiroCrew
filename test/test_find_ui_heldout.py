@@ -244,14 +244,24 @@ def test_the_same_verb_with_an_object_still_answers(query: str, lang: str, targe
             "en",
             "shell.nav-toggle",
             "Collapse sidebar",
-            {"Expand sidebar": "nav_rail_collapsed", "Collapse sidebar": "nav_rail_expanded"},
+            {
+                "Expand sidebar": "nav_rail_collapsed",
+                "Collapse sidebar": "nav_rail_expanded",
+                "Hide sessions list to widen menu": "nav_rail_held_by_fold",
+                "Menu stays narrow to fit beside the hinge": "nav_rail_held_no_sessions",
+            },
         ),
         (
             "expand the navigation",
             "en",
             "shell.nav-toggle",
             "Expand sidebar",
-            {"Expand sidebar": "nav_rail_collapsed", "Collapse sidebar": "nav_rail_expanded"},
+            {
+                "Expand sidebar": "nav_rail_collapsed",
+                "Collapse sidebar": "nav_rail_expanded",
+                "Hide sessions list to widen menu": "nav_rail_held_by_fold",
+                "Menu stays narrow to fit beside the hinge": "nav_rail_held_no_sessions",
+            },
         ),
         (
             "切换看板",

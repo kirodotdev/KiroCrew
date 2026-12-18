@@ -91,6 +91,10 @@ export const UI_CONDITIONS = {
   job_not_running: 'the open job is not running now (while it runs, Cancel Run stands in this place)',
   // Shell
   nav_rail_expanded: 'the navigation rail is expanded, showing labels',
+  // The shell's foldCompactRail (appShell.tsx) with a sessions list that can close.
+  nav_rail_held_by_fold: 'the screen is folded and the open sessions list holds the navigation rail compact; pressing its toggle hides the list and widens the menu',
+  // The same foldCompactRail with no sessions, so the list cannot close.
+  nav_rail_held_no_sessions: 'the screen is folded and, with no sessions, the sessions list stays open and holds the navigation rail compact; pressing its toggle cannot widen the menu',
   // Artifacts
   cloud_deploy_available: "this installation can publish to a public cloud URL (the built-in AWS destination is offered)",
   // Added with the demand-gap batch (each checked against its render site).
@@ -124,7 +128,9 @@ export type UiConditionId = keyof typeof UI_CONDITIONS
 export const UI_REVEAL_STATES = {
   sessions_sidebar_collapsed: 'the sessions sidebar is collapsed',
   sessions_drawer_closed: 'the sessions drawer is closed',
-  nav_rail_collapsed: 'the navigation rail is collapsed to icons',
+  // The toggle names below are shell.nav-toggle's en labels per state (railChrome
+  // RailBrandToggle); shell-notifications.locations.test.ts pins them.
+  nav_rail_collapsed: 'the navigation rail is collapsed to icons and its toggle can widen it. Collapsed by choice, the toggle reads "Expand sidebar". On a folded screen beside an open sessions list, it reads "Hide sessions list to widen menu" and pressing it hides the sessions list. Only when the toggle reads "Menu stays narrow to fit beside the hinge" (a folded screen holding the rail compact with no sessions) does the rail not widen; the narrow rail then already shows Star us, Report issue and Discord as icons, so this does not hold',
   composer_collapsed: 'the message box is collapsed to a single bar (the choice is remembered after a reload)',
   side_panel_closed: "the chat's side panel is closed",
   terminal_panel_closed: 'the terminal panel is closed (the Terminal row in the navigation rail opens it)',
