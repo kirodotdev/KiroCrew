@@ -1144,7 +1144,7 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
   })
 
-  it('a next stop on another page opens that page at once, with no Continue card', async () => {
+  it('a next stop on another page keeps its Continue: the tour never navigates by itself', async () => {
     const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
     pending = [away]
     let current = claimed(away)
@@ -1158,8 +1158,8 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     // A long unbroken token in a note wraps instead of widening the card.
     expect(line.className).toContain('break-words')
     fireEvent.click(screen.getByTestId('guide-next'))
-    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/apps'))
-    expect(screen.queryByTestId('guide-continue')).toBeNull()
+    expect(await screen.findByTestId('guide-continue')).toBeTruthy()
+    expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
   })
 
   it('a stop\'s report landing after the person went elsewhere leaves them there, with Continue', async () => {

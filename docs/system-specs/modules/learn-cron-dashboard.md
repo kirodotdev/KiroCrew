@@ -9470,11 +9470,12 @@ panel does not stay over whatever the press opened. A tour (`isGuideTour`, in
 `GuideContext.tsx`: more than one action, every one a `ui.show` or `ui.find`,
 like the first Bot's walk through its tabs) differs in three ways: a press of the
 highlighted control ends EVERY stop as Next does, not only the last; a finished
-stop leads straight into the next one with no Continue card between them (the
-Next or the press was the go-ahead): on the page already open it is entered in
-place, with no navigation and so no extra history entry, and a Cancel pressed
-while the stop's report is in flight stops it, as does the person going to
-another page meanwhile (that stop then waits for its Continue); and a `ui.show` stop's
+stop leads straight into the next one with no Continue card between them when
+that stop is on the page already open (the Next or the press was the go-ahead):
+it is entered in place, with no navigation, so the tour never moves the person
+anywhere by itself and Back gets no extra entry per stop; a Cancel pressed while
+the stop's report is in flight stops it, and a next stop on another page keeps
+its Continue, as any guide does; and a `ui.show` stop's
 acknowledged step is titled by the place alone ("Schedules", not
 "Show “Schedules”") and shows the agent's note as its only line in place of
 "…is highlighted. Press it…, or Done…", which read wrong beside Next. A stop

@@ -659,9 +659,6 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     // looking for it stops now rather than when the gateway answers.
     if (outcome === 'observed') abortProbes()
     const g = v.guide
-    // The route entry the report left from: a tour moves on by itself only
-    // while the person is still there (see below).
-    const sentKey = locationRef.current.key
     inflightRef.current += 1
     guideApi.progress(g, outcome, resumeStepIndex, detail, v.action?.id === 'ui.find' ? findReportFor(v.step) : undefined).finally(() => {
       inflightRef.current -= 1
@@ -674,32 +671,19 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       // The human is back on the step's page: its action counts as entered.
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
       // A tour stop the person just finished (Next, or the place pressed)
-      // leads straight into the next stop: that press was the go-ahead. Not
-      // once they pressed Cancel, or went somewhere else, while this report
-      // was in flight: then the next stop waits for its Continue.
+      // leads straight into the next stop when that stop is on the page
+      // already open: it is entered in place, with no navigation, so the
+      // tour never moves the person anywhere by itself (not after a Cancel,
+      // not over a page they just opened) and Back gets no entry per stop.
+      // A stop on another page keeps its Continue, as any guide does.
       if (outcome === 'observed' && next && next.status === 'active' && next.owner_tab === TAB_ID
         && next.guide_id === g.guide_id && next.action_index > g.action_index && isGuideTour(v)
-        && !cancellingRef.current && locationRef.current.key === sentKey) {
+        && !cancellingRef.current) {
         const resolved = resolveGuideActions(next.actions, next.guide_id)
         const action = resolved.ok ? resolved.actions[next.action_index] : null
         const here = locationRef.current
         const to = action ? action.enter.to({ pathname: here.pathname, search: here.search }) : null
-        if (to === `${here.pathname}${here.search}`) {
-          // Already on the stop's page: entered in place, with no navigation,
-          // so Back is not left with a copy of this page per stop.
-          setEntered(prev => new Set(prev).add(actionKey(next)))
-        } else {
-          guardedLeave(() => {
-            // Re-read at the go, from the cache this report just wrote (the
-            // view has not re-rendered yet when no prompt holds the leave): a
-            // prompt may have held it while the person cancelled, or the
-            // guide moved on.
-            const now = queryClient.getQueryData<Guide[]>(GUIDE_PENDING_QUERY_KEY)?.find(x => x.guide_id === next.guide_id)
-            if (cancellingRef.current || locationRef.current.key !== sentKey || !now || now.guide_id !== next.guide_id || now.action_index !== next.action_index
-              || now.status !== 'active' || now.owner_tab !== TAB_ID) return
-            enter(now)
-          })
-        }
+        if (to === `${here.pathname}${here.search}`) setEntered(prev => new Set(prev).add(actionKey(next)))
       }
     }, (err) => {
       reportedRef.current.delete(key)
@@ -708,7 +692,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       refused(err)
     })
     return true
-  }, [store, refused, guardedLeave, enter, queryClient])
+  }, [store, refused])
 
   // A save waits for the condition it needs, not merely for the network to go
   // quiet: this tab owns the guide, and its current step IS *actionId*'s commit
