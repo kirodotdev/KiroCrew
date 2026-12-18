@@ -71,3 +71,31 @@ def test_the_note_is_work_for_the_heartbeat_wake() -> None:
     )
     assert prompt.index("[Dashboard upgrade] x") < prompt.index("call nothing_to_do at once")
     assert "[Dashboard upgrade]" not in goal_reminder.heartbeat_prompt(rec, has_session_tools=False)
+
+
+def test_an_unreadable_page_or_a_template_page_carries_no_note(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    monkeypatch.setattr(page_upgrade, "_book_path", lambda: tmp_path / page_upgrade.BOOK_NAME)
+
+    def unreadable(_slug):
+        raise instance_store.InstanceError("instance.json is not an object")
+
+    monkeypatch.setattr(instance_store, "read", unreadable)
+    assert page_upgrade.note_for("ada") == ("", 0)
+    record = SimpleNamespace(instance_version=3)
+    monkeypatch.setattr(instance_store, "read", lambda _slug: record)
+    monkeypatch.setattr(instance_store, "pinned_package", lambda _record: None)
+    assert page_upgrade._page_in_force("ada") == (3, None)  # a template page
+    pinned = SimpleNamespace(content="{not a package")
+    monkeypatch.setattr(instance_store, "pinned_package", lambda _record: pinned)
+    assert page_upgrade._page_in_force("ada") == (3, None)  # a pin that does not parse
+
+
+def test_a_note_that_cannot_be_recorded_raises_nothing(monkeypatch, tmp_path) -> None:
+    folder = tmp_path / "book-is-a-folder"
+    folder.mkdir()
+    monkeypatch.setattr(page_upgrade, "_book_path", lambda: folder)
+    page_upgrade.mark_noted("ada", 4)  # logged, not raised
