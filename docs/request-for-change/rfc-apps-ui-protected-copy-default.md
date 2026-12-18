@@ -134,8 +134,11 @@ same gap section 2 argues against. Q2 asks whether that note should be louder.
   unchanged.
 - Rollout in one PR: [#48798](https://github.com/kirodotdev/KiroCrew/pull/48798).
   It ships with the next release on the normal channels.
-- Rollback: set the value to `false`, or revert the default. Both apply on the
-  next script request, with no restart.
+- Rollback: set the effective value to `false`. It applies on the next script
+  request, with no restart. Reverting the shipped default needs a deployed
+  build, and it does not override a saved value: after first boot with the
+  new default, `config.json` holds `true`, and a build with the old default
+  still reads that saved `true`.
 - Exit criteria, each testable:
   - A fresh config loads `true` and `enabled()` is true.
   - A stored `false` loads `false` and the route reads the app's folder.
