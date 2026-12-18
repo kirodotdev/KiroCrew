@@ -331,3 +331,38 @@ def test_a_decide_whose_ask_check_cannot_read_the_item_keeps_the_ask(monkeypatch
     assert failed and wl.read_work_item(CONDUCTOR, asked).ask is not None
     assert "could not be read" in why  # named, and kept for retry_unbound's reply
     assert batch.STARTS.failed[CONDUCTOR][asked] == "work_dispatch: x"
+
+
+def test_a_decide_whose_ask_check_reads_a_torn_item_keeps_the_ask(monkeypatch) -> None:
+    """The item file is torn for the ask check's read only: present, so not decided."""
+    gateway = _Gateway(monkeypatch)
+    (asked,) = _dispatch(gateway, 1)
+    wl.apply_ask_record(CONDUCTOR, asked, what="answer the worker")
+    real, path, seen = wl.read_work_item, wl.item_path(CONDUCTOR, asked), []
+
+    def torn_once(key: str, item_id: str, *, strict: bool = False):
+        dirty_check = sys._getframe(1).f_code.co_name == "_current_item_and_board"
+        if item_id != asked or seen or dirty_check:
+            return real(key, item_id, strict=strict)
+        whole = path.read_bytes()
+        path.write_bytes(whole[: len(whole) // 2])  # a writer cut off midway
+        try:
+            seen.append(real(key, item_id, strict=strict))
+        finally:
+            path.write_bytes(whole)
+        return seen[-1]
+
+    monkeypatch.setattr(wl, "read_work_item", torn_once)
+    write, _bind = batch_fabric._batch_writers(gateway.state, CONDUCTOR)
+    why = asyncio.run(write("decide", {"item_id": asked, "decision": "work_dispatch: x"}))
+    crew_log_emit.flush()
+    assert seen == [None] and wl.read_work_item(CONDUCTOR, asked).ask is not None
+    assert "could not be read" in why
+
+
+def test_a_decide_on_an_item_that_never_existed_is_answered_unknown(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    _dispatch(gateway, 1)
+    body = {"action": "decide", "item_id": "it_00000000", "decision": "work_dispatch: x"}
+    status, payload = asyncio.run(batch_fabric._batch_record(gateway.state, CONDUCTOR, body))
+    assert payload.get("code") == wl.CODE_UNKNOWN_ITEM, (status, payload)

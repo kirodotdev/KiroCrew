@@ -114,11 +114,14 @@ async def _batch_record(
 
     async def no_ask() -> web.Response | None:  # under the board lock: a decide clears an ask
         item_id = str(cleaned.get("item_id"))
-        try:  # strict: an unreadable item is never read as one with no ask
+        here = lambda: work_ledger.item_path(key, item_id).exists()  # noqa: E731
+        with contextlib.suppress(OSError):  # strict; a present file read as None is torn
             item = await asyncio.to_thread(work_ledger.read_work_item, key, item_id, strict=True)
-        except OSError:
-            return routes._refuse_503("item_unreadable", "its item could not be read; not decided")
-        return routes._refuse_409("item_asked", "it has an open ask") if item and item.ask else None
+            if item is not None and item.ask:
+                return routes._refuse_409("item_asked", "it has an open ask")
+            if item is not None or not await asyncio.to_thread(here):  # absent: unknown_item
+                return None
+        return routes._refuse_503("item_unreadable", "its item could not be read; not decided")
 
     if refusal is None:
         assert unit is not None
