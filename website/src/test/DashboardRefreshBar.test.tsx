@@ -52,7 +52,7 @@ describe('DashboardRefreshBar', () => {
     expect(lines.map((l) => l.textContent)).toEqual([
       expect.stringMatching(/^ci · updated /),
       'tickets · no data yet',
-      'alarms · off until you turn it on in Schedule',
+      'alarms · off',
       'deploys · no data yet',
     ])
     // A failing script is an error notice, with its error and the agent hand-off.
@@ -70,8 +70,25 @@ describe('DashboardRefreshBar', () => {
       wait_s: 0,
     })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
-    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent('deploys · off until you turn it on in Schedule')
+    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent('deploys · off')
     expect(screen.getByTestId('dashboard-refresh-script-failed')).toBeInTheDocument()
+  })
+
+  it('links an off script straight to its job in Schedule, for the owner', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j 1' })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-turn-on')).toHaveAttribute('href', '/schedule?job=j%201')
+  })
+
+  it('puts each notice on its own row, apart from the Refresh button', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci', { failed_at: '2026-01-01T00:00:00Z', last_error: 'x' }), source('deploys', { changed: true })],
+      wait_s: 0,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-button')
+    expect(button.parentElement).not.toContainElement(screen.getByTestId('dashboard-refresh-script-failed'))
+    expect(button.parentElement).not.toContainElement(screen.getByTestId('dashboard-refresh-script-changed'))
   })
 
   it('holds the button while every script waits to be turned on', async () => {

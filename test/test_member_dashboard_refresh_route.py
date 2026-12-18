@@ -99,6 +99,8 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     assert rows["ci"]["label"] == "CI" and rows["boom"]["label"] == "boom"
     # An off job (new or changed, waiting for the owner) is said so.
     assert rows["boom"]["off"] is True and rows["ci"]["off"] is False
+    # Each source names its job, for the owner's link to it in Schedule.
+    assert rows["ci"]["job"] == "j1" and rows["boom"]["job"] == "j2"
     assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
     assert rows["boom"]["last_error"] == "upstream 503"
 

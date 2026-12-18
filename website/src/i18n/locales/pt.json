@@ -21657,7 +21657,8 @@
         "read_failed": "Não foi possível ler o estado da atualização. Vai tentar de novo.",
         "press_failed": "Não foi possível executar os scripts de atualização. Tente de novo.",
         "not_started": "Nenhum script de atualização pôde iniciar: cada um está pausado ou já em execução.",
-        "off": "{{source}} · desligado até você ativar em Agendamento",
+        "off": "{{source}} · desligado",
+        "turn_on": "Ativar em Agendamento",
         "off_teammate": "{{source}} · desligado até o dono da Crew ativar",
         "changed": "{{source}} não vai atualizar: o arquivo do script foi alterado depois de escrito.",
         "ask_restore": "Meu script de atualização do painel para {{source}} foi alterado no disco, então não vai rodar. Aplique a página de novo para restaurá-lo."

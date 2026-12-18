@@ -21657,7 +21657,8 @@
         "read_failed": "Impossibile leggere lo stato dell'aggiornamento. Riproverà.",
         "press_failed": "Impossibile eseguire gli script di aggiornamento. Riprova.",
         "not_started": "Nessuno script di aggiornamento è partito: ognuno è in pausa o già in esecuzione.",
-        "off": "{{source}} · spento finché non lo attivi in Pianificazione",
+        "off": "{{source}} · spento",
+        "turn_on": "Attiva in Pianificazione",
         "off_teammate": "{{source}} · spento finché il proprietario della Crew non lo attiva",
         "changed": "{{source}} non si aggiornerà: il suo file di script è stato modificato dopo la scrittura.",
         "ask_restore": "Il mio script di aggiornamento della dashboard per {{source}} è stato modificato sul disco, quindi non verrà eseguito. Applica di nuovo la pagina per ripristinarlo."

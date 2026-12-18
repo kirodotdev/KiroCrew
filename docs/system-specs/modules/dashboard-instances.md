@@ -118,10 +118,10 @@ runs nothing; a removal that fails part-way still stops the runs of the jobs it 
 guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the approved bytes back.
 The state read marks such a source `changed` and the bar shows an error notice. The
 launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
-`run_script_sandboxed` reads the file once, checks the digest on those bytes and runs a
-private `0600` copy of them from a private folder that is also the run's import folder
-(`cron_script_verified`), so a swap after the check runs nothing it did not verify, and
-a module planted beside the live file is never imported. A missing file reads as
+`run_script_sandboxed` reads the file once, checks the digest on those bytes and sends
+those bytes to the child over its stdin (`cron_script_verified`). No file is reopened
+after the check and the run imports from no folder, so a swap after the check runs
+nothing it did not verify, and a module planted beside the live file is never imported. A missing file reads as
 `changed` too, and a press that starts nothing beside such a notice adds no second
 error. A run of a retired job is stopped
 (`end_removed_runs`). Files no entry names are deleted last, and a sync that
@@ -150,8 +150,9 @@ model wake waits for a host sign-in still runs them, `goal_reminder.refresh_with
 person presses the Dashboard tab's Refresh button (`POST
 /api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
 `GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
-field that shows it, and the seconds left before the next press). The state read marks an off job `off`, and the bar says it waits to be turned on in
-Schedule. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
+field that shows it, and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's
+bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Each notice
+has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
 waiting for the Crew's owner. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as

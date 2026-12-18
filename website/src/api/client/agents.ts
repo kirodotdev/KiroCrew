@@ -437,6 +437,8 @@ export interface DashboardRefreshSource {
   label?: string
   /** Its job is off: a new or changed script waits for the owner to turn it on. */
   off?: boolean
+  /** The id of its refresh job, for a link to that job in Schedule. */
+  job?: string | null
   /** Its script file was edited after it was written, so every run is refused. */
   changed?: boolean
   every_min: number

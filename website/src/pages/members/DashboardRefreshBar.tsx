@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
@@ -84,12 +85,21 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   // each row or notice says why.
   const allOff = sources.every((source) => source.off || source.changed)
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
+    <div className="flex flex-col gap-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
+      {/* The ages and the one Refresh button share a row; each notice below has its
+          own row, so no row holds more than one hand-off beside the button. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       {/* Every source keeps its row, a failed one too: it says when its data last
           landed and, when its job is off (an auto-pause after failures, say), that it
           waits to be turned on, beside the failure notice below. */}
       {sources.map((source) => (
-        <span key={source.type} className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-source">{sourceLine(source, owner, t)}</span>
+        <span key={source.type} className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-source">
+          {sourceLine(source, owner, t)}
+          {/* The owner turns an off script on right from its row. */}
+          {owner && source.off && source.job && (
+            <>{' '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
+          )}
+        </span>
       ))}
       <span className="ml-auto" />
       {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
@@ -98,6 +108,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           {t('pages.membersPage.dashboardRefresh.button')}
         </Btn>
       )}
+      </div>
       {sources.filter((source) => source.changed).map((source) => (
         <ErrorNotice
           key={'changed-' + source.type}

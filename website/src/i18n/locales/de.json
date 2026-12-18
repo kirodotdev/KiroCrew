@@ -21157,7 +21157,8 @@
         "read_failed": "Der Aktualisierungsstatus konnte nicht gelesen werden. Es wird erneut versucht.",
         "press_failed": "Die Aktualisierungsskripte konnten nicht ausgeführt werden. Erneut versuchen.",
         "not_started": "Kein Aktualisierungsskript konnte starten: Jedes ist pausiert oder läuft bereits.",
-        "off": "{{source}} · aus, bis du es unter Zeitplan einschaltest",
+        "off": "{{source}} · aus",
+        "turn_on": "In Zeitplan einschalten",
         "off_teammate": "{{source}} · aus, bis der Besitzer der Crew es einschaltet",
         "changed": "{{source}} wird nicht aktualisiert: Die Skriptdatei wurde nach dem Schreiben geändert.",
         "ask_restore": "Mein Dashboard-Aktualisierungsskript für {{source}} wurde auf der Festplatte geändert und läuft deshalb nicht. Wende die Seite erneut an, um es wiederherzustellen."

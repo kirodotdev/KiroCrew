@@ -133,6 +133,15 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
                 # Bot text, scrubbed like the label (refused at save when it needs it).
                 "type": _scrub(entry["type"]),
                 "off": f"off:{entry['type']}" in (job_types or {}),
+                # Its job, for the owner's link to it in Schedule.
+                "job": next(
+                    (
+                        j
+                        for j, t in (job_types or {}).items()
+                        if t == entry["type"] and ":" not in j
+                    ),
+                    None,
+                ),
                 # Its file is gone or was edited after it was written: refused at
                 # every run until the page is applied again.
                 "changed": not page_refresh.script_intact(f"{path}:refresh"),

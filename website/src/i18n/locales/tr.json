@@ -15978,7 +15978,8 @@
         "read_failed": "Yenileme durumu okunamadı. Yeniden denenecek.",
         "press_failed": "Yenileme betikleri çalıştırılamadı. Tekrar deneyin.",
         "not_started": "Hiçbir yenileme betiği başlayamadı: her biri duraklatılmış ya da zaten çalışıyor.",
-        "off": "{{source}} · Zamanlama'da açana kadar kapalı",
+        "off": "{{source}} · kapalı",
+        "turn_on": "Zamanlama'da aç",
         "off_teammate": "{{source}} · ekibin sahibi açana kadar kapalı",
         "changed": "{{source}} yenilenmeyecek: betik dosyası yazıldıktan sonra değiştirildi.",
         "ask_restore": "{{source}} için Pano yenileme betiğim diskte değiştirildi, bu yüzden çalışmayacak. Geri getirmek için sayfayı yeniden uygula."
