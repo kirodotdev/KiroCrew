@@ -44,7 +44,10 @@ import { type Col, DataTable, Sums, Histogram, SpendAdvicePanel } from './Teleme
 const fmtSharePct = (credits: number, total: number): string => {
   if (!total) return '—'
   const ratio = credits / total
-  return ratio > 0 && ratio < 0.005 ? `<${fmtPercent(0.01)}` : fmtPercent(ratio)
+  if (ratio > 0 && ratio < 0.005) return `<${fmtPercent(0.01)}`
+  // A part of the spend never reads "100%": from 99.5% it would round up to the whole.
+  if (credits < total && ratio >= 0.99) return fmtPercent(0.99)
+  return fmtPercent(ratio)
 }
 
 const fmtDelta = (d?: number | null): string =>

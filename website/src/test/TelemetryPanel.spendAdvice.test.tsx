@@ -81,6 +81,26 @@ describe('TelemetryPanel — spend recommendations', () => {
     ).toBeInTheDocument()
   })
 
+  it('never words a part of the spend as all of it', async () => {
+    await mount({
+      advice: [
+        { id: 'high_context', share_pct: 99.9, tokens: 600000 },
+        { id: 'costly_model', share_pct: 99.8, model: 'big', cheaper_model: 'small', ratio: 400 },
+      ],
+    })
+    expect(await screen.findByText('99% of spend is on turns above 600K of context: compact earlier')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        '99% of spend is on big, which costs 400× as much per turn as small: use the cheaper model for routine work',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('still words a window spent wholly on one pattern as all of it', async () => {
+    await mount({ advice: [{ id: 'high_context', share_pct: 100, tokens: 600000 }] })
+    expect(await screen.findByText('100% of spend is on turns above 600K of context: compact earlier')).toBeInTheDocument()
+  })
+
   it('shows no list when nothing is measured', async () => {
     await mount({ advice: [] })
     await waitFor(() => expect(screen.getByText('Priciest turn')).toBeInTheDocument())
