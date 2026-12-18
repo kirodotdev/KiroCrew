@@ -719,7 +719,7 @@ def test_an_app_kit_slot_never_takes_the_rung(store, app) -> None:
     assert _decide("", _call())[:2] == (False, [])
 
 
-# --- An engine that names its own built-in only by its own id (#52704) -------------
+# --- An engine that names its own built-in only by its own id ----------------------
 
 WRITE = "turns.unattended:fs_write"
 
