@@ -1345,12 +1345,7 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def read_context(
-    kind: str,
-    params: dict[str, Any],
-    before: dict[str, Any],
-    *,
-    state: Any,
-    app: Any,
+    kind: str, params: dict[str, Any], before: dict[str, Any], *, state: Any, app: Any
 ) -> dict[str, Any]:
     """Display-only facts and up-front validation a preview needs."""
     p = params
@@ -1737,11 +1732,7 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str,
-    params: dict[str, Any],
-    *,
-    state: Any,
-    app: Any,
+    kind: str, params: dict[str, Any], *, state: Any, app: Any
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """``(preview, before, context)`` for a validated proposal."""
     before = await read_state(kind, params, [], state=state, app=app)

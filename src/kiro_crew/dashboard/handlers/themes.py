@@ -92,6 +92,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import (
     is_sensitive_canonical_path,
     redact_and_truncate,
+    redact_exfiltration_urls_then_credentials,
 )
 from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -432,14 +433,14 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
         # junction back to its own root would then recurse until a path-length
         # OSError escapes as a 500 -- reachable wherever local install is
         # enabled on Windows.
-        for name in dirnames:
-            if is_link_or_junction(os.path.join(dirpath, name)):
+        for d in dirnames:
+            if is_link_or_junction(os.path.join(dirpath, d)):
                 raise ValueError(
                     "refusing to install symlinked directory: "
-                    f"{os.path.relpath(os.path.join(dirpath, name), src)}"
+                    f"{os.path.relpath(os.path.join(dirpath, d), src)}"
                 )
         # Prune meta/VCS directories in-place (matches the old _ignore set).
-        dirnames[:] = [name for name in dirnames if name.lower() not in _THEME_META_IGNORE]
+        dirnames[:] = [d for d in dirnames if d.lower() not in _THEME_META_IGNORE]
         for name in dirnames:
             rel = os.path.relpath(os.path.join(dirpath, name), src)
             _reserve_entry(rel)
@@ -607,10 +608,7 @@ def _installed_theme_identity(slug: str) -> str | None:
     must come from a regular file actually inside the theme dir, not from
     whatever a swapped-in symlink points at.
     """
-    safe = _safe_theme_slug(slug)
-    if safe is None:
-        return None
-    base = _installed_theme_dir(safe)
+    base = _installed_theme_dir(slug)
     try:
         raw = safe_read_file_bytes_nolink(
             str(base / _THEME_MANIFEST_NAME),
@@ -671,6 +669,12 @@ def _effective_theme_destination(summary: dict[str, Any], source: Path) -> str:
         ):
             return _THEME_LEGACY_SLUG
     return slug
+
+
+def _destination_occupied(slug: str) -> bool:
+    """Whether an installed pack occupies ``themes/<slug>/``."""
+    installed = _installed_theme_dir(slug)
+    return installed.exists() or is_link_or_junction(installed)
 
 
 def _preview_theme_destination(
@@ -851,7 +855,7 @@ def _do_install(
             shutil.rmtree(old, ignore_errors=True)
             return True
 
-        source_displaced = (
+        _source_displaced = (
             "source directory moved into the install destination during the install"
         )
 
@@ -888,8 +892,13 @@ def _do_install(
             with _theme_install_lock(_THEME_LEGACY_SLUG):
                 destination = _effective_theme_destination(summary, src)
                 if destination != slug:
+                    if expect is not None and (
+                        destination != expect.get("destination_slug")
+                        or _destination_occupied(destination) != expect.get("replaces")
+                    ):
+                        return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                     if not _swap_onto(destination):
-                        return None, source_displaced, 400
+                        return None, _source_displaced, 400
                     slug = destination
                     promoted = True
 
@@ -910,6 +919,11 @@ def _do_install(
             if containment_error is not None:
                 return None, containment_error, 400
             with _theme_install_lock(slug):
+                if expect is not None and (
+                    slug != expect.get("destination_slug")
+                    or _destination_occupied(slug) != expect.get("replaces")
+                ):
+                    return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                 # Collision check INSIDE the lock, immediately before promotion: an
                 # editor-created custom record with the same slug is a hard collision
                 # (don't clobber the user's editor theme). Doing it here (not before
@@ -920,7 +934,7 @@ def _do_install(
                 if (_themes_dir() / f"{slug}.json").exists():
                     return None, f"a custom theme named '{slug}' already exists", 409
                 if not _swap_onto(slug):
-                    return None, source_displaced, 400
+                    return None, _source_displaced, 400
         return (
             {
                 "slug": slug,
@@ -1053,6 +1067,8 @@ async def api_themes_install(request: web.Request) -> web.Response:
     theme, err, status = await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), _do_install, stype, source, expect
     )
+    if expect is not None and err:
+        err = redact_exfiltration_urls_then_credentials(err)
     return _install_response(theme, err, status)
 
 
@@ -1184,8 +1200,7 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
         )
         if destination_slug is None:
             return {"error": refusal}
-        installed = _installed_theme_dir(destination_slug)
-        replaces = installed.exists() or is_link_or_junction(installed)
+        replaces = _destination_occupied(destination_slug)
         return {
             "name": summary["name"],
             "slug": identity["slug"],

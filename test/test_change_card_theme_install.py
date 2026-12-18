@@ -455,6 +455,7 @@ def _run(state: _State, fn, monkeypatch, tmp_path: Path):
         app["state"] = state
         routes.register_change_card_routes(app)
         app.router.add_post("/api/themes/install", api_themes_install)
+        app.router.add_delete("/api/themes/{slug}", theme_handlers.api_theme_detail)
         async with TestClient(TestServer(app)) as client:
             await fn(client)
             if routes._BACKGROUND:
@@ -908,6 +909,109 @@ def test_a_new_preview_binds_the_press_to_the_changed_pack(tmp_path, monkeypatch
     _run(state, go, monkeypatch, tmp_path)
 
 
+def test_card_press_refuses_a_new_destination_taken_through_settings(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    settings_src = _make_theme(tmp_path / "settings-src", name="Settings Pack")
+    _change_content(settings_src)
+    state = _State()
+
+    async def go(c):
+        card = await (await _propose(c, {"source": {"type": "local", "path": str(src)}})).json()
+        assert state._change_card_store.get(card["id"])["context"]["replaces"] is False
+
+        installed = await c.post(
+            "/api/themes/install",
+            json={"source": {"type": "local", "path": str(settings_src)}},
+            headers=OWNER,
+        )
+        assert installed.status == 200, await installed.text()
+        installed_before = _tree(tmp_path / "themes" / "lcars")
+
+        pressed = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert _tree(tmp_path / "themes" / "lcars") == installed_before
+        stored = state._change_card_store.get(card["id"])
+        assert stored["status"] == "failed"
+        assert stored["error"]["code"] == "changed_since_preview"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_card_press_refuses_a_replacement_removed_through_settings(tmp_path, monkeypatch):
+    installed_src = _make_theme(tmp_path / "installed-src", name="Installed Pack")
+    replacement_src = _make_theme(tmp_path / "replacement-src", name="Replacement Pack")
+    _change_content(replacement_src)
+    state = _State()
+
+    async def go(c):
+        installed = await c.post(
+            "/api/themes/install",
+            json={"source": {"type": "local", "path": str(installed_src)}},
+            headers=OWNER,
+        )
+        assert installed.status == 200, await installed.text()
+
+        card = await (
+            await _propose(
+                c,
+                {"source": {"type": "local", "path": str(replacement_src)}},
+            )
+        ).json()
+        assert state._change_card_store.get(card["id"])["context"]["replaces"] is True
+
+        removed = await c.delete("/api/themes/lcars", headers=OWNER)
+        assert removed.status == 200, await removed.text()
+        assert not (tmp_path / "themes" / "lcars").exists()
+
+        pressed = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert not (tmp_path / "themes" / "lcars").exists()
+        stored = state._change_card_store.get(card["id"])
+        assert stored["status"] == "failed"
+        assert stored["error"]["code"] == "changed_since_preview"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_card_press_redacts_a_validator_error_before_recording_it(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    credential = github_classic()
+    state = _State()
+
+    async def go(c):
+        card = await (await _propose(c, {"source": {"type": "local", "path": str(src)}})).json()
+        _edit_manifest(src, level=credential)
+
+        pressed = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert pressed.status == 400, await pressed.text()
+        body = await pressed.json()
+        assert set(body) == {"error"}
+        assert credential not in body["error"]
+        assert "[REDACTED: credential]" in body["error"]
+
+        stored = state._change_card_store.get(card["id"])
+        assert stored["status"] == "failed"
+        assert stored["error"]["code"] == "http_400"
+        assert credential not in stored["error"]["message"]
+        assert "[REDACTED: credential]" in stored["error"]["message"]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
 def test_an_install_no_card_sent_is_not_held_to_a_preview(tmp_path, monkeypatch):
     src = _make_theme(tmp_path / "src", name="Card Pack")
     state = _State()
@@ -954,9 +1058,14 @@ def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, mo
         assert err == theme_handlers._THEME_CHANGED_SINCE_PREVIEW
         assert list(themes_root.iterdir()) == []
 
-    # Destination metadata is display-only; the press binds only the source pack.
+    # Destination metadata is part of the card's preview binding too.
     expect = {**previewed, "destination_slug": "other", "destination_digest": "0" * 64}
     theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, expect)
+    assert (theme, status) == (None, 409)
+    assert err == theme_handlers._THEME_CHANGED_SINCE_PREVIEW
+    assert list(themes_root.iterdir()) == []
+
+    theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, previewed)
     assert (err, status) == (None, 200)
     assert theme is not None and theme["slug"] == "lcars"
     assert _tree(themes_root / "lcars") == _tree(src)

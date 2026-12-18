@@ -170,8 +170,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   }, [applyGone])
 
   const fields = userFields(card)
-  const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed'
-    && card.status !== 'expired'
+  const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed' && card.status !== 'expired'
   const expired = isCardExpired(card, now)
   // A step the gateway is still running, for this view or another (a reload, a
   // remount, a second tab): the card shows it running and offers no press. A

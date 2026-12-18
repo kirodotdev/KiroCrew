@@ -11,9 +11,7 @@ import { errorCode, replayedCard, sendCardStep, type Card, type CardOp, type Car
 export const REPEAT_POLL_MS = 2_000
 export const REPEAT_DEADLINE_MS = 5 * 60_000
 
-export type PlanOutcome =
-  | { ok: true; card?: Card | null }
-  | { ok: false; step: number; error: unknown }
+export type PlanOutcome = { ok: true; card?: Card | null } | { ok: false; step: number; error: unknown }
 
 export interface RunOptions {
   /** What the person typed for each `user` fill field. Never stored here. */

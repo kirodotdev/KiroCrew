@@ -936,10 +936,7 @@ async def api_cards_preview(request: web.Request) -> web.Response:
         params = await cards.resolve_params(rec["kind"], params)
         catalog.check_editable(rec["kind"], rec["params"], params)
         preview, before, context = await cards.build(
-            rec["kind"],
-            params,
-            state=request.app["state"],
-            app=request.app,
+            rec["kind"], params, state=request.app["state"], app=request.app
         )
         store.revise(
             rec,
