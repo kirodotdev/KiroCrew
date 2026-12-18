@@ -40,6 +40,16 @@ def _make_app() -> web.Application:
     return app
 
 
+@pytest.fixture(autouse=True)
+def _fresh_resource_limit_warnings(_floor_monkeypatch):
+    """The resource-limit refusal log is once per key per process: each test gets its own
+    record, so a case's warning does not depend on which case ran first on the worker.
+    Patched through the facade, which writes every module holding the name."""
+    from kiro_crew.config import sections
+
+    _floor_monkeypatch.setattr(sections, "_WARNED_RESOURCE_LIMIT_KEYS", set())
+
+
 @pytest.fixture
 def tmp_config(tmp_path):
     cfg_path = tmp_path / "config.json"
@@ -493,6 +503,17 @@ _REPLACED_SAVES = [
     ("resource_limits.scope_memory_high_pct", 101),
     ("resource_limits.slice_reclaim_trigger_pct", 100),
 ]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"), [(p, v) for p, v in _REPLACED_SAVES if p.startswith("resource_limits.")]
+)
+def test_each_resource_limit_case_sees_its_own_refusal_warning(path, value, caplog) -> None:
+    """A case that runs after another on the same worker still gets the loader's warning."""
+    caplog.set_level("WARNING", logger="kiro_crew.config.loader")
+    assert _loaded(path, value) is None
+    key = path.split(".")[1]
+    assert any(f"resource_limits.{key} = {value!r}" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize(("path", "value"), _REPLACED_SAVES)
