@@ -16145,7 +16145,8 @@
         "install_stage_preparing": "正在准备更新。",
         "install_stage_closing": "正在关闭以安装。",
         "install_reopens": "{{productName}} 会关闭、安装更新，然后自己重新打开。",
-        "install_retry_failed_reason": "启动时的重试也没有完成。请在更新卡片上重新安装 {{version}}。"
+        "install_retry_failed": "更新 {{version}} 没有装上。",
+        "install_again": "重新安装"
       },
       "botChannelPanel": {
         "allowed_user_ids": "允许的用户 ID",

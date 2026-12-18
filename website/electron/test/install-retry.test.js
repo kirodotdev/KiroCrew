@@ -64,6 +64,35 @@ test(`retries stop after ${MAX_START_RETRIES}, and About is told which version d
   assert.strictEqual(failedTarget(store, "0.16.2"), "");
 });
 
+for (const governance of ["governed", "unknown"]) {
+  test(`a policy that is ${governance} defers the retry and spends no try`, () => {
+    const store = memoryStore();
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+    const plan = planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, governance, log: quiet });
+    assert.deepStrictEqual(plan, { action: "deferred", to: "0.16.2" });
+    assert.strictEqual(store.data[RECORD_KEY].tries, 0);
+    assert.strictEqual(failedTarget(store, "0.16.1"), "");
+  });
+}
+
+test("a gateway that may still be running defers the retry and spends no try", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  const plan = planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, gatewayRunning: true, log: quiet });
+  assert.deepStrictEqual(plan, { action: "deferred", to: "0.16.2" });
+  assert.strictEqual(store.data[RECORD_KEY].tries, 0);
+  // Once the gateway is gone, the next start retries.
+  assert.strictEqual(planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, log: quiet }).action, "retry");
+});
+
+test("a deferral still clears a record the app has already moved past", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  const plan = planAtStart({ store, currentVersion: "0.16.2", fileExists: exists, governance: "governed", gatewayRunning: true, log: quiet });
+  assert.deepStrictEqual(plan, { action: "none" });
+  assert.strictEqual(store.data[RECORD_KEY], null);
+});
+
 test("a downloaded file that is gone gives up at once, with no retry", () => {
   const store = memoryStore();
   noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
@@ -170,11 +199,20 @@ test("main.js tries the install again before the main window, after the start-ti
   const main = read("main.js");
   const body = main.slice(main.indexOf("app.whenReady().then("));
   const apply = body.indexOf("runStartupApply(");
-  const retry = body.indexOf("await retryInstallAtStart()");
+  const retry = body.indexOf("await retryInstallAtStart(startupGatewayProbe)");
   const mainWindow = body.indexOf("windows.createMainWindow()");
   assert.ok(apply !== -1 && retry !== -1 && mainWindow !== -1);
   assert.ok(apply < retry && retry < mainWindow, "the retry runs after the managed apply and before the main window");
-  assert.match(body, /if \(await retryInstallAtStart\(\) === "relaunching"\) return;/);
+  assert.match(body, /if \(await retryInstallAtStart\(startupGatewayProbe\) === "relaunching"\) return;/);
+  // The same gateway probe holds back both the managed apply and the retry.
+  assert.match(body, /probeGateway: startupGatewayProbe,/);
+  const fn = main.slice(main.indexOf("async function retryInstallAtStart("), main.indexOf("async function offerRelocationIfUnupdatable("));
+  assert.match(fn, /governance = readPolicyGovernance\(\)/);
+  assert.match(fn, /governance,\n\s+gatewayRunning,/);
+  assert.ok(fn.indexOf("readPolicyGovernance()") < fn.indexOf("installRetry.planAtStart("), "policy is read before a try is spent");
+  // A start with no record probes no gateway and reads no policy.
+  const noRecord = fn.indexOf("if (!store.get(installRetry.RECORD_KEY, null)) return \"none\";");
+  assert.ok(noRecord !== -1 && noRecord < fn.indexOf("readPolicyGovernance()") && noRecord < fn.indexOf("await probeGateway()"));
   assert.match(main, /installSplash,\n\}\);/, "the registrar gets the install window");
 });
 

@@ -220,6 +220,45 @@ test("macOS records the install before Squirrel gets it, and opens the install w
   assert.deepStrictEqual(windowsShown, ["1.1.0"]);
 });
 
+/** A staged macOS lane whose app.quit() runs the registered before-quit hook. */
+function restartHarness() {
+  let quitHook = null;
+  const windowsShown = [];
+  const records = [];
+  const h = installHarness({
+    app: {
+      isPackaged: true,
+      getVersion: () => "1.0.0",
+      once: (ev, fn) => { if (ev === "before-quit") quitHook = fn; },
+      removeListener: () => {},
+      exit: () => {},
+      relaunch: () => {},
+      quit: () => { const fn = quitHook; quitHook = null; if (fn) fn({ preventDefault: () => {} }); },
+    },
+    onInstallStarting: (r) => records.push(r),
+    showInstallWindow: (v) => windowsShown.push(v),
+  });
+  h.fire("update-downloaded", { version: "1.1.0", downloadedFile: "/cache/pending/KiroCrew-1.1.0.zip" });
+  return { h, windowsShown, records };
+}
+
+test("the overnight restart (unattended) installs with no install window; Restart now shows it", async (t) => {
+  t.after(() => require("../relaunch-intent").resetForTests());
+  const night = restartHarness();
+  await night.h.updater.install();
+  night.h.updater.relaunch({ unattended: true });
+  await untilQuitAndInstall(night.h);
+  assert.ok(night.h.timeline.includes("quitAndInstall"));
+  assert.deepStrictEqual(night.windowsShown, [], "docs/decisions/2026-12-08: no update window opens by itself");
+  assert.strictEqual(night.records.length, 1, "the record is still written, so a cut-short night install is retried");
+
+  const click = restartHarness();
+  await click.h.updater.install();
+  click.h.updater.relaunch();
+  await untilQuitAndInstall(click.h);
+  assert.deepStrictEqual(click.windowsShown, ["1.1.0"]);
+});
+
 test("off macOS a plain quit's install neither records nor says the app reopens", async () => {
   const { h, records, windowsShown } = stagedQuitHarness({ osPlatform: "win32" });
   h.quit();

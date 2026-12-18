@@ -17013,7 +17013,8 @@
         "install_stage_preparing": "Preparazione dell'aggiornamento.",
         "install_stage_closing": "Chiusura per l'installazione.",
         "install_reopens": "{{productName}} si chiude, installa l'aggiornamento e si riapre da solo.",
-        "install_retry_failed_reason": "anche il nuovo tentativo all'avvio non è terminato. Installa di nuovo {{version}} dalla scheda dell'aggiornamento."
+        "install_retry_failed": "L'aggiornamento {{version}} non si è installato.",
+        "install_again": "Installa di nuovo"
       },
       "botChannelPanel": {
         "allowed_user_ids": "ID utente consentiti",

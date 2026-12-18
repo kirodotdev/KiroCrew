@@ -108,6 +108,8 @@ function createFeedLane({
   let stagedArmed = false;
   // A user-asked Restart now is in flight, so the quit-time install relaunches.
   let relaunchAfterInstall = false;
+  // That restart is the overnight one: the quit-time install opens no window.
+  let unattendedInstall = false;
   // Set when startDownload() is entered from the discovery handler, and read by
   // the update-downloaded handler -- the event carries no provenance of its own.
   let downloadWasAutomatic = false;
@@ -695,9 +697,12 @@ function createFeedLane({
    * the quit this triggers, and the installer then relaunches the app (the one
    * quit-time install that does); with nothing armed it is app.relaunch().
    */
-  function relaunch() {
+  function relaunch({ unattended = false } = {}) {
     if (updateReady && stagedArmed) {
       relaunchAfterInstall = true;
+      // The overnight restart: nobody is at the machine, and no update window
+      // opens by itself (docs/decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md).
+      unattendedInstall = unattended === true;
       // The installer relaunches the app, so this quit is a restart, not a Quit.
       noteRelaunch();
       app.quit();
@@ -996,7 +1001,7 @@ function createFeedLane({
         }
       }
       emitInstalling("preparing");
-      if (osPlatform === "darwin") {
+      if (osPlatform === "darwin" && !unattendedInstall) {
         try { showInstallWindow(stagedVersion); } catch (err) { log.error("[update] could not open the install window", err); }
       }
       quitAndInstall();
@@ -1497,7 +1502,7 @@ function createFeedLane({
     check: (options) => (options && options.installedOnly ? Promise.resolve() : safeCheck()),
     download: () => startDownload(),
     install: () => armInstallOnQuit(),
-    relaunch: () => relaunch(),
+    relaunch: (options) => relaunch(options),
     getInfo,
     isReady: () => updateReady,
     // The staged build the next quit installs, or null; the overnight restart reads it.

@@ -16579,7 +16579,8 @@
         "install_stage_preparing": "আপডেট প্রস্তুত করা হচ্ছে।",
         "install_stage_closing": "ইনস্টল করার জন্য বন্ধ হচ্ছে।",
         "install_reopens": "{{productName}} বন্ধ হবে, আপডেট ইনস্টল করবে এবং নিজে থেকে আবার খুলবে।",
-        "install_retry_failed_reason": "চালু হওয়ার সময় আবার চেষ্টাও শেষ হয়নি। আপডেট কার্ড থেকে {{version}} আবার ইনস্টল করুন।"
+        "install_retry_failed": "আপডেট {{version}} ইনস্টল হয়নি।",
+        "install_again": "আবার ইনস্টল করো"
       },
       "botChannelPanel": {
         "allowed_user_ids": "অনুমোদিত ইউজার ID",

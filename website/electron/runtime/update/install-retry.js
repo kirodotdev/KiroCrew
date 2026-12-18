@@ -19,7 +19,9 @@
  *
  * Two retries at most (MAX_START_RETRIES), and none when the cached file is
  * gone. After that the record is dropped and Settings > About says the update
- * did not install (failedTarget), and the update card offers it again.
+ * did not install (failedTarget), with an Install again button that runs a check.
+ * A policy provider or a gateway that may still be running defers the retry
+ * without spending a try.
  */
 
 const RECORD_KEY = "macInstallRecord";
@@ -64,14 +66,26 @@ function giveUp(store, rec, log, why) {
  * Decide at start what to do with the last install. Spends one retry when it
  * says "retry".
  *
- * @returns {{action: "none"} | {action: "retry", to: string} | {action: "gave-up", to: string}}
+ * @returns {{action: "none"} | {action: "retry", to: string} | {action: "deferred", to: string} | {action: "gave-up", to: string}}
  */
-function planAtStart({ store, currentVersion, fileExists, log = console }) {
+function planAtStart({ store, currentVersion, fileExists, governance = "ungoverned", gatewayRunning = false, log = console }) {
   const rec = readRecord(store);
   if (!rec) return { action: "none" };
   if (currentVersion !== rec.from) {
     store.set(RECORD_KEY, null);
     return { action: "none" };
+  }
+  // A policy provider owns updates here, or the policy cannot be read: the feed
+  // lane must not install. The record and its count stay for a later start.
+  if (governance !== "ungoverned") {
+    log.info(`[update] ${rec.to} did not install; not tried again at start: updates may be owned by a policy provider`);
+    return { action: "deferred", to: rec.to };
+  }
+  // A gateway from this bundle (or one this app cannot identify) is still up:
+  // ShipIt must not swap the files under it. Tried again at a later start.
+  if (gatewayRunning) {
+    log.info(`[update] ${rec.to} did not install; not tried again at start: a gateway may still be running`);
+    return { action: "deferred", to: rec.to };
   }
   if (!rec.file || !fileExists(rec.file)) return giveUp(store, rec, log, "the downloaded update is no longer on disk");
   const tries = Number.isInteger(rec.tries) ? rec.tries : 0;

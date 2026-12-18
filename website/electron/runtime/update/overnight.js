@@ -288,7 +288,8 @@ function createOvernightUpdate({
       // A restart, not a Quit the person chose: main.js stops the gateway with
       // userStop=false, so YOLO and chat trust are kept.
       noteRelaunch();
-      lane.relaunch();
+      // Unattended: the install opens no window of its own on macOS.
+      lane.relaunch({ unattended: true });
     } catch (err) {
       log.error("[update] overnight restart failed before the quit", err);
       // No restart ran, so the next start must not read the target as failed;

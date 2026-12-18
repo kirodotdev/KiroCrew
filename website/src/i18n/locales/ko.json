@@ -16145,7 +16145,8 @@
         "install_stage_preparing": "업데이트를 준비하는 중입니다.",
         "install_stage_closing": "설치를 위해 종료하는 중입니다.",
         "install_reopens": "{{productName}}이(가) 종료되고 업데이트를 설치한 뒤 자동으로 다시 열립니다.",
-        "install_retry_failed_reason": "시작할 때 다시 시도한 설치도 끝나지 않았습니다. 업데이트 카드에서 {{version}}을(를) 다시 설치하세요."
+        "install_retry_failed": "업데이트 {{version}}이(가) 설치되지 않았습니다.",
+        "install_again": "다시 설치"
       },
       "botChannelPanel": {
         "allowed_user_ids": "허용된 사용자 ID",

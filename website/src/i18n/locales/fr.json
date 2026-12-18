@@ -17013,7 +17013,8 @@
         "install_stage_preparing": "Préparation de la mise à jour.",
         "install_stage_closing": "Fermeture pour l'installation.",
         "install_reopens": "{{productName}} se ferme, installe la mise à jour, puis se rouvre tout seul.",
-        "install_retry_failed_reason": "la nouvelle tentative au démarrage n'a pas abouti non plus. Réinstalle {{version}} depuis la carte de mise à jour."
+        "install_retry_failed": "La mise à jour {{version}} ne s'est pas installée.",
+        "install_again": "Réinstaller"
       },
       "botChannelPanel": {
         "allowed_user_ids": "ID d'utilisateurs autorisés",

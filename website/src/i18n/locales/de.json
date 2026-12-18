@@ -16579,7 +16579,8 @@
         "install_stage_preparing": "Update wird vorbereitet.",
         "install_stage_closing": "Wird zum Installieren beendet.",
         "install_reopens": "{{productName}} wird beendet, installiert das Update und öffnet sich danach von selbst wieder.",
-        "install_retry_failed_reason": "auch der erneute Versuch beim Start wurde nicht fertig. Installiere {{version}} erneut über die Update-Karte."
+        "install_retry_failed": "Update {{version}} wurde nicht installiert.",
+        "install_again": "Erneut installieren"
       },
       "botChannelPanel": {
         "allowed_user_ids": "Erlaubte Benutzer-IDs",

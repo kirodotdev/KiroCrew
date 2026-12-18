@@ -37,9 +37,10 @@ function mountWithStates(info: Record<string, unknown> = {}) {
   const download = vi.fn().mockResolvedValue({ ok: true })
   const install = vi.fn().mockResolvedValue({ ok: true })
   const relaunch = vi.fn().mockResolvedValue({ ok: true })
+  const check = vi.fn().mockResolvedValue({ ok: true })
   ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
     onState: () => () => {},
-    check: vi.fn().mockResolvedValue({ ok: true }),
+    check,
     download,
     armsOnQuit: true,
     install,
@@ -65,6 +66,7 @@ function mountWithStates(info: Record<string, unknown> = {}) {
   )
   return {
     ...utils,
+    check,
     download,
     armsOnQuit: true,
     install,
@@ -160,12 +162,15 @@ describe('AboutPanel download states', () => {
     expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeNull()
   })
 
-  it('says the update did not install when the start-time retry gave up', async () => {
-    mountWithStates({ installRetryFailed: '0.1.3' })
+  it('says the update did not install and offers Install again, which runs the check', async () => {
+    const { check } = mountWithStates({ installRetryFailed: '0.1.3' })
     const note = await screen.findByTestId('update-install-retry-failed')
-    expect(note.textContent).toContain(i18nT('components.updateFoundModal.update_apply_failed', {
-      error: i18nT('pages.settings.aboutPanel.install_retry_failed_reason', { version: '0.1.3' }),
-    }))
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.install_retry_failed', { version: '0.1.3' }))
+    // The notice's one control: no sentence sends the person to another button.
+    const again = within(note).getByTestId('update-install-again')
+    expect(again.textContent).toBe(i18nT('pages.settings.aboutPanel.install_again'))
+    fireEvent.click(again)
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
   })
 
   it('renders a determinate progress bar when percent is present', async () => {

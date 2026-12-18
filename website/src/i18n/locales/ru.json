@@ -17447,7 +17447,8 @@
         "install_stage_preparing": "Готовим обновление.",
         "install_stage_closing": "Закрываемся для установки.",
         "install_reopens": "{{productName}} закроется, установит обновление и снова откроется сам.",
-        "install_retry_failed_reason": "повторная попытка при запуске тоже не завершилась. Установи {{version}} заново с карточки обновления."
+        "install_retry_failed": "Обновление {{version}} не установилось.",
+        "install_again": "Установить снова"
       },
       "botChannelPanel": {
         "allowed_user_ids": "Разрешённые ID пользователей",

@@ -1511,13 +1511,22 @@ export function AboutPanel() {
             />
           )}
           {installRetryFailed && (
+            // One line and the one way forward: Install again runs the same
+            // check Check for updates does, which brings the update card back.
             <ErrorNotice
-              variant="inline"
-              message={i18nT('components.updateFoundModal.update_apply_failed', {
-                error: i18nT('pages.settings.aboutPanel.install_retry_failed_reason', { version: installRetryFailed }),
-              })}
-              askAgent
+              message={i18nT('pages.settings.aboutPanel.install_retry_failed', { version: installRetryFailed })}
               testId="update-install-retry-failed"
+              actions={(
+                <button
+                  type="button"
+                  className="whitespace-nowrap"
+                  disabled={checking}
+                  onClick={() => checkMutation.mutate()}
+                  data-testid="update-install-again"
+                >
+                  {i18nT('pages.settings.aboutPanel.install_again')}
+                </button>
+              )}
             />
           )}
           {/* Last of the update switches, in every desktop window: the

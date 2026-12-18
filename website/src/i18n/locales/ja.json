@@ -16145,7 +16145,8 @@
         "install_stage_preparing": "更新を準備しています。",
         "install_stage_closing": "インストールのため終了しています。",
         "install_reopens": "{{productName}} は終了して更新をインストールし、自動でまた開きます。",
-        "install_retry_failed_reason": "起動時の再試行も完了しませんでした。更新カードから {{version}} をもう一度インストールしてください。"
+        "install_retry_failed": "アップデート {{version}} はインストールされませんでした。",
+        "install_again": "もう一度インストール"
       },
       "botChannelPanel": {
         "allowed_user_ids": "許可されたユーザー ID",
