@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Each scheduled job says whether it waits for the host sign-in
 
-- Status: accepted. The maintainer buluoray decided it on 2026-12-17, after
+- Status: implemented by #54918. Accepted 2026-12-17: the maintainer buluoray decided it after
   reviewing the one-switch design of
   [rfc-cron-host-sign-in-option.md](rfc-cron-host-sign-in-option.md): whether a
   job needs the host sign-in differs per job, so one switch for all jobs is the
