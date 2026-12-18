@@ -307,8 +307,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 if now is None or now.is_terminal or now.worker_session_key != session_owner:
                     routes._audit(key, OPERATION, "denied", resources=item_id, error=ITEM_CHANGED)
                     return routes._refuse_409(ITEM_CHANGED, f"Nothing was granted: {CHANGED}")
-                _before, _after, added, held, backend = await asyncio.to_thread(
-                    _grant_record, session_key, slot, names, granter
+                # Drained as main drains a board-lock write: a cancel waits for it to land.
+                _before, _after, added, held, backend = await routes._drain_before_cancelling(
+                    asyncio.to_thread(_grant_record, session_key, slot, names, granter)
                 )
         except sel.SelectionRefused as exc:
             routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
