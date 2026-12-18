@@ -604,6 +604,21 @@ drivers that do not. The agent otherwise sees one window per app:
 the agent the document window exists. The `window_id` only identifies a window in
 the listing: no tool accepts it as an argument.
 
+Windows already lists one entry per top-level HWND, and its `resolve_app` also
+matches a title fragment, so there a listed title passed as `app` can reach that
+window. `apps_windows.resolve_app` tries the name and bundle id first (an exact
+match, then the `.exe` stem, then a substring of either) and window titles only
+after that, so a short title can resolve to a DIFFERENT APPLICATION whose name or
+bundle id contains it: `Window` resolves to `WindowsTerminal.exe` before any window
+titled "Window". Among titles, the fragment tier returns the frontmost window whose
+title CONTAINS the query, so a title contained in another window's title
+(`a.txt - Notepad` inside `data.txt - Notepad`) or shared by two windows can resolve
+to the other window, and a title longer than 200 characters is clipped in the
+listing (`render._clip`). The skill therefore tells the model to check both the
+`App=` line and the `Window:` line of the tree it gets back before it acts. Pinned
+by `test_windows_a_short_title_can_resolve_to_another_application` and
+`test_windows_a_title_inside_another_or_shared_can_reach_the_other_window`.
+
 - **macOS** (`apps_macos.list_windows`): every layer-0 window of the pid in
   `point_guard_macos.on_screen_windows`, titled or not and however small, the same
   filter `list_apps` applies before it collapses, so an app-modal dialog on the
@@ -612,6 +627,10 @@ the listing: no tool accepts it as an argument.
   read from `ComputerUseBackend.app_windows`, which `window_change` takes around an
   action from the app's own `AXWindows`: the listing reads the CoreGraphics list,
   which carries each window's rect.
+- **Windows** (`apps_windows.list_windows`): the `list_apps` entries with the same
+  pid AND published identity (`_same_app`), because `ApplicationFrameHost.exe`
+  fronts unrelated packaged apps under one pid. Each rect is read inside the DPI
+  scope.
 - **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
   resolved app before anything is listed; on macOS that resolution already surfaces
   a denied window of the process (the `list_apps` collapse rule), so a process
@@ -655,9 +674,9 @@ the listing: no tool accepts it as an argument.
   `backend.driver_lists_windows()` is true: the platform and the keystone's `driver`
   choice are one of `backend.WINDOW_LISTING_DRIVERS`, the drivers that override
   `list_windows`, read without building a driver as `platform_could_be_supported`
-  is. Elsewhere every call would cost an approval and then refuse. The macOS
-  driver overrides it, so the tool is listed on macOS with the built-in driver;
-  a call that still arrives elsewhere is refused in band. Pinned by
+  is. Elsewhere every call would cost an approval and then refuse. The built-in
+  macOS and Windows drivers override it, so the tool is listed there; a call that
+  still arrives elsewhere is refused in band. Pinned by
   `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
   `test_the_window_listing_drivers_are_the_ones_that_override_list_windows`.
 
