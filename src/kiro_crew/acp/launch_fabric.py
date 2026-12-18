@@ -114,7 +114,7 @@ def record_child_spawn(
     """What a child of this engine inherits, for a copy started outside it
     (``child_spawn_record``). Copies, so a later edit of the spawn's own maps cannot
     reach the record."""
-    from kiro_crew.acp.launch import RLIMIT_PROFILE_SESSION_HOST, process_directory
+    from kiro_crew.acp.launch import RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST, process_directory
     from kiro_crew.sandbox_slice import scope_slice_of
 
     setattr(
@@ -123,7 +123,8 @@ def record_child_spawn(
         child_spawn_record.ChildSpawnRecord(
             wrap_kwargs=dict(wrap_kwargs),
             background_scope=background,
-            scoped=session_host_profile == RLIMIT_PROFILE_SESSION_HOST,
+            # Weighted or not, every profile but the unbounded one sits in a scope.
+            scoped=session_host_profile != RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
             rlimit_profile=session_host_profile,
             env=dict(env),
             cwd=process_directory(host)[0],
