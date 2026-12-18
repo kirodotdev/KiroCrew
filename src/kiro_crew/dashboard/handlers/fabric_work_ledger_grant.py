@@ -8,7 +8,7 @@ through that facade, at call time, so a patch through the facade reaches them.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Awaitable, Callable
 
 from aiohttp import web
 
@@ -40,7 +40,13 @@ def holds_open_item(slot_key: str) -> bool:
 
 
 async def record_decision(
-    state: DashboardState, key: str, item_id: str, decision: str, *, operation: str, **extra: Any
+    state: DashboardState,
+    key: str,
+    item_id: str,
+    decision: str,
+    *,
+    operation: str,
+    before_write: Callable[[], Awaitable[web.Response | None]] | None = None,
 ) -> web.Response:
     """Write a ``decide`` of *decision*, cut to the field's bound, on *key*'s own item.
 
@@ -48,7 +54,7 @@ async def record_decision(
     :func:`_record_conductor_write`, the one commit-and-record path every conductor
     write takes (the board lock and the crew-log entry the ledger is rebuilt from), as
     the ``session_send`` hand-back writes its ``decide``. A 200 when written; any other
-    response is the refusal, and nothing is written then. *extra* (``before_write``) passes on.
+    response is the refusal, and nothing is written then. *before_write* goes to that path.
     """
     unit, refusal = routes._acting_unit(state, key, operation, item_id)
     if refusal is not None:
@@ -65,5 +71,5 @@ async def record_decision(
     except crew_log_emit.WorkFieldError as exc:
         return routes._refuse_400("invalid_value", str(exc), "decision")
     return await routes._record_conductor_write(
-        state, key, unit, "decide", cleaned, operation=operation, **extra
+        state, key, unit, "decide", cleaned, operation=operation, before_write=before_write
     )

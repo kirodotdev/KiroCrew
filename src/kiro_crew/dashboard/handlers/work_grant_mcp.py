@@ -157,9 +157,15 @@ def _grant_record(
 
 
 def _restore_record(session_key: str, before: Any, after: Any) -> None:
+    """Take back only this grant's names, on the record as it is now. Blocking."""
     from kiro_crew import mcp_grant_record
+    from kiro_crew.execution_context import read_session_execution
 
-    mcp_grant_record.restore(session_key, mcp_grant_record.Grant(before, after, (), ()))
+    now = read_session_execution(session_key)
+    assert now is not None  # a record gone mid-grant: the caller answers outcome_unknown
+    mine = set(after.mcp_granted) - set(before.mcp_granted)
+    back = replace(now, mcp_granted=tuple(n for n in now.mcp_granted if n not in mine))
+    mcp_grant_record.restore(session_key, mcp_grant_record.Grant(back, now, (), ()))
 
 
 def _tell(state: Any, slot: Any, notice: str) -> None:
