@@ -374,8 +374,7 @@ def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> No
     reply, _spawned = _dispatch(monkeypatch, _create_of_w2(landed_then_raised))
     items = {i.item_id for i in wl.list_work_items(CONDUCTOR)}
     assert len(items) == 3 and items <= _stored_ids(), reply  # no item without its spec
-    assert reply["not_created"] == [], reply  # not known is not "not created"
-    assert len(reply["not_known"]) == 1 and reply["not_known"][0] in items
+    assert "could not be read" in reply["not_created"][0]["error"]
 
 
 def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch) -> None:

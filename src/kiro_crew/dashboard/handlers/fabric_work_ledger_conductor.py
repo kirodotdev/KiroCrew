@@ -434,9 +434,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "") if status == 200 else ""
         landed = await asyncio.to_thread(_landed, key, minted[index]) if not item_id else True
-        if landed is None:  # not known: its spec stays stored, and it is not "not created"
+        if landed is None:  # not known: its spec stays stored, as when nothing was read
             unknown[minted[index]] = spec
-            continue
+            payload["error"] = f"{payload.get('error') or status}; its create could not be read"
         if not landed:
             not_created.append(
                 {
@@ -478,7 +478,6 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "starting": len(created),
             "not_created": not_created[:50],
             "not_created_total": len(not_created),
-            "not_known": list(unknown),  # created or not could not be read; spec kept
         }
     )
 
