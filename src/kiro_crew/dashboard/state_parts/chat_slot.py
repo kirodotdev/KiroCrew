@@ -969,6 +969,19 @@ class _ChatSlot:
         self._disk_meta_key: str = ""
 
     @property
+    def created_at_for_new_record(self) -> str:
+        """``created_at`` while this slot has never seen its transcript on disk, else "".
+
+        A record the slot's agent selection creates carries it, so a new chat has one
+        creation time. Once the slot has seen its file, that file's time is the
+        identity the delete guards compare, and a record recreated after a delete
+        must not take it back.
+        """
+        if self._disk_meta_created_at or self._disk_meta_observed:
+            return ""
+        return self.created_at
+
+    @property
     def project(self) -> str:
         """The session's project directory, held in the binding aliases share.
 
