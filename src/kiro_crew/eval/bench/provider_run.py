@@ -547,6 +547,18 @@ def _dims_for(suite: SuiteInfo, query: ItemQuery) -> list[str]:
     return [dim]
 
 
+class _UnitCut(BudgetExhausted):
+    """The call budget ran out inside a unit; carries the rows it had already scored.
+
+    A budget stop is final (a resume refuses it), so the runner writes these rows
+    before the stop ends the run, or the answers they paid for are lost.
+    """
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.rows = rows
+
+
 async def _score_unit(
     run: BenchRun,
     suite: SuiteInfo,
@@ -608,15 +620,18 @@ async def _score_unit(
                 row["stale"] = scorers.stale_hit(ranked, query.forbid_ids, k_max)
             row["noise"] = scorers.noise_share(ranked, query.gold_ids, k_max)
         if options.mode in ("answer", "both") and reader is not None and suite.needs_reader:
-            answered = await answer_query(
-                query,
-                hits,
-                scorer=suite.scorer,
-                reader=reader,
-                judge=judge,
-                budget=budget,
-                budget_chars=options.budget_chars,
-            )
+            try:
+                answered = await answer_query(
+                    query,
+                    hits,
+                    scorer=suite.scorer,
+                    reader=reader,
+                    judge=judge,
+                    budget=budget,
+                    budget_chars=options.budget_chars,
+                )
+            except BudgetExhausted as exc:
+                raise _UnitCut(rows) from exc
             row["correct"] = answered.correct
             row["abstained"] = answered.abstained
         rows.append(row)
@@ -788,6 +803,7 @@ async def run_bench(
                 _stop_if_cancelled(run)
                 unit = corpus.units[u_index]
                 store = f"bench/{run.id}/{unit.unit_id}"
+                cut: _UnitCut | None = None
                 await asyncio.to_thread(
                     _append,
                     run.id,
@@ -807,10 +823,25 @@ async def run_bench(
                         count = sum(len(s.messages) for s in unit.sessions)
                     ingest_ms = (time.monotonic() - started) * 1000.0
                     _stop_if_cancelled(run)
-                    scored = await _settle_and_score(
-                        run, suite, pid, target, unit, corpus, reader, judge, budget
-                    )
-                    rows = scored[0] if scored is not None else []
+                    try:
+                        scored = await _settle_and_score(
+                            run, suite, pid, target, unit, corpus, reader, judge, budget
+                        )
+                    except _UnitCut as exc:
+                        # Written before the reset, which can raise, since a budget stop
+                        # is final; the unit's usage is drained below, then the stop
+                        # ends the run as before.
+                        cut, scored, rows = exc, None, []
+                        for row in exc.rows:
+                            row["provider"] = pid
+                            row["unit"] = unit.unit_id
+                        await asyncio.to_thread(_append, run.id, ".results.jsonl", exc.rows)
+                        run.warnings.append(
+                            f"{pid}: {unit.unit_id} cut by the call budget after "
+                            f"{len(exc.rows)} of {len(unit.queries)} queries"
+                        )
+                    else:
+                        rows = scored[0] if scored is not None else []
                     if scored is not None:
                         rows.append(
                             {
@@ -850,6 +881,8 @@ async def run_bench(
                 await asyncio.to_thread(
                     _append_unit, run.id, rows, target.usage, provider=pid, unit=unit.unit_id
                 )
+                if cut is not None:
+                    raise cut
                 progress["done"] = u_index + 1
                 run.llm_calls = run.options.max_llm_calls - (budget.max_calls - budget.used)
                 run.checkpoint = {"provider": p_index, "unit": u_index + 1}
@@ -894,8 +927,9 @@ async def run_bench(
         rest: list[dict[str, Any]] = []
         for pid, target in targets.items():
             try:
-                # What no finished unit drained (a unit that raised, a pause, the
-                # isolation probe), under a key of its own so a resume never replaces it.
+                # What no unit drained (a unit that raised, unless the budget stopped it,
+                # a pause, the isolation probe), under a key of its own so a resume never
+                # replaces it.
                 left = target.usage()
                 if left.get("reported"):
                     key = f"usage:{secrets.token_hex(8)}"
