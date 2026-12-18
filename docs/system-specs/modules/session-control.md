@@ -1285,12 +1285,12 @@ item on it (`item_not_found`, also for another conductor's item), open
 one the worker's own spec gives, narrowed by the conductor's own selection without
 its grants (`starter_scope`, the list dispatch and `[WORKER MCP]` read), so a grant
 never passes on (`unknown_mcp_server`, the dispatch check); the
-backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`). Names already held
-answer `already_granted` and write nothing. An open ask (`item_asked`), and each
-refusal the `decide` meets before its write (`crew_log_off`, `crew_log_unit_unknown`,
-the size refusals, `cache_dirty`), answer before the record is touched: the route
-first runs the `decide` through the same path with a `before_write` that stops it
-unwritten. It then appends the names to the
+backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`). An open ask
+(`item_asked`), and the refusals the `decide` meets ahead of its `before_write`
+(`crew_log_off`, `crew_log_unit_unknown`, the size refusals, `cache_dirty`), answer
+next, before the record is touched: the route first runs the `decide` through the
+same path with a `before_write` that stops it unwritten. Only then do names already
+held answer `already_granted`, writing nothing. It then appends the names to the
 record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
 `decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
 decision, decision time or ask changed, it closed, its worker or instance changed,
@@ -1341,11 +1341,17 @@ read-to-write windows, or the record cannot be written. The close or bind still 
 the grant stays on the record, and an `error` audit row names `grants_not_dropped` and
 the record's key; the next bind or a revive clears it.
 Limit: a grant refused after its record write (a ledger write that lands between the
-dry run and the board lock, or a write that fails) puts its names back, but a worker
+dry run and the board lock, or a write that fails) puts its names back, unless the
+put-back itself fails (`outcome_unknown`, the names stay on the record). A worker
 start that read the record in that window composed its servers from it. Those names
 had passed the fence (`_grant_record` refuses a name the worker's spec and the
 conductor's selection do not give). That session keeps them until its servers are
-next composed from the record: its next start, or a later grant's delivery.
+next composed from the record: its next start, a later grant's delivery, or a later
+close's or bind's clear when it takes grants off the record and delivers.
+Limit: the dry run sizes its `decide` from every requested name, the real one from the
+names added. When a request repeats a name the worker already holds, an item within a
+few hundred bytes of one log line can be refused `work_entry_too_large` where the real
+write would fit. Nothing is written; asking for only the new names passes.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
