@@ -556,7 +556,7 @@ class TestSandboxEscapeSshSelfOwnHost:
     ):
         # The startup read exists for the Linux netlink window.  On macOS its
         # getfqdn / getaddrinfo lookups of this machine's own names go out as
-        # mDNS and raise the Local Network prompt at gateway start (#55036), so
+        # mDNS and raise the Local Network prompt at gateway start, so
         # there the hook starts no read and the first host check starts it.
         published = self._netlink_flag_at_import(platform, has_netlink)
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", published)

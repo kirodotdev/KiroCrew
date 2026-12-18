@@ -865,8 +865,8 @@ def warm_own_host_names() -> None:
     starts True) it reads only the share-host set and returns without starting
     the worker: the worker's ``getfqdn`` / ``getaddrinfo`` lookups of this
     machine's own names go out as mDNS on macOS and raise the Local Network
-    prompt at gateway start (#55036).  They run at the first host check instead
-    (an ssh, scp, sftp or rsync target, or a git or tar remote).
+    prompt at gateway start.  They run at the first host check instead (an ssh,
+    scp, sftp or rsync target, or a git or tar remote).
     """
     from kiro_crew.security.paths_resolver import _own_share_hosts
 
