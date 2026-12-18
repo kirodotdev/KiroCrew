@@ -435,7 +435,7 @@ async def create_session(
     mcp_json: tuple[str, ...] = ()
     # The servers the spec writer dropped for a command not found, read in the same hop.
     spec_dropped: tuple[PrunedServer, ...] = ()
-    # The KAS crewmate worker's stub names, set beside its one overlay lookup.
+    # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
     spec_side: frozenset[str] = frozenset()
     member_withheld = False

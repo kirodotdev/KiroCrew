@@ -332,9 +332,11 @@ def project(req: ProjectionRequest) -> ProjectionResult:
             stubbed = worker_stub_names
         withdrawn = withdrawn_worker_stubs(spec, stubbed, scope_muted=scope_muted)
     else:
-        if worker_stub_names is not None and runtime_fabric_on():
-            # A confined session's injected names (``_kas_worker_stub_names``): Kiro
-            # Crew's own servers it keeps in its spec are withheld by neither half.
+        # The names ``session/new`` carries, when the caller captured them:
+        # the boot's first overlay rewrite can land between its lookup and
+        # the one above, which would then withhold servers the session is
+        # never handed.
+        if worker_stub_names is not None:
             stubbed = worker_stub_names
         # A server this spec declares muted (a checkout's switch-off,
         # ``_with_project_switch_offs``) is withdrawn from the session-level

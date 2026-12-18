@@ -3569,7 +3569,10 @@ mutes or marks registry-governed is withdrawn (`SessionExtras.withdrawn_stub_nam
 and both session start paths remove it from the session-level array before the
 hoist: a mute or a `type: registry` saved while a worker starts still takes effect. The
 same captured names reach the KAS projection for the background helper
-`kirocrew-lite`, which withdraws every stub its spec does not mount. A
+`kirocrew-lite`, which withdraws every stub its spec does not mount, and for every
+other KAS session, which subtracts them in place of a second lookup by name: an
+overlay rewrite that lands between the two (the boot's first one, for a chat that
+starts before the broker) would otherwise leave a server on neither side. A
 mirrored host (codex, claude) withholds from its projection the names of exactly the
 stubs that lookup returned, and its mirror holds them to the projection's own read
 of the worker spec, as it does any agent's stubs: the `tools` allowlist with its

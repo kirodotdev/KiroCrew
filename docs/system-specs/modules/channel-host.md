@@ -63,6 +63,15 @@ and marks, so either can take over the other's state directory. It holds every
 control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
 posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
 off, the workspace check on each envelope, the `users.info` bot check, the
+sender and conversation names (`names.rs`: the message's own `user_profile` or
+`bot_profile`, learned for that id so its later reactions and profile-less posts
+are named too, else `users.info`; `conversations.info`, a DM named by its person;
+cached an hour, a failure for a minute, which the bot check does not reuse; the
+bot check keeps each successful answer for the feed's life, apart from the names; a live
+Socket Mode event takes cached names only, so its ack never waits, and a backfilled
+message waits at most 1.5 s; `util::display_name`
+strips control and format characters and `[]()<>:#@` and backtick, collapses
+whitespace and cuts at 64 characters, with no NFKC fold), the
 mention-only backfill rule, the state-directory lock, the exit with its host and
 the `O_NOFOLLOW` state files. Its `markdown.rs` posts a bot's text as the Python
 server's `markdown.py` does: one `markdown` block with its mrkdwn reading as the
