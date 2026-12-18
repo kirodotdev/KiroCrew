@@ -2367,7 +2367,8 @@ Settings → About shows one automatic-update switch, **Update overnight**
 app's own updater owns the install, the app reads the same key (and downloads
 nothing by itself until it has read it from the gateway it runs, or for two
 minutes after start when that gateway does not answer:
-`overnight.createPreferenceGate`), so the row is
+`overnight.createPreferenceGate`; with nothing read and nothing cached it is
+off, the key's default), so the row is
 drawn in the app's update section and is never held by the gateway's
 `update_auto_effect`; a gateway the app attaches to rather than bundles shows the
 gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A

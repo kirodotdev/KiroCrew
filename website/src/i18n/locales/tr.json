@@ -18007,7 +18007,7 @@
         "auto_update_refresh_failed": "Otomatik güncelleme ayarı yenilenemedi; bu nedenle son okunan değer gösteriliyor.",
         "auto_update_save_answer_shown": "Otomatik güncelleme ayarı yüklenemedi; bu nedenle anahtar, son kaydınızın döndürdüğü değeri gösteriyor.",
         "auto_update_save_failed": "Otomatik güncelleme ayarı kaydedilemedi.",
-        "auto_update_setting_unavailable": "Otomatik güncelleme ayarı yüklenemedi. Yüklenene kadar anahtar varsayılan değeri gösterir: açık.",
+        "auto_update_setting_unavailable": "Otomatik güncelleme ayarı yüklenemedi. Yüklenene kadar anahtar varsayılan değeri gösterir: kapalı.",
         "automatic_updates_are_unavailable_in_this_build": "Otomatik güncellemeler bu derlemede kullanılamıyor",
         "automatic_updates_policy_channel_download": "Güncellemeleri yeniden almak için <download>{{channel}} uygulamasını yükleyin</download>. Ayarlarınız, sohbetleriniz ve dosyalarınız korunur.",
         "automatic_updates_unavailable_channel": "Bu sürüm kanalında platformunuz için henüz derleme bulunmadığından otomatik güncellemeler kullanılamıyor. Güncelleme almak için yukarıdan kanal değiştirin.",

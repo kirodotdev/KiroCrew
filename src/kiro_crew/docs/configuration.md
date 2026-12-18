@@ -443,7 +443,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
     "folder_ingest_chunk_budget": 300,
     "dedup_every_n_sweeps": 12
   },
-  "overnight_update": true,
+  "overnight_update": false,
   "timezone": ""
 }
 ```
@@ -1506,7 +1506,7 @@ A chat app served as a channel MCP server for your bots, beside the built-in cha
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `overnight_update` | Update overnight: on the `cli.sh` managed venv, prepare a new release of the channel beside the running install and restart onto it shortly after midnight in your time zone (`timezone`, else the computer's), at most once a night, even while work runs; the chats it cut resume after the restart. `false` prepares nothing and restarts nothing. A checkout, pip and pipx only show the update. A recognized boolean spelling (such as `"false"`) is honoured; any other non-boolean value reads as off; an absent key stays on. See [Update overnight](#update-overnight) | `true` |
+| `overnight_update` | Update overnight: on the `cli.sh` managed venv, prepare a new release of the channel beside the running install and restart onto it shortly after midnight in your time zone (`timezone`, else the computer's), at most once a night, even while work runs; the chats it cut resume after the restart. `false` prepares nothing and restarts nothing. A checkout, pip and pipx only show the update. A recognized boolean spelling (such as `"false"`) is honoured; any other non-boolean value reads as off, and so does an absent key. See [Update overnight](#update-overnight) | `false` |
 | `auto_update` | Retired: replaced by `overnight_update` and read by nothing. An old `false` does not turn the overnight update off. | `true` |
 | `timezone` | IANA timezone name, e.g. `"America/Los_Angeles"`, or `"local"` to follow this computer's time zone wherever it travels. The default zone for cron jobs that name none, and for the agent's "now" | `""` (same as `"local"`) |
 | `snapshot_dir` | Where `kirocrew snapshot` writes tarballs | `""` (`~/.kiro/crew/snapshots`) |
@@ -1608,8 +1608,8 @@ Settings > About tab, and the update section on the About page.
 
 ### Update overnight
 
-**Update overnight** (`overnight_update`, on by default) brings a waiting update
-in for you at night:
+**Update overnight** (`overnight_update`, off by default) brings a waiting update
+in for you at night once you turn it on in Settings > About:
 
 - With it on, the `cli.sh` managed venv builds a new release of its channel
   beside the live install while turns keep running; nothing the running gateway
@@ -1637,15 +1637,15 @@ in for you at night:
   in that night. These looks read what is installed and run no update check.
 - A computer asleep through the whole night skips that night.
 
-Turn it off with the **Update overnight** switch on the About page,
-`kirocrew config set overnight_update false`, or **Developer → Config**. Off, a
-build is not prepared and nothing restarts; updates wait for your own restart.
-Your choice is kept across restarts and updates.
+Turn it on or off with the **Update overnight** switch on the About page,
+`kirocrew config set overnight_update true` (or `false`), or **Developer →
+Config**. Off, a build is not prepared and nothing restarts; updates wait for
+your own restart. Your choice is kept across restarts and updates.
 
-The setting replaced `auto_update`. An old `auto_update: false` does not turn the
-overnight update off: every install starts with it on, and only `overnight_update`
-set to `false` turns it off. `auto_update` is still read without error, and does
-nothing.
+The setting replaced `auto_update`. An old `auto_update` value does not carry
+over in either direction: every install starts with the overnight update off,
+and only `overnight_update` set to `true` turns it on. `auto_update` is still
+read without error, and does nothing.
 
 Only an update of the same channel from the official update source is brought in
 overnight. A checkout, a policy update command, pip and pipx replace the tree the

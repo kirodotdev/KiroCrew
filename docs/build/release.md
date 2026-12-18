@@ -1305,8 +1305,8 @@ nightly and insider stamp is a semver prerelease and would otherwise be
 invisible to its own channel). The library still refuses an equal version before
 the `allowDowngrade` branch, which is what prevents a self-reinstall loop.
 
-**Desktop updates download automatically by default, and install overnight or on
-the next quit.** The gateway's `overnight_update` (read from
+**Desktop updates download automatically once Update overnight is on (it is off
+by default), and install overnight or on the next quit.** The gateway's `overnight_update` (read from
 `GET /api/update/auto` with `overnight_update_tz`; Settings → About → Update
 overnight) decides whether the `update-available` handler calls
 `startDownload()` itself; the old `autoDownloadUpdates` store key is no longer
