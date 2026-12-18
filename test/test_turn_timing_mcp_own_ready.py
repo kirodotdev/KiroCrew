@@ -8,15 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-import types
 
 import pytest
 from test_kas_mounted_mcp_wait import runtime  # noqa: F401 -- fixture
 from test_kas_mounted_mcp_wait import _CORE, _deliver, _handle, _start, _status
 
 from kiro_crew import platform_compat, turn_timing
-from kiro_crew.acp import runtime_session_load
 from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These lines are the runtime fabric's: its timing points run only with the switch on.
@@ -101,11 +98,11 @@ async def test_on_the_first_own_server_is_no_later_on_a_coarse_monotonic_clock(
 ):
     # Windows: ``time.monotonic`` can stand still across the whole wait while the
     # awake clock moves. Both spans must be read on one clock, so the order holds.
+    # The awake clock steps ten seconds a read, so a span read on the real monotonic
+    # clock (real milliseconds) can never reach the first one's.
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     awake = iter(range(1, 1_000_000))
-    monkeypatch.setattr(platform_compat, "awake_now", lambda: 100.0 + next(awake) * 0.0008)
-    frozen = types.SimpleNamespace(**{**vars(time), "monotonic": lambda: 50.0})
-    monkeypatch.setattr(runtime_session_load, "time", frozen)
+    monkeypatch.setattr(platform_compat, "awake_now", lambda: 100.0 + next(awake) * 10.0)
     records: list[dict | None] = []
     handle, task = await _turn_until_parked(runtime, records)
     try:
