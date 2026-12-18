@@ -61,6 +61,10 @@ export const FOLDERS_UNREAD_FIRST_LS_KEY = 'mc-sidebar-folders-unread-first'
 export const UNREAD_HIDDEN_LS_KEY = 'mc-session-unread-hidden'
 export const RUNNING_HIDDEN_LS_KEY = 'mc-session-running-hidden'
 export const PINNED_HIDDEN_LS_KEY = 'mc-session-pinned-hidden'
+/** The Scheduled jobs chip's show-only state, in the same '0' / '1' / '2' (paused) form as the other chips. */
+export const CRON_ONLY_LS_KEY = 'mc-session-cron-only'
+export const CRON_HIDDEN_LS_KEY = 'mc-session-cron-hidden'
+export const CREW_HIDDEN_LS_KEY = 'mc-session-crew-hidden'
 
 /** Read the persisted hidden-folder ids. Runs in a useState initializer during
  *  render, so a throwing localStorage (private mode / disabled storage) or a

@@ -11,6 +11,11 @@ from kiro_crew.dashboard.chat_persistence import (
     register_guarded_history_write,
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.slot_buffers import (
+    TURN_PROMPT_LINE_MAX_BYTES,
+    turn_prompt_for_line,
+    turn_prompt_line_bytes,
+)
 from kiro_crew.dashboard.state import _is_turn_inject
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.session import process_shutdown_requested
@@ -54,6 +59,7 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
+    "channelOrigin",
     "turnActor",
     "appLabel",
     "author",
@@ -238,10 +244,20 @@ async def _begin_local_turn_marker(
     # previous turn's clear failed to remove would otherwise stay paired with
     # this generation and come back as this turn's opener; ``None`` is the
     # cleared value the restore reads as "no copy" (same rule as the merge
-    # save in ``_save_slot_to_history``).
+    # save in ``_save_slot_to_history``). A copy too long for the line's bounded
+    # readers stays in memory only; the generation alone flags the turn on disk.
+    line_prompt = turn_prompt_for_line(slot._turn_in_flight_prompt)
+    if line_prompt is None and slot._turn_in_flight_prompt is not None:
+        logger.warning(
+            "Turn opener copy for slot %s is %s bytes on the metadata line (limit %d); "
+            "it is not written there, so a restart cannot put that row back",
+            slot.key,
+            turn_prompt_line_bytes(slot._turn_in_flight_prompt),
+            TURN_PROMPT_LINE_MAX_BYTES,
+        )
     marker_fields: dict[str, Any] = {
         "turn_in_flight_generation": generation,
-        "turn_in_flight_prompt": slot._turn_in_flight_prompt,
+        "turn_in_flight_prompt": line_prompt,
     }
 
     def _still_this_incarnation(_meta: dict) -> bool:

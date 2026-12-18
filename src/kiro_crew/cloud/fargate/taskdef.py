@@ -357,8 +357,7 @@ def secret_destinations_for(secrets: Sequence[SecretRef]) -> dict[str, SecretRef
     Takes the REFERENCES rather than a whole spec, because that is all the rule needs. It
     is split out so a caller holding only secrets -- the launcher's config gate, deciding
     whether a saved block names the model credential -- can apply this exact rule instead
-    of approximating it. Approximating it is what registered a lane the engine then
-    refused, three separate times.
+    of approximating it. An approximation registers a lane the engine then refuses.
 
     Refuses two references whose derived variable is the same. Two secrets competing for
     one destination have no defined winner, and the container would read whichever the

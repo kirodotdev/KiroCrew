@@ -29,9 +29,10 @@ const { REFUSED_STATUSES } = require("./relay-crew-renewal");
  *
  * The window also watches the page's two retry loops (the `/api/ws` socket and
  * the `/api/status` probe) and reports the Crew unreachable once they have
- * failed for the cap in relay-crew-reachability.js (sooner when the relay says
- * it has no host connection for the Crew), or at once when the relay
- * answers the page load itself with a 5xx or the load fails. Its notice is a
+ * failed for the cap in relay-crew-reachability.js (sooner when the relay says,
+ * in answer to any of the page's requests, that it has no host connection for
+ * the Crew), or at once when the relay answers the page load itself with a 5xx
+ * or the load fails. Its notice is a
  * local page in a second view over the Crew's: showing it unloads the Crew's
  * page, which is what stops that page's retries.
  */
@@ -371,7 +372,13 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
       if (details.statusCode >= 500) reportMainFrame(details.statusCode);
       return;
     }
+    const hostGone = details.statusCode >= 400 && relayError(details.responseHeaders) === CREW_NOT_CONNECTED;
     if (!retryPath(origin, details.url)) {
+      // The relay's no-host answer means the same on any request: during an
+      // outage the page lets one read out per shared retry round, and that
+      // read can be any GET, not the status probe. A cached copy says nothing
+      // about the host now.
+      if (hostGone && !details.fromCache) failedAttempt(true);
       // Any other read the Crew answered (not a cached copy) proves its host is there.
       if (details.statusCode >= 200 && details.statusCode < 300 && !details.fromCache) watch.ok();
       return;
@@ -379,7 +386,7 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
     // The relay accepts a socket upgrade even with no host and then closes it
     // with 4404 (`crew_not_connected`), so an upgrade's 101 proves nothing.
     if (details.statusCode === 101) return;
-    if (details.statusCode >= 400) failedAttempt(relayError(details.responseHeaders) === CREW_NOT_CONNECTED);
+    if (details.statusCode >= 400) failedAttempt(hostGone);
     else watch.ok();
   });
   // A reload the page's service worker answers never reaches the network hook as a

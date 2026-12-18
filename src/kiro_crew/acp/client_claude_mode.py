@@ -24,7 +24,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_auto_mode_turned_off``, ``_claude_auto_withdrawn``,
 ``_claude_confirmed_mode``, ``_claude_mode_restore_due``, ``_claude_mode_settling``,
-``_claude_mode_watched``, ``_claude_policy_deny_due``, ``claude_mode_pinned_notice``.
+``_claude_mode_watched``, ``_claude_policy_deny_due``, ``_claude_reported_mode``,
+``claude_mode_pinned_notice``.
 
 Instance fields read: ``_mcp_notifications``, ``_process``, ``_session_id``.
 """
@@ -39,11 +40,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat, process_identity
 from kiro_crew.acp import batch_guard
-from kiro_crew.acp.client_claude_session import (
-    _CLAUDE_MODE_PINNED_NOTICE,
-    _CLAUDE_PINNED_MODE,
-    _set_claude_pinned_mode_or_stop,
-)
+from kiro_crew.acp.client_claude_session import _CLAUDE_MODE_PINNED_NOTICE, _CLAUDE_PINNED_MODE
+from kiro_crew.acp.client_claude_starting_mode import _set_claude_pinned_mode_or_stop
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_tool_events import (
     _settle_unsettled_unasked_tool_calls,
@@ -464,7 +462,8 @@ def _track_claude_starting_mode(
     Runs right after :meth:`_pin_claude_starting_mode` on every path that establishes
     a session, and ``pinned`` is what that returned: when the pin moved the session,
     it is in ``pinned``, not in the mode ``resp`` still reports. Otherwise it is in
-    ``modes.currentModeId``, and with no ``modes`` block nothing is known.
+    ``modes.currentModeId``, and with no ``modes`` block nothing is known. That mode
+    is recorded as both ``_claude_confirmed_mode`` and ``_claude_reported_mode``.
 
     For a session that requested :data:`CC_PERMISSION_MODE_AUTO` and has a
     callable tool surface, it also turns on ``_claude_mode_watched``: from here on
@@ -482,6 +481,7 @@ def _track_claude_starting_mode(
     if current is None and isinstance(modes, dict):
         current = _bounded_adapter_mode_id(modes.get("currentModeId"))
     self._claude_confirmed_mode = current
+    self._claude_reported_mode = current
     self._claude_mode_restore_due = False
     self._claude_policy_deny_due = False
     self._claude_auto_withdrawn = False
@@ -1107,16 +1107,17 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
 
 
 def _unasked_call_attribution(self: ClaudeAcpClient, kind: str) -> dict[str, Any]:
-    """What let an unasked call of a requested-``auto`` session run, for its SEL row.
+    """What let an unasked call of an ``auto`` session run, for its SEL row.
 
     Read from the mode the session is confirmed in (``_claude_confirmed_mode``, which
-    follows its mode reports, :meth:`_note_claude_mode_report`): ``decided_by``
+    follows the mode reports of a session that requested ``auto``,
+    :meth:`_note_claude_mode_report`): ``decided_by``
     ``claude_classifier`` in a confirmed ``auto``; ``claude_permission_mode`` in a
     confirmed ``bypassPermissions``, which approves every call, and for a file edit
     (:data:`_CLAUDE_ACCEPT_EDITS_KINDS`) in a confirmed ``acceptEdits``; and
     ``claude_unattributed`` for any other call in ``acceptEdits``, which that mode does
-    not approve and which one of Claude's own rules let run. A session confirmed in
-    ``default``, ``plan``, ``dontAsk`` or no mode still gets its row, with
+    not approve and which one of Claude's own rules let run. A requested-``auto`` session
+    confirmed in ``default``, ``plan``, ``dontAsk`` or no mode still gets its row, with
     ``decided_by`` ``claude_unattributed``: the asking rules or one of Claude's own
     rules let the call run, and neither the classifier nor a mode approved it.
     ``permission_mode`` names the mode in every row.

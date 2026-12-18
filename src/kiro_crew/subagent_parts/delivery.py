@@ -305,8 +305,8 @@ def delivery_is_parked(info: "SubagentInfo") -> bool:
     """True when this run's outcome has not reached its parent.
 
     Reads :data:`DELIVERY_ROUTING_FIELDS` rather than naming fields inline, so the
-    predicate and the classification cannot drift -- the drift is what let a parked
-    representation through on four separate rounds.
+    predicate and the classification cannot drift -- a drift would let a parked
+    representation through.
 
     The union is deliberately conservative. Answering True for a run whose delivery has in
     fact landed costs nothing: the gate only SKIPS an injection, and a run that already

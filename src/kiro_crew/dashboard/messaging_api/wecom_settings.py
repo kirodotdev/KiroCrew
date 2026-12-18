@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -164,6 +165,13 @@ async def _wecom_config_save_locked(request: web.Request) -> web.Response:
         if code:
             payload["code"] = code
         return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "wecom.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with
@@ -325,6 +333,11 @@ async def _wecom_config_save_locked(request: web.Request) -> web.Response:
                 await _cfg_write.commit()
             except ConfigReadError:
                 return _deny("config.json is corrupt", status=500)
+            except OSError:
+                # Full disk, read-only storage: the atomic write left the file as
+                # it was, so this is a refusal the caller can report and retry.
+                logger.warning("wecom config save: config.json write failed", exc_info=True)
+                return _deny("failed to write config file", status=500, code="config_write_failed")
 
         if env_updates:
             # A failed .env write undoes the config commit above, so a refused

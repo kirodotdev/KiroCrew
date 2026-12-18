@@ -614,9 +614,9 @@ class TestCommandProviderNoShellAndTimeout:
     @pytest.mark.asyncio
     async def test_check_no_trusted_shell(self) -> None:
         p = CommandProvider(check_command="echo hi", apply_command="echo ok")
-        with patch(
-            "kiro_crew.platform.update_provider._shell_exec_args",
-            return_value=None,
+        with (
+            patch.object(sys, "platform", "linux"),  # Windows names its own refusal
+            patch("kiro_crew.platform.update_provider._shell_exec_args", return_value=None),
         ):
             result = await p.check()
         assert result.error == "no trusted shell found"

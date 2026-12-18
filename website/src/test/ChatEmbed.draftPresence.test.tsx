@@ -193,7 +193,9 @@ describe('ChatEmbed draft presence', () => {
     await act(async () => {
       applySharedCrewFrame(queryClient, { type: 'shared_crew.kept_draft_refused', session_key: 'slot-1', reason: 'registry_full' })
     })
-    expect(screen.getByTestId('chat-embed-draft-hold-refused').textContent).toContain('Too many drafts are open')
+    const notice = screen.getByTestId('chat-embed-draft-hold-refused')
+    expect(notice.textContent).toContain('Send or clear a draft in another chat')
+    expect(notice.getAttribute('role')).toBe('status')
     await type('')
     expect(screen.queryByTestId('chat-embed-draft-hold-refused')).toBeNull()
   })

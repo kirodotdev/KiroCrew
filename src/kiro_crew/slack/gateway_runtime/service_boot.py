@@ -279,7 +279,21 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     except Exception:
         logger.debug("Agent spec verification failed", exc_info=True)
 
-    self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY as _RELAY
+
+    if self._slack_enabled and self._slack_transport == _RELAY:
+        # Before the first Slack client is built: every one calls the relay's
+        # answer door on the host token, and none holds a Slack token.
+        from kiro_crew.slack.relay_inbound import install_relay_route
+
+        install_relay_route(self)
+    from kiro_crew.slack.web_api import system_proxy_off_loop as _slack_system_proxy
+
+    self.slack = (
+        RealSlackClient(self._bot_token, proxy=await _slack_system_proxy())
+        if self._slack_enabled
+        else None
+    )
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.
     from kiro_crew.slack.agent_sessions.status import configure as _configure_agent_sessions
@@ -1109,6 +1123,7 @@ async def run(self: GatewayOrchestrator) -> None:
         await asyncio.to_thread(require_kas_harness, self._cfg, test_mode=self._test_mode)
 
     # ── Initialise all services ──
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
     from kiro_crew.slack.events import SeenCache, init_socket_mode
     from kiro_crew.slack.interactions import init as init_interactions
 
@@ -1131,13 +1146,19 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # The MCP gateway broker starts after the socket binds, from the auto-share
     # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
-    # took about 4 s on a heavy home. A chat that starts before it lands runs
-    # its servers per chat until it is reset. Last run's overlays are moved aside
-    # first, in one rename (deleted after the bind): they name last run's stubs,
-    # so such a chat would start a server since removed.
+    # took about 4 s on a heavy home, and 2 min on a loaded host after a restart.
+    # A chat that starts before it lands runs its servers per chat until it is
+    # reset, so the hold taken here makes the chats the dashboard starts on its
+    # own (resumed after a restart, pre-started) wait for it, at most
+    # ``live_manager.BOOT_APPLY_WAIT_SECS`` from now; the auto-share task
+    # releases it. A turn a person sends does not wait. Last run's overlays are
+    # moved aside first, in one rename (deleted after the bind): they name last
+    # run's stubs, so such a chat would start a server since removed.
+    from kiro_crew.mcp_gateway.live_manager import hold_starts_until_boot_apply
     from kiro_crew.mcp_gateway.overlay_prune import set_aside_overlays
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
+    hold_starts_until_boot_apply()
     await asyncio.to_thread(
         set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
     )
@@ -1666,14 +1687,23 @@ async def run(self: GatewayOrchestrator) -> None:
     # are offloaded individually within the coroutine instead, preserving
     # the security-relevant early-return ordering.  Pinned by
     # test_slack_events_coverage.py::TestInitSocketMode.
-    await init_socket_mode(self, seen)
+    if self._slack_transport == SLACK_TRANSPORT_RELAY:
+        # No socket: the relay's Slack door takes events (slack.relay_inbound).
+        from kiro_crew.slack.relay_inbound import init_relay_mode
+
+        await init_relay_mode(self, seen)
+    else:
+        await init_socket_mode(self, seen)
 
     await self._start_channel_transports()
 
     # Update coordinator — fire-and-forget, NOT awaited. The first cycle runs
     # immediately; later cycles own both checking and automatic application.
     # Registered so shutdown can cancel a stalled network or installer child.
-    print("👻 Checking for updates…")
+    # Each status line from here on is best-effort: a terminal that closed after
+    # the ready line fails every write to stdout, and that must not end the boot.
+    with contextlib.suppress(Exception):
+        print("👻 Checking for updates…")
     self._update_check_task = asyncio.create_task(self._run_update_checks())
     # Named so the shutdown's did-not-stop warning can say which update task it was.
     self._update_check_task.set_name("update-coordinator")
@@ -1709,12 +1739,16 @@ async def run(self: GatewayOrchestrator) -> None:
         from kiro_crew.dashboard.headless import print_client_access
 
         # The port the gateway bound, not a second read of the config.
-        print_client_access(
-            self._dashboard_port, bound_port(getattr(self._dashboard_runner, "app", None))
-        )
+        entry_port = bound_port(getattr(self._dashboard_runner, "app", None))
+        with contextlib.suppress(Exception):
+            print_client_access(self._dashboard_port, entry_port)
     elif not self._no_dashboard:
         try:
+            from kiro_crew.dashboard.urls import login_link_host
+
             host = resolve_dashboard_host(self._local_only, self._configured_host)
+            if not self._configured_host:
+                host = login_link_host(host, self._dashboard_port)
             _cfg_url = self._cfg.dashboard.url
             if _cfg_url and "://" in _cfg_url:
                 base_url = _cfg_url.rstrip("/")
@@ -1785,14 +1819,16 @@ async def run(self: GatewayOrchestrator) -> None:
     # start AFTER the probe has synced all servers to mcp.json.
     from kiro_crew.dashboard.handlers import _bg_mcp_probe
 
-    print("👻 Probing MCP servers…")
+    with contextlib.suppress(Exception):
+        print("👻 Probing MCP servers…")
     # self._cfg is the config this boot already loaded — re-reading it here
     # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.
     _probe_t = self._cfg.dashboard.mcp_probe_timeout_secs + 15
     try:
         await asyncio.wait_for(_bg_mcp_probe(self.dashboard_state), timeout=_probe_t)
     except asyncio.TimeoutError:
-        print("👻 MCP probe timed out — continuing without full probe")
+        with contextlib.suppress(Exception):
+            print("👻 MCP probe timed out — continuing without full probe")
 
     # ── Start background session (this IS gated on the probe) ──
     async def _start_bg_session() -> None:
@@ -1911,7 +1947,8 @@ async def run(self: GatewayOrchestrator) -> None:
     # Boot is finished here: the dashboard is bound and the process serves until
     # it is stopped. This is the last line a foreground gateway prints, so it
     # must not read as a step still in progress.
-    print("👻 Kiro Crew gateway running — press Ctrl+C to stop")
+    with contextlib.suppress(Exception):
+        print("👻 Kiro Crew gateway running — press Ctrl+C to stop")
     await shutdown_event.wait()
     await self._shutdown_and_exit(_watchdog)
 

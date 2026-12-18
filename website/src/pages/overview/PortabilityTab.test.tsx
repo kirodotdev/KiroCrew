@@ -280,6 +280,24 @@ describe('PortabilityTab template warnings', () => {
       "Apps from the other machine that the archive doesn't list, so they weren't checked here: 1,234.",
     ])
   })
+
+  it('counts the saved project folders this computer does not have, as a warning line', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
+        : { ok: true, summary: { items: ['config (restored)'], home_paths_unmoved: 2 } },
+    ), { status: 200 })))
+    render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    const warning = await screen.findByTestId('portability-import-warning')
+    expect(warning.textContent).toBe(
+      "Saved project folders this computer doesn't have: 2. Set the project again if a chat opens in the wrong folder.",
+    )
+  })
 })
 
 describe('PortabilityTab restoring browser settings', () => {

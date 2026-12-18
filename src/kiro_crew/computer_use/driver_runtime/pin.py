@@ -13,7 +13,7 @@ Windows binaries (x86_64 and arm64) carry a valid Authenticode signature from
 ``Cua AI, Inc.``.
 
 Linux and Windows use the ``-binary`` archives (the driver alone). macOS has no
-entry: the upstream driver is not offered on macOS yet, and macOS keeps Kiro
+entry: the upstream driver is not offered on macOS, and macOS keeps Kiro
 Crew's own native driver.
 """
 

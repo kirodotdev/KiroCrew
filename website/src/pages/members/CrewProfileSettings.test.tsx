@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -47,6 +47,7 @@ import { ProfilePagePushContext, type ProfilePagePush } from './CrewProfilePanel
 import { isTrustRootTarget } from '../../guide/findTargetPolicy'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
+import { i18next } from '../../i18n/all'
 
 let lastQc: QueryClient
 let hosts: [HTMLDivElement, HTMLDivElement]
@@ -1204,5 +1205,96 @@ describe('CrewProfileSettings workers at once', () => {
     expect(rowValue('max_workers')).toHaveTextContent('5')
     open('max_workers')
     expect(checked('max_workers')).toHaveAccessibleName('5')
+  })
+
+  // While Workers can conduct is on, the record's 0 holds the Bot to 4
+  // (BOT_MAX_WORKERS_CONDUCTING), so neither the row nor that choice says No limit.
+  it('reads the 4 that Workers can conduct sets when the record sets no limit', () => {
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('4 (Workers can conduct is on)')
+    expect(within(page('max_workers')).queryByRole('radio', { name: 'No limit' })).toBeNull()
+  })
+
+  it.each([[true], [false]])('reads a limit the owner set as set, and names what its 0 choice holds to (switch on: %s)', (on) => {
+    setup(member({ max_workers: 3, worker_conducts: on }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^3$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('3')
+    expect(within(page('max_workers')).getByRole('radio', { name: on ? '4 (Workers can conduct is on)' : 'No limit' })).toBeInTheDocument()
+  })
+
+  it('still sends that choice as 0', async () => {
+    setup(member({ max_workers: 3, worker_conducts: true }))
+    pick('max_workers', '4 (Workers can conduct is on)')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
+  })
+
+  // That 4 is a count, so it is written in the reader's numerals: Bengali has its own digits.
+  it('writes that 4 in the reader\'s numerals, on the row and on its choice', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers').textContent).toMatch(/^৪ \(/)
+    open('max_workers')
+    expect(checked('max_workers').textContent).toMatch(/^৪ \(/)
+  })
+
+  // So is every other number, on the row and on each choice; a pick still saves the plain number.
+  it('writes a set number and every choice in the reader\'s numerals, and still saves the number', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: 8 }))
+    expect(rowValue('max_workers').textContent).toBe('৮')
+    const options = within(open('max_workers')).getAllByRole('radio')
+    expect(options.map((o) => o.textContent)).toEqual([
+      i18next.t('pages.membersPage.profile_worker_cap_none'), '১', '২', '৩', '৪', '৬', '৮', '১২', '১৬', '২৪', '৩২',
+    ])
+    expect(checked('max_workers')).toHaveAttribute('data-testid', 'crew-profile-option-max_workers-8')
+    fireEvent.click(within(page('max_workers')).getByRole('radio', { name: '৩' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 3 }))
+  })
+
+  it('writes a stored number the steps do not list in the reader\'s numerals too', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: 5 }))
+    expect(rowValue('max_workers').textContent).toBe('৫')
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('৫')
+    expect(checked('max_workers')).toHaveAttribute('data-testid', 'crew-profile-option-max_workers-5')
+  })
+
+  // No pick writes such a value, so there is no count to format: it reads as stored, never as NaN.
+  it.each([[2.5, '2.5'], [-1, '-1']])('reads a stored %s, not a whole number, as the record holds it', async (stored, shown) => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: stored }))
+    expect(rowValue('max_workers').textContent).toBe(shown)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName(shown)
+  })
+
+  it('keeps every English choice a plain number', () => {
+    setup(member({ max_workers: 8 }))
+    expect(rowValue('max_workers').textContent).toBe('8')
+    expect(within(open('max_workers')).getAllByRole('radio').map((o) => o.textContent)).toEqual([
+      'No limit', '1', '2', '3', '4', '6', '8', '12', '16', '24', '32',
+    ])
+  })
+
+  it('follows the switch as it is flipped', async () => {
+    setupRosterBacked(member())
+    const value = () => screen.getByTestId('crew-profile-setting-max_workers-value')
+    expect(value()).toHaveTextContent(/^No limit$/)
+    const flip = () => screen.getByRole('switch', { name: "Let oncall's workers hand parts of a task to further workers" })
+    fireEvent.click(flip())
+    await waitFor(() => expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/))
+    // That reads the flip while its save runs, and a busy switch takes no press: wait for the save.
+    await waitFor(() => expect(flip()).not.toHaveAttribute('aria-busy', 'true'))
+    expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    fireEvent.click(flip())
+    await waitFor(() => expect(value()).toHaveTextContent(/^No limit$/))
   })
 })

@@ -45,6 +45,7 @@ from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard_templates.parity import filled_fields
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld, is_incognito_transcript
 from kiro_crew.llm_helpers import _extract_json_of_type, run_bg_oneliner
+from kiro_crew.reply_language import CODE_SPANS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.exfil import refuses
 from kiro_crew.security.redaction import redact_credentials_with_records
@@ -439,9 +440,9 @@ def _evidence_rows(messages: list[dict]) -> list[dict]:
 
 #: Characters of the user's own typing handed over as the language sample.
 _USER_SAMPLE_CHARS = 300
-#: Spans a user pastes rather than types: a stack trace, a command or a link
-#: says nothing about the language they write in.
-_PASTED = re.compile(r"```.*?(?:```|$)|`[^`\n]*`|https?://\S+", re.DOTALL)
+#: Spans a user pastes rather than types: code (``reply_language.CODE_SPANS``) and
+#: links say nothing about the language they write in.
+_PASTED = re.compile(CODE_SPANS.pattern + r"|https?://\S+", CODE_SPANS.flags)
 
 
 def _cut_pasted(match: re.Match[str]) -> str:

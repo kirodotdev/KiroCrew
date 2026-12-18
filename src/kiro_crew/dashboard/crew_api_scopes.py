@@ -35,6 +35,7 @@ __all__ = [
     "APP_REFUSED",
     "CREDENTIAL_KEY",
     "EMBED",
+    "NONE",
     "OWNER",
     "PUBLIC",
     "ROUTES",
@@ -52,6 +53,8 @@ OWNER: Final = "owner"
 ANY: Final = frozenset({"any"})
 #: ``x-crew-scope: embed``: only an embed credential may call the route.
 EMBED: Final = frozenset({"embed"})
+#: ``x-crew-scope: none``: the route takes no credential, so no credential's scope admits it.
+NONE: Final = frozenset({"none"})
 
 #: Where token auth puts the verified app credential on the request.
 CREDENTIAL_KEY: Final = "crew_api_credential"
@@ -124,6 +127,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/capabilities"): _PUBLIC_ANY,
     ("GET", "/v1/crew/info"): _PUBLIC_ANY,
     ("GET", "/v1/crew/grant"): _PUBLIC_ANY,
+    ("POST", "/v1/crew/token"): RouteScope(PUBLIC, NONE),
     ("GET", "/v1/crew/events"): _pub(
         "conversations:read", "instance:read", "bots:wake", crew_api_chat_names.SCOPE
     ),
@@ -136,6 +140,10 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
+    # No scope yet: the machine owner alone reads a chat's items.
+    ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
+    # No scope yet: the machine owner alone follows a chat's running turn.
+    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),
@@ -160,8 +168,46 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("POST", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("DELETE", "/v1/crew/webhooks/{webhook_id}"): _pub("webhooks:manage"),
+    # Planned (channels and work-ledger boards): no route serves these yet.
+    ("GET", "/v1/crew/channels"): _pub("channels:read"),
+    ("POST", "/v1/crew/channels"): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}"): _pub("channels:read"),
+    ("PATCH", "/v1/crew/channels/{channel_id}"): _pub("channels:write"),
+    ("POST", "/v1/crew/channels/{channel_id}/close"): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}/members"): _pub("channels:read"),
+    ("POST", "/v1/crew/channels/{channel_id}/members"): _pub("channels:write"),
+    ("PATCH", "/v1/crew/channels/{channel_id}/members/{member_id}"): _pub("channels:write"),
+    ("DELETE", "/v1/crew/channels/{channel_id}/members/{member_id}"): _pub("channels:write"),
+    ("POST", "/v1/crew/channels/{channel_id}/members/{member_id}/read"): _pub("channels:write"),
+    ("POST", "/v1/crew/channels/{channel_id}/messages"): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}/messages"): _pub("channels:read"),
+    ("GET", "/v1/crew/channels/{channel_id}/messages/{message_id}"): _pub("channels:read"),
+    (
+        "POST",
+        "/v1/crew/channels/{channel_id}/messages/{message_id}/reactions",
+    ): _pub("channels:write"),
+    (
+        "DELETE",
+        "/v1/crew/channels/{channel_id}/messages/{message_id}/reactions/{emoji}",
+    ): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}/events"): _pub("channels:read"),
+    ("POST", "/v1/crew/channels/{channel_id}/pause"): _pub("channels:manage"),
+    ("POST", "/v1/crew/channels/{channel_id}/members/{member_id}/pause"): _pub("channels:manage"),
+    ("GET", "/v1/crew/boards"): _pub("work:read"),
+    ("GET", "/v1/crew/boards/{board_id}"): _pub("work:read"),
+    ("PATCH", "/v1/crew/boards/{board_id}"): _pub("work:write"),
+    ("GET", "/v1/crew/boards/{board_id}/items"): _pub("work:read"),
+    ("POST", "/v1/crew/boards/{board_id}/items"): _pub("work:write"),
+    ("GET", "/v1/crew/boards/{board_id}/items/{item_id}"): _pub("work:read"),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/bind"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/reports"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/decision"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/verdict"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/close"): _pub(),
+    ("GET", "/v1/crew/boards/{board_id}/events"): _pub("work:read"),
     ("GET", "/v1/crew/owner/bots"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/grants"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/grants"): _own("grants:manage"),
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): _own("grants:manage"),
@@ -169,6 +215,16 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/grant-requests"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests/{request_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grant-requests/{request_id}/decision"): _own("grants:manage"),
+    ("GET", "/v1/crew/owner/artifacts"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
+    ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore"): _own("bots:manage"),
+    ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/approvals"): _own("approvals:answer"),
     ("GET", "/v1/crew/owner/approvals/{approval_id}"): _own("approvals:answer"),
     ("POST", "/v1/crew/owner/approvals/{approval_id}/decision"): _own("approvals:answer"),
@@ -178,6 +234,20 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/bundles/{bundle_id}"): _own("grants:manage"),
     ("PATCH", "/v1/crew/owner/bundles/{bundle_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/bundles/{bundle_id}"): _own("grants:manage"),
+    # Planned (channels and work-ledger boards): no route serves these yet.
+    ("POST", "/v1/crew/owner/channels/pause-all"): _own("instance:manage"),
+    ("POST", "/v1/crew/owner/channels/{channel_id}/resume"): _own("instance:manage"),
+    (
+        "POST",
+        "/v1/crew/owner/channels/{channel_id}/members/{member_id}/resume",
+    ): _own("instance:manage"),
+    (
+        "PATCH",
+        "/v1/crew/owner/channels/{channel_id}/members/{member_id}/budget",
+    ): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/channel-invitations"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/channel-invitations/{invitation_id}/decision"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/boards/{board_id}/items/{item_id}/steer"): _own("instance:manage"),
 }
 
 
@@ -213,6 +283,9 @@ def refusal_for(
         return Refusal("owner_only", APP_REFUSED, "no-row")
     if row.api_tier != PUBLIC:
         return Refusal("owner_only", APP_REFUSED, "owner_only")
+    if row.scopes == NONE:
+        # A route that takes no credential is never one an app credential calls.
+        return Refusal("owner_only", APP_REFUSED, "takes-no-credential")
     missing = next((e for e in row.entitlements if e not in entitlements), "")
     if missing:
         return Refusal("entitlement_required", f"needs {missing}", "entitlement_required", missing)

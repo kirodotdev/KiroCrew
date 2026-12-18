@@ -844,10 +844,41 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
-            "label_key": "components.chatInput.add_files_options",
-            "requires": [
-              "mouse_input"
-            ]
+            "label_key": "components.chatInput.add_files_options"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options"
           }
         ]
       }
@@ -892,13 +923,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.reference-file",
+            "location": "composer.add-menu.reference-file",
+            "label_key": "components.chatInput.reference_a_file"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.reference-file",
             "location": "composer.add-menu.reference-file",
             "label_key": "components.chatInput.reference_a_file"
           }
@@ -945,13 +1013,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.sketch",
+            "location": "composer.add-menu.sketch",
+            "label_key": "components.chatInput.sketch"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.sketch",
             "location": "composer.add-menu.sketch",
             "label_key": "components.chatInput.sketch"
           }
@@ -998,13 +1103,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.skill",
+            "location": "composer.add-menu.skill",
+            "label_key": "components.chatInput.use_a_skill"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.skill",
             "location": "composer.add-menu.skill",
             "label_key": "components.chatInput.use_a_skill"
           }
@@ -1051,13 +1193,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.slash",
+            "location": "composer.add-menu.slash",
+            "label_key": "components.chatInput.command"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.slash",
             "location": "composer.add-menu.slash",
             "label_key": "components.chatInput.command"
           }
@@ -1104,13 +1283,50 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:composer.add-menu",
             "location": "composer.add-menu",
             "label_key": "components.chatInput.add_files_options",
-            "scope": "menu:composer.add-menu",
-            "requires": [
-              "mouse_input"
-            ]
+            "scope": "menu:composer.add-menu"
           },
           {
             "id": "desktop:composer.add-menu.upload",
+            "location": "composer.add-menu.upload",
+            "label_key": "components.chatInput.upload_file"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.mobile-sessions-toggle",
+            "location": "chat.mobile-sessions-toggle",
+            "label_key": "pages.chatPage.toggle_sessions",
+            "when": "sessions_drawer_closed",
+            "scope": "chat.sessions-drawer"
+          },
+          {
+            "id": "mobile:select:session_open",
+            "kind": "select",
+            "location": "sessions.list",
+            "label_key": "pages.chatSidebar.sessions",
+            "selection": "session_open",
+            "entity": "session"
+          },
+          {
+            "id": "mobile:composer.expand",
+            "location": "composer.expand",
+            "label_key": "components.chatInput.expand_composer",
+            "when": "composer_collapsed",
+            "scope": "composer.box"
+          },
+          {
+            "id": "mobile:composer.add-menu",
+            "location": "composer.add-menu",
+            "label_key": "components.chatInput.add_files_options",
+            "scope": "menu:composer.add-menu"
+          },
+          {
+            "id": "mobile:composer.add-menu.upload",
             "location": "composer.add-menu.upload",
             "label_key": "components.chatInput.upload_file"
           }

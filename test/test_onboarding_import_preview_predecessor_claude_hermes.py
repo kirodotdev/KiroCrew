@@ -864,6 +864,50 @@ class TestPreviewClaudeCode:
         assert mcp["mcpServers"]["scope-package"]["command"] == "scope-mcp"
         assert mcp["mcpServers"]["other-package"]["command"] == "other-mcp"
 
+    def test_claude_mcp_add_user_scope_shapes_are_imported(self, tmp_path: Path) -> None:
+        home = tmp_path / "home"
+        claude = home / ".claude"
+        claude.mkdir(parents=True)
+        url = "https://remote.example.test/mcp"
+        (claude / ".claude.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        # The two shapes `claude mcp add -s user` writes.
+                        "added-stdio": {
+                            "type": "stdio",
+                            "command": "stdio-mcp",
+                            "args": ["serve"],
+                            "env": {},
+                        },
+                        "added-http": {"type": "http", "url": url},
+                        "http-empty-headers": {"type": "http", "url": url, "headers": {}},
+                        "env-key": {"type": "stdio", "command": "keyed-mcp", "env": {"A": "1"}},
+                        "sse": {"type": "sse", "url": url},
+                        "mismatch": {"type": "http", "command": "mismatch-mcp"},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        plan = _select(
+            _api().preview_import(home=home, env={}),
+            ("claude_code", "mcp_servers"),
+        )
+        _api().apply_import(plan, data_home=tmp_path / "destination")
+        mcp = json.loads((tmp_path / "destination" / "mcp.json").read_text(encoding="utf-8"))
+
+        assert mcp["mcpServers"] == {
+            "added-stdio": {"command": "stdio-mcp", "args": ["serve"], "disabled": True},
+            "added-http": {"url": url, "disabled": True},
+            "http-empty-headers": {"url": url, "disabled": True},
+        }
+        assert plan["secret_count"] == 1
+        reasons = [item["reason"] for item in plan["skipped"] if item["source_id"] == "claude_code"]
+        assert "credential_bearing_server" in reasons
+        assert "unsupported_mcp_schema" in reasons
+
     def test_claude_excludes_runtime_subagents_and_prefers_local_settings(
         self, tmp_path: Path
     ) -> None:

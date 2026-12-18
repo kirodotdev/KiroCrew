@@ -205,6 +205,63 @@ async def test_apply_leaves_a_store_that_cannot_open_deferred(rebuild_home, monk
 
 
 @pytest.mark.asyncio
+async def test_apply_fails_while_an_open_store_no_longer_validates(rebuild_home):
+    home = rebuild_home
+    legacy, private = home.late
+    # The legacy store is open in this process when its record is removed from
+    # config.json by hand. The member store is closed and has no handle yet.
+    context._vector_stores["legacy"] = legacy
+    await asyncio.to_thread(private.close)
+    removed = {}
+
+    def drop_legacy(data):
+        removed.update(data["memory_stores"].pop("legacy"))
+        return data
+
+    def restore_legacy(data):
+        data["memory_stores"]["legacy"] = removed
+        return data
+
+    progress = emb.reembed_progress()
+
+    async def apply():
+        # As the route does: arm the tracker, start the worker, never await it.
+        progress.begin_apply()
+        run = asyncio.ensure_future(
+            asyncio.to_thread(
+                memory._apply_embedding_model,
+                home.global_store,
+                str(home.model),
+                asyncio.get_running_loop(),
+            )
+        )
+        await finished(asyncio.wait({run}), "the embedding model apply")
+        return run.exception(), progress.snapshot()
+
+    try:
+        loader.update_config_locked(home.config, mutate=drop_legacy)
+        escaped, snapshot = await apply()
+        # A run left active answers every later apply with 409
+        # model_change_in_progress until the gateway restarts.
+        assert not progress.is_active(), f"{escaped!r} left the run {snapshot['step']!r}"
+        assert escaped is None
+        assert snapshot["step"] == "failed"
+        assert "Memory store 'legacy' is unavailable" in snapshot["error"]
+        # The run failed before it opened the store it had no handle for.
+        assert "member-late" not in context._vector_stores
+
+        # With the record back, the next apply runs to the end in the same process.
+        loader.update_config_locked(home.config, mutate=restore_legacy)
+        escaped, snapshot = await apply()
+        assert (escaped, snapshot["step"]) == (None, "done"), snapshot
+        new_vector = struct.pack("2f", 0, 1)
+        assert set(await asyncio.to_thread(vector_blobs, legacy)) == {new_vector}
+    finally:
+        for store in list(context._vector_stores.values()):
+            await asyncio.to_thread(store.close)
+
+
+@pytest.mark.asyncio
 async def test_status_after_a_restart_reads_rebuilt_closed_stores_from_their_files(
     rebuild_home, monkeypatch
 ):

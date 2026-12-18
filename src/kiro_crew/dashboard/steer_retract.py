@@ -390,7 +390,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
     from kiro_crew.dashboard.chat_handlers import crew_steer_discarded, crew_steer_requeued
 
     held = dict(slot._steer_attachment_meta.get(record.message) or {})
-    # Read before `_forget` drops it: a queued take-back keeps the owner mark the
+    # Read before `forget_pending_steer` drops it: a queued take-back keeps the owner mark the
     # steer carried, as the turn-end requeue does, and never more than the user mark.
     owner_origin = record.directive_user_origin and bool(
         slot._steer_owner_origin.get(record.message, False)
@@ -398,7 +398,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
     # Same read for the composer mark: a take-back to the queue is still the
     # session's own human's send, so it keeps passing the sub-agent hold.
     composer_send = record.message in slot._steer_act_now
-    _forget(slot, record.message)
+    forget_pending_steer(slot, record.message)
     _mark_retracted(state, slot, record)
     if record.action != RETRACT_QUEUE:
         # Never reached the turn: a person's steer into a crew member is not recorded.
@@ -431,7 +431,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
     logger.info("steer taken back for slot %s (%s)", slot.key, record.action)
 
 
-def _forget(slot: "_ChatSlot", message: str) -> None:
+def forget_pending_steer(slot: "_ChatSlot", message: str) -> None:
     """Drop *message* from the pending steers and every map kept in lockstep."""
     if message in slot._pending_steers:
         slot._pending_steers.remove(message)

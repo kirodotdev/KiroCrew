@@ -2,8 +2,8 @@
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
 check, the file path gate, a no-follow read of a whole file or its first bytes or a
-no-follow copy of it into a private file, outbound
-and local-path redaction, a
+no-follow copy of it into a private file, outbound,
+log-line and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
@@ -17,7 +17,8 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
+asks, the build checks ``pod up`` makes on a checkout it names, the write-side
+sensitive-path gate, the ``aws`` CLI's location, the classes its
 AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
 never waits on a thread start, the mode that runs a sandboxed child at the
 install's own tier, where the running package is with the argv of a locked
@@ -42,7 +43,8 @@ release reaches the app with the wheel. Nothing here is a copy, and no name adds
 reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten its
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
-text the caller already holds, a tool lookup or the executable check only stops a
+text the caller already holds, the log-line pass only masks text the caller already
+holds, a tool lookup or the executable check only stops a
 ``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
 one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
@@ -56,9 +58,12 @@ in the caller's own process, an install argv only builds a list the caller's own
 spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
 never above the caller's own, and stops only a child it started, the strict git runner
 runs only at the strict tier and refuses where it cannot, the nested-repo probe only
-reads config with sandboxed git and only refuses, a write-tier read only lists what the
-write gate already refuses, the MCP argument check only refuses, and an audit row is
-attributed to the app the gateway named.
+reads config with sandboxed git and only refuses, the two git names for a git the caller
+runs itself run only read-only git in the caller's own process, which that process could
+run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
+write gate already refuses, the MCP argument check only refuses, the checkout build
+checks only answer about the checkout the caller names, and an audit row is attributed to
+the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -85,6 +90,10 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
     from kiro_crew.apps.backend_sdk.aws_errors import AWSError  # noqa: F401
+    from kiro_crew.apps.backend_sdk.checkout_build import (  # noqa: F401
+        checkout_has_dist,
+        checkout_has_venv,
+    )
     from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
         SandboxedChild,
         SandboxedChildRefused,
@@ -144,6 +153,10 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
+    )
+    from kiro_crew.apps.backend_sdk.git_unsandboxed import (  # noqa: F401
+        git_hook_disable_args_unsandboxed,
+        nested_repo_driver_reason_unsandboxed,
     )
     from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
         ArtifactNotFoundError,
@@ -208,6 +221,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.redaction import (  # noqa: F401
         ScrubResult,
         redact_local_paths,
+        redact_log_line,
         scrub_outbound,
     )
     from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
@@ -268,6 +282,8 @@ BACKEND_SDK_LEVEL = 7
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
     "AWSError": "aws_errors",
+    "checkout_has_dist": "checkout_build",
+    "checkout_has_venv": "checkout_build",
     "is_model_picker_id": "config_view",
     "normalize_ui_language_tag": "config_view",
     "ui_language": "config_view",
@@ -312,6 +328,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "nested_repo_driver_reason": "git_nested",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "git_hook_disable_args_unsandboxed": "git_unsandboxed",
+    "nested_repo_driver_reason_unsandboxed": "git_unsandboxed",
     "ArtifactNotFoundError": "host_data_errors",
     "ArtifactValidationError": "host_data_errors",
     "frontend_build_argv": "host_install",
@@ -359,6 +377,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "spawn_python": "python_spawn",
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
+    "redact_log_line": "redaction",
     "scrub_outbound": "redaction",
     "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
@@ -508,6 +527,11 @@ _EXPORT_LEVELS: dict[str, int] = {
     "harness_permission_leaves": 89,
     "write_tier_home_paths": 89,
     "check_mcp_tool_arguments": 92,
+    "redact_log_line": 96,
+    "git_hook_disable_args_unsandboxed": 98,
+    "nested_repo_driver_reason_unsandboxed": 98,
+    "checkout_has_dist": 100,
+    "checkout_has_venv": 100,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

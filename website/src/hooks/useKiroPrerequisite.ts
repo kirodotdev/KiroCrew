@@ -46,7 +46,9 @@ export function kiroPrerequisiteIsBlocking(
   // too-old latch only when the probe finds a different binary). Only when a
   // loaded config runs a Kiro harness (*kiroGated*): another harness's user sees
   // the dashboard, not this card, and must not drive host probes behind it.
-  if (status.acp_supported === false && kiroGated) return true
+  // On Crew's own engine (`kas_bundle_route`) an old kiro-cli is not what runs and
+  // the gate shows no card for it, so it blocks nothing.
+  if (status.acp_supported === false && kiroGated && status.kas_bundle_route !== true) return true
   return !status.initial_setup_complete
 }
 

@@ -1102,6 +1102,19 @@ def _not_creator_reason(
         return "an agent-created session can only control sessions it created itself"
 
 
+def _not_open_reason(target: str) -> str:
+    """The ``target_not_found`` reason, with the same next step for every target.
+
+    It never says whether this target was closed, mistyped or is out of the caller's
+    reach: session_history_list lists only what session_revive would accept for it.
+    """
+    return (
+        f"no open session matches {target!r}. If it is a closed session, find it with "
+        "session_history_list and reopen it with session_revive; a closed session "
+        "needs no session_close"
+    )
+
+
 def authorize_target(
     state: "DashboardState",
     *,
@@ -1179,7 +1192,7 @@ def authorize_target(
         # not an authorization failure. Only sessions the dashboard currently
         # holds are addressable — a closed tab is out of scope, because waking
         # one would resurrect a conversation the user put away.
-        raise deny(f"no open session matches {target!r}", "target_not_found", status=404)
+        raise deny(_not_open_reason(target), "target_not_found", status=404)
 
     if slot.key == caller_key and not allow_self:
         raise deny("a session cannot control itself", "self_target")

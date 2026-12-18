@@ -8,9 +8,10 @@ store is reported as unknown rather than empty.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, NamedTuple
+
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger("kiro_crew.cron")
 
@@ -35,7 +36,8 @@ def _read_cron_folders() -> tuple[list[dict[str, Any]], bool]:
     try:
         if not path.exists():
             return [], True
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        # One leading BOM is accepted, as the dashboard's own load accepts it.
+        loaded = loads_user_json(path.read_text(encoding="utf-8"))
     except Exception:
         logger.warning("Failed to read %s", _CRON_FOLDERS_FILE, exc_info=True)
         return [], False

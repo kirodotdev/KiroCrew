@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Sequence
 
+from kiro_crew.computer_use import walk_stop
 from kiro_crew.computer_use.types import ComputerUseError, ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     E_ACCESSDENIED,
@@ -53,11 +54,13 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId,
+    UIA_NativeWindowHandlePropertyId,
     UIA_ScrollPatternId,
     UIA_ScrollPatternNoScroll,
     UIA_SelectionItemIsSelectedPropertyId,
     UIA_SelectionItemPatternId,
     UIA_TogglePatternId,
+    UIA_ToggleToggleStatePropertyId,
     UIA_ValueIsReadOnlyPropertyId,
     UIA_ValuePatternId,
     UIA_ValueValuePropertyId,
@@ -266,6 +269,26 @@ def is_secure_element(elem: Any) -> bool:
     if vt != VT_BOOL:
         return True
     return bool(value)
+
+
+def element_window_handle(elem: Any) -> "int | None":
+    """The window handle *elem* stands for, read LIVE: 0 when it has none, ``None`` unread.
+
+    Masked to 32 bits, the bits a window handle carries, so a handle the property reports
+    as a negative ``VT_I4`` compares equal to the same handle read from ``GetAncestor``. A
+    provider that does not implement the property answers the not-supported sentinel,
+    which means the element has no window of its own.
+    """
+    try:
+        hr, vt, value = prop_value_ex(elem, UIA_NativeWindowHandlePropertyId)
+    except Exception:
+        logger.debug("window handle read raised", exc_info=True)
+        return None
+    if hr == S_OK and vt == VT_UNKNOWN:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value & 0xFFFFFFFF
 
 
 # ── Control patterns: element-addressed input ──
@@ -611,6 +634,7 @@ CACHED_WALK_PROPERTIES: tuple[int, ...] = (
     UIA_ValueIsReadOnlyPropertyId,
     UIA_SelectionItemIsSelectedPropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
+    UIA_ToggleToggleStatePropertyId,
     UIA_IsInvokePatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId,
@@ -695,7 +719,6 @@ class WalkResult:
     """
 
     elements: list[Any]
-    depths: list[int]
     truncated: bool = False
     depth_truncated: bool = False
     #: The aggregate :data:`MAX_WALK_SECS` deadline stopped this walk. Reported
@@ -705,8 +728,12 @@ class WalkResult:
     time_truncated: bool = False
     #: Each element's parent, as its position in ``elements``, or ``None`` for a child
     #: of the walk's root (which is not in ``elements``). Breadth-first, so a parent's
-    #: position is always below its child's.
+    #: position is always below its child's, and a parent's children keep their order.
     parents: "list[int | None]" = field(default_factory=list)
+    #: Why the walk was cut, a ``walk_stop`` code, and for a time cut how many
+    #: elements had children it never read.
+    stop: str = ""
+    pending: int = 0
 
 
 def walk_bounded(
@@ -717,6 +744,8 @@ def walk_bounded(
     max_depth: int,
     max_children_per_node: int,
     stop: "Callable[[Any], bool] | None" = None,
+    spends_depth: "Callable[[Any], bool] | None" = None,
+    keeps: "Callable[[Any], bool] | None" = None,
 ) -> WalkResult:
     """Breadth-first walk of *root*, stopping at the caller's budgets.
 
@@ -753,38 +782,67 @@ def walk_bounded(
     ``parents`` is filled as children are read, so a caller can follow an element up
     to the window through the walk's own references, with no extra call.
 
+    ``spends_depth``, when given, is called on each element as the walk appends it and
+    says whether its children sit one level of ``max_depth`` below it. An element it
+    answers False for has its children read at its own level, so a run of empty
+    wrappers above a window's controls does not use the depth budget up. Without it
+    every element spends a level. It must not raise: the caller's predicate answers
+    True when it cannot read the element.
+
+    ``keeps``, when given, is called on each child before the walk appends it and says
+    whether it belongs in the walk at all. A child it answers False for is released unread
+    with its whole subtree, spends no budget and is no cut: ``snapshot_windows`` leaves out
+    another top-level window UIA lists under this one. It must not raise: the caller's
+    predicate keeps an element it cannot read.
+
+    ``stop`` names the cut the renderer explains (see :mod:`walk_stop`). An early
+    ``stop`` callback records none: only the element lookup passes one, and its walk
+    is never rendered.
+
     Every returned reference is owned by the caller, who must
     :func:`release_all` both ``elements`` and any it adds. Parent handles fetched
     only to reach their children are released here.
     """
-    result = WalkResult(elements=[], depths=[])
+    result = WalkResult(elements=[])
     scratch: list[Any] = []
     frontier: list[Any] = [root]
     # Each frontier element's own position in ``elements``, recorded as its children's
     # parent. The root is not in ``elements``.
     frontier_at: "list[int | None]" = [None]
-    depth = 0
+    # The level of ``max_depth`` each frontier element's children are read at. The
+    # root's children are at level 1.
+    frontier_below: "list[int]" = [1]
     # ``monotonic``, never wall clock: a clock adjustment mid-walk must not
     # retroactively expire or extend the deadline.
     deadline = time.monotonic() + MAX_WALK_SECS
+    full = any_capped = any_failed = False
     try:
         while frontier:
             if time.monotonic() >= deadline:
                 result.truncated = True
                 result.time_truncated = True
+                result.pending = len(frontier)
                 break
-            if depth >= max_depth:
+            within = [below <= max_depth for below in frontier_below]
+            if not all(within):
                 # There is more tree below, and the caller has to know: this is
                 # what makes the screenshot suppression honest.
-                if _any_has_children(frontier, cache, scratch):
+                beyond = [parent for parent, ok in zip(frontier, within) if not ok]
+                if not result.depth_truncated and _any_has_children(beyond, cache, scratch):
                     result.depth_truncated = True
                     result.truncated = True
-                break
+                frontier = [parent for parent, ok in zip(frontier, within) if ok]
+                frontier_at = [at for at, ok in zip(frontier_at, within) if ok]
+                frontier_below = [below for below, ok in zip(frontier_below, within) if ok]
             next_frontier: list[Any] = []
             next_frontier_at: "list[int | None]" = []
-            for parent, parent_at in zip(frontier, frontier_at):
+            next_frontier_below: "list[int]" = []
+            for read, (parent, parent_at, below) in enumerate(
+                zip(frontier, frontier_at, frontier_below)
+            ):
                 if len(result.elements) >= max_nodes:
                     result.truncated = True
+                    full = True
                     break
                 # Checked per PARENT, not only per level: one frontier level can hold
                 # hundreds of nodes, and a level-only check would let a wedged
@@ -792,6 +850,7 @@ def walk_bounded(
                 if time.monotonic() >= deadline:
                     result.truncated = True
                     result.time_truncated = True
+                    result.pending = len(frontier) - read + len(next_frontier)
                     break
                 children, capped, failed = _cached_children(
                     parent, cache, max_children_per_node, scratch
@@ -800,9 +859,15 @@ def walk_bounded(
                     # A provider failure means this parent's subtree was never
                     # scanned, so the secure-field scan cannot have covered it.
                     result.truncated = True
+                    any_capped = any_capped or capped
+                    any_failed = any_failed or failed
                 for position, child in enumerate(children):
+                    if keeps is not None and not keeps(child):
+                        release(child)
+                        continue
                     if len(result.elements) >= max_nodes:
                         result.truncated = True
+                        full = True
                         # The remaining children of THIS parent are real and
                         # unreported, so release them to avoid leaking their COM
                         # references. Index by the child's position within
@@ -813,10 +878,11 @@ def walk_bounded(
                         release_all(children[position:])
                         break
                     result.elements.append(child)
-                    result.depths.append(depth + 1)
                     result.parents.append(parent_at)
                     next_frontier.append(child)
                     next_frontier_at.append(len(result.elements) - 1)
+                    spent = spends_depth is None or spends_depth(child)
+                    next_frontier_below.append(below + 1 if spent else below)
                     if stop is None:
                         continue
                     try:
@@ -829,15 +895,24 @@ def walk_bounded(
                         release_all(children[position + 1 :])
                         result.truncated = True
                         return result
-            if result.truncated and len(result.elements) >= max_nodes:
+            # A time cut between parents ends the walk here, so its count of unread
+            # branches stands.
+            if result.time_truncated or (result.truncated and len(result.elements) >= max_nodes):
                 break
             frontier, frontier_at = next_frontier, next_frontier_at
-            depth += 1
+            frontier_below = next_frontier_below
     except BaseException:
         release_all(result.elements)
         raise
     finally:
         release_all(scratch)
+    result.stop = walk_stop.reason(
+        full=full,
+        timed_out=result.time_truncated,
+        capped=any_capped,
+        unread=any_failed,
+        depth=result.depth_truncated,
+    )
     return result
 
 

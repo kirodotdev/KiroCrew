@@ -57,7 +57,11 @@ from kiro_crew.autonudge_service.model import (
     runtime_budget_exceeded,
     runtime_elapsed,
 )
-from kiro_crew.autonudge_service.subject_reads import hold_tick, sleep_until_cycle
+from kiro_crew.autonudge_service.subject_reads import (
+    hold_tick,
+    settle_conflict_wake,
+    sleep_until_cycle,
+)
 from kiro_crew.autonudge_service.timers import (
     _ACTING_TIMER,
     _REARM_BACKOFF_MAX_SHIFT,
@@ -587,6 +591,8 @@ async def _settle_fire_cycle(
     ``sent_streak`` is the failure streak read before the dispatch, the baseline
     of a delivered work-ledger wake's retry (:func:`gate._note_ledger_wake`).
     """
+    # A refused cycle leaves an ungated loop's conflict wake owed; a delivered one answers it.
+    settle_conflict_wake(loop, delivered)
     claimed_wake = loop.id in self._pending_monitor_wake
     # Taken, not merely tested: the claim carries the wake's own text, and the
     # re-owe below has to put the same text back rather than an empty one.

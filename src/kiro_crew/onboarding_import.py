@@ -334,6 +334,9 @@ def _write_memory(
             source="import",
             preserve_existing=True,
             defer_embedding=True,
+            # The import dedups by exact text: an edited chunk is a new row, not a
+            # v1 repeat of the older version that shares its first 80 characters.
+            exact_text=True,
         )
         if written:
             return _WriteOutcome("imported")

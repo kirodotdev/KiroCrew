@@ -84,12 +84,12 @@ describe('SidebarIdentityRow', () => {
     expect(screen.queryByTestId('sidebar-identity-row')).toBeNull()
   })
 
-  it('shows nothing with the Shared Crew preview off', async () => {
+  it('shows nothing with the Shared Crew preview off on a Crew not on the relay', async () => {
     caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
     mount()
     await screen.findByTestId('settled', {}, { timeout: CHAIN_TIMEOUT_MS })
     expect(screen.queryByTestId('sidebar-identity-row')).toBeNull()
-    expect(modeApi).not.toHaveBeenCalled()
+    expect(people).not.toHaveBeenCalled()
   })
 
   it('shows nothing until someone besides the owner has joined', async () => {

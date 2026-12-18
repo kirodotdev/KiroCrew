@@ -1,12 +1,13 @@
 """`.github/scripts/review_diff.py`: the diff the AI review lanes read.
 
 The builder prints `git diff --no-color <range>` with the body of each whole-file
-deletion off the security-relevant paths replaced by a stub, and each locale catalog
+deletion off the security-relevant paths replaced by a stub, each locale catalog
 hunk that removes lines and adds none replaced by a stub plus one list of the key
-paths removed. These cases run it against a real repository (the omission rules),
-read the real gate lists (the kept set), and read the lanes' workflows (every lane
-runs the base commit's copy, and a raw `git diff` survives only as the bootstrap
-branch).
+paths removed, and the body of each media file added or modified on one path whose
+new bytes hold a NUL byte replaced by a stub. These cases run it against a real
+repository (the omission rules), read the real gate lists (the kept set), and read
+the lanes' workflows (every lane runs the base commit's copy, and a raw `git diff`
+survives only as the bootstrap branch).
 """
 
 from __future__ import annotations
@@ -65,7 +66,10 @@ RAW_DIFF_WORKFLOWS = {
 }
 SCOPE_LANE = "security-scope-review.yml"
 SCOPE_ARTIFACT = "security-scope-diff"
-#: The lanes that fail closed on a diff over 1,000,000 bytes.
+#: The byte cap the capped lanes fail closed on: a 1M-token model window, less room for
+#: the prompt, the files a reviewer reads and its answer.
+REVIEW_DIFF_CAP = 2_500_000
+#: The lanes that fail closed on a diff over that many bytes.
 CAPPED_LANES = (
     "design-review.yml",
     "ux-review.yml",
@@ -174,6 +178,19 @@ def _rendered_diff(repo: _Repo, mod, base_commit: str, rng: str) -> str:
     """`git diff` for `rng` rendered as the builder renders it at `base_commit`."""
     render = mod.rendering(base_commit, cwd=str(repo.path), env=repo.env)
     return repo.git(*render.prefix, "diff", "--no-color", *render.patch, rng)
+
+
+def _rendered_patch(repo: _Repo, mod, base_commit: str, rng: str) -> bytes:
+    """`_rendered_diff` as git's bytes, for a range whose text hunks are not all UTF-8."""
+    render = mod.rendering(base_commit, cwd=str(repo.path), env=repo.env)
+    return subprocess.run(
+        ["git", *render.prefix, "diff", "--no-color", *render.patch, rng],
+        cwd=repo.path,
+        env=repo.env,
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout
 
 
 @pytest.fixture(scope="module")
@@ -324,17 +341,27 @@ class TestTheBuiltDiff:
             else:
                 assert got == want, head
 
-    def test_a_diff_with_no_deletion_is_gits_own_output(self, world: dict, mod) -> None:
+    def test_a_diff_with_no_deletion_is_gits_own_output_but_for_media(
+        self, world: dict, mod
+    ) -> None:
         repo = world["repo"]
         rng = f"{world['bare']}..{world['base']}"
-        got = mod.build(rng, world["base"], cwd=str(repo.path), env=repo.env)
-        assert got.decode("utf-8") == _rendered_diff(repo, mod, world["base"], rng)
+        got = mod.build(rng, world["base"], cwd=str(repo.path), env=repo.env).decode("utf-8")
+        raw = _rendered_diff(repo, mod, world["base"], rng)
+        # The range adds one image whose bytes hold a NUL byte; every other section is
+        # git's, byte for byte.
+        assert _section(got, LOGO).rstrip("\n").endswith(_MEDIA_STUB.format(path=LOGO))
+        assert [s for s in _sections(got) if LOGO not in s.split("\n", 1)[0]] == [
+            s for s in _sections(raw) if LOGO not in s.split("\n", 1)[0]
+        ]
 
     def test_a_base_commit_without_the_gate_lists_omits_nothing(self, world: dict, mod) -> None:
         repo = world["repo"]
         rng = f"{world['base']}..{world['head']}"
-        got = mod.build(rng, world["bare"], cwd=str(repo.path), env=repo.env)
-        assert got.decode("utf-8") == world["raw"]
+        got = mod.build(rng, world["bare"], cwd=str(repo.path), env=repo.env).decode("utf-8")
+        # No rule omits a body without the lists, the media rule included.
+        assert "Binary files " in _section(got, LOGO)
+        assert got == world["raw"]
 
     def test_the_checkout_attributes_hide_the_hunk_from_a_plain_diff(
         self, attr_world: dict
@@ -775,7 +802,7 @@ def test_every_write_of_the_patch_fails_closed(workflow: str) -> None:
 def test_a_capped_lane_caps_the_builders_output(workflow: str) -> None:
     code = _code(_diff_step(workflow)["run"])
     call = next(i for i, ln in enumerate(code) if ln.startswith('&& python3 "$staged"'))
-    cap = next(i for i, ln in enumerate(code) if "-gt 1000000 ]" in ln)
+    cap = next(i for i, ln in enumerate(code) if f"-gt {REVIEW_DIFF_CAP} ]" in ln)
     assert call < cap, workflow
 
 
@@ -871,7 +898,7 @@ def test_generate_reads_only_the_diff_the_diff_job_built() -> None:
     assert check["if"] == download["if"]
     assert check["env"]["PATCH"] == "${{ runner.temp }}/authentic.patch"
     check_code = _code(check["run"])
-    assert any("-gt 1000000 ]" in ln for ln in check_code)
+    assert any(f"-gt {REVIEW_DIFF_CAP} ]" in ln for ln in check_code)
     assert 'if [ ! -s "$PATCH" ]; then' in check_code
     names = [str(s.get("name") or s.get("uses") or "") for s in steps]
     creds = next(i for i, n in enumerate(names) if "configure-aws-credentials" in n)
@@ -930,3 +957,172 @@ def test_the_scope_lane_reads_a_rebased_branch_from_its_base_branch(tmp_path: Pa
     # One range start for both, so the scope cannot skip what the patch shows.
     starts = [[ln for ln in _code(s["run"]) if ln.startswith("diff_base=")] for s in steps]
     assert len(starts[0]) == 1 and starts[0] == starts[1], starts
+
+
+# ── media files: a code review is never sent a picture, a clip or its bytes ────
+
+_MEDIA_STUB = "[review-diff] body omitted: {path} is an image, video or audio file"
+#: Stubbed: each holds a NUL byte and is added at the head, except EDITED, which the
+#: head modifies in place. SPACED holds " b/", so its header line cannot be split
+#: into its two paths.
+SHOT = "assets/shot.png"
+REAL_CLIP = "assets/real.mp4"
+LOUD = "assets/Demo.MOV"
+SPACED = "assets/a b/c.png"
+EDITED = "assets/edited.gif"
+STUBBED_MEDIA = (SHOT, REAL_CLIP, LOUD, SPACED, EDITED)
+#: Stubbed too, and named in its stub as git quotes it.
+QUOTED_SHOT = "assets/naïve shot.png"
+#: Added at the head with no NUL byte, so each keeps its body: plain text, bytes that
+#: are not UTF-8, and Latin-1 source with an encoding declaration.
+CLIP = "assets/clip.mp4"
+PACKED = "assets/packed.webp"
+LATIN1 = "assets/legacy.mp3"
+#: Added at the head with a NUL byte on a security-relevant path (SENSITIVE_GLOBS and
+#: the SCOPE-SURFACE array), so each keeps its body. The second holds " b/".
+KEPT_MEDIA = ("src/kiro_crew/security/badge.png", "src/kiro_crew/security/a b/badge.png")
+#: Renamed at the head onto a media name, from a security-relevant path and from an
+#: ordinary one. One line is edited and a NUL byte is added past the first 8,000
+#: bytes, where git's binary probe stops, so git renders the edit as text and only
+#: the rename keeps the section whole.
+RENAMED_TO_MEDIA = {
+    "assets/check.webp": ".github/scripts/guard_check.py",
+    "assets/notes.png": "docs/notes.txt",
+}
+#: Added at the head as text with a NUL byte past git's 8,000-byte binary probe, so git
+#: renders text hunks and the section keeps its body.
+LATE_NUL = "assets/late.png"
+LATE_NUL_BODY = "".join(f"echo late_{i}\n" for i in range(1200)) + "\x00\n"
+SVG = "assets/logo.svg"
+APP = "src/app.py"
+CLIP_BODY = "".join(f"clip_payload_{i}\n" for i in range(400))
+
+
+def _renamed_bodies(source: str) -> tuple[str, str]:
+    """`source` before and after its rename: line 7 edited and a NUL-bearing line added."""
+    stem = Path(source).stem
+    before = _lines(stem, 500)
+    after = before.replace(f"\n{stem}_line_7 = 7\n", f"\n{stem}_line_7 = 70\n") + "tail\x00\n"
+    return before, after
+
+
+@pytest.fixture(scope="module")
+def media_world(tmp_path_factory: pytest.TempPathFactory, mod) -> dict:
+    repo = _Repo(tmp_path_factory.mktemp("review-diff-media") / "repo")
+    bare = repo.commit({"README.md": "r\n"})
+    renamed = {dest: _renamed_bodies(source) for dest, source in RENAMED_TO_MEDIA.items()}
+    base_files: dict[str, str | bytes | None] = {
+        rel: (ROOT / rel).read_text(encoding="utf-8") for rel in GATE_LISTS
+    }
+    base_files.update({APP: "one = 1\n", EDITED: b"GIF89a\x00one"})
+    base_files.update({RENAMED_TO_MEDIA[dest]: before for dest, (before, _) in renamed.items()})
+    base = repo.commit(base_files)
+    head_files: dict[str, str | bytes | None] = {
+        APP: "one = 1\ntwo = 2\n",
+        SHOT: b"\x89PNG\r\n\x1a\n\x00\x00\x00pixels",
+        REAL_CLIP: b"\x00\x00\x00 ftypisom",
+        LOUD: b"\x00\x00\x00 ftypmov",
+        SPACED: b"\x89PNG\x00spaced",
+        EDITED: b"GIF89a\x00two",
+        QUOTED_SHOT: b"\x89PNG\x00pixels",
+        CLIP: CLIP_BODY,
+        PACKED: b"RIFF" + bytes(range(0x80, 0x100)),
+        LATIN1: b"# -*- coding: latin-1 -*-\n# caf\xe9\nguard = True\n",
+        SVG: '<svg onload="run()"></svg>\n',
+        LATE_NUL: LATE_NUL_BODY,
+    }
+    head_files.update({path: b"\x89PNG\x00badge" for path in KEPT_MEDIA})
+    for dest, (_, after) in renamed.items():
+        head_files[RENAMED_TO_MEDIA[dest]] = None
+        head_files[dest] = after
+    head = repo.commit(head_files)
+    rng = f"{base}..{head}"
+    raw = _rendered_patch(repo, mod, base, rng)
+    built = mod.build(rng, base, cwd=str(repo.path), env=repo.env)
+    return {
+        "repo": repo,
+        "bare": bare,
+        "rng": rng,
+        "raw": raw,
+        # PACKED and LATIN1 are not UTF-8; surrogateescape keeps every byte comparable.
+        "raw_text": raw.decode("utf-8", "surrogateescape"),
+        "built": built.decode("utf-8", "surrogateescape"),
+    }
+
+
+@_real_git
+class TestMediaFiles:
+    @pytest.mark.parametrize("path", STUBBED_MEDIA)
+    def test_a_media_file_with_a_nul_byte_keeps_its_header_and_a_stub_line(
+        self, media_world: dict, path: str
+    ) -> None:
+        raw = _section(media_world["raw_text"], path)
+        assert "\nBinary files " in raw, raw
+        stub = _MEDIA_STUB.format(path=path)
+        assert _section(media_world["built"], path) == "\n".join(_header(raw) + [stub]) + "\n"
+
+    def test_a_path_git_quotes_is_named_as_git_prints_it(self, media_world: dict, mod) -> None:
+        section = _section(media_world["built"], 'shot.png"')
+        quoted = mod.quote_path(QUOTED_SHOT.encode("utf-8")).decode("ascii")
+        assert section.rstrip("\n").endswith(_MEDIA_STUB.format(path=quoted)), section
+        assert "pixels" not in section
+
+    def test_a_nul_byte_past_gits_binary_probe_keeps_the_source(self, media_world: dict) -> None:
+        """Git renders text hunks for it, so a stub would hide code behind a media name."""
+        built = _section(media_world["built"], LATE_NUL)
+        assert built == _section(media_world["raw_text"], LATE_NUL)
+        assert "\n+echo late_0\n" in built and "Binary files" not in built, built
+
+    @pytest.mark.parametrize("path", (CLIP, PACKED, LATIN1))
+    def test_a_media_name_with_no_nul_byte_keeps_its_full_body(
+        self, media_world: dict, path: str
+    ) -> None:
+        """A name alone never hides a line, UTF-8 or not."""
+        built = _section(media_world["built"], path)
+        assert built == _section(media_world["raw_text"], path)
+        # The control: git renders each as a text hunk.
+        assert "\n@@ " in built and "Binary files" not in built, built
+
+    def test_a_plain_text_clip_keeps_every_line(self, media_world: dict) -> None:
+        built = _section(media_world["built"], CLIP)
+        assert built.count("\n+clip_payload_") == len(CLIP_BODY.splitlines())
+
+    @pytest.mark.parametrize("path", KEPT_MEDIA)
+    def test_a_media_file_on_a_security_relevant_path_keeps_its_body(
+        self, media_world: dict, path: str
+    ) -> None:
+        built = _section(media_world["built"], path)
+        assert built == _section(media_world["raw_text"], path)
+        # Its bytes hold a NUL byte, so only the path keeps the body.
+        assert f"\nBinary files /dev/null and b/{path} differ\n" in built
+
+    @pytest.mark.parametrize("path", sorted(RENAMED_TO_MEDIA))
+    def test_a_rename_onto_a_media_name_keeps_its_full_section(
+        self, media_world: dict, path: str
+    ) -> None:
+        """Only a file added or modified on one path is media, so a moved guard is read."""
+        built = _section(media_world["built"], path)
+        assert built == _section(media_world["raw_text"], path)
+        source = RENAMED_TO_MEDIA[path]
+        stem = Path(source).stem
+        # The control: git pairs it as a rename and renders the edit and the NUL as text.
+        assert f"\nrename from {source}\nrename to {path}\n" in built, built
+        assert f"\n+{stem}_line_7 = 70\n" in built and "\n+tail\x00\n" in built, built
+
+    def test_the_first_line_counts_the_media_files(self, media_world: dict) -> None:
+        first = media_world["built"].split("\n", 1)[0]
+        assert first.startswith("[review-diff] 6 image, video or audio files below show only")
+
+    def test_code_and_svg_keep_their_bodies(self, media_world: dict) -> None:
+        built = media_world["built"]
+        assert "+two = 2" in _section(built, APP)
+        assert 'onload="run()"' in _section(built, SVG)
+
+    def test_a_base_commit_without_the_gate_lists_omits_no_media_body(
+        self, media_world: dict, mod
+    ) -> None:
+        # As with the deletion and catalog rules, no gate list means nothing is omitted.
+        repo = media_world["repo"]
+        got = mod.build(media_world["rng"], media_world["bare"], cwd=str(repo.path), env=repo.env)
+        assert f"\nBinary files /dev/null and b/{SHOT} differ\n".encode("ascii") in got
+        assert got == media_world["raw"]

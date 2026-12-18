@@ -311,19 +311,27 @@ class TestPlatformSelection:
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_WINDOWS
 
-    def test_linux_native_choice_degrades_on_any_runner(self, monkeypatch):
+    @pytest.mark.parametrize("choice", ["auto", "native"])
+    def test_linux_auto_and_native_select_the_built_in_driver(self, monkeypatch, choice):
         self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
         driver = select_default_backend()
         assert isinstance(driver, LinuxBackend)
         assert driver.platform_id == PLATFORM_LINUX
 
-    def test_windows_auto_never_selects_the_upstream_driver(self, monkeypatch):
-        # Only ``driver: upstream`` reaches it on Windows; an install does not.
+    def test_an_unreadable_keystone_selects_the_built_in_linux_driver(self, monkeypatch):
+        # An unusable keystone reads as auto, which is the built-in driver here too.
+        self._pin(monkeypatch, linux=True)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: None)
+        assert isinstance(select_default_backend(), LinuxBackend)
+
+    @pytest.mark.parametrize("flag", ["windows", "linux"])
+    def test_auto_never_selects_the_upstream_driver(self, monkeypatch, flag):
+        # Only ``driver: upstream`` reaches it; an install does not.
         from kiro_crew.computer_use.driver_runtime import install as install_mod
         from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 
-        self._pin(monkeypatch, windows=True)
+        self._pin(monkeypatch, **{flag: True})
         monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "auto")
         monkeypatch.setattr(
             install_mod,
@@ -332,12 +340,12 @@ class TestPlatformSelection:
         )
         assert not isinstance(select_default_backend(), CuaBackend)
 
-    @pytest.mark.parametrize("choice", ["auto", "upstream"])
-    def test_linux_selects_the_upstream_driver(self, monkeypatch, choice):
+    def test_linux_upstream_still_selects_the_upstream_driver(self, monkeypatch):
+        # The hatch: only an explicit ``driver: upstream`` keeps the open-source driver.
         from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 
         self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
+        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "upstream")
         driver = select_default_backend()
         assert isinstance(driver, CuaBackend)
         assert driver.platform_id == PLATFORM_LINUX

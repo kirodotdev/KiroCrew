@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew.config.paths import data_home, kiro_sessions_dir
-from kiro_crew.history import ARCHIVE_DIR_NAME, SESSIONS_DIR_NAME
-from kiro_crew.history_files import archive_segment_stem
+from kiro_crew.history import SESSIONS_DIR_NAME
+from kiro_crew.history_archive_text import rotated_segment_paths
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 
 logger = logging.getLogger(__name__)
@@ -57,31 +57,26 @@ def digest(uid: str, stems: tuple[str, ...], sid: str) -> SessionDigest:
 
     # --- Kiro Crew transcripts: first_message + turns ---
     sessions_dir = data_home() / SESSIONS_DIR_NAME
-    archive_dir = sessions_dir / ARCHIVE_DIR_NAME
 
     # Collect all transcript files for this session, ordered oldest first:
-    # archive segments (sorted by name = sorted by timestamp), then the live file.
-    transcript_files: list[Path] = []
+    # archive segments, then the live file, each with whether it is a segment.
+    transcript_files: list[tuple[Path, bool]] = []
 
     for stem in stems:
-        # Archive segments: <stem>__<timestamp>[-N].jsonl, matched on the whole
-        # stem so a chat whose stem is <stem>__more does not donate its rows.
-        if archive_dir.is_dir():
-            try:
-                segments = sorted(
-                    p for p in archive_dir.iterdir() if archive_segment_stem(p.name) == stem
-                )
-                transcript_files.extend(segments)
-            except OSError:
-                logger.debug("digest: cannot list archive dir for %s", uid)
+        # Listed and ordered as History lists them: the whole stem, then the
+        # stamp. _scan_transcript reads only the size-rotated ones.
+        try:
+            transcript_files.extend((p, True) for p in rotated_segment_paths(sessions_dir, stem))
+        except OSError:
+            logger.debug("digest: cannot list archive dir for %s", uid)
 
         # Live transcript
         live = sessions_dir / f"{stem}.jsonl"
         if live.is_file():
-            transcript_files.append(live)
+            transcript_files.append((live, False))
 
-    for path in transcript_files:
-        fm, tc = _scan_transcript(path)
+    for path, segment in transcript_files:
+        fm, tc = _scan_transcript(path, segment=segment)
         if not first_message and fm:
             first_message = fm
         turns += tc
@@ -106,19 +101,32 @@ def digest(uid: str, stems: tuple[str, ...], sid: str) -> SessionDigest:
     )
 
 
-def _scan_transcript(path: Path) -> tuple[str, int]:
+def _scan_transcript(path: Path, *, segment: bool = False) -> tuple[str, int]:
     """Stream a transcript file and extract (first_user_message, user_turn_count).
 
     Skips metadata/archive header lines, and any record over ``_RECORD_CAP``
     bytes (see :func:`kiro_crew.jsonl_util.bounded_records`, which also owns
-    the decode). Never raises.
+    the decode). An archive *segment* yields nothing unless its header names a
+    size rotation, the rule History and search read segments by: any other
+    reason holds rows the product discarded (a rewind, a regenerate) or copies
+    of rows the live file keeps, and a damaged header proves neither. Never
+    raises.
     """
     first_msg = ""
     turn_count = 0
 
     try:
         with open(path, "rb") as f:
-            for line in bounded_records(f, path, cap=_RECORD_CAP, label="digest"):
+            records = bounded_records(f, path, cap=_RECORD_CAP, label="digest")
+            if segment:
+                head = next(records, "")
+                try:
+                    header = json.loads(head) if head.strip() else None
+                except (ValueError, RecursionError):
+                    header = None
+                if not isinstance(header, dict) or header.get("reason") != "rotate":
+                    return "", 0
+            for line in records:
                 line = line.strip()
                 if not line:
                     continue
@@ -154,7 +162,8 @@ def _scan_cli_log(path: Path) -> tuple[int, int]:
     """Stream a kiro-cli event log and count (user_turns, images).
 
     User turns are lines with ``kind == "Prompt"``.
-    Images are content items with ``kind == "image"`` in any record.
+    Images are the image blocks in any record's ``data.content``, those a tool
+    returned included (see :func:`_content_images`).
     Records over ``_RECORD_CAP`` bytes are skipped (see
     :func:`kiro_crew.jsonl_util.bounded_records`).
     Never raises.
@@ -183,15 +192,41 @@ def _scan_cli_log(path: Path) -> tuple[int, int]:
                 # Count images in any record's content array
                 data = record.get("data")
                 if isinstance(data, dict):
-                    content = data.get("content")
-                    if isinstance(content, list):
-                        for item in content:
-                            if isinstance(item, dict) and item.get("kind") == "image":
-                                images += 1
+                    images += _content_images(data.get("content"))
     except OSError:
         logger.debug("digest: cannot read cli log %r", path)
 
     return turns, images
+
+
+def _content_images(content: object) -> int:
+    """The image blocks in one record's ``data.content``, those a tool returned included.
+
+    A ``ToolResults`` record puts a tool's blocks one level down, in a
+    ``toolResult`` block's own ``data.content`` (the shapes
+    :func:`kiro_crew.session_image_repair._iter_image_blocks` lists from its
+    survey of real logs). That one level is all this reads, where the repair walk
+    recurses per container: the log is agent-writable, and a line nested past
+    the recursion limit still parses. A ``Compaction`` snapshot is not read, since
+    it repeats images already counted.
+    """
+    if not isinstance(content, list):
+        return 0
+    images = 0
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("kind") == "image":
+            images += 1
+        elif block.get("kind") == "toolResult":
+            inner = block.get("data")
+            if isinstance(inner, dict) and isinstance(inner.get("content"), list):
+                images += sum(
+                    1
+                    for item in inner["content"]
+                    if isinstance(item, dict) and item.get("kind") == "image"
+                )
+    return images
 
 
 def _first_message_from_cli(path: Path) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +11,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.cli_config_settings_checks import settings_value_error
+from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
 from kiro_crew.dashboard.handlers import config_all_settings as all_settings
 from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
@@ -35,6 +38,16 @@ def _make_app() -> web.Application:
     app.router.add_patch("/api/config/kirocrew", api_kirocrew_config_patch)
     app.router.add_get("/api/config/schema", api_config_schema)
     return app
+
+
+@pytest.fixture(autouse=True)
+def _fresh_resource_limit_warnings(_floor_monkeypatch):
+    """The resource-limit refusal log is once per key per process: each test gets its own
+    record, so a case's warning does not depend on which case ran first on the worker.
+    Patched through the facade, which writes every module holding the name."""
+    from kiro_crew.config import sections
+
+    _floor_monkeypatch.setattr(sections, "_WARNED_RESOURCE_LIMIT_KEYS", set())
 
 
 @pytest.fixture
@@ -437,6 +450,160 @@ async def test_patch_refuses_a_security_bounded_value_outside_the_loader_range(t
     status, body = await _send({"path": "session.reconcile_max_kills", "value": 5})
     assert status == 200, body
     assert _stored(tmp_config)["session"]["reconcile_max_kills"] == 5
+
+
+def _loaded(path: str, value: object) -> object:
+    """What the loader runs for *path* when ``config.json`` holds *value* there."""
+    names = path.split(".")
+    data: dict[str, object] = {names[-1]: value}
+    for name in reversed(names[:-1]):
+        data = {name: data}
+    doc = ConfigDocument(
+        ticket=0,
+        path=Path("config.json"),
+        data=data,
+        loaded=True,
+        content_digest=None,
+    )
+    loaded: object = build_config(doc)
+    for name in names:
+        # A section the loader keeps as a plain mapping is read by key.
+        loaded = loaded[name] if isinstance(loaded, dict) else getattr(loaded, name)
+    return loaded
+
+
+async def _assert_refused(tmp_config, path: str, value: object) -> None:
+    section = path.split(".")[0]
+    before = _stored(tmp_config).get(section)
+    status, body = await _send({"path": path, "value": value})
+    assert status == 400, f"{path}={value} answered {status}; it runs {_loaded(path, value)}"
+    assert body["error"].startswith("must be between ")
+    assert settings_value_error(path, value) == body["error"]
+    assert _stored(tmp_config).get(section) == before
+
+
+#: Saves reported to answer 200 and then run as another value, because the key's
+#: loader replaces the value rather than clamp it: a 35-day ceiling runs as the
+#: shipped 7 days, a 100% notice and an hour of 24 as off, a port of 0 as 7778, and a
+#: CPU weight or a cgroup percent outside its range as unset.
+_REPLACED_SAVES = [
+    ("monitoring.max_runtime_secs", 35 * 86400),
+    ("monitoring.budget_notice_pct", 100),
+    ("work_ledger.max_depth", 11),
+    ("messaging.daily_reset_hour", 24),
+    ("instances.tunnel_base_port", 0),
+    ("instances.tunnel_base_port", 65536),
+    ("instances.max_recovery_attempts", 0),
+    ("instances.probe_failure_threshold", 0),
+    ("instances.connect_timeout_secs", 0.5),
+    ("instances.mint_timeout_secs", 5.0),
+    ("skills.auto_similarity_threshold", 1.5),
+    ("resource_limits.cpu_weight", 0),
+    ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.scope_memory_high_pct", 101),
+    ("resource_limits.slice_reclaim_trigger_pct", 100),
+]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"), [(p, v) for p, v in _REPLACED_SAVES if p.startswith("resource_limits.")]
+)
+def test_each_resource_limit_case_sees_its_own_refusal_warning(path, value, caplog) -> None:
+    """A case that runs after another on the same worker still gets the loader's warning."""
+    caplog.set_level("WARNING", logger="kiro_crew.config.loader")
+    assert _loaded(path, value) is None
+    key = path.split(".")[1]
+    assert any(f"resource_limits.{key} = {value!r}" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(("path", "value"), _REPLACED_SAVES)
+async def test_patch_refuses_a_value_the_loader_would_replace(tmp_config, path, value) -> None:
+    """A 200 for one would read back as the loader's replacement, not the saved value.
+
+    ``kirocrew config set`` asks the same rule (``settings_value_error``)."""
+    assert _loaded(path, value) != value
+    await _assert_refused(tmp_config, path, value)
+
+
+async def test_each_declared_bound_is_the_last_value_its_loader_keeps(tmp_config) -> None:
+    """Every field that declares ``min``/``max`` saves and runs its bound as given, and
+    the rule refuses the value just past it, which its loader replaces."""
+    declared = all_settings._declared_bounds()
+    assert {path for path, _ in _REPLACED_SAVES} <= set(declared)
+    for path, (low, high) in sorted(declared.items()):
+        step = 1 if _BY_PATH[path].type == "integer" else 0.5
+        for bound, past in [(b, b + d) for b, d in ((low, -step), (high, step)) if b is not None]:
+            assert _loaded(path, bound) == bound, path
+            assert _loaded(path, past) != past, path
+            await _assert_refused(tmp_config, path, past)
+            status, body = await _send({"path": path, "value": bound})
+            assert status == 200, body
+            saved = _stored(tmp_config)
+            for name in path.split("."):
+                saved = saved[name]
+            assert saved == bound, path
+
+
+def test_no_number_rule_accepts_a_save_the_loader_reads_as_no_value() -> None:
+    """A loader that ignores a number outside its range hands back no value, so a rule
+    that accepts one answers 200 for a key that then runs unset. Every number key with
+    a save rule is tried at the rule's own bounds, and at 0 and 1 where it takes them."""
+    checked = 0
+    for entry in SCHEMA_REGISTRY:
+        spec = _editable_config_spec(entry.path)
+        if entry.type not in ("integer", "number") or spec is None:
+            continue
+        if spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
+            continue
+        step = 1 if entry.type == "integer" else 0.5
+        edges = [spec.get("min"), spec.get("max"), 0, 1]
+        if "exclusive_min" in spec:
+            edges.append(spec["exclusive_min"] + step)
+        for edge in (e for e in edges if e is not None):
+            value = int(edge) if entry.type == "integer" else float(edge)
+            if settings_value_error(entry.path, value) is not None:
+                continue
+            checked += 1
+            ran = _loaded(entry.path, value)
+            is_number = isinstance(ran, (int, float)) and not isinstance(ran, bool)
+            assert is_number, f"{entry.path}={value} saves and then runs as {ran!r}"
+    assert checked, "no number key has a save rule, so this test checks nothing"
+
+
+#: Numbers whose loader runs ``0`` or less as the default but keeps a small value above it.
+_POSITIVE_ONLY = [
+    "work_ledger.remote_dispatch_memory_gb",
+    "work_ledger.remote_dispatch_disk_gb",
+    "work_ledger.remote_dispatch_retire_minutes",
+    "instances.recover_backoff_max_secs",
+]
+
+
+@pytest.mark.parametrize("path", _POSITIVE_ONLY)
+async def test_patch_refuses_zero_where_the_loader_runs_it_as_the_default(tmp_config, path) -> None:
+    """A 200 for ``0`` read back as the default (kirodotdev/KiroCrew#52832); a value just
+    above it saves and runs as given. ``kirocrew config set`` gives the same refusal."""
+    section = path.split(".")[0]
+    for value in (0, -1):
+        assert _loaded(path, value) != value
+        before = _stored(tmp_config).get(section)
+        status, body = await _send({"path": path, "value": value})
+        assert status == 400, f"{path}={value} answered {status}; it runs {_loaded(path, value)}"
+        assert body["error"].startswith("must be more than 0.0 and at most "), body
+        assert settings_value_error(path, value) == body["error"]
+        assert _stored(tmp_config).get(section) == before
+    assert _loaded(path, 0.5) == 0.5
+    status, body = await _send({"path": path, "value": 0.5})
+    assert status == 200, body
+    assert _stored(tmp_config)[section][path.split(".")[1]] == 0.5
+
+
+@pytest.mark.parametrize("path", _POSITIVE_ONLY)
+def test_the_record_publishes_the_exclusive_bound_the_save_enforces(path) -> None:
+    """An inclusive ``min`` of 0.0 in ``allSettings`` would offer the one value refused."""
+    record = all_settings.descriptor(_BY_PATH[path])
+    assert record is not None and record["mode"] == "edit", record
+    assert record["exclusive_min"] == 0.0 and "min" not in record, record
 
 
 @pytest.mark.parametrize(

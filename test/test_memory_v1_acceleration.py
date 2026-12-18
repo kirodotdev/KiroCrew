@@ -30,10 +30,10 @@ def test_v1_forgotten_row_keeps_resident_numpy_scoring(tmp_path: Path) -> None:
     store = VectorMemoryStore(db_path=tmp_path / "memory.db", embedding_dim=2)
     try:
         store.init()
-        store._faiss_index = None
         forgotten = _write(store, "forgotten exact vector", [1.0, 0.0])
         kept = _write(store, "eligible nearby vector", [0.8, 0.6])
         _forget(store, forgotten)
+        store._faiss_index = None  # a write rebuilds a dropped index, so drop it after the writes
 
         # Exercise numpy's real mat-vec path. Validity metadata filters the
         # resident population; it must not demote the whole V1 store to the
@@ -59,7 +59,7 @@ def test_v1_faiss_overfetches_past_forgotten_top_hits(tmp_path: Path) -> None:
         store.init()
         # Keep setup independent of write-time FAISS dedup; this regression is
         # about the rebuilt search index and its candidate window.
-        store._faiss_index = None
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         first = _write(store, "forgotten closest vector", [1.0, 0.0])
         second = _write(store, "forgotten second vector", [0.99, 0.1])
         kept = _write(store, "eligible third vector", [0.8, 0.6])

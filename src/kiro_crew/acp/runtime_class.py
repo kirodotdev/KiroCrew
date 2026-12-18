@@ -100,6 +100,7 @@ class AcpRuntime:
         _native_skill_projection: NativeSkillProjection | None
         _skill_projection_generation: int
         _spawn_skill_projection: NativeSkillProjection | None
+        _spawn_steps: dict[str, float]
         _skill_projection_issued: int
         _skill_projection_lock_obj: asyncio.Lock
         _skill_projection_unadopted: int
@@ -246,6 +247,7 @@ class AcpRuntime:
     saw_kas_engine_refusal = _rt_liveness.saw_kas_engine_refusal
     delegate_launch_failure_text = _rt_liveness.delegate_launch_failure_text
     redacted_stderr_tail = _rt_liveness.redacted_stderr_tail
+    shown_stderr_line = _rt_liveness.shown_stderr_line
     _exit_watch_loop = _rt_liveness._exit_watch_loop
     _reader_has_buffered_input = _rt_liveness._reader_has_buffered_input
     _exit_reason = _rt_liveness._exit_reason
@@ -325,6 +327,8 @@ class AcpRuntime:
         native_skill_projection: bool = True,
         harness_pin: str = "",
         governance_scope: tuple[str, str] | None = None,
+        founder_session_key: str = "",
+        founder_hosts_other_sessions: bool = False,
         forward_ssh_auth_sock: bool | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool | None = None,
@@ -380,6 +384,15 @@ class AcpRuntime:
         # setting it inherits (see create_session).
         self._tool_search = tool_search
         self._tool_search_wire: dict[str, Any] = {}
+        # The chat this process is started for, ``""`` for any other start, and
+        # whether its provider starts a process other sessions run on (a task run's,
+        # ``hosts_other_sessions``). Only the KAS handshake reads them: a dashboard
+        # chat's own process may defer behind KAS's loader (``kas_engine_loader``).
+        # Whether this spawn's handshake did, which keeps other chats, sub-agents and
+        # run steps off the process.
+        self._founder_session_key = founder_session_key
+        self._founder_hosts_other_sessions = founder_hosts_other_sessions
+        self.defers_mcp_tools = False
         # The ``telemetryEnabled`` this KAS process's ``initialize`` carried
         # (``kas_cli_settings``); None before a KAS handshake.
         self._kas_telemetry_sent: bool | None = None
@@ -807,6 +820,11 @@ class AcpRuntime:
         # line, latched by ``_drain_stderr`` before the first session is ready
         # (whatever ``recording_allowed`` says) and cleared by a revive.
         self._kas_extract_server_path = ""
+        # The Linux launcher's refusal line its own classification calls ``transient``
+        # (``sandbox.launcher_refusal``), latched by ``_drain_stderr`` the same way and
+        # cleared by a revive: the start retry reads it, not the ring a temporary or
+        # incognito session does not keep.
+        self._launcher_transient_refusal = ""
         # Latched observation of kiro-cli refusing its v3 (KAS) engine on this host.
         # Same sink, ring-turnover reason and startup-only lifetime as the delegate
         # latch: the refusal is printed before ``initialize`` and the child exits.
@@ -921,7 +939,8 @@ class AcpRuntime:
         # load runs (``keep_record_on_teardown``).
         self._record_keeping_sessions: set[str] = set()
         self._dropped_frames_flushed_at: float = 0.0
-        # Monotonic time of the last attributable backend frame observed.
+        # Monotonic time of the last attributable backend frame observed, not
+        # counting re-sent state.
         # The idle sweep reads it (``session_activity_at``) because a session's
         # own clock moves only when a turn is dispatched, while its backend and
         # the children it spawned keep emitting between turns. Per session, not

@@ -126,7 +126,7 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 #: withdrawal, ``harness.kas_spec_projection.withdrawn_worker_stubs``) and of the
 #: session array an array harness is handed (``session_mcp.session_mcp_servers``
 #: *withheld_out*, the codex mirror's per-tool withhold, and the claude mirror's
-#: whole-array withhold).
+#: whole-array withhold), and of pi's handoff file (``harness.pi.pi_mcp_handoff_payload``).
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
@@ -140,6 +140,10 @@ WITHHELD_TOOL_LIMIT = "tool_limit"
 #: Kiro Crew does not govern the session's ``.claude/settings.local.json``, so the
 #: claude mirror withholds the whole array.
 WITHHELD_SETTINGS_UNGOVERNED = "settings_ungoverned"
+#: pi refuses the server's name, or would read its transport, an env value or a
+#: header differently, so pi's handoff file leaves it out.
+WITHHELD_NAME_REFUSED = "name_refused"
+WITHHELD_TRANSPORT_REFUSED = "transport_refused"
 WITHHELD_REASONS = frozenset(
     {
         WITHHELD_REGISTRY,
@@ -150,6 +154,8 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_NO_TRANSPORT,
         WITHHELD_TOOL_LIMIT,
         WITHHELD_SETTINGS_UNGOVERNED,
+        WITHHELD_NAME_REFUSED,
+        WITHHELD_TRANSPORT_REFUSED,
     }
 )
 
@@ -945,6 +951,9 @@ class McpSessionReport:
     #: ``time.monotonic()`` when :meth:`begin_session` last ran: how long this
     #: session's servers have had to start (:meth:`given_up`).
     began_at: float = 0.0
+    #: ``JsonRpcMessage.received_at`` of the frame that first reported each server up
+    #: or failed in this attempt, for the start's MCP timing line: marked names only.
+    settled_at: dict[str, float] = field(default_factory=dict)
 
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
@@ -960,6 +969,7 @@ class McpSessionReport:
         not at any one of them.
         """
         self.began_at = time.monotonic()
+        self.settled_at = {}
         self._cut.clear()
         self.configured, _ = self._keep("configured", _roster(servers))
         self.unresolved_refs = ()
@@ -1170,23 +1180,21 @@ class McpSessionReport:
         Host evidence wins: a name the session's array carries (:attr:`configured`),
         or that the host reported in any state (a bucket, a status snapshot entry,
         a registry drop), is left out, and so is one a config write put in
-        ``reload_pending``. A registry withhold is left out until the host has
-        reported anything (``_heard``): KAS may still run that name from a route
-        Kiro Crew does not see, and its first frames say so. A record made with
-        ``wait_for_host=False`` does not wait.
+        ``reload_pending``. A pi handoff refusal stays though the array carries it:
+        pi mounts only what its handoff file names. A registry withhold is left out
+        until the host has reported anything (``_heard``): KAS may still run that
+        name from a route Kiro Crew does not see, and its first frames say so. A
+        record made with ``wait_for_host=False`` does not wait.
         """
         if not self._withheld:
             return {}
-        seen = {
-            *self._tracked(),
-            *self.registry_dropped,
-            *self.configured,
-            *self._reload_pending,
-        }
+        seen = {*self._tracked(), *self.registry_dropped, *self._reload_pending}
+        handoff = (WITHHELD_NAME_REFUSED, WITHHELD_TRANSPORT_REFUSED)
         return {
             name: code
             for name, code in self._withheld.items()
             if name not in seen
+            and (code in handoff or name not in self.configured)
             and (code != WITHHELD_REGISTRY or self._heard or not self._withheld_waits)
         }
 
@@ -1361,6 +1369,7 @@ class McpSessionReport:
         for name in stale:
             self._failures.pop(name, None)
             self._reported.pop(name, None)
+            self.settled_at.pop(name, None)
         self._start_timed_out -= stale
         self._host_disabled -= stale
         self._host_pending -= stale
@@ -1385,6 +1394,7 @@ class McpSessionReport:
             self._reported[name] = self._folds
         else:
             self._reported.pop(name, None)
+            self.settled_at.pop(name, None)
 
     def hand_over(self, successor: McpSessionReport) -> None:
         """Move this report's reader to *successor*, the report replacing it, and tell it.
@@ -1614,10 +1624,13 @@ class McpSessionReport:
                     continue
                 changed = self._record(action, name, error) or changed
                 self._mark_reported(name)
+                if action != _ACTION_OAUTH and name in self._reported:
+                    self.settled_at.setdefault(name, msg.received_at)
             # A name the snapshot dropped from the host's sets keeps no mark.
             tracked = self._tracked()
             for name in [name for name in self._reported if name not in tracked]:
                 del self._reported[name]
+                self.settled_at.pop(name, None)
             self._start_timed_out &= tracked
             more = snapshot.omitted + self._cut.get("reports", 0) - refused
             if more:
@@ -1643,6 +1656,8 @@ class McpSessionReport:
         self._heard = True
         changed = self._record(action, name, error)
         self._mark_reported(name)
+        if action != _ACTION_OAUTH and name in self._reported:
+            self.settled_at.setdefault(name, msg.received_at)
         return changed
 
     def record_event(
@@ -1734,6 +1749,7 @@ class McpSessionReport:
                 self._start_timed_out.discard(evicted)
                 if evicted not in self._host_disabled and evicted not in self._host_pending:
                     self._reported.pop(evicted, None)
+                    self.settled_at.pop(evicted, None)
             target.append(name)
         if action == _ACTION_INIT_FAILURE:
             # A name that reaches this point always landed in the bucket: the

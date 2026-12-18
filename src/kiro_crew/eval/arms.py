@@ -223,7 +223,7 @@ class CrewChatArm(Arm):
         # A chat the CLI could not close never saved its last turn's usage, so the
         # credits it counted are a floor, not the run's spend: unknown, not a number.
         unclosed = payload.get("unclosed")
-        outcome = ArmOutcome(
+        return ArmOutcome(
             "void" if status in _CREW_VOID_STATUSES or not_started else status,
             asks=int(payload.get("asks") or 0),
             ask_events=list(events) if isinstance(events, list) else [],
@@ -233,7 +233,6 @@ class CrewChatArm(Arm):
             agent=payload.get("agent") if isinstance(payload.get("agent"), dict) else None,
             note=str(payload.get("error") or ("" if status == "done" else status))[:500],
         )
-        return outcome
 
 
 class CrewConductorArm(CrewChatArm):
@@ -331,9 +330,9 @@ class ClaudeCodeArm(Arm):
                 continue
             if obj.get("type") == "result":
                 result = obj
-            elif obj.get("type") == "system":
-                models.add(str(obj.get("model") or ""))
             elif obj.get("type") == "assistant":
+                # Only an assistant message names a model that answered: the ``system``
+                # (init) frame echoes the ``--model`` the run asked for.
                 message = obj.get("message") or {}
                 models.add(str(message.get("model") or ""))
                 for block in message.get("content") or []:

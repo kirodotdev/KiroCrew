@@ -618,9 +618,36 @@ def _resolve_backup_name(db_path: Path, name: str) -> Path | None:
     return candidate
 
 
+def _compressed_twin(db_path: Path, backup: Path) -> Path | None:
+    """The ``.db.gz`` the disk reclaim keeps in place of a plain V1 *backup*, if any.
+
+    ``memory_disk.reclaim_all_stores`` gzips every V1 backup but the newest under the
+    same stamp, so a plain name a page listed before that pass still names one
+    recovery point. The compressed name goes through :func:`_resolve_backup_name`
+    like a name the caller sent, so a link planted at it is refused the same way.
+    """
+    if backup.suffix != ".db":
+        return None
+    packed = _resolve_backup_name(db_path, backup.name + memory_backup.COMPRESSED_SUFFIX)
+    return packed if packed is not None and packed.is_file() else None
+
+
+def _backup_on_disk(db_path: Path, backup: Path) -> bool:
+    """Whether *backup*, or its compressed twin, is there to restore from."""
+    return backup.is_file() or _compressed_twin(db_path, backup) is not None
+
+
 def _restore_blocking(db_path: Path, backup: Path, store: str) -> str | None:
     """Stage recovery without displacing a live database or its WAL."""
-    memory_backup.restore_from_backup(backup, store)
+    try:
+        memory_backup.restore_from_backup(backup, store)
+    except (FileNotFoundError, sqlite3.OperationalError):
+        # The disk reclaim compressed it since the page listed it, or between the
+        # restore's own check and SQLite's open of it.
+        packed = None if backup.exists() else _compressed_twin(db_path, backup)
+        if packed is None:
+            raise
+        memory_backup.restore_from_backup(packed, store)
     return None
 
 
@@ -662,7 +689,7 @@ async def api_memory_restore(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    if not await asyncio.to_thread(backup.is_file):
+    if not await asyncio.to_thread(_backup_on_disk, db_path, backup):
         return web.json_response(
             {"error": "no such backup for this memory store", "code": "backup_not_found"},
             status=404,
@@ -670,7 +697,7 @@ async def api_memory_restore(request: web.Request) -> web.Response:
     try:
         superseded = await asyncio.to_thread(_restore_blocking, db_path, backup, _store_name(store))
     except FileNotFoundError:
-        # Raced a prune between the is_file() above and the restore itself.
+        # Raced a prune between the check above and the restore itself.
         return web.json_response(
             {"error": "no such backup for this memory store", "code": "backup_not_found"},
             status=404,

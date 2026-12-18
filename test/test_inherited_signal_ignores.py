@@ -460,6 +460,8 @@ _RESTART_EXECS = frozenset(
     {
         "src/kiro_crew/platform_compat_runtime.py::reexec_launcher",
         "src/kiro_crew/platform_compat_runtime.py::reexec_python_module",
+        # The first interpreter under a legacy POSIX locale, restarting in UTF-8 mode.
+        "src/kiro_crew/_bootstrap.py::reexec_in_utf8_mode",
         # A relayed MCP server re-running as its light waiter, which boots it again.
         "src/kiro_crew/mcp_listing_relay.py::wait_lightly",
         # The same, from the package's __init__ once it relayed the list itself.
@@ -477,7 +479,7 @@ _HANDOVER_EXECS = {
     "src/kiro_crew/_process_group_supervisor.py::main": "the forked child becomes the supervised program",
     "src/kiro_crew/_spawn_exec_shim.py::main": "a spawn shim becoming the program its parent started",
     "src/kiro_crew/apps/deps_boot.py::main": "a native app executable its parent started",
-    "src/kiro_crew/cli_server.py::_logs_cmd": "kirocrew logs becomes journalctl, sudo or tail",
+    "src/kiro_crew/cli_server_service.py::_logs_cmd": "kirocrew logs becomes journalctl, sudo or tail",
     "src/kiro_crew/kas_env_shim.py::main": "a launch shim becoming the agent engine",
     "src/kiro_crew/managed_env/mint_and_attach.py::main": "becomes the credential plugin it attaches",
     "src/kiro_crew/mcp_gateway/stub_fallback.py::fallback_exec": "the stub becomes the MCP server it fronts",

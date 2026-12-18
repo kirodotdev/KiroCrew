@@ -415,6 +415,13 @@ class TestTheDeclarationsAreListedWithinADeadline:
         return threads
 
     @staticmethod
+    def _take_the_mask_listing():
+        # A write check lists the apps' credentialMasks before their read-only dirs, under
+        # the same deadline. Taken here at the full deadline, the mask listing is reused
+        # while the clock is held, so only the held read-only listing can run out.
+        paths_targets._app_credential_mask_rows()
+
+    @staticmethod
     def _let_the_listing_finish():
         # The pool may start a held listing only after every check has refused, so count
         # its starts once it has run.
@@ -444,6 +451,7 @@ class TestTheDeclarationsAreListedWithinADeadline:
         monkeypatch.setenv("KIROCREW_HOME", str(home))
         inside = str(_install(home, "demo", ["notes"]) / "notes" / "n.md")
         sibling = str(home / "apps" / "demo" / "data" / "other.md")
+        self._take_the_mask_listing()
         monkeypatch.setattr(
             paths_targets,
             "_APP_ROWS_BUDGET_SECS",
@@ -469,6 +477,7 @@ class TestTheDeclarationsAreListedWithinADeadline:
     def test_a_listing_past_its_deadline_refuses_later_checks_at_once(self, home, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(home))
         inside = str(_install(home, "demo", ["notes"]) / "notes" / "n.md")
+        self._take_the_mask_listing()
         monkeypatch.setattr(
             paths_targets,
             "_APP_ROWS_BUDGET_SECS",

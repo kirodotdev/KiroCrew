@@ -35,6 +35,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { fmtList, fmtNumber } from '../../i18n/format'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { usePersistedString } from '../../hooks/usePersistedString'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { findReport, reportForError, type ErrorReport } from '../../utils/errorReport'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SearchFilterBar, FilterMenuButton, FilterChip, FILTER_CHIP_ROW_CLS, FilterMenuLabel, FilterMenuContent } from '../../components/SearchFilterBar'
@@ -464,6 +465,10 @@ interface MembersPageRosterColumnProps {
   scrollActiveRowIntoView: (el: HTMLButtonElement | null) => void
   gone: GoneNotice | null
   createOpen: boolean
+  /** The open Bot's thread failed to open (a failed POST, or a slug collision):
+   *  a click on its row retries the open instead of showing or hiding the side
+   *  panel, as on the session row. */
+  threadFailed: boolean
   openAdvanced: () => void
   openQuick: () => void
   postCreateError: PostCreateFailure | null
@@ -482,10 +487,11 @@ interface MembersPageRosterColumnProps {
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
   activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
-  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor,
+  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor, threadFailed,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
   const [importing, setImporting] = useState(false)
+  const importLayer = useMenuOpensDialog()
   const { rosterQuery, loaded, loadError, collidingSlugs, members } = rosterRead
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, collapsedTeams, toggleTeamCollapsed } = teamsRead
   const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, isMobile } = layout
@@ -643,12 +649,15 @@ export function MembersPageRosterColumn({
                     aria-label={t('pages.membersPage.add_menu')}
                     title={t('pages.membersPage.add_menu')}
                     data-testid="member-add"
+                    onPointerDown={importLayer.rememberOpener}
+                    onKeyDown={importLayer.rememberOpener}
+                    onClick={importLayer.rememberOpener}
                     {...uiLocation('members.add-menu')}
                   >
                     <Plus size={15} />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" data-testid="member-add-menu">
+                <DropdownMenuContent align="end" onCloseAutoFocus={importLayer.onCloseAutoFocus} data-testid="member-add-menu">
                   <DropdownMenuItem
                     onSelect={openQuick}
                     disabled={createHeld !== null}
@@ -669,9 +678,12 @@ export function MembersPageRosterColumn({
                     </span>
                   </DropdownMenuItem>
                   {/* Import from file, the same dialog the switcher opens, so the
-                      phone roster (where the switcher is hidden) reaches it too. */}
+                      phone roster (where the switcher is hidden) reaches it too.
+                      Opened after the menu has closed: a dialog that mounts while
+                      the modal menu still holds the page's click lock puts that
+                      lock back when it closes, and the page takes no click. */}
                   {createHeld === null && !importHeld && (
-                    <DropdownMenuItem onSelect={() => setImporting(true)} data-testid="member-add-import">
+                    <DropdownMenuItem onSelect={() => importLayer.openLayer(() => setImporting(true))} data-testid="member-add-import">
                       <FileUp size={13} className="lucide-inline text-muted shrink-0" aria-hidden="true" />
                       <span {...uiLocation('members.add-menu.import')}>{t('pages.membersPage.import_from_file')}</span>
                     </DropdownMenuItem>
@@ -679,7 +691,7 @@ export function MembersPageRosterColumn({
                 </DropdownMenuContent>
               </DropdownMenu>
               )}
-              {importing && <CrewmateImportDialog open onOpenChange={setImporting} />}
+              {importing && <CrewmateImportDialog open onOpenChange={setImporting} onCloseAutoFocus={importLayer.onDialogCloseAutoFocus} />}
               {/* The pinned roster's own way out, beside a thread on desktop — a
                   second close for the pin the switcher's footer action also lifts.
                   Not in a team view: the column stands there on its own, so
@@ -1060,6 +1072,7 @@ export function MembersPageRosterColumn({
                           faceOnStage={faceOnStageFor === m.name}
                           place={(groupStarts.get(group.id) ?? 0) + i}
                           reorderable={!isMobile && !!m.starred}
+                          reclickPanel={!isMobile && !createOpen && !threadFailed}
                           onStarMove={m.starred ? moveStar : undefined}
                         />
                       ))}

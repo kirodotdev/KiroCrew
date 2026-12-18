@@ -32,7 +32,7 @@ class TestPin:
             assert pin.RELEASE_TAG in asset.url
 
     def test_only_linux_and_windows_binary_archives_are_pinned(self) -> None:
-        # The upstream driver is not offered on macOS yet: no asset, so no install.
+        # The upstream driver is not offered on macOS: no asset, so no install.
         assert {os_id for os_id, _arch in pin.ASSETS} == {pin.OS_LINUX, pin.OS_WINDOWS}
         assert pin.asset_for(pin.OS_MACOS) is None
         assert pin.asset_for(pin.OS_MACOS, "arm64") is None

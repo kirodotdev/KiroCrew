@@ -39,8 +39,11 @@ def _on(resp: dict[str, Any]) -> str:
 
 #: Hub refusals that mean the request may have reached the crew while its answer
 #: never came back (``remote_dispatch_routes.peer_call``): a reply cut off partway,
-#: or no reply at all. The crew may have acted, so neither is a refusal.
-_CREW_MAY_HAVE_ACTED = frozenset({"crew_peer_interrupted", "proxy_peer_unreachable"})
+#: no reply at all, or a crew route that raised. The crew may have acted, so none is
+#: a refusal.
+_CREW_MAY_HAVE_ACTED = frozenset(
+    {"crew_peer_interrupted", "crew_peer_server_fault", "proxy_peer_unreachable"}
+)
 
 
 def _unknown_outcome(
@@ -243,6 +246,9 @@ def run_crew_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        if refused.body.get("server_fault"):
+            # The route raised after the close may have started: not a refusal.
+            refused = DashboardError({**refused.body, "transport_error": True})
         unknown = _unknown_outcome(
             refused,
             "close",

@@ -69,6 +69,17 @@ describe('NotificationsPanel bridge route', () => {
     expect(screen.queryByRole('combobox', { name: 'Lowest priority to deliver for cron' })).toBeNull()
   })
 
+  it('offers no route on the Crew API row, whose notes stay in the bell', async () => {
+    mockChannels.mockResolvedValue({
+      channels: [channel('system.cron'), channel('system.crew_api')],
+      bridge_transports: DELIVERABLE,
+    })
+    renderPanel()
+    await screen.findByText('Apps through the Crew API')
+    expect(routeGroup('cron')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Deliver Apps through the Crew API notifications to' })).toBeNull()
+  })
+
   it('saves a picked transport through the channel settings PUT', async () => {
     mockChannels.mockResolvedValue({ channels: [channel('system.cron')], bridge_transports: DELIVERABLE })
     renderPanel()

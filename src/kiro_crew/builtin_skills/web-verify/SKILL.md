@@ -44,6 +44,18 @@ not exist.
 > python3 "${KIROCREW_HOME:-$HOME/.kiro/crew}/skills/web-verify/scripts/downscale_image.py" "/abs/path/shot.png"
 > ```
 >
+> PowerShell has no `${VAR:-default}`, so its form names the default folder. If
+> `$env:KIROCREW_HOME` is set, `echo` it in its own command and put the printed
+> path in place of `$HOME/.kiro/crew`. `KIROCREW_RUNTIME_PYTHON` is Kiro Crew's
+> own Python, set in every agent shell:
+>
+> ```powershell
+> & $env:KIROCREW_RUNTIME_PYTHON "$HOME/.kiro/crew/skills/web-verify/scripts/downscale_image.py" "C:\abs\path\shot.png"
+> ```
+>
+> The `py` or `python` launcher in the next paragraph is for a shell outside an
+> agent, where `KIROCREW_RUNTIME_PYTHON` is not set.
+>
 > On native Windows, run the same script with that machine's launcher (`py` or
 > `python`); the script itself is OS-agnostic. It takes paths as arguments (so a
 > path with an apostrophe or a space is the shell's problem, not the script's),
@@ -77,9 +89,12 @@ to the other two backends unchanged; only the navigate and screenshot calls diff
 1. **Get a loopback URL serving your change.** Never the live gateway. For the
    Kiro Crew repo that means an isolated instance from the worktree you edited
    (`./dev-backend.sh`, or a pod: from an agent session call the `pod_up` MCP tool
-   for a `{base_url, token}` handle, since `kirocrew pod up <worktree> --json`
+   for a `{base_url, port, checkout}` handle, since `kirocrew pod up <worktree> --json`
    fails with `Permission denied` behind a sandbox that denies the systemd user
-   bus; see the `kirocrew-worktree-dev` and `pod-e2e` skills). For a user's own
+   bus; see the `kirocrew-worktree-dev` and `pod-e2e` skills). The handle carries no
+   token, so a browser you open on the pod is not signed in: read the pod's API with
+   the `pod_api` tool, and the owner opens a signed-in pod from its Dev Fleet card's
+   Open button. For a user's own
    project it is their dev server (`npm run dev`, and so
    on). Rebuild the frontend first if the server serves a built bundle, otherwise
    you will screenshot the old UI and pass it off as the new one.

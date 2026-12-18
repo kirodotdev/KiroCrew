@@ -11,7 +11,7 @@
 export type AccountHealth = 'ok' | 'degraded' | 'unknown'
 
 /** How a profile resolves its credentials — decides which Reconnect guidance applies. */
-export type ProfileKind = 'sso' | 'credential-process' | 'other'
+export type ProfileKind = 'sso' | 'credential-process' | 'login' | 'other'
 
 /**
  * One credential profile ("key") belonging to an account. Names and regions

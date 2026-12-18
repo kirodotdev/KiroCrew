@@ -17,7 +17,6 @@ instead.
 from __future__ import annotations
 
 import shlex
-import sqlite3 as _stdlib_sqlite3
 from functools import lru_cache
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -152,6 +151,10 @@ def resolve_sqlite3() -> ModuleType:
     take.
     """
     if pysqlite3 is None or not hasattr(pysqlite3, "connect"):
+        # Imported only here: a process whose driver is ``pysqlite3`` never loads
+        # the standard library's driver too.
+        import sqlite3 as _stdlib_sqlite3
+
         return _stdlib_sqlite3
     return pysqlite3
 

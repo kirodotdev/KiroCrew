@@ -3,10 +3,11 @@
 Config location: ~/.kiro/crew/config.json (overridden by KIROCREW_HOME)
 Credentials:    ~/.kiro/crew/.env (overridden by KIROCREW_HOME)
 
-KiroCrew is KiroACP-only: the sole provider is the ACP adapter driving the
-kiro-cli backend. This module handles session timeouts, hook rules, and the
-dashboard URL via the config file. (The dashboard *port* is set with the
-``KIROCREW_PORT`` env var, not a config key.)
+Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving the
+harness ``agent.acp_backend`` selects (KAS when it holds no choice). This module
+handles session timeouts, hook rules, and the dashboard URL via the config file.
+(The dashboard *port* is set with the ``KIROCREW_PORT`` env var, not a config
+key.)
 """
 
 from __future__ import annotations
@@ -835,6 +836,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _KIRO_API_KEY_ONLY,
         _WIDE_BOMS,
         CRED_AZURE_DEVOPS_EXT_PAT,
+        CRED_BITBUCKET_ACCESS_TOKEN,
         CRED_BITBUCKET_API_TOKEN,
         CRED_BITBUCKET_EMAIL,
         CRED_DISCORD_BOT_TOKEN,
@@ -916,6 +918,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _SIDECAR_AGENTS_REPAIRED,
         _SIDECAR_BASE_SHADOW,
         _SIDECAR_BASE_UNREADABLE,
+        _SIDECAR_OVERLAY_KEYS,
         _SIDECAR_OVERLAY_UNREADABLE,
         ConfigReadError,
         ConfigWriteRefused,
@@ -1014,6 +1017,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _TOP_LEVEL_DEFAULTS,
         ConfigDocument,
         _drop_unsafe_agent_rows,
+        _observe_ttl_hours,
         _parse_app_settings,
         _parse_app_updates,
         _parse_template_settings,

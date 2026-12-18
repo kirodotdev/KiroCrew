@@ -12,8 +12,9 @@ Runs the contract against one provider and says, check by check, what holds:
 - with ``write``: ``put`` returns a contract outcome; the text reads back exactly
   as written when the provider says ``verbatim``; the timestamps read back when it
   says ``preserves_timestamps``; the same idempotency key sent twice does not store
-  a second item; ``delete`` removes what ``put`` stored; a read-only provider
-  refuses ``put`` with ``read_only``.
+  a second item; ``delete`` takes what ``put`` stored out of use (when the provider
+  serves ``get``, the item does not read back ``active`` afterwards); a read-only
+  provider refuses ``put`` with ``read_only``.
 - with ``write`` and a ``bench`` section: ``reset`` on a live scope is refused;
   ``reset`` leaves a bench store's ``list`` empty; two bench stores do not see
   each other's items; ``as_of`` before an item's time hides it when claimed;
@@ -38,6 +39,7 @@ import asyncio
 import json
 import sys
 import time
+import uuid
 from typing import Any
 
 from kiro_crew.memory_provider.contract import (
@@ -49,6 +51,8 @@ from kiro_crew.memory_provider.contract import (
     ProviderError,
     ProviderReadOnly,
     ProviderScope,
+    ProviderUnavailable,
+    WriteResult,
     bench_scope,
 )
 
@@ -134,6 +138,9 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
 MAX_PAGES_WALKED = 50
 #: A backdated time the timestamp check writes and expects back.
 _BACKDATED = 1_700_000_000.0
+#: The probe's ``updated_at``, apart from ``_BACKDATED`` so a provider that stores one
+#: timestamp in place of the other fails the check.
+_BACKDATED_EDIT = _BACKDATED + 60.0
 
 
 async def _bench_checks(provider: MemoryProvider, caps: Capabilities, record: Any) -> None:
@@ -226,15 +233,21 @@ async def _paging_checks(provider: MemoryProvider, caps: Capabilities, record: A
 
 async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: Any) -> None:
     scope = CONFORMANCE_SCOPE
-    text = "Kiro Crew conformance check item: keep  this   spacing and *marks* as written."
+    run_id = uuid.uuid4().hex
+    key = f"conformance:{run_id}"
+    # The run's own id leads the text: a provider that dedupes by content never answers
+    # with a probe an earlier run left behind, which would skip the delete check. The
+    # text is cut to the provider's max_text, so any limit it advertises takes it.
+    text = f"{run_id} Kiro Crew probe: keep  these   *marks*."[: caps.max_text]
     item = NewItem(
         kind=caps.kind_for("note"),
         text=text,
         created_at=_BACKDATED,
-        updated_at=_BACKDATED,
-        origin=Origin("conformance", "conformance", "c1"),
+        updated_at=_BACKDATED_EDIT,
+        # Three different values, so a provider that swaps two fails "origin kept", and the
+        # run's own id, so one that keeps an item per origin stores this run's probe anew.
+        origin=Origin("conformance", "conformance-store", run_id),
     )
-    key = f"conformance:{time.time_ns()}"
     started = time.monotonic()
     if caps.read_only:
         try:
@@ -250,13 +263,14 @@ async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: An
         record("put", False, "the provider cannot delete, so no probe item is written", started)
         return
     inserted: list[str] = []
+    put_ok = False
+    first: WriteResult | None = None
     try:
         first = await provider.put(scope, item, key)
         if first.outcome == "inserted" and first.id:
             inserted.append(first.id)
-        record(
-            "put", first.outcome in ("inserted", "enriched", "unchanged"), first.outcome, started
-        )
+        put_ok = first.outcome in ("inserted", "enriched", "unchanged")
+        record("put", put_ok, first.outcome, started)
         started = time.monotonic()
         second = await provider.put(scope, item, key)
         if second.outcome == "inserted" and second.id and second.id not in inserted:
@@ -265,11 +279,24 @@ async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: An
         same = second.outcome == first.outcome and second.id == first.id and second.replayed
         record("put idempotent", same, f"{first.outcome} then {second.outcome}", started)
         if first.id and caps.has("get"):
-            await _read_back_checks(provider, caps, first.id, text, record)
+            await _read_back_checks(provider, caps, first.id, item, record)
     except ProviderError as exc:
         record("put", False, exc.code, started)
+        if first is None and isinstance(exc, ProviderUnavailable):
+            # The first write may have landed before its answer was lost: the same key
+            # answers with that application's id, so its probe can still be deleted.
+            try:
+                again = await provider.put(scope, item, key)
+                if again.outcome == "inserted" and again.id:
+                    inserted.append(again.id)
+            except Exception:  # noqa: BLE001 - a broken resend leaves the failed put row as it is
+                pass
     finally:
-        # Every probe this run inserted is removed, whichever check failed.
+        # The provider is asked to delete every probe a put answered as inserted, whichever
+        # check failed. A put that passed with no new probe leaves no delete to check, so the
+        # run fails; a put that failed or raised has failed its own row already.
+        if put_ok and not inserted:
+            record("delete", False, "put answered with no new probe, so no delete was checked")
         for n, item_id in enumerate(inserted):
             started = time.monotonic()
             try:
@@ -277,11 +304,35 @@ async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: An
                 ok, detail = gone.outcome == "deleted", gone.outcome
             except ProviderError as exc:
                 ok, detail = False, exc.code
+            except Exception as exc:  # noqa: BLE001 - a broken delete fails its row, never the next
+                ok, detail = False, f"delete raised {type(exc).__name__}"
+            if ok and caps.has("get"):
+                ok, detail = await _read_back_after_delete(provider, item_id)
             record("delete" if n == 0 else "delete second copy", ok, detail, started)
 
 
+async def _read_back_after_delete(provider: MemoryProvider, item_id: str) -> tuple[bool, str]:
+    """``(ok, detail)`` for a probe whose delete answered ``deleted``.
+
+    The answer is only a claim, so the item is read back: it must be gone or not
+    ``active``, and an answer naming another item proves nothing about this one. A read
+    that fails fails the row and never stops the next probe's delete.
+    """
+    try:
+        back = await provider.get(CONFORMANCE_SCOPE, item_id)
+    except ProviderError as exc:
+        return False, f"read-back {exc.code}"
+    except Exception as exc:  # noqa: BLE001 - a broken get fails its row, never the cleanup
+        return False, f"read-back raised {type(exc).__name__}"
+    if back is not None and back.id != item_id:
+        return False, f"read-back answered another item, {back.id}"
+    if back is not None and back.status == "active":
+        return False, "deleted, but the item still reads back active"
+    return True, "deleted"
+
+
 async def _read_back_checks(
-    provider: MemoryProvider, caps: Capabilities, item_id: str, text: str, record: Any
+    provider: MemoryProvider, caps: Capabilities, item_id: str, sent: NewItem, record: Any
 ) -> None:
     started = time.monotonic()
     try:
@@ -292,13 +343,21 @@ async def _read_back_checks(
     if back is None:
         record("get after put", False, "the stored item was not found", started)
         return
+    if back.id != item_id:
+        record("get after put", False, f"answered another item, {back.id}", started)
+        return
     if caps.verbatim:
-        record("verbatim round-trip", back.text == text, "", started)
+        record("verbatim round-trip", back.text == sent.text, "", started)
     if caps.preserves_timestamps:
-        record("timestamps kept", back.created_at == _BACKDATED, str(back.created_at), started)
+        kept = back.created_at == sent.created_at and back.updated_at == sent.updated_at
+        detail = f"created_at={back.created_at} updated_at={back.updated_at}"
+        record("timestamps kept", kept, detail, started)
     if caps.keeps_origin:
-        kept = back.origin is not None and back.origin.id == "c1"
-        record("origin kept", kept, "", started)
+        came = back.origin
+        detail = "none"
+        if came is not None:
+            detail = f"provider={came.provider} store={came.store} id={came.id}"
+        record("origin kept", came == sent.origin, detail, started)
 
 
 def _main(argv: list[str] | None = None) -> int:

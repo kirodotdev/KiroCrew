@@ -573,14 +573,14 @@ async def test_manifest_change_stops_only_a_committed_ended_grant(
             )
         if outcome == "write-failed":
             # The narrowing write failed: the record keeps its scopes, the owner's view
-            # shows none, and a new request is refused.
+            # shows none, a new request is refused, and the running turn is stopped.
             assert store._load()["grants"][grant_id]["scopes"] == ALL
             assert store.works_now(grant_id)
             assert store.grant(grant_id)["scopes"] == []
             assert store.verify(token).scopes == frozenset()
-            # Known limit: the turn already running is not stopped in this case.
-            assert running.stops == []
-            assert (await running.release())["status"] == "completed"
+            assert len(running.stops) == 1
+            assert (await running.answer())["status"] == "cancelled"
+            assert real.app[STORE_KEY].live == {}
         elif outcome == "empty" or (outcome == "paused" and change != "auto-update"):
             if outcome == "paused":
                 assert store.grant(grant_id)["status"] == la.PAUSED
@@ -594,6 +594,87 @@ async def test_manifest_change_stops_only_a_committed_ended_grant(
                 assert failed
             assert store.works_now(grant_id)
             assert store.grant(grant_id)["scopes"] == (scopes if outcome == "narrow" else ALL)
+            assert running.stops == []
+            assert (await running.release())["status"] == "completed"
+    finally:
+        real.turn.release.set()
+        await asyncio.gather(running.asking, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["withdrawn", "unreadable", "unparsable", "record", "swap", "update", "held"]
+)
+async def test_the_sweep_stops_a_turn_only_when_the_approval_keeps_none_of_its_scopes(
+    real, store, monkeypatch, tmp_path, case
+):
+    """The grant record stays active with its scopes and the App's requests get none.
+    The running turn is stopped only when the approval was read and keeps none of
+    them; an approval or record that cannot be read, an update's open swap, an update
+    another process runs and a re-registration that can still roll back stop nothing."""
+    from contextlib import nullcontext
+
+    from app_manager_helpers import _make_app_source
+    from test_crew_api_response_cancel import _running
+
+    from kiro_crew.apps import manager
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
+
+    config = crew_api_grant_turn.KiroCrewConfig()
+    config.agent.apps_allow_third_party = True
+    monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: config)
+    monkeypatch.setattr(crew_api_grant, "_store", lambda: store)
+    monkeypatch.setattr(la, "gateway_local_authorization", lambda: store)
+    source = _make_app_source(tmp_path / "v1", name=APP, permissions={"crewApi": ALL})
+    assert manager.install_app(source).ok
+    assert manager.enable_app(APP).ok
+    grant_id = crew_api_grant.installed_grant_id(APP)
+    assert grant_id is not None
+    token = _tok(store)
+
+    async def ask(client):
+        response = await client.post(
+            "/v1/responses", headers=_bearer(token), json={"model": "alpha", "input": "Wait"}
+        )
+        return response, await response.json()
+
+    running = await _running(real, ask)
+    manifest_path = manager.app_dir(APP) / "app.json"
+    kept = manifest_path.read_text(encoding="utf-8")
+    change: Any = nullcontext()
+    if case == "withdrawn":
+        # The manifest still declares the scopes; the owner's approval keeps none.
+        grants = manager._read_approved_grants(APP) or {}
+        manager._write_approved_grants(APP, {**grants, crew_api_grant.GRANT_FAMILY: []})
+    elif case == "unreadable":
+        unreadable = Mock(side_effect=PermissionError("approval unavailable"))
+        monkeypatch.setattr(protected_app_state, "read_grants_text", unreadable)
+    elif case == "unparsable":
+        monkeypatch.setattr(protected_app_state, "read_grants_text", lambda name: "{not json")
+    elif case == "record":
+        monkeypatch.setattr(manager, "_read_installed", lambda name, **kwargs: None)
+    elif case == "swap":
+        change = manager._tree_swap(APP)
+    elif case == "update":
+        # Another process's update holds the App's update marker, not this one's swap.
+        change = manager._UpdateMarker.hold(APP)
+    else:
+        change = crew_api_grant.held_until_commit(APP)
+    try:
+        with change:
+            if case in ("swap", "update", "held"):
+                # The new manifest declares no scope while the change can still roll back.
+                bare = {**json.loads(kept), "permissions": {}}
+                manifest_path.write_text(json.dumps(bare), encoding="utf-8")
+            assert store.works_now(grant_id)
+            assert store.verify(token).scopes == frozenset()
+            stopped = await stop_ended_grant_turns(real.state)
+            manifest_path.write_text(kept, encoding="utf-8")
+        if case == "withdrawn":
+            assert stopped == 1
+            assert (await running.answer())["status"] == "cancelled"
+        else:
+            assert stopped == 0
             assert running.stops == []
             assert (await running.release())["status"] == "completed"
     finally:

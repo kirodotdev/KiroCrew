@@ -22,7 +22,7 @@ from kiro_crew.agent_discovery import (
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.config import KiroCrewConfig, config_dir, load_memo
 from kiro_crew.config.loader import workspace_dir_for
-from kiro_crew.config.paths import project_agents_dir
+from kiro_crew.config.paths import project_agents_dir, spec_dir_for
 from kiro_crew.file_uri import file_uri_path_text, is_windows_drive_uri
 from kiro_crew.frontmatter import STEERING_LOADER, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
@@ -355,6 +355,13 @@ def member_context_identity(member: str, *, member_is_id: bool = True) -> tuple[
     return member_id, configured_member.kiro_agent or "kirocrew"
 
 
+def _share_as_drive(raw: str) -> str:
+    """:func:`kiro_crew.dashboard.chat_folders_paths._share_as_drive`, imported when first used."""
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
+    return _share_as_drive(raw)
+
+
 def _comparable_root(root: Path, *, refuse_unverifiable: bool = False) -> Path:
     """The spelling a root is compared against in :func:`_refuse_managed_source`.
 
@@ -376,29 +383,26 @@ def _comparable_root(root: Path, *, refuse_unverifiable: bool = False) -> Path:
 def _admitted_root(root: Path) -> Path | None:
     """Normalize a declared root to the spelling admitted paths are compared against.
 
-    ``validate_file_path`` returns a fully RESOLVED path, so a root that still
-    carries a symlink in its own spelling matches no document at all: on a host
-    whose ``$HOME`` is ``/home/<user>`` linking to ``/local/home/<user>``,
-    ``Path.home()`` IS the link, every admitted path resolves past it, and the
-    containment check below is false for every source. The ``project`` root is
-    already stored resolved by ``documents_for_member``; this gives a root taken
-    from ``Path.home()`` the same treatment instead of leaving the caller to
-    remember it.
+    ``validate_file_path`` returns a fully RESOLVED path, so a root that still carries a symlink in
+    its own spelling matches no document at all: on a host whose ``$HOME`` is ``/home/<user>``
+    linking to ``/local/home/<user>``, ``Path.home()`` IS the link, every admitted path resolves
+    past it, and the containment check below is false for every source. The ``project`` root is
+    already stored resolved by ``documents_for_member``; this gives a root taken from
+    ``Path.home()`` the same treatment instead of leaving the caller to remember it.
 
-    Containment stays exact -- a document's real path must still sit inside the
-    real root -- and this says nothing about paths BELOW the root, which the
-    walk still refuses when they are, or sit under, a link. Only the declared
-    root's own spelling is normalized, and that root comes from configuration
-    rather than from scanned content.
+    Containment stays exact -- a document's real path must still sit inside the real root -- and
+    this says nothing about paths BELOW the root, which the walk still refuses when they are, or sit
+    under, a link. Only the declared root's own spelling is normalized, and that root comes from
+    configuration rather than from scanned content.
     """
-    admitted = validate_file_path(str(root))
+    admitted = validate_file_path(_share_as_drive(str(root)))
     return None if admitted is None else Path(admitted)
 
 
 def _read(path: Path, root: Path) -> str:
     try:
         _refuse_managed_source(path)
-        admitted = validate_file_path(str(path))
+        admitted = validate_file_path(_share_as_drive(str(path)))
         admitted_root = _admitted_root(root)
         if admitted is None or admitted_root is None:
             raise ValueError("outside the admitted document root")
@@ -413,7 +417,7 @@ def _read(path: Path, root: Path) -> str:
         # redirect cannot reach managed data allowed by the generic V1 gate.
         try:
             data = safe_read_file_bytes_nolink(
-                str(path),
+                _share_as_drive(str(path)),
                 within_root=str(Path(admitted).parent),
                 max_bytes=_MAX_SOURCE_BYTES,
                 allow_truncate=False,
@@ -726,41 +730,40 @@ def _matches(
     confined: bool = False,
     outside: list[Path] | None = None,
     over_cap: list[Path] | None = None,
+    follow_inside: bool = False,
 ) -> list[Path]:
     """Expand a declared glob with bounded directory work and no link traversal.
 
-    A glob matching more than ``_MAX_DOCUMENTS`` documents refuses, unless
-    *over_cap* is given: then the first ``_MAX_DOCUMENTS`` in sorted order are
-    returned and the rest are appended there, unread. The steering scans pass it,
-    so a large steering folder is loaded up to the cap instead of failing the
-    turn. The walk itself stays bounded by ``_MAX_DIRECTORY_ENTRIES``.
+    A glob matching more than ``_MAX_DOCUMENTS`` documents refuses, unless *over_cap* is given: then
+    the first ``_MAX_DOCUMENTS`` in sorted order are returned and the rest are appended there,
+    unread. The steering scans pass it, so a large steering folder is loaded up to the cap instead
+    of failing the turn. The walk itself stays bounded by ``_MAX_DIRECTORY_ENTRIES``.
 
-    A link the walk meets below *root* is refused, unless *linked* is given: then
-    it is appended there and left out, unread and not descended into. The implicit
-    steering scan passes *linked* alone, so it leaves a link out wherever it
-    points. A declared steering glob also passes *confined*: only a link whose
-    target the path screen resolves inside *root* goes to *linked*, and any other
-    link refuses unless *outside* takes it.
+    A link the walk meets below *root* is refused, unless *linked* is given: then it is appended
+    there and left out, unread and not descended into. The implicit steering scan passes *linked*
+    alone, so it leaves a link out wherever it points. A declared steering glob also passes
+    *confined*: only a link whose target the path screen resolves inside *root* goes to *linked*,
+    and any other link refuses unless *outside* takes it.
 
-    An ABSOLUTE declaration passes *outside*, and a relative steering glob passes
-    its *linked* list as *outside*: a link the path screen resolves
-    to a target outside *root* (``~/workplace`` linked to another volume) is appended
-    there and left out, unread and not descended into, instead of refusing. A
-    target that is managed memory state still refuses, and so does a link the
-    screen refuses or that stays inside *root* under a glob that does not leave it
-    out.
+    An ABSOLUTE declaration passes *outside*, and a relative steering glob passes its *linked* list
+    as *outside*: a link the path screen resolves to a target outside *root* (``~/workplace`` linked
+    to another volume) is appended there and left out, unread and not descended into, instead of
+    refusing. A target that is managed memory state still refuses, and so does a link the screen
+    refuses or that stays inside *root* under a glob that does not leave it out.
 
-    A glob-free *pattern* naming a path that does not exist is appended to
-    *missing*, when given, and matches nothing -- kiro-cli skips an absent
-    declared resource the same way. Only plain absence counts (see
-    :func:`_is_absent`); a link, an unreadable file or an out-of-root path is
+    With *follow_inside* (a non-steering declared glob), a link that would refuse is followed when
+    its target stays inside *root*, as kiro-cli follows an installer's ``packages/<Pkg>/current``;
+    matches carry the resolved spelling.
+
+    A glob-free *pattern* naming a path that does not exist is appended to *missing*, when given,
+    and matches nothing -- kiro-cli skips an absent declared resource the same way. Only plain
+    absence counts (see :func:`_is_absent`); a link, an unreadable file or an out-of-root path is
     still returned and refused by :func:`_read`.
 
-    An entry the glob would have used but the managed-source check prunes for a
-    prefix collision (a name like ``memory-notes`` that is not one of the store's
-    own names) is logged as a warning and, when *skipped* is given, appended to
-    it, so the caller can tell the agent which entries were left out. Pruning the
-    store's real ``memory``/``lessons`` entries is logged at debug level only.
+    An entry the glob would have used but the managed-source check prunes for a prefix collision (a
+    name like ``memory-notes`` that is not one of the store's own names) is logged as a warning and,
+    when *skipped* is given, appended to it, so the caller can tell the agent which entries were
+    left out. Pruning the store's real ``memory``/``lessons`` entries is logged at debug level only.
     """
     pieces = Path(pattern).parts
     if Path(pattern).is_absolute() or ".." in pieces:
@@ -778,7 +781,7 @@ def _matches(
         """Whether *confined* forbids leaving *link* out: its target is not inside *root*."""
         if not confined:
             return False
-        target = validate_file_path(str(link))
+        target = validate_file_path(_share_as_drive(str(link)))
         return target is None or not Path(target).is_relative_to(admitted_root)
 
     def _left_out_outside(link: Path) -> bool:
@@ -789,13 +792,25 @@ def _matches(
         """
         if outside is None:
             return False
-        target = validate_file_path(str(link))
+        target = validate_file_path(_share_as_drive(str(link)))
         if target is None or Path(target).is_relative_to(admitted_root):
             return False
         _refuse_managed_source(Path(target))
         logger.warning("Essential source %s left out: it links outside %s", link, root)
         outside.append(link)
         return True
+
+    def _followed(link: Path) -> Path | None:
+        """*link*'s real target if *follow_inside* and it stays in *root*; managed raises."""
+        if not follow_inside:
+            return None
+        target = validate_file_path(_share_as_drive(str(link)))
+        if target is None or not Path(target).is_relative_to(admitted_root):
+            return None
+        if Path(target).suffix.lower() != link.suffix.lower() and not Path(target).is_dir():
+            return None  # A suffix filter on the match would drop it silently.
+        _refuse_managed_source(Path(target))
+        return Path(target)
 
     if not any(c in pattern for c in "*?["):
         path = admitted_root / pattern
@@ -813,7 +828,7 @@ def _matches(
         if (directory, offset) in visited:
             continue
         visited.add((directory, offset))
-        admitted = validate_file_path(str(directory))
+        admitted = validate_file_path(_share_as_drive(str(directory)))
         if admitted is None or not Path(admitted).is_relative_to(admitted_root):
             raise MemberEssentialContextError(
                 f"Essential source {directory}: outside admitted root"
@@ -832,9 +847,12 @@ def _matches(
                     continue
                 if _left_out_outside(path):
                     continue
-                raise MemberEssentialContextError(
-                    f"Essential source {path}: linked document or directory"
-                )
+                followed = _followed(path)
+                if followed is None:
+                    raise MemberEssentialContextError(
+                        f"Essential source {path}: linked document or directory"
+                    )
+                path = followed
             if offset + 1 < len(pieces):
                 pending.append((path, offset + 1))
             elif path.is_file():
@@ -893,17 +911,23 @@ def _matches(
                             # target is named without probing.
                             if (
                                 fnmatch.fnmatchcase(entry.name, pieces[-1])
-                                or validate_file_path(str(path)) is None
+                                or validate_file_path(_share_as_drive(str(path))) is None
                                 or entry.is_dir()
                             ):
                                 linked.append(path)
                             continue
                         if _left_out_outside(path):
                             continue
-                        raise MemberEssentialContextError(
-                            f"Essential source {path}: linked document or directory"
-                        )
-                    if entry.is_dir(follow_symlinks=False):
+                        followed = _followed(path)
+                        if followed is None:
+                            raise MemberEssentialContextError(
+                                f"Essential source {path}: linked document or directory"
+                            )
+                        # Resolved, so probing the target follows no link.
+                        path, entry_is_dir = followed, followed.is_dir()
+                    else:
+                        entry_is_dir = entry.is_dir(follow_symlinks=False)
+                    if entry_is_dir:
                         if component == "**" or offset + 1 < len(pieces):
                             pending.append((path, offset if component == "**" else offset + 1))
                     elif offset == len(pieces) - 1:
@@ -923,7 +947,7 @@ def resolve_template_path(template: str, project: str | None = None) -> Path | N
     """Resolve one template, with a project override ahead of the global copy."""
     spec_path: Path | None = None
     if project:
-        admitted = validate_file_path(project)
+        admitted = validate_file_path(_share_as_drive(project))
         if admitted is None:
             raise MemberEssentialContextError(f"Essential project {project}: cannot be read safely")
         for path in project_agent_files(
@@ -940,6 +964,8 @@ def resolve_template_path(template: str, project: str | None = None) -> Path | N
                 spec_path = path
     user_refusal: ValueError | None = None
     if spec_path is None:
+        from kiro_crew.agent_files import is_mate_service_agent
+
         try:
             spec_path = agent_mod.session_agent_spec_path(template)
         except AgentSpecPinError as exc:
@@ -952,7 +978,13 @@ def resolve_template_path(template: str, project: str | None = None) -> Path | N
             # below, and this refusal stands if it does not.
             user_refusal = exc
         except ValueError as exc:
-            raise MemberEssentialContextError(f"Essential template {template!r}: {exc}") from exc
+            if is_mate_service_agent(template):  # not the folder read_template_spec reads
+                raise MemberEssentialContextError(
+                    f"Essential template {template!r}: {exc}"
+                ) from exc
+            # Several files declare the name and no pin picks one: read_template_spec's
+            # parse read takes identical copies as one spec and refuses differing ones.
+            return None
     if spec_path is None:
         # A crewmate's own config lives in the mate store, not the user-level
         # agents dir the picker reads. Mirror the resolution order the KAS and
@@ -985,8 +1017,9 @@ def read_template_spec(
 ) -> tuple[Path, dict[str, Any] | None] | None:
     """Resolve and parse one template; the spec is ``None`` when it is unusable.
 
-    :func:`resolve_template_path` answers first. A template it does not find is
-    looked up by declared name in the global agents directory through
+    :func:`resolve_template_path` answers first. A template it does not find, or
+    finds several unpinned user-level files for, is looked up by declared name in
+    the global agents directory through
     :func:`linked_global_template_spec`, so a linked global spec is read once,
     behind the managed-state fence.
     """
@@ -1004,12 +1037,13 @@ def linked_global_template_spec(
 ) -> tuple[Path, dict[str, Any]] | None:
     """The global spec declaring *template*, read through links in the agents directory.
 
-    For a template :func:`kiro_crew.agent.session_agent_spec_path` does not find:
-    that path resolver shares the writer's no-link fence. Each entry is read by the
-    hardened reader under :func:`_managed_template_target_refused`, so a target
-    outside the agents directory and inside managed memory or member private
-    state reads as unusable, and a managed root that cannot be verified refuses
-    every such target. Claimants with differing content raise
+    For a template :func:`kiro_crew.agent.session_agent_spec_path` does not find, or
+    refuses because several files declare it with no pin: that path resolver shares
+    the writer's no-link fence. Each entry is read by the hardened reader under
+    :func:`_managed_template_target_refused`, so a target outside the agents
+    directory and inside managed memory or member private state reads as unusable,
+    and a managed root that cannot be verified refuses every such target.
+    Claimants with differing content raise
     :class:`~kiro_crew.agent_discovery.AmbiguousAgentSpecError`.
     """
     if not is_registered_agent_name(template):
@@ -1096,7 +1130,7 @@ def resolve_relative_prompt_path(
                 root = project_root
         if root is None:
             raise ValueError("template root is not admitted")
-        admitted = validate_file_path(str(spec_path.parent / source))
+        admitted = validate_file_path(_share_as_drive(str(spec_path.parent / source)))
         if admitted is None or not Path(admitted).is_relative_to(root):
             raise ValueError("prompt is outside its template root")
         return Path(admitted), root
@@ -1109,7 +1143,7 @@ def _admitted_project_root(project: str | None) -> Path | None:
     """The member's project as the essential readers may open it, or ``None``."""
     if not project:
         return None
-    admitted = validate_file_path(project)
+    admitted = validate_file_path(_share_as_drive(project))
     if admitted is None:
         raise MemberEssentialContextError(f"Essential project {project}: cannot be read safely")
     project_root = Path(admitted)
@@ -1120,15 +1154,38 @@ def _admitted_project_root(project: str | None) -> Path | None:
 def member_inherits_default_resources(project: str | None) -> bool:
     """Whether kiro-cli hands a member in its admitted *project* the default resources.
 
-    Global and workspace steering plus ``AGENTS.md``. Settings that cannot be
-    read keep inheritance; the caller decides whether kiro-cli serves the
-    session at all, since a kiro-cli setting changes nothing on another harness.
-    Computed once per member turn by the caller that knows the provider and
-    handed to :func:`documents_for_member` and the folder-steering dedup, so a
-    document under a ``.kiro/steering`` root is delivered by exactly one of them
-    whichever way the workspace decides.
+    Global and workspace steering plus ``AGENTS.md``. Settings that cannot be read keep inheritance;
+    the caller decides whether kiro-cli serves the session at all, since a kiro-cli setting changes
+    nothing on another harness. Computed once per member turn by the caller that knows the provider
+    and handed to :func:`documents_for_member` and the folder-steering dedup, so a document under a
+    ``.kiro/steering`` root is delivered by exactly one of them whichever way the workspace decides.
     """
-    return acp_driver.inherits_default_resources(_admitted_project_root(project))
+    root = _admitted_project_root(project)
+    work_dir = None if root is None else _share_as_drive(str(root))
+    return acp_driver.inherits_default_resources(work_dir)
+
+
+def _crew_writes_spec(template: str, spec_path: Path) -> bool:
+    """Whether *spec_path* is the file Kiro Crew's installer writes for its own agent *template*.
+
+    The installer rewrites that file from the shipped text on every rebuild, so its
+    prompt (a conductor's charter, for one) is Crew's and the user cannot trim it.
+    A project override, a fork or any other file that declares the name is not that
+    file. Ownership is the installer's own rule (:func:`agent.fork_origin_is_owned`,
+    given no fork lineage), so a user's copy at a stem that was once user-creatable
+    does not count. The folder is compared by file identity too, as
+    :func:`agent.is_installed_agents_dir` does: the home folder as the project reads
+    that file by its resolved path, a second spelling when the home folder is a link.
+    """
+    if spec_path.name != f"{template}.json":
+        return False
+    owned = spec_dir_for(template, agent_mod.kiro_agents_dir_path())
+    try:
+        if spec_path.parent != owned and not os.path.samefile(spec_path.parent, owned):
+            return False
+    except OSError:
+        return False
+    return agent_mod.fork_origin_is_owned(template, {})
 
 
 @_managed_roots_scope()
@@ -1143,7 +1200,9 @@ def documents_for_member(
     trigger_text: str = "",
     inherits_default_resources: bool = True,
     harness_reads_agents_md: bool = False,
+    harness_loads_global_steering: bool = False,
     core_sources_out: set[str] | None = None,
+    generated_sources_out: set[str] | None = None,
     template_dir: str | None = None,
     drive_uri_resources: bool = True,
     project_soul: bool = True,
@@ -1163,6 +1222,8 @@ def documents_for_member(
     ``<project>/AGENTS.md`` itself
     (:func:`kiro_crew.context_assembly.agent_spec.harness_reads_agents_md`); the
     file is then left out, as the steering load leaves it out.
+    *harness_loads_global_steering* says the harness loads the global
+    ``~/.kiro/steering`` tree itself, so it is left out too.
 
     *core_sources_out*, when given, receives the source label of every returned
     document that belongs to the member's CORE -- the persona prompt, ``SOUL.md``,
@@ -1171,6 +1232,11 @@ def documents_for_member(
     out. Every other returned document (global and project steering, the
     conditional-guide index, ``AGENTS.md`` and the declared ``file://``
     resources) is a guide the caller may drop whole.
+
+    *generated_sources_out*, when given, receives the label of the persona
+    prompt when it is the inline prompt of the spec Kiro Crew writes for one of
+    its own agents (:func:`_crew_writes_spec`), so the caller can carry that
+    prompt on top of the budget the user's own sources share.
 
     *template_dir*, used only when *project* is ``None``, is searched for the
     template under its ``.kiro/agents`` (and anchors that template's relative
@@ -1401,7 +1467,7 @@ def documents_for_member(
     # member whose workspace opts out loads just what its template declares, so
     # the snapshot must not re-add the operator's global steering behind it.
     inherits = include_project and not native_only and inherits_default_resources
-    if inherits:
+    if inherits and not harness_loads_global_steering:
         for path in _matches(
             Path.home(), ".kiro/steering/**/*.md", skipped, linked, over_cap=over_cap
         ):
@@ -1481,6 +1547,8 @@ def documents_for_member(
             _make_room(spec_path, refuse=False)
             documents.append((f"{spec_path}#prompt", prompt))
             _mark_core(documents[-1][0])
+            if generated_sources_out is not None and _crew_writes_spec(template, spec_path):
+                generated_sources_out.add(documents[-1][0])
     if context_settings and not native_only:
         import json
 
@@ -1613,8 +1681,9 @@ def _resource_paths(
     link that stays inside its root out and name it there, as the implicit steering
     scan does. A relative steering glob names a link that leaves its root there too,
     unless the screen refuses its target or the target is managed state (see
-    *outside* in :func:`_matches`). A link under any other relative glob still
-    refuses, as it does for a caller that passes none.
+    *outside* in :func:`_matches`). Any other glob follows a link whose target
+    stays inside its root (*follow_inside* in :func:`_matches`); a relative one
+    still refuses a link that leaves it.
 
     A caller that passes *outside* has an ABSOLUTE declaration leave out a link
     whose target resolves outside its root and name it there (see
@@ -1648,6 +1717,7 @@ def _resource_paths(
             confined=True,
             outside=escaping,
             over_cap=over_cap if steering_glob else None,
+            follow_inside=not steering_glob,
         ):
             wanted = not markdown_only or match.suffix.lower() == ".md"
             if wanted and (match, root) not in paths:
@@ -1667,7 +1737,7 @@ def _resource_paths(
 
 def _declared_file_size(path: Path) -> int:
     """On-disk size of one declared file, through the same path screen as a read."""
-    admitted = validate_file_path(str(path))
+    admitted = validate_file_path(_share_as_drive(str(path)))
     if admitted is None:
         raise MemberEssentialContextError(f"Essential source {path}: outside admitted path screen")
     try:
@@ -1889,8 +1959,15 @@ def _always_steering_documents(root: Path) -> dict[str, str]:
     return documents
 
 
-def render_essentials(documents: list[tuple[str, str]], *, identity: str) -> str:
-    """Reserve complete source text or refuse; never silently cut an essential."""
+def render_essentials(
+    documents: list[tuple[str, str]], *, identity: str, allowance: int = 0
+) -> str:
+    """Reserve complete source text or refuse; never silently cut an essential.
+
+    *allowance* is the length of the prompts Kiro Crew wrote for its own agents
+    (``generated_sources_out`` of :func:`documents_for_member`), carried on top of
+    ``ESSENTIAL_MAX_CHARS``.
+    """
     from kiro_crew.context import _neutralize_structural_markers, _scrub_member_payload
 
     parts = [
@@ -1910,11 +1987,12 @@ def render_essentials(documents: list[tuple[str, str]], *, identity: str) -> str
         )
     parts.append("[END V2 ESSENTIAL CONTEXT]\n\n")
     result = "".join(parts)
-    if len(result) > ESSENTIAL_MAX_CHARS:
+    cap = ESSENTIAL_MAX_CHARS + allowance
+    if len(result) > cap:
         largest = sorted(documents, key=lambda item: len(item[1]), reverse=True)[:3]
         names = ", ".join(f"{source} ({len(body)} characters)" for source, body in largest)
         raise MemberEssentialContextError(
-            f"V2 essential context exceeds {ESSENTIAL_MAX_CHARS} characters; "
+            f"V2 essential context exceeds {cap} characters; "
             f"largest sources: {names}. Shorten these sources before continuing."
         )
     return result

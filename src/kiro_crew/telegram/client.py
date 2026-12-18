@@ -701,7 +701,8 @@ class TelegramClient:
         self._on_message = on_message
         self._on_callback = on_callback
         self._polling_timeout = polling_timeout
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is "connect directly", resolved by the caller off the event loop.
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -882,6 +883,7 @@ class TelegramClient:
         message_thread_id: int | None = None,
         disable_notification: bool = False,
         err_out: dict[str, Any] | None = None,
+        max_retry_after: float = 5.0,
     ) -> int | None:
         """Send a new message. Returns the message_id on success.
 
@@ -901,6 +903,8 @@ class TelegramClient:
         ``err_out``, when supplied, receives the first attempt's ``error_code``
         and ``description``, so a caller can tell a rejection (400: nothing was
         posted) from a failure after which the message may already be in the chat.
+
+        ``max_retry_after`` caps the one 429 wait of each attempt (see ``_api_request``).
         """
         params: dict[str, Any] = {
             "chat_id": chat_id,
@@ -917,7 +921,9 @@ class TelegramClient:
             params["disable_notification"] = True
         _apply_reply_target(params, reply_to_message_id)
         err: dict[str, Any] = {} if err_out is None else err_out
-        result = await self._api("sendMessage", params, err_out=err)
+        result = await self._api(
+            "sendMessage", params, err_out=err, max_retry_after=max_retry_after
+        )
         if result:
             return result.get("message_id")
         # Only retry when a parse_mode was actually requested AND the caller
@@ -931,7 +937,7 @@ class TelegramClient:
         if parse_mode and retry_plain:
             if err.get("error_code") == 400:
                 params.pop("parse_mode", None)
-            result = await self._api("sendMessage", params)
+            result = await self._api("sendMessage", params, max_retry_after=max_retry_after)
         return result.get("message_id") if result else None
 
     async def send_rich_message(
@@ -1059,11 +1065,13 @@ class TelegramClient:
         parse_mode: str | None = None,
         reply_markup: dict | None = None,
         retry_plain: bool = True,
+        max_retry_after: float = 5.0,
     ) -> bool:
         """Edit an existing message in-place (for streaming). Returns True on success.
 
         Plaintext by default (see ``send_message``) so streaming edits carrying
         markdown/code never 400 and burn the ~30/min/chat edit budget on retries.
+        ``max_retry_after`` caps the one 429 wait of each attempt (see ``_api_request``).
         """
         params: dict[str, Any] = {
             "chat_id": chat_id,
@@ -1075,12 +1083,12 @@ class TelegramClient:
             params["parse_mode"] = parse_mode
         if reply_markup:
             params["reply_markup"] = reply_markup
-        result = await self._api("editMessageText", params)
+        result = await self._api("editMessageText", params, max_retry_after=max_retry_after)
         if result is not None:
             return True
         if parse_mode and retry_plain:
             params.pop("parse_mode", None)
-            result = await self._api("editMessageText", params)
+            result = await self._api("editMessageText", params, max_retry_after=max_retry_after)
         return result is not None
 
     async def edit_message_reply_markup(
@@ -1359,7 +1367,8 @@ class TelegramClient:
             async with session.get(
                 url,
                 proxy=self._proxy_for(url),
-                timeout=aiohttp.ClientTimeout(total=60),
+                # A silent peer is cut at 60 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
+                timeout=aiohttp.ClientTimeout(total=600, sock_connect=60, sock_read=60),
                 allow_redirects=False,
             ) as resp:
                 if 300 <= resp.status < 400:

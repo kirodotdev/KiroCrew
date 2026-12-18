@@ -130,6 +130,48 @@ def _cut_from_another_transcript(log: ConversationLog, key: str, data: dict) -> 
     return (recorded or "") != (log.thread_transcript_identity(key) or "")
 
 
+#: The sidecar field naming the archive segments a payload's transcript read began
+#: with: a rotated chat's summary is cut from their rows as well, and the live file's
+#: mtime does not move when one of them goes.
+_INTENT_ARCHIVE_FIELD = "archive"
+
+
+def intent_archive_term(log: ConversationLog, key: str) -> list[str]:
+    """The ``rotate`` archive segment names of *key*'s chain, oldest member first.
+
+    The summary signature's archive term: the segments a rotated chat's summary
+    reads rows from. A segment of another reason holds rows the product discarded
+    (a rewind, a regenerate), which no summary reads. Raises ``OSError`` when the
+    archive directory cannot be listed.
+    """
+    from kiro_crew.history_archive_text import _discarded_segment, rotated_segment_paths
+
+    keys = log.chained_keys(key) or [key]
+    return [
+        p.name
+        for k in keys
+        for p in rotated_segment_paths(log._dir, log._path(k).stem)
+        if not _discarded_segment(p)
+    ]
+
+
+def _archive_moved(log: ConversationLog, key: str, data: dict) -> bool:
+    """Whether the archive segments *data* was cut over are not the ones on disk now.
+
+    A payload that read no archive, or one written before the field existed,
+    keeps the signature contract alone: a rotation of the key moves its generation,
+    and a sweep can only remove segments. An archive that cannot be listed vouches
+    for nothing.
+    """
+    recorded = data.get(_INTENT_ARCHIVE_FIELD)
+    if not recorded:
+        return False
+    try:
+        return recorded != intent_archive_term(log, key)
+    except OSError:
+        return True
+
+
 def get_cached_intent_summary(self: ConversationLog, key: str) -> dict | None:
     """Return the cached intent summary payload for *key* if still valid.
 
@@ -151,6 +193,8 @@ def get_cached_intent_summary(self: ConversationLog, key: str) -> dict | None:
     if data.get("gen", 0) != self.rotation_generation(key):
         return None
     if _cut_from_another_transcript(self, key, data):
+        return None
+    if _archive_moved(self, key, data):
         return None
     return data
 
@@ -181,6 +225,7 @@ def read_intent_summary(self: ConversationLog, key: str) -> tuple[dict | None, b
         sig is not None
         and data.get("sig") == sig
         and data.get("gen", 0) == self.rotation_generation(key)
+        and not _archive_moved(self, key, data)
     )
     return data, not fresh
 
@@ -193,6 +238,7 @@ def set_cached_intent_summary(
     generation: int | None = None,
     *,
     expected_created_at: str | None = None,
+    archive: list[str] | None = None,
 ) -> bool:
     """Persist a derived intent summary *payload* to its sidecar cache.
 
@@ -215,8 +261,14 @@ def set_cached_intent_summary(
     mid-call can share the mtime tick and starts at generation 0, so a changed
     identity refuses the write. ``None`` (nothing captured) skips the check.
 
+    *archive* is the :func:`intent_archive_term` captured before the transcript
+    read: a retention sweep removes segments while preserving the mtime and the
+    generation, so a changed term refuses the write too. ``None`` records the
+    term read here.
+
     Returns True when the payload was written, False when it was refused
-    (transcript deleted, changed or replaced, or the lock could not be acquired).
+    (transcript deleted, changed or replaced, archive changed or unreadable, or
+    the lock could not be acquired).
     Callers run this off the event loop (``asyncio.to_thread``) because
     ``_locked`` blocks.
     """
@@ -236,6 +288,12 @@ def set_cached_intent_summary(
             identity = self.thread_transcript_identity(key)
             if expected_created_at is not None and (identity or "") != expected_created_at:
                 return False
+            try:
+                current_archive = intent_archive_term(self, key)
+            except OSError:
+                return False
+            if archive is not None and current_archive != archive:
+                return False
             atomic_write(
                 self._intent_summary_cache_path(key),
                 json.dumps(
@@ -244,6 +302,7 @@ def set_cached_intent_summary(
                         "sig": sig,
                         "gen": (current_generation if generation is None else generation),
                         _INTENT_TRANSCRIPT_FIELD: identity,
+                        _INTENT_ARCHIVE_FIELD: current_archive,
                     }
                 ),
             )

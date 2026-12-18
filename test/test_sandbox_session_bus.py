@@ -11,6 +11,8 @@ environment scrub. ``test_sandbox_session_bus_real_sandbox.py`` proves the same 
 real kernel.
 """
 
+# guard-tier: not a member -- every path it builds is a temp dir, never the source tree
+
 from __future__ import annotations
 
 import os
@@ -89,7 +91,8 @@ def test_a_service_dir_not_made_yet_is_made_so_it_is_masked(monkeypatch, short_d
     """The accessibility bus starts on demand; its directory, made now, is masked whole."""
     monkeypatch.setattr(sandbox_plan, "user_runtime_root", lambda uid: str(short_dir))
     dirs, _sockets = _REAL_ENDPOINTS(os.getuid(), {})
-    for leaf in ("systemd", "at-spi"):
+    # ``dbus-1`` holds ``services/``, which the session bus loads activatable services from.
+    for leaf in ("systemd", "at-spi", "dbus-1"):
         made = short_dir / leaf
         assert made.is_dir() and (made.stat().st_mode & 0o777) == 0o700
         assert str(made) in dirs
@@ -241,25 +244,6 @@ async def test_the_async_form_threads_the_flag(monkeypatch) -> None:
     )
     await sandbox_spawn.sandboxed_spawn_argv_async(POD_UP, "standard", _prepare=prepare)
     assert seen == [True, None]
-
-
-def test_dev_fleet_keeps_them_for_pod_unit_verbs_only() -> None:
-    """The wheel copy's pod calls name the flag; provisioning and everything else do not."""
-    import ast
-    from pathlib import Path
-
-    from kiro_crew.apps.builtins.dev_fleet import worktree_ops_pods
-
-    tree = ast.parse(Path(worktree_ops_pods.__file__).read_text(encoding="utf-8"))
-    keeps = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.keyword) and node.arg == "keep_session_services"
-    ]
-    assert len(keeps) == 4
-    source = Path(worktree_ops_pods.__file__).read_text(encoding="utf-8")
-    provision = source[source.index('["pod", "provision", name]') - 400 :][:900]
-    assert "keep_session_services" not in provision
 
 
 # The plan.

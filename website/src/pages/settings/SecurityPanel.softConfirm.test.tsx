@@ -3,8 +3,8 @@
  * `/api/security/soft-confirm`. Pinned here: the rows the owner turned off are
  * listed first with a switch that turns asking back on, the full list filters by
  * command text, Turn all off asks first and writes the one flag while every switch
- * stays editable, Turn all on undoes it, and a failed read shows an error, never an
- * empty list.
+ * stays editable, Turn all on undoes it, the narrower allows a card made are listed
+ * with a Remove each, and a failed read shows an error, never an empty list.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
@@ -21,6 +21,7 @@ vi.mock('../../api/client', async () => ({
     softConfirm: vi.fn(),
     setSoftConfirmRow: vi.fn(),
     setSoftConfirmAll: vi.fn(),
+    removeSoftConfirmAllow: vi.fn(),
   },
 }))
 
@@ -110,6 +111,24 @@ describe('SecurityPanel - irreversible cloud commands', () => {
     await waitFor(() => expect(api.setSoftConfirmAll).toHaveBeenCalledWith(true))
     expect(await screen.findByRole('button', { name: 'Turn all off' })).toBeInTheDocument()
     expect(screen.queryByTestId('soft-confirm-all-off')).not.toBeInTheDocument()
+  })
+
+  it('lists the narrower allows and removes one', async () => {
+    const exact = { scope: 'exact' as const, rule: 'aws-s3-rm-rb', words: ['aws', 's3', 'rb', 's3://old'], label: 'aws s3 rb s3://old' }
+    const root = { scope: 'root' as const, rule: 'aws-s3-rm-rb', words: ['aws', 's3', 'rb'], label: 'aws s3 rb' }
+    mocked(api.removeSoftConfirmAllow).mockResolvedValue({ rows: [S3], all_off: false, allows: [exact] })
+    await render({ rows: [S3], all_off: false, allows: [exact, root] })
+    const list = screen.getByTestId('soft-confirm-allows')
+    expect(within(list).getAllByTestId('soft-confirm-allow')).toHaveLength(2)
+    expect(within(list).getByText('aws s3 rb')).toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: /“aws s3 rb”/ }))
+    await waitFor(() => expect(api.removeSoftConfirmAllow).toHaveBeenCalledWith({ scope: 'root', rule: 'aws-s3-rm-rb', words: ['aws', 's3', 'rb'] }))
+    await waitFor(() => expect(screen.getAllByTestId('soft-confirm-allow')).toHaveLength(1))
+  })
+
+  it('shows no allows list when there is none', async () => {
+    await render({ rows: [S3], all_off: false, allows: [] })
+    expect(screen.queryByTestId('soft-confirm-allows')).not.toBeInTheDocument()
   })
 
   it('shows an error on a failed read, not an empty list', async () => {

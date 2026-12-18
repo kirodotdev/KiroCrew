@@ -198,6 +198,42 @@ class TestFixStaleManagedCommand:
         assert inv.call_count == 2
         assert second["command"] == str(new_bin)
 
+    def test_an_unchanged_rewrite_is_logged_at_info_once(self, caplog):
+        """Each listing rewrites a stored spec that names another command, in
+        memory only, so the same rewrite comes back on every listing. It is said
+        at INFO the first time and again only when the rewrite changes."""
+        from kiro_crew.mcp_discovery import _fix_stale_managed_command
+
+        def rewrite(command):
+            spec = {"command": command, "args": ["-m", "other.guide"]}
+            _fix_stale_managed_command("kirocrew-guide", spec)
+            assert spec == {"command": "/bin/kirocrew", "args": ["mcp-guide"]}
+
+        def said():
+            return [
+                r.getMessage()
+                for r in caplog.records
+                if r.levelno == logging.INFO
+                and r.name == "kiro_crew.mcp_discovery"
+                and "Re-resolved kirocrew-guide invocation" in r.getMessage()
+            ]
+
+        caplog.set_level(logging.INFO, logger="kiro_crew.mcp_discovery")
+        with patch(
+            "kiro_crew.agent._kirocrew_mcp_invocation",
+            return_value=("/bin/kirocrew", ["mcp-guide"]),
+        ):
+            rewrite("/venv/bin/python")
+            rewrite("/venv/bin/python")
+            assert len(said()) == 1
+            rewrite("/other/bin/python")  # another stored command: a new line
+            assert len(said()) == 2
+            current = {"command": "/bin/kirocrew", "args": ["mcp-guide"]}
+            _fix_stale_managed_command("kirocrew-guide", current)  # nothing to rewrite
+            rewrite("/other/bin/python")  # the rewrite came back: said again
+        assert len(said()) == 3
+        assert "/other/bin/python" in said()[-1]
+
     def test_resolution_failure_leaves_spec_untouched(self):
         """If invocation resolution raises, the spec is left as-is (no crash)."""
         from kiro_crew.mcp_discovery import _fix_stale_managed_command
@@ -531,6 +567,11 @@ class TestManagedToolsInProcessNamesOnly:
         monkeypatch.setattr(app_tools, "app_enabled_state", lambda _name: True)
         monkeypatch.setattr(app_agent_tools, "declared_tools", app_agent_tools.shipped_tools)
         monkeypatch.setattr(code_channel_tools, "_toggle_on", lambda: True)
+        # The permissions tool too: the full build omits it while nobody is on the
+        # Slack shared list, and the names-only build names it without reading that.
+        import kiro_crew.mcp_tools.permissions as permission_tools
+
+        monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
         full = [t["name"] for t in core._list_tools()]
         got = _managed_tools_in_process("kirocrew-core")
         assert got == full

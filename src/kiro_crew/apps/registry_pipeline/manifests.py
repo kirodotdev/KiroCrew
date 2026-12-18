@@ -32,7 +32,6 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
     _clone_origin_matches,
-    _communicate_with_timeout,
     _git_fetch_branch,
     _git_fetch_commit,
     _local_checkout,
@@ -57,6 +56,10 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _looks_like_git_url,
     _ssh_method_list_closes,
     _strip_git_target_userinfo,
+)
+from kiro_crew.apps.registry_pipeline.process_wait import (
+    _communicate_while_progressing,
+    _communicate_with_timeout,
 )
 from kiro_crew.apps.registry_pipeline.recovery import app_source_dir
 from kiro_crew.apps.registry_pipeline.sources import (
@@ -96,6 +99,7 @@ async def _fetch_app_manifest(
     allow_remote: bool = True,
     provenance: dict[str, str] | None = None,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch app.json for an app from its source repo (lightweight).
 
@@ -144,6 +148,11 @@ async def _fetch_app_manifest(
     is set to ``"refused"`` when the clone failed on ssh's own sign-in refusal
     (``_is_ssh_sign_in_refusal``), which holds for every repository at that ssh
     destination (``_resolve_manifest``).
+
+    *wait_on_progress*: the clone or fetch keeps going while git reports progress,
+    as the checkout an install or update downloads does (``_git_clone_or_pull``),
+    instead of stopping ``_CLONE_TIMEOUT`` after it started. The install path sets
+    it; the listing keeps the fixed wait.
     """
 
     def _read_manifest_text(path: Path) -> str | None:
@@ -195,6 +204,7 @@ async def _fetch_app_manifest(
             allow_remote=allow_remote,
             provenance=provenance,
             gh_path=found,
+            wait_on_progress=wait_on_progress,
         )
 
     # Try persistent clone first (already installed).
@@ -278,9 +288,10 @@ async def _fetch_app_manifest(
         # The owner's ssh agent is one of those credentials: the pinned fetch and
         # the plain clone below pass owner_designated as the socket request, and
         # wrap_argv re-judges it against the tier. The credentialed branch is an
-        # HTTP fetch and needs no agent.
+        # HTTP fetch and needs no agent. Git LFS downloads nothing before an
+        # install: only app.json is read.
         if owner_designated:
-            clone_env = minimal_env()
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             sandbox_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
             _sel_credential_grant("fetch_app_manifest", git_url)
         else:
@@ -312,6 +323,7 @@ async def _fetch_app_manifest(
                 forward_ssh_auth_sock=owner_designated,
                 gh_path=gh_path,
                 index_originated=not owner_designated,
+                wait_on_progress=wait_on_progress,
             )
             if err is not None:
                 logger.debug(
@@ -339,6 +351,7 @@ async def _fetch_app_manifest(
                 sandbox_mode=sandbox_mode,
                 gh_path=gh_path,
                 index_originated=not owner_designated,
+                wait_on_progress=wait_on_progress,
             )
             if err is not None:
                 logger.debug(
@@ -354,12 +367,13 @@ async def _fetch_app_manifest(
             # TRANSFER only (``--no-checkout``): fetch the objects under the
             # isolated transfer env (plus the owner subset when owner-designated);
             # the working tree is populated by a LOCAL checkout under the normal env
-            # so LFS and filter drivers resolve. No LFS pin on the transfer.
+            # so filter drivers resolve. No LFS pin on the transfer.
             clone_cmd = [
                 git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
                 "clone",
                 "--no-checkout",
+                *(["--progress"] if wait_on_progress else []),
                 "--depth",
                 "1",
                 "--branch",
@@ -394,14 +408,23 @@ async def _fetch_app_manifest(
                 proc = await create_subprocess_limited(
                     *sandboxed_cmd,
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
+                    stderr=(
+                        asyncio.subprocess.STDOUT if wait_on_progress else asyncio.subprocess.PIPE
+                    ),
                     env=transport_env,
                     start_new_session=platform_compat.IS_POSIX,
                     creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 )
-                _, stderr = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
+                if wait_on_progress:
+                    try:
+                        output = await _communicate_while_progressing(proc, _CLONE_TIMEOUT)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        await platform_compat.kill_and_reap(proc)
+                        raise
+                else:
+                    _, output = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
             if proc.returncode != 0:
-                clone_output = stderr.decode(errors="replace").strip()
+                clone_output = output.decode(errors="replace").strip()
                 if provenance is not None and _is_ssh_sign_in_refusal(clone_output):
                     provenance["ssh_sign_in"] = "refused"
                 logger.debug(

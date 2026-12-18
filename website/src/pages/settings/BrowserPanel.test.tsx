@@ -25,6 +25,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 import { api, type BrowserStatusData } from '../../api/client'
 import { i18next } from '../../i18n/all'
 import { BrowserPanel } from './BrowserPanel'
+import { ApiError } from '../../api/apiError'
 import { ISOLATIONS, choiceFromHeadless, choiceFromPicker, isolationValueOf, pickerValueOf, primaryState } from './browserStatus'
 import { viewOf } from './useBrowserSettings'
 
@@ -274,6 +275,19 @@ describe('BrowserPanel - main card', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Show the live view in chat' }))
     const notice = await screen.findByTestId('browser-save-error')
     expect(notice.textContent).toContain('config write refused')
+  })
+
+  it('a save refused over an unreadable config.json names the file and links its note', async () => {
+    mocked.patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    renderWithProviders(<BrowserPanel />)
+    await screen.findByTestId('browser-status-card')
+    fireEvent.click(screen.getByRole('switch', { name: 'Show the live view in chat' }))
+    const notice = await screen.findByTestId('browser-save-error')
+    expect(notice.textContent).toContain("Failed to save. config.json can't be read.")
+    expect(within(notice).getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(notice.textContent).not.toContain('failed to read config file')
   })
 
   it('disconnected: Connect attaches, and a 200 ok:false is an ErrorNotice with the gateway detail', async () => {

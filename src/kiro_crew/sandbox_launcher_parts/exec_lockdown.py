@@ -41,6 +41,15 @@ def scrub_env(launch):
     if not launch.keep_session_bus:
         environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
         environ["AT_SPI_BUS_ADDRESS"] = "disabled:"
+    # /tmp is the host's, so a tmux run here would otherwise use the user's own socket
+    # directory (/tmp/tmux-<uid>) and the server $TMUX names: it would join the user's
+    # servers, and the user's later tmux would join one started here. The planned
+    # directory gives it one of its own; without one, it keeps the TMUX_TMPDIR it was
+    # handed.
+    environ.pop("TMUX", None)
+    environ.pop("TMUX_PANE", None)
+    if launch.tmux_tmpdir:
+        environ["TMUX_TMPDIR"] = launch.tmux_tmpdir
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built
     # at, so a passthrough can detect a requested-vs-active tier downgrade.
@@ -365,9 +374,8 @@ def drop_privileges(launch):
             "filter can be applied. The agent would keep CAP_SYS_ADMIN in "
             "this mount namespace and could unmount the credential masks, "
             "so this spawn is refused. To run anyway WITHOUT OS-level "
-            "isolation, set agent.sandbox='off' or "
-            "agent.sandbox_allow_unsandboxed_exec=true in "
-            "~/.kiro/crew/config.json."
+            "isolation, set agent.sandbox='off' in "
+            "%s." % launch.config_file_display
         )
     # CAP_LAST_CAP is 40 on 6.x kernels; 0..63 covers what may come -- dropping a cap that
     # does not exist just returns -1.
@@ -404,10 +412,15 @@ def seccomp_program(machine):
     * 0: LD arch; 1: JEQ expected_arch ? skip 1 : fall through; 2: RET KILL (an
       unexpected arch -- blocks the i386 ``int 0x80`` bypass);
     * 3: LD syscall nr; 4..4+n-1: JEQ deny_i -> DENY;
-    * k = 4+n: JEQ kill_nr ? fall into the arg check : jump ALLOW;
-    * k+1: LD args[0] low 32 bits (seccomp_data offset 16);
-      k+2: JEQ 0xFFFFFFFF ? DENY : fall through;
-    * ALLOW = k+3: RET ALLOW; DENY = k+4: RET ERRNO|EPERM.
+    * k = 4+n .. k+m-1: JEQ kill_j ? the arg check : the next row (the last row jumps
+      ALLOW);
+    * k+m: LD args[0] low 32 bits (seccomp_data offset 16);
+      k+m+1: JEQ 0xFFFFFFFF ? DENY : fall through;
+    * ALLOW = k+m+2: RET ALLOW; DENY = k+m+3: RET ERRNO|EPERM.
+
+    On x86_64 the denied and kill numbers are each listed twice, plain and with the x32
+    bit (0x40000000) set: the x32 ABI reaches the same calls by that number under the
+    same audit arch. aarch64 has one numbering, so m is 1 there.
 
     Only the LOW 32 bits of args[0] are inspected. pid_t is a 32-bit int: the kernel
     truncates the register to 32 bits, so low==0xFFFFFFFF is exactly "pid == -1"
@@ -433,6 +446,11 @@ def seccomp_program(machine):
     if _table is None:
         raise ValueError("no seccomp syscall table for machine %r" % machine)
     _deny_syscalls, _kill_nr = _table
+    _kill_nrs = [_kill_nr]
+    if machine == "x86_64":
+        _X32_SYSCALL_BIT = 0x40000000
+        _deny_syscalls += tuple(_X32_SYSCALL_BIT | _nr for _nr in _deny_syscalls)
+        _kill_nrs.append(_X32_SYSCALL_BIT | _kill_nr)
     _expected_arch = _AUDIT_ARCH_X86_64 if machine == "x86_64" else _AUDIT_ARCH_AARCH64
     _insns = []
     # Load arch: BPF_LD | BPF_W | BPF_ABS, offset=4 (seccomp_data.arch)
@@ -442,16 +460,20 @@ def seccomp_program(machine):
     _insns.append(_struct.pack("<HBBI", _BPF_RET | _BPF_K, 0, 0, _SECCOMP_RET_KILL))
     # Load syscall number: BPF_LD | BPF_W | BPF_ABS, offset=0
     _insns.append(_struct.pack("<HBBI", _BPF_LD | _BPF_W | _BPF_ABS, 0, 0, 0))
-    # For each denied syscall: JEQ -> DENY (at index k+4)
+    # For each denied syscall: JEQ -> DENY (at index k+m+3)
     _n_deny = len(_deny_syscalls)
+    _n_kill = len(_kill_nrs)
     for _i, _nr in enumerate(_deny_syscalls):
-        _jt = (_n_deny - _i - 1) + 4  # jumps to the DENY RET at k+4
+        _jt = (_n_deny - _i - 1) + _n_kill + 3  # jumps to the DENY RET at k+m+3
         _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, _jt, 0, _nr))
-    # k: nr == kill ? fall into arg check : jump to ALLOW (k+3)
-    _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, 0, 2, _kill_nr))
-    # k+1: load args[0] low word (offset 16, little-endian layout)
+    # k..k+m-1: nr == a kill number ? the arg check (k+m) : next row; the last row's
+    # miss jumps to ALLOW (k+m+2)
+    for _j, _nr in enumerate(_kill_nrs):
+        _jt, _jf = _n_kill - _j - 1, (2 if _j == _n_kill - 1 else 0)
+        _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, _jt, _jf, _nr))
+    # k+m: load args[0] low word (offset 16, little-endian layout)
     _insns.append(_struct.pack("<HBBI", _BPF_LD | _BPF_W | _BPF_ABS, 0, 0, 16))
-    # k+2: low == 0xFFFFFFFF (pid -1) ? DENY (skip 1) : fall to ALLOW
+    # k+m+1: low == 0xFFFFFFFF (pid -1) ? DENY (skip 1) : fall to ALLOW
     _insns.append(_struct.pack("<HBBI", _BPF_JMP | _BPF_JEQ | _BPF_K, 1, 0, 0xFFFFFFFF))
     _insns.append(_struct.pack("<HBBI", _BPF_RET | _BPF_K, 0, 0, _SECCOMP_RET_ALLOW))
     _insns.append(_struct.pack("<HBBI", _BPF_RET | _BPF_K, 0, 0, _SECCOMP_RET_ERRNO | _EPERM))
@@ -519,8 +541,8 @@ def install_seccomp(launch):
         # step exists to deny. _inside_kirocrew_sandbox() and the security spec both
         # state that a sandboxed tree is confined "by the outer namespace + seccomp", so
         # a silent skip makes that claim false while every caller still reads the spawn
-        # as isolated. sandbox_level="off" (or agent.sandbox_allow_unsandboxed_exec) is
-        # the explicit opt-out for a host that cannot be confined; a silent one is not.
+        # as isolated. sandbox_level="off" is the explicit opt-out for a host that
+        # cannot be confined; a silent one is not.
         sys.exit(
             "sandbox: BLOCKED — no seccomp syscall table for machine "
             "%r, so the namespace-escape filter (mount/umount2/unshare/"
@@ -528,9 +550,8 @@ def install_seccomp(launch):
             "able to unshare a new namespace and unmount the credential "
             "masks, so this spawn is refused. Supported: x86_64, "
             "aarch64. To run anyway WITHOUT OS-level isolation, set "
-            "agent.sandbox='off' or "
-            "agent.sandbox_allow_unsandboxed_exec=true in "
-            "~/.kiro/crew/config.json." % _machine
+            "agent.sandbox='off' in "
+            "%s." % (_machine, launch.config_file_display)
         )
     _insns = seccomp_program(_machine)
     _prog_bytes = b"".join(_insns)

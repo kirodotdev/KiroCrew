@@ -2,7 +2,7 @@
   "linux/auto/desktop/clean": {
     "blocked": "",
     "capabilities": {
-      "background_input": false,
+      "background_input": true,
       "foreground_input": true,
       "observe_tree": true,
       "screenshot": true,
@@ -11,12 +11,12 @@
     "choice": "auto",
     "driver": {
       "healthy": false,
-      "installed": false,
-      "kind": "upstream",
-      "version": "<pin.DRIVER_VERSION>"
+      "installed": true,
+      "kind": "native",
+      "version": ""
     },
     "limitations": [
-      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
     ],
     "platform": "linux",
     "problem": null,
@@ -24,34 +24,27 @@
       "last_step": ""
     },
     "session": {
-      "detail": "X11 display :97",
+      "cause": "",
+      "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
     "state": "not_configured",
     "steps": [
       {
-        "id": "install",
-        "status": "current"
-      },
-      {
-        "id": "session",
-        "status": "pending"
-      },
-      {
         "id": "verify",
-        "status": "pending"
+        "status": "current"
       },
       {
         "id": "ready",
         "status": "pending"
       }
     ],
-    "user_action": "Install the open-source driver (downloaded from its official release)."
+    "user_action": "Run the desktop check."
   },
   "linux/auto/desktop/installed": {
     "blocked": "",
     "capabilities": {
-      "background_input": false,
+      "background_input": true,
       "foreground_input": true,
       "observe_tree": true,
       "screenshot": true,
@@ -59,13 +52,13 @@
     },
     "choice": "auto",
     "driver": {
-      "healthy": true,
+      "healthy": false,
       "installed": true,
-      "kind": "upstream",
-      "version": "<pin.DRIVER_VERSION>"
+      "kind": "native",
+      "version": ""
     },
     "limitations": [
-      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
     ],
     "platform": "linux",
     "problem": null,
@@ -73,29 +66,22 @@
       "last_step": "verify"
     },
     "session": {
-      "detail": "X11 display :97",
+      "cause": "",
+      "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
-        "id": "install",
-        "status": "done"
-      },
-      {
-        "id": "session",
-        "status": "done"
-      },
-      {
         "id": "verify",
-        "status": "done"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "linux/auto/none/installed": {
     "blocked": "",
@@ -108,66 +94,57 @@
     },
     "choice": "auto",
     "driver": {
-      "healthy": true,
+      "healthy": false,
       "installed": true,
-      "kind": "upstream",
-      "version": "<pin.DRIVER_VERSION>"
+      "kind": "native",
+      "version": ""
     },
     "limitations": [],
     "platform": "linux",
     "problem": {
       "code": "no_desktop_session",
-      "message": "start Kiro Crew from inside a desktop session to use computer use",
+      "message": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY.",
       "recoverable": true
     },
     "progress": {
       "last_step": "verify"
     },
     "session": {
-      "detail": "no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)",
+      "cause": "",
+      "detail": "no X11 display",
       "kind": "none"
     },
     "state": "temporarily_unavailable",
     "steps": [
-      {
-        "id": "install",
-        "status": "done"
-      },
-      {
-        "id": "session",
-        "status": "failed"
-      },
       {
         "id": "verify",
         "status": "pending"
       },
       {
         "id": "ready",
-        "status": "pending"
+        "status": "failed"
       }
     ],
-    "user_action": "start Kiro Crew from inside a desktop session to use computer use"
+    "user_action": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY."
   },
   "linux/auto/wayland/installed": {
     "blocked": "",
     "capabilities": {
       "background_input": false,
-      "foreground_input": true,
+      "foreground_input": false,
       "observe_tree": true,
-      "screenshot": true,
-      "window_capture": true
+      "screenshot": false,
+      "window_capture": false
     },
     "choice": "auto",
     "driver": {
-      "healthy": true,
+      "healthy": false,
       "installed": true,
-      "kind": "upstream",
-      "version": "<pin.DRIVER_VERSION>"
+      "kind": "native",
+      "version": ""
     },
     "limitations": [
-      "GNOME on Wayland: only apps running under XWayland are visible; native Wayland windows are not listed or captured",
-      "background key presses into XWayland windows are not verified on this compositor",
-      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input. The open-source driver captures Xwayland apps: set \"driver\": \"upstream\" in computer_use.json."
     ],
     "platform": "linux",
     "problem": null,
@@ -175,29 +152,22 @@
       "last_step": "verify"
     },
     "session": {
-      "detail": "Wayland (gnome) through XWayland :0",
+      "cause": "",
+      "detail": "Wayland session (DISPLAY :0)",
       "kind": "wayland"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
-        "id": "install",
-        "status": "done"
-      },
-      {
-        "id": "session",
-        "status": "done"
-      },
-      {
         "id": "verify",
-        "status": "done"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "linux/native/desktop/clean": {
     "blocked": "",
@@ -224,6 +194,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
@@ -265,6 +236,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
@@ -308,6 +280,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "no X11 display",
       "kind": "none"
     },
@@ -341,7 +314,7 @@
       "version": ""
     },
     "limitations": [
-      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input. Set the driver to auto to use the open-source driver, which captures Xwayland apps."
+      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input. The open-source driver captures Xwayland apps: set \"driver\": \"upstream\" in computer_use.json."
     ],
     "platform": "linux",
     "problem": null,
@@ -349,6 +322,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Wayland session (DISPLAY :0)",
       "kind": "wayland"
     },
@@ -382,7 +356,8 @@
       "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
-      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background",
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
     ],
     "platform": "linux",
     "problem": null,
@@ -390,6 +365,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97",
       "kind": "x11"
     },
@@ -431,7 +407,8 @@
       "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
-      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background",
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
     ],
     "platform": "linux",
     "problem": null,
@@ -439,6 +416,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "X11 display :97",
       "kind": "x11"
     },
@@ -479,7 +457,9 @@
       "kind": "upstream",
       "version": "<pin.DRIVER_VERSION>"
     },
-    "limitations": [],
+    "limitations": [
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
+    ],
     "platform": "linux",
     "problem": {
       "code": "no_desktop_session",
@@ -490,6 +470,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)",
       "kind": "none"
     },
@@ -533,7 +514,9 @@
     "limitations": [
       "GNOME on Wayland: only apps running under XWayland are visible; native Wayland windows are not listed or captured",
       "background key presses into XWayland windows are not verified on this compositor",
-      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
+      "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background",
+      "With the driver set to auto, Kiro Crew's built-in Linux driver only observes this Wayland session: it reads windows and uses their controls, but sends XWayland apps no key presses or clicks at a point and captures no window. For an X server of its own, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland.",
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
     ],
     "platform": "linux",
     "problem": null,
@@ -541,6 +524,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Wayland (gnome) through XWayland :0",
       "kind": "wayland"
     },
@@ -588,21 +572,22 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/auto/desktop/installed": {
     "blocked": "",
@@ -627,21 +612,22 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/auto/none/installed": {
     "blocked": "",
@@ -670,6 +656,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "nobody_signed_in",
       "detail": "no logged-in macOS desktop session for this user",
       "kind": "none"
     },
@@ -677,7 +664,7 @@
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "pending"
       },
       {
         "id": "ready",
@@ -709,21 +696,22 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/native/desktop/installed": {
     "blocked": "",
@@ -748,21 +736,22 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "macos/native/none/installed": {
     "blocked": "",
@@ -791,6 +780,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "nobody_signed_in",
       "detail": "no logged-in macOS desktop session for this user",
       "kind": "none"
     },
@@ -798,7 +788,7 @@
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "pending"
       },
       {
         "id": "ready",
@@ -827,13 +817,14 @@
     "platform": "macos",
     "problem": {
       "code": "unsupported_platform",
-      "message": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver",
+      "message": "the open-source driver is not offered on macOS and will be removed in a coming release; set the computer-use driver to auto or native to use the built-in macOS driver",
       "recoverable": false
     },
     "progress": {
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
@@ -848,7 +839,7 @@
         "status": "pending"
       }
     ],
-    "user_action": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver"
+    "user_action": "the open-source driver is not offered on macOS and will be removed in a coming release; set the computer-use driver to auto or native to use the built-in macOS driver"
   },
   "macos/upstream/desktop/installed": {
     "blocked": "",
@@ -870,13 +861,14 @@
     "platform": "macos",
     "problem": {
       "code": "unsupported_platform",
-      "message": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver",
+      "message": "the open-source driver is not offered on macOS and will be removed in a coming release; set the computer-use driver to auto or native to use the built-in macOS driver",
       "recoverable": false
     },
     "progress": {
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "macOS desktop session",
       "kind": "aqua"
     },
@@ -891,7 +883,7 @@
         "status": "pending"
       }
     ],
-    "user_action": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver"
+    "user_action": "the open-source driver is not offered on macOS and will be removed in a coming release; set the computer-use driver to auto or native to use the built-in macOS driver"
   },
   "macos/upstream/none/installed": {
     "blocked": "",
@@ -915,13 +907,14 @@
     "platform": "macos",
     "problem": {
       "code": "unsupported_platform",
-      "message": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver",
+      "message": "the open-source driver is not offered on macOS and will be removed in a coming release; set the computer-use driver to auto or native to use the built-in macOS driver",
       "recoverable": false
     },
     "progress": {
       "last_step": "verify"
     },
     "session": {
+      "cause": "nobody_signed_in",
       "detail": "no logged-in macOS desktop session for this user",
       "kind": "none"
     },
@@ -936,7 +929,7 @@
         "status": "pending"
       }
     ],
-    "user_action": "the open-source driver is not offered on macOS yet; set the computer-use driver to auto or native to use the built-in macOS driver"
+    "user_action": "the open-source driver is not offered on macOS and will be removed in a coming release; set the computer-use driver to auto or native to use the built-in macOS driver"
   },
   "unknown/auto/none/clean": {
     "blocked": "",
@@ -965,6 +958,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1008,6 +1002,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1051,6 +1046,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1094,6 +1090,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1137,6 +1134,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1188,6 +1186,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "unsupported operating system",
       "kind": "none"
     },
@@ -1235,6 +1234,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1274,6 +1274,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1317,6 +1318,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Windows Session 0 (a service or a remote shell)",
       "kind": "session0"
     },
@@ -1356,6 +1358,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1395,6 +1398,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1438,6 +1442,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Windows Session 0 (a service or a remote shell)",
       "kind": "session0"
     },
@@ -1471,7 +1476,8 @@
       "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
-      "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead"
+      "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead",
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
     ],
     "platform": "windows",
     "problem": null,
@@ -1479,6 +1485,7 @@
       "last_step": ""
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1520,7 +1527,8 @@
       "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
-      "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead"
+      "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead",
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
     ],
     "platform": "windows",
     "problem": null,
@@ -1528,6 +1536,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "interactive Windows session 1",
       "kind": "windows_interactive"
     },
@@ -1568,7 +1577,9 @@
       "kind": "upstream",
       "version": "<pin.DRIVER_VERSION>"
     },
-    "limitations": [],
+    "limitations": [
+      "the open-source driver will be removed in a coming release: set the computer-use driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
+    ],
     "platform": "windows",
     "problem": {
       "code": "no_desktop_session",
@@ -1579,6 +1590,7 @@
       "last_step": "verify"
     },
     "session": {
+      "cause": "",
       "detail": "Windows Session 0 (a service or a remote shell)",
       "kind": "session0"
     },

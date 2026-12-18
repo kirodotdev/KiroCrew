@@ -131,16 +131,19 @@ def _reset_light_wait_resumed():
 
 @per_test_guard
 def _reset_live_broker_manager():
-    """Start each test with no broker manager published in ``live_manager._LIVE_MANAGER``.
+    """Start each test with no ``live_manager._LIVE_MANAGER`` and no ``_BOOT_APPLY`` hold.
 
     The broker publishes its manager there for the KAS readiness barrier; one a test
-    published would answer the next test's spawn-gate reads.
+    published would answer the next test's spawn-gate reads. A hold a test's boot took
+    and never released would make the next test's background chat starts wait.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.mcp_gateway.live_manager")
         if module is not None:
             module.set_live_manager(None)
+            # A boot a test ran takes the hold on background chat starts.
+            module._BOOT_APPLY = None
 
     clear()
     try:
@@ -302,7 +305,7 @@ def _cold_registry_loopback():
         site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
         if site is not None:
             site._BRIDGES.clear()
-            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = site._REBIND = None
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = site._REBIND = site._GUARD = None
             site._WEB_PORT = 0
 
     clear()

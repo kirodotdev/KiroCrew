@@ -480,7 +480,7 @@ async def api_crew_turn(request: web.Request) -> web.StreamResponse:
     )
     from kiro_crew.shared_crew.turn_gate import capacity_note, run_admitted
 
-    denied = _guard(request, "crew_turn")
+    denied = await _guard(request, "crew_turn")
     if denied is not None:
         return denied
     # Owner-only, the same bar as the proxy and the capability reads: this runs

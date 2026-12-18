@@ -996,6 +996,58 @@ async def test_an_undo_stopped_part_way_names_only_the_copies_still_there(
     assert _line(alice_chat).get("status") != "undone"
 
 
+@pytest.mark.asyncio
+async def test_an_undo_that_keeps_an_edited_copy_keeps_the_line(env, card_store, alice_chat):
+    rec = await _sent(env, card_store)
+    alice = env.tiers["member-alice"]
+    assert alice.set_semantic("project.db", "postgres 15", 0.8, "user_explicit") is None
+    await _undo(env, card_store, rec)
+    job_id = rec["plan"]["undo"][0]["body"]["job_id"]
+    undo = jobs.get(alice, job_id)["undo"]
+    assert (undo["forgot"], undo["kept"]) == (1, 1)
+    # The edited copy is still in alice's memory, so the line saying it arrived is true.
+    assert (await asyncio.to_thread(_alice_keys, env)) == {"project.db"}
+    assert _line(alice_chat).get("status") != "undone"
+
+
+@pytest.mark.asyncio
+async def test_an_undo_that_stopped_before_the_edited_copies_keeps_the_line(
+    env, card_store, alice_chat, monkeypatch
+):
+    rec = await _sent(env, card_store)
+    alice = env.tiers["member-alice"]
+    assert alice.set_semantic("project.db", "postgres 15", 0.8, "user_explicit") is None
+    assert alice.set_semantic("project.ci", "github actions", 0.6, "user_explicit") is None
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the undo step keeps failing")
+
+    monkeypatch.setattr(scheduler, "undo_steps", broken)
+    await _undo(env, card_store, rec)
+    job_id = rec["plan"]["undo"][0]["body"]["job_id"]
+    assert jobs.header(alice, job_id)["phase"] == "undo_ended"
+    # The undo reached neither copy, and neither is as the job wrote it: both are still there.
+    undo = jobs.get(alice, job_id)["undo"]
+    assert (undo["forgot"], undo["kept"], undo["left"]) == (0, 0, 2)
+    assert (await asyncio.to_thread(_alice_keys, env)) == {"project.db", "project.ci"}
+    assert _line(alice_chat).get("status") != "undone"
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_receiver_wrote_again_after_deleting_its_copy_does_not_keep_the_line(
+    env, card_store, alice_chat
+):
+    rec = await _sent(env, card_store)
+    alice = env.tiers["member-alice"]
+    assert alice.delete_semantic("project.ci", "user_explicit")
+    assert alice.set_semantic("project.ci", "circleci", 0.6, "user_explicit") is None
+    await _undo(env, card_store, rec)
+    # The undo forgets project.db and leaves project.ci, alice's own fact now and
+    # not the copy: none of the copies is left, so the line saying they arrived goes.
+    assert (await asyncio.to_thread(_alice_keys, env)) == {"project.ci"}
+    assert _line(alice_chat).get("status") == "undone"
+
+
 # ── the card says when its copy ended short ──
 
 

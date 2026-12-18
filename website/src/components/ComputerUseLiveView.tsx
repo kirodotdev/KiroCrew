@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppWindow, Maximize2, Minimize2, Minus, X } from 'lucide-react'
 
-import { useComputerUseFrame, COMPUTER_USE_FRAME_EVENT } from '../hooks/useComputerUseFrame'
+import { useComputerUseFrame, COMPUTER_USE_FRAME_EVENT, type ComputerUseFrameDetail } from '../hooks/useComputerUseFrame'
+import {
+  useComputerUseLive,
+  type ComputerUseLiveStatus,
+  type ComputerUseLiveView as LiveViewState,
+} from '../hooks/useComputerUseLive'
 import { safeSetItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
@@ -15,13 +20,27 @@ import { fmtTimeNumeric } from '../i18n/format'
  * looking at (a cloud Mac, a session reached over the reverse SSH tunnel, or just
  * another Space), so this panel is the window onto what the agent actually sees.
  *
- * It renders **relayed** frames only: each one is the downscaled JPEG the agent's
- * own `computer_get_state` call already captured and already received. Nothing
- * here requests a capture, so opening the panel cannot make the agent screenshot
- * anything, and the gateway drops a frame entirely when the window held a
+ * By default it renders **relayed** frames only: each one is the downscaled JPEG
+ * the agent's own `computer_get_state` call already captured and already
+ * received, and the gateway drops a frame entirely when the window held a
  * password field or when the governance ceiling denies the `screenshot`
  * observation channel. "No frames" is therefore a normal state, not a fault, and
  * the empty body says so.
+ *
+ * With the owner's live view on (`computer_use.live.enabled`, off by default),
+ * the open panel also asks the gateway to stream the window the agent drives
+ * (`useComputerUseLive`) and paints that stream on a canvas instead. When the stream
+ * pauses or ends, the last live frame and its time stay on the canvas, also while
+ * the tab is hidden, and only a relayed screenshot newer than that frame takes its
+ * place. Collapsing the panel drops that frame with its canvas: opened again, the
+ * panel shows the relayed screenshot until the next live frame paints. Collapsing or
+ * closing the panel, or hiding the tab, ends the stream.
+ *
+ * The JSX reads the picture and every caption (the header's app, the footer's time
+ * and line, the dot) from one pure function, `panelCaption`, over which picture is
+ * shown and the live frame painted, so no caption can name a picture the panel does
+ * not show. While no stream runs it reads exactly as the panel does with the live
+ * view off.
  *
  * Lifecycle: `hidden` → (first frame) `open` ⇄ `chip`. There is no toolbar
  * button — activity reveals it and the header dismisses it.
@@ -100,6 +119,104 @@ const GRIP_LABEL_KEY: Record<Grip, string> = {
   ne: 'components.computerUseLiveView.resize_live_desktop_view_top_right',
   sw: 'components.computerUseLiveView.resize_live_desktop_view_bottom_left',
   se: 'components.computerUseLiveView.resize_live_desktop_view_bottom_right',
+}
+
+/**
+ * Catalog KEY for each live stream reason, by the same rule as GRIP_LABEL_KEY.
+ * `not_watched` has none: the panel itself ended that stream, and the footer
+ * names what it shows instead. A reason outside the closed set reads `other`.
+ */
+const LIVE_REASON_KEY: Record<Exclude<NonNullable<ComputerUseLiveStatus['reason']>, 'not_watched'>, string> = {
+  secure_field: 'components.computerUseLive.reason_secure_field',
+  walk_incomplete: 'components.computerUseLive.reason_walk_incomplete',
+  window_unavailable: 'components.computerUseLive.reason_window_unavailable',
+  minimized: 'components.computerUseLive.reason_minimized',
+  blank: 'components.computerUseLive.reason_blank',
+  denied_app: 'components.computerUseLive.reason_denied_app',
+  observation_withheld: 'components.computerUseLive.reason_observation_withheld',
+  no_desktop_session: 'components.computerUseLive.reason_no_desktop_session',
+  screen_locked: 'components.computerUseLive.reason_screen_locked',
+  not_responding: 'components.computerUseLive.reason_not_responding',
+  not_driving: 'components.computerUseLive.reason_not_driving',
+  consent_pending: 'components.computerUseLive.reason_consent_pending',
+  stalled: 'components.computerUseLive.reason_stalled',
+  busy: 'components.computerUseLive.reason_busy',
+  disabled: 'components.computerUseLive.reason_disabled',
+  live_off: 'components.computerUseLive.reason_live_off',
+  unsupported: 'components.computerUseLive.reason_unsupported',
+  other: 'components.computerUseLive.reason_other',
+}
+
+/** Wider than this, the footer of a panel with no stream says where its pictures come from. */
+const RELAY_LINE_MIN_WIDTH = 420
+
+/** The relayed screenshot's state, from `useComputerUseFrame`. */
+export interface RelayedPicture {
+  frame: string | null
+  lastTs: number | null
+  appName: string | null
+}
+
+/** The picture the panel shows and every caption that names it. */
+export interface PanelCaption {
+  /** True when the canvas shows the painted live frame; else the relayed screenshot, or nothing yet. */
+  canvas: boolean
+  /** The app the header names, or null when the picture names none. */
+  app: string | null
+  /** When the picture shown was taken, for the footer; null while live and before any picture. */
+  at: number | null
+  /** The footer's line. */
+  line: string
+  /** Whether the dot pulses. */
+  pulse: boolean
+}
+
+/** Why the stream paused or ended, as catalog text; null while live, with no reason, or
+ *  for `not_watched`, which the panel itself caused. */
+function reasonLine(status: ComputerUseLiveStatus | null): string | null {
+  if (!status || status.state === 'live' || !status.reason || status.reason === 'not_watched') return null
+  return i18nT(LIVE_REASON_KEY[status.reason])
+}
+
+/**
+ * The one choice of picture, and every caption from it. The canvas keeps the painted
+ * live frame until a relayed screenshot newer than it arrives, and while its stream is
+ * live it stays over any relayed one; the header's app and the footer's time are then
+ * that frame's, else the relayed screenshot's. With no stream at all (`live.status`
+ * null) the panel under the relay reads exactly as it does with the live view off. A
+ * stream that has not painted keeps the dot still, so the dot pulses only over a picture
+ * that is live: the stream's frame, or the relay while no stream runs.
+ */
+export function panelCaption(live: LiveViewState, relay: RelayedPicture, wide: boolean): PanelCaption {
+  const relayNewer = relay.lastTs !== null && live.paintedAt !== null && relay.lastTs > live.paintedAt
+  if (live.paintedAt !== null && (live.live || !relayNewer)) {
+    return {
+      canvas: true,
+      app: live.app,
+      at: live.live ? null : live.paintedAt,
+      line: live.live
+        ? i18nT('components.computerUseLive.live')
+        : reasonLine(live.status) ?? i18nT('components.computerUseLive.last_screenshot'),
+      pulse: live.live,
+    }
+  }
+  const shown = { canvas: false, app: relay.appName, at: relay.frame !== null ? relay.lastTs : null }
+  if (live.status === null) {
+    return {
+      ...shown,
+      line: wide
+        ? i18nT('components.computerUseLiveView.read_only_relayed_from_the_agent_s_own_screensho')
+        : i18nT('components.computerUseLiveView.read_only'),
+      pulse: relay.frame !== null,
+    }
+  }
+  return {
+    ...shown,
+    line: reasonLine(live.status) ?? (relay.frame !== null
+      ? i18nT('components.computerUseLive.last_screenshot')
+      : i18nT('components.computerUseLiveView.read_only')),
+    pulse: false,
+  }
 }
 
 const between = (low: number, value: number, high: number): number =>
@@ -195,10 +312,14 @@ interface Gesture {
   grip: Grip | null
 }
 
-export default function ComputerUseLiveView() {
-  const [phase, setPhase] = useState<Phase>('hidden')
+export default function ComputerUseLiveView({ seed }: { seed?: ComputerUseFrameDetail | null } = {}) {
+  // Mounted by the event that first needed it (`LazyComputerUseLiveView`): a
+  // frame, or the toggle (`null`), so it opens at once on that event.
+  const [phase, setPhase] = useState<Phase>(seed !== undefined ? 'open' : 'hidden')
   const [box, setBox] = useState<Box>(() => dockBox(storedSize()))
-  const { frame, lastTs, sessionKey, sessionName, appName } = useComputerUseFrame()
+  const { frame, lastTs, sessionKey, sessionName, appName } = useComputerUseFrame(seed)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const live = useComputerUseLive(sessionKey, phase === 'open', canvasRef)
   const gestureRef = useRef<Gesture | null>(null)
   // Session whose view the operator explicitly closed. Its further frames must
   // not re-open the panel; a different session clears it (see the frame effect).
@@ -314,10 +435,12 @@ export default function ComputerUseLiveView() {
 
   if (phase === 'hidden') return null
 
+  const caption = panelCaption(live, { frame, lastTs, appName }, box.width > RELAY_LINE_MIN_WIDTH)
   const liveDot = (
     <span
-      className={`inline-block w-1.5 h-1.5 rounded-full ${frame ? 'animate-pulse' : ''}`}
-      style={{ backgroundColor: frame ? 'var(--ok)' : 'var(--muted)' }}
+      className={`inline-block w-1.5 h-1.5 rounded-full ${caption.pulse ? 'animate-pulse' : ''}`}
+      style={{ backgroundColor: caption.pulse ? 'var(--ok)' : 'var(--muted)' }}
+      data-testid="cu-live-dot"
       aria-hidden
     />
   )
@@ -337,8 +460,8 @@ export default function ComputerUseLiveView() {
     )
   }
 
-  const headerLabel = appName
-    ? i18nT('components.computerUseLiveView.desktop_app', { name: appName })
+  const headerLabel = caption.app
+    ? i18nT('components.computerUseLiveView.desktop_app', { name: caption.app })
     : i18nT('components.computerUseLiveView.desktop_live')
 
   return (
@@ -421,7 +544,14 @@ export default function ComputerUseLiveView() {
       </header>
 
       <div className="relative bg-black flex-1 min-h-0 flex items-center justify-center">
-        {frame ? (
+        {/* Mounted while the panel is open so a live frame can paint; shown once one has. */}
+        <canvas
+          ref={canvasRef}
+          aria-label={i18nT('components.computerUseLiveView.live_desktop_view')}
+          data-testid="cu-live-canvas"
+          className={caption.canvas ? 'max-w-full max-h-full object-contain' : 'hidden'}
+        />
+        {caption.canvas ? null : frame ? (
           <img
             src={frame}
             alt={i18nT('components.computerUseLiveView.live_desktop_view')}
@@ -438,13 +568,11 @@ export default function ComputerUseLiveView() {
       </div>
 
       <footer className="px-3 py-1.5 border-t border-border text-[11px] text-muted flex items-center justify-between gap-2">
-        <span className="truncate">
-          {box.width > 420
-            ? i18nT('components.computerUseLiveView.read_only_relayed_from_the_agent_s_own_screensho')
-            : i18nT('components.computerUseLiveView.read_only')}
+        <span className="truncate" data-testid="cu-live-status" title={caption.line}>
+          {caption.line}
         </span>
-        {lastTs && (
-          <span className="shrink-0">{i18nT('components.computerUseLiveView.updated')} {fmtTimeNumeric(lastTs)}</span>
+        {caption.at !== null && (
+          <span className="shrink-0" data-testid="cu-live-time">{i18nT('components.computerUseLiveView.updated')} {fmtTimeNumeric(caption.at)}</span>
         )}
       </footer>
     </div>

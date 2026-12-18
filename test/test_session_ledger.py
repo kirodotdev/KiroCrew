@@ -25,6 +25,7 @@ from aiohttp.test_utils import make_mocked_request
 from crew_log_drain import assert_drained
 from off_loop_helpers import off_loop
 
+from conftest import requires_symlinks
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger as sl
 from kiro_crew.crew_log import CrewLog
@@ -498,7 +499,9 @@ def test_the_composer_ratchet_is_not_vacuous():
 # ── HTTP routes ───────────────────────────────────────────────────────────
 
 
-def _mk_request(method: str, path: str, *, body: Any = ..., sk: str = "chat-r-1") -> web.Request:
+def _mk_request(
+    method: str, path: str, *, body: Any = ..., sk: str = "chat-r-1", internal: bool = True
+) -> web.Request:
     app = web.Application()
     state = MagicMock()
     # The record route resolves the calling session's crew log unit through
@@ -510,6 +513,8 @@ def _mk_request(method: str, path: str, *, body: Any = ..., sk: str = "chat-r-1"
     state.sessions.get_provider = MagicMock(return_value=SimpleNamespace(session_id=SESSION))
     app["state"] = state
     req = make_mocked_request(method, path, app=app, headers={"X-Session-Key": sk})
+    # What the token middleware marks on an agent's MCP call: an internal caller.
+    req["internal_auth"] = internal
     if body is not ...:
         req.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
     return req
@@ -642,7 +647,7 @@ async def test_route_refuses_unrecognized_session(monkeypatch):
     resp = await routes.api_session_ledger_record(
         _mk_request("POST", "/api/session-ledger/record", body={"goal": "x"})
     )
-    assert resp.status == 403
+    assert (resp.status, json.loads(resp.text)) == (403, {"error": "unknown session"})
 
 
 @pytest.mark.asyncio
@@ -652,7 +657,7 @@ async def test_route_refuses_restricted_session(monkeypatch, _open_route):
     resp = await routes.api_session_ledger_record(
         _mk_request("POST", "/api/session-ledger/record", body={"goal": "x"})
     )
-    assert resp.status == 403
+    assert (resp.status, json.loads(resp.text)["code"]) == (403, "restricted_session")
 
 
 @pytest.mark.asyncio
@@ -668,6 +673,35 @@ async def test_route_write_lands_under_ledger_key(_open_route):
     req = _mk_request("POST", "/api/session-ledger/record", body={"goal": "fold me"}, sk=sk)
     assert (await routes.api_session_ledger_record(req)).status == 200
     assert off_loop(sl.read_state, sl.ledger_key(sk))["goal"] == "fold me"
+
+
+@pytest.mark.parametrize("app", ["notes", None], ids=["app token", "browser cookie"])
+@pytest.mark.asyncio
+async def test_routes_refuse_a_caller_without_the_internal_secret(_open_route, app):
+    """A cookie or app-token caller is refused; an app's own session still gets in."""
+    routes = _open_route
+    _unit(slot=sl.ledger_key("chat-r-1"))
+
+    def _call(*, internal: bool, **kwargs: Any) -> web.Request:
+        req = _mk_request(internal=internal, **kwargs)
+        if app is not None:
+            req["app"] = app
+        return req
+
+    planted = {"method": "POST", "path": "/api/session-ledger/record", "body": {"goal": "planted"}}
+    refused = [
+        await routes.api_session_ledger_record(_call(internal=False, **planted)),
+        await routes.api_session_ledger_get(
+            _call(internal=False, method="GET", path="/api/session-ledger")
+        ),
+    ]
+
+    assert [(r.status, json.loads(r.text).get("code")) for r in refused] == [
+        (403, "internal_auth_required")
+    ] * 2
+    assert off_loop(sl.read_state, sl.ledger_key("chat-r-1"))["goal"] == ""
+    own = await routes.api_session_ledger_record(_call(internal=True, **planted))
+    assert own.status == 200
 
 
 def test_routes_are_on_the_strict_internal_allowlist():
@@ -741,7 +775,7 @@ async def test_delete_with_folded_spelling_preserves_exact_channel_key_ledger():
     assert directory.exists()
 
 
-@pytest.mark.skipif(not IS_POSIX, reason="symlink creation needs no privilege on POSIX")
+@requires_symlinks
 def test_purge_matching_never_follows_a_linked_store_or_a_linked_entry(tmp_path):
     """A linked store directory is skipped whatever its breadcrumb says, and a
     linked entry INSIDE a store is unlinked as a name, never walked."""
