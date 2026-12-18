@@ -1030,40 +1030,6 @@ async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkey
     assert _granted(records) == () and delivered == []
 
 
-async def test_two_grants_in_parallel_lose_neither_decision(records, delivered, monkeypatch):
-    import asyncio
-    import threading
-
-    item_id = _open_item()
-    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
-    b_done = threading.Event()
-    real = grant._grant_record
-
-    def ordered(session_key, slot, names, granter):
-        # A reads first and waits here until B has written its decide.
-        if names == ["puppeteer"]:
-            assert b_done.wait(10)
-        return real(session_key, slot, names, granter)
-
-    monkeypatch.setattr(grant, "_grant_record", ordered)
-
-    async def b_then_signal():
-        out = await _grant({"item_id": item_id, "servers": ["slack"]})
-        b_done.set()
-        return out
-
-    a, b = await asyncio.gather(
-        _grant({"item_id": item_id, "servers": ["puppeteer"]}), b_then_signal()
-    )
-
-    assert b[0] == 200 and b[1]["servers_added"] == ["slack"], b
-    assert a[0] == 409 and a[1]["code"] == grant.ITEM_CHANGED, a
-    decision = wl.read_work_item(CONDUCTOR, item_id).decision
-    assert decision.startswith(grant.granted_text(["slack"]))
-    assert "Earlier decision: D0" in decision
-    assert _granted(records) == ("slack",)
-
-
 async def test_a_single_grant_still_quotes_the_decision_it_read(records, delivered):
     item_id = _open_item()
     wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
@@ -1075,95 +1041,96 @@ async def test_a_single_grant_still_quotes_the_decision_it_read(records, deliver
     assert decision == grant.granted_text(["puppeteer"]) + "\n\nEarlier decision: D0"
 
 
-def _ordered_records(monkeypatch, plan: dict) -> None:
-    """Grant of ``names[0]`` waits on ``before``, writes its record, sets ``recorded``,
-    then waits on ``after``: each a ``threading.Event`` or ``None``."""
-    real = grant._grant_record
+def _meet_after_record(monkeypatch, records: _Records, order: list[str]) -> None:
+    """Let *parties* grants meet after their record write and again inside a rollback,
+    between its re-read and its write, so unserialized grants interleave there. A
+    barrier that times out (grants run one at a time) lets each through alone."""
+    import threading
 
-    def ordered(session_key, slot, names, granter):
-        before, recorded, after = plan.get(names[0], (None, None, None))
-        assert before is None or before.wait(10)
-        out = real(session_key, slot, names, granter)
-        if recorded is not None:
-            recorded.set()
-        assert after is None or after.wait(10)
+    after_record = threading.Barrier(len(order), timeout=1)
+    recorded = {name: threading.Event() for name in order}
+    in_rollback = threading.Barrier(2, timeout=1)
+    real_grant, real_read, real_restore = grant._grant_record, records.read, grant._restore_record
+    rolling_back = threading.local()
+
+    def meet(barrier: Any) -> None:
+        try:
+            barrier.wait()
+        except threading.BrokenBarrierError:
+            pass
+
+    def gated_grant(session_key, slot, names, granter):
+        # Record writes in *order*, each after the one before it (or alone, on a timeout).
+        i = order.index("+".join(names))
+        if i:
+            recorded[order[i - 1]].wait(1)
+        out = real_grant(session_key, slot, names, granter)
+        recorded[order[i]].set()
+        meet(after_record)
         return out
 
-    monkeypatch.setattr(grant, "_grant_record", ordered)
+    def gated_read(key: str, **kw: Any):
+        out = real_read(key, **kw)
+        if getattr(rolling_back, "on", False):
+            meet(in_rollback)
+        return out
+
+    def gated_restore(*a: Any) -> None:
+        rolling_back.on = True
+        try:
+            real_restore(*a)
+        finally:
+            rolling_back.on = False
+
+    monkeypatch.setattr(grant, "_grant_record", gated_grant)
+    monkeypatch.setattr(execution_context, "read_session_execution", gated_read)
+    monkeypatch.setattr(grant, "_restore_record", gated_restore)
 
 
-async def _grant_then(body: dict, done: Any):
-    out = await _grant(body)
-    done.set()
-    return out
-
-
-async def test_a_refused_grant_takes_back_only_its_own_names(records, delivered, monkeypatch):
-    import asyncio
-    import threading
-
-    item_id = _open_item()
-    a_rec, b_done = threading.Event(), threading.Event()
-    # A writes {p}; B writes {p, s} and decides first; A's decide is refused.
-    _ordered_records(
-        monkeypatch, {"puppeteer": (None, a_rec, b_done), "slack": (a_rec, None, None)}
-    )
-
-    a, b = await asyncio.gather(
-        _grant({"item_id": item_id, "servers": ["puppeteer"]}),
-        _grant_then({"item_id": item_id, "servers": ["slack"]}, b_done),
-    )
-
-    assert b[0] == 200 and a[0] == 409 and a[1]["code"] == grant.ITEM_CHANGED, (a, b)
-    assert _granted(records) == ("slack",)
-    assert [n for _k, _b, n in delivered] == [grant.granted_text(["slack"])]
-
-    monkeypatch.setattr(grant, "_grant_record", _REAL_GRANT_RECORD)
-    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
-
-    assert status == 200 and body["servers_added"] == ["puppeteer"], body
-    assert _granted(records) == ("puppeteer", "slack")
-    assert delivered[-1][2] == grant.granted_text(["puppeteer"])
-
-
-async def test_three_grants_at_once_keep_only_the_one_that_landed(records, delivered, monkeypatch):
-    import asyncio
-    import threading
-
+def _with_github(monkeypatch) -> None:
+    # One live worker for every call: ``_grant`` swaps it per call, which races here.
+    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(), WORKER_KEY))
     spec = _spec()
     spec["mcpServers"]["github"] = {}
     spec["tools"].append("@github")
     monkeypatch.setattr(worker_mcp_servers, "_child_spec", lambda *a, **_k: spec)
+
+
+async def _call(body: dict[str, Any]):
+    resp = await grant.api_work_grant_mcp(_req(body))
+    return resp.status, json.loads(resp.text)
+
+
+async def test_three_grants_on_one_worker_run_one_at_a_time(records, delivered, monkeypatch):
+    import asyncio
+
+    _with_github(monkeypatch)
     item_id = _open_item()
-    a_rec, c_rec, b_done, a_done = (threading.Event() for _ in range(4))
-    # A writes {p}, C writes {c, p}, B writes all three and decides; A then C refuse.
-    _ordered_records(
-        monkeypatch,
-        {
-            "puppeteer": (None, a_rec, b_done),
-            "github": (a_rec, c_rec, a_done),
-            "slack": (c_rec, None, None),
-        },
+    _meet_after_record(monkeypatch, records, ["puppeteer", "github", "slack"])
+
+    out = await asyncio.gather(
+        *(_call({"item_id": item_id, "servers": [n]}) for n in ("puppeteer", "slack", "github"))
     )
 
-    a, b, c = await asyncio.gather(
-        _grant_then({"item_id": item_id, "servers": ["puppeteer"]}, a_done),
-        _grant_then({"item_id": item_id, "servers": ["slack"]}, b_done),
-        _grant({"item_id": item_id, "servers": ["github"]}),
-    )
-
-    assert b[0] == 200, b
-    assert (a[0], a[1].get("code"), c[0], c[1].get("code")) == (
-        409,
-        grant.ITEM_CHANGED,
-        409,
-        grant.ITEM_CHANGED,
-    ), (a, c)
-    assert _granted(records) == ("slack",)
-    assert [n for _k, _b, n in delivered] == [grant.granted_text(["slack"])]
-
-    monkeypatch.setattr(grant, "_grant_record", _REAL_GRANT_RECORD)
-    for name in ("puppeteer", "github"):
-        status, body = await _grant({"item_id": item_id, "servers": [name]})
-        assert status == 200 and body["servers_added"] == [name], body
+    assert [status for status, _ in out] == [200, 200, 200], out
     assert _granted(records) == ("github", "puppeteer", "slack")
+    told = sorted(n for _k, _b, n in delivered)
+    assert told == sorted(grant.granted_text([n]) for n in ("puppeteer", "slack", "github"))
+
+
+async def test_four_overlapping_grants_each_name_told_once(records, delivered, monkeypatch):
+    import asyncio
+
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    asks = (["puppeteer"], ["slack"], ["puppeteer", "github"], ["slack", "github"])
+    _meet_after_record(monkeypatch, records, ["+".join(n) for n in asks])
+
+    out = await asyncio.gather(*(_call({"item_id": item_id, "servers": n}) for n in asks))
+
+    assert [status for status, _ in out] == [200] * 4, out
+    added = [n for _s, body in out for n in body["servers_added"]]
+    assert sorted(added) == ["github", "puppeteer", "slack"], out
+    assert _granted(records) == ("github", "puppeteer", "slack")
+    told = [n for _k, _b, text in delivered for n in ("github", "puppeteer", "slack") if n in text]
+    assert sorted(told) == ["github", "puppeteer", "slack"], delivered
