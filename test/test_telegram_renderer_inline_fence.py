@@ -9,7 +9,7 @@ import pytest
 
 from kiro_crew.telegram.renderer import _default_redactor, _md_to_telegram_html, _strip_md
 from kiro_crew.telegram.renderer_display import _display_safe
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 
 def test_one_line_triple_backtick_span_keeps_its_text() -> None:
@@ -84,5 +84,17 @@ def test_a_backtick_inside_a_span_does_not_let_the_fallback_join_a_split_key() -
 
 def test_a_nested_span_shows_no_backtick_the_screen_readings_drop() -> None:
     assert "`" not in _on_screen("a ` ```js``` ` b")
-    secret = github_classic()
-    assert secret not in _on_screen(f"` ```{secret[:12]}``` {secret[12:]}`")
+
+
+def test_a_body_backtick_in_a_nested_span_cannot_guard_a_split_key() -> None:
+    """The screen's readings drop every backtick, so none of them sees one before the key.
+
+    A Discord-shaped key split by the fence closer reads whole on screen, behind the
+    letter that precedes the body backtick. A backtick left in the HTML would be the
+    non-token character that a guarded rule needs, in a form no reading scans.
+    """
+    key = f"M{synth(24)}.{synth(6)}.{synth(27)}"
+    source = f"` ```a`{key[:10]}```{key[10:]}`"
+    shown = _on_screen(source)
+    assert "`" not in shown
+    assert shown[shown.index(key) - 1].isalnum()

@@ -353,7 +353,10 @@ def _md_to_telegram_html(text: str) -> str:
             if not inner:
                 return ""
             marker = _keep(f"<code>{html.escape(inner)}</code>")
-            span_sources[marker] = inner  # an inline span around it shows the text the screen reads
+            # An inline span around it shows the text the screen reads. The canonical
+            # reading drops every backtick, so a body backtick is dropped here too: kept,
+            # it could show a key whole that no reading scans whole.
+            span_sources[marker] = inner.replace("`", "")
             return marker
         return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
 
