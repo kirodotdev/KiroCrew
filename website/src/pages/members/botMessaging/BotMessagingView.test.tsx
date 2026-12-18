@@ -78,6 +78,23 @@ describe('Bot messaging channel pane', () => {
     expect((screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement).value).toBe('@momo ')
   })
 
+  it('a mention picked after the caret moved off its @ query leaves the draft alone', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('Hey @Mo')
+    const list = await screen.findByTestId('bot-messaging-autocomplete')
+    // Home moved the caret with no event the list heard.
+    box.setSelectionRange(0, 0)
+    fireEvent.click(within(list).getByText('Momo Helper'))
+    expect(box.value).toBe('Hey @Mo')
+    expect(screen.queryByTestId('bot-messaging-autocomplete')).toBeNull()
+    // A caret moved back to the query's end reopens it, and the pick completes it.
+    box.setSelectionRange(7, 7)
+    fireEvent.select(box)
+    fireEvent.click(within(await screen.findByTestId('bot-messaging-autocomplete')).getByText('Momo Helper'))
+    expect(box.value).toBe('Hey @momo ')
+  })
+
   it('a failed send keeps the draft and says so; a later send clears it', async () => {
     const post = vi.spyOn(botMessagingApi, 'postMessage').mockRejectedValueOnce(new Error('offline'))
     renderPane()

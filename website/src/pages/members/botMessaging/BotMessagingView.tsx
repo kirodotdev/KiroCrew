@@ -245,7 +245,14 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const pick = (id: string) => {
     const el = ref.current
     const caret = el?.selectionStart ?? text.length
-    const start = text.lastIndexOf('@', caret - 1)
+    // Only an @ query that ends at the caret is completed: the caret may have moved
+    // since the list opened, and then there is nothing to replace.
+    const at = text.slice(0, caret).match(/@([a-z0-9_-]*)$/i)
+    if (!at) {
+      setQuery(null)
+      return
+    }
+    const start = caret - at[0].length
     // The id, not the name: the server finds a mention by the Bot's id, and a
     // mentions-only Bot hears nothing else.
     const next = `${text.slice(0, start)}@${id} ${text.slice(caret)}`
@@ -308,6 +315,8 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           data-testid="bot-messaging-input"
           {...ime.bindComposition<HTMLTextAreaElement>()}
           onChange={e => { setText(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
+          // A caret moved by a key or a click asks the list again.
+          onSelect={e => readQuery(e.currentTarget.value, e.currentTarget.selectionStart)}
           onKeyDown={e => {
             if (matches.length > 0) {
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
