@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { refocusWindow } from './focusBarrier'
+import { i18nT } from '../i18n/t'
 
 const H = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
@@ -245,6 +246,24 @@ describe('with an app picked', () => {
     expect(onOpenTerminal).not.toHaveBeenCalled()
   })
 
+  it('names no desktop-app step when the window may not launch apps for another reason', async () => {
+    installBridge()
+    pick('kitty')
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ code: 'owner_only' }),
+    })
+    const { onOpenTerminal, onExternalTerminalFailed } = mount()
+    openProjectActions()
+    fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
+    await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
+    expect(onExternalTerminalFailed).toHaveBeenCalledWith({
+      message: i18nT('pages.chat.filesHome.external_terminal_fell_back_no_access'),
+      offerSettings: false,
+    })
+  })
+
   it('falls back to the integrated terminal when the gateway refuses', async () => {
     installBridge()
     pick('kitty')
@@ -259,7 +278,7 @@ describe('with an app picked', () => {
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(bridge!.open).not.toHaveBeenCalled()
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: "This window can't open apps on this computer, so the built-in terminal opened in a new tab instead.",
+      message: 'This window cannot open apps on this computer. Use the desktop app on the computer that runs this crew.',
       offerSettings: false,
     })
   })
@@ -273,7 +292,7 @@ describe('with an app picked', () => {
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(bridge!.open).toHaveBeenCalledWith(GRANT)
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: "kitty didn't start, so the built-in terminal opened in a new tab instead.",
+      message: 'kitty did not open. Choose Open in kitty on the Files tab to try again.',
       offerSettings: false,
     })
   })
@@ -291,7 +310,7 @@ describe('with an app picked', () => {
     fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: 'kitty was turned off in Settings after this menu opened, so the built-in terminal opened in a new tab instead. To use it, pick it again in Settings → Display → Terminal.',
+      message: 'kitty was turned off in Settings after this menu opened. Pick it again in Settings → Display → Terminal.',
       offerSettings: true,
     })
   })
@@ -305,7 +324,7 @@ describe('with an app picked', () => {
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(bridge!.open).toHaveBeenCalledWith(GRANT)
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: 'kitty is no longer installed on this computer, so the built-in terminal opened in a new tab instead. Install it again, or pick another app in Settings → Display → Terminal.',
+      message: 'kitty is no longer installed on this computer. Install it again, or pick another app in Settings → Display → Terminal.',
       offerSettings: true,
     })
   })
@@ -326,7 +345,7 @@ describe('with an app picked', () => {
     pick('kitty')
     mount()
     expect(await screen.findByTestId('files-home-external-terminal-check-error', undefined, EXTERNAL_ROW_WAIT)).toHaveTextContent(
-      "Couldn't load your terminal app setting, so the option to open it is hidden for now.",
+      'Your terminal app setting did not load. Press Retry to show the option to open it.',
     )
     openProjectActions()
     expect(await menuRows()).toHaveLength(1)

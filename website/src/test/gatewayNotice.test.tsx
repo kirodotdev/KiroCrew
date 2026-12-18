@@ -588,6 +588,21 @@ describe('the status rows composed outside the dashboard', () => {
     expect(resolveGatewayNotice(row('error', 'eager_spawn_stopped', { failures: 3, detail: 'BootError' }), [], 0)?.text).toBe(
       GN.eager_spawn_stopped_other.replace('{{count}}', '3').replace('{{detail}}', 'BootError'),
     )
+    // A message another session sent: its sender is told elsewhere, so this
+    // chat's line has no resend step; a message typed here keeps it.
+    expect(resolveGatewayNotice(row('notice', 'queued_message_dropped', { change: 'the mirror changed', from_session: 1 }), [], 0)?.text).toBe(
+      GN.queued_message_dropped_other_session.replace('{{change}}', 'the mirror changed'),
+    )
+    expect(resolveGatewayNotice(row('notice', 'queued_message_dropped', { change: 'the mirror changed' }), [], 0)?.text).toBe(
+      GN.queued_message_dropped.replace('{{change}}', 'the mirror changed'),
+    )
+    // The earlier-call count picks the plural form, so one call reads as one.
+    expect(resolveGatewayNotice(row('notice', 'tool_call_as_text_partial', { tool_calls: 1 }), [], 0)?.text).toBe(
+      GN.tool_call_as_text_partial_one.replace('{{count}}', '1'),
+    )
+    expect(resolveGatewayNotice(row('notice', 'tool_call_as_text_partial', { tool_calls: 3 }), [], 0)?.text).toBe(
+      GN.tool_call_as_text_partial_other.replace('{{count}}', '3'),
+    )
     expect(resolveGatewayNotice(row('error', 'turn_timeout', { limit: '10-minute', hint: ' Raise it in Settings.' }), [], 0)?.text).toBe(
       GN.turn_timeout.replace('{{limit}}', '10-minute').replace('{{hint}}', ' Raise it in Settings.'),
     )

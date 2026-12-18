@@ -183,7 +183,9 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
             ? t('pages.chat.filesHome.external_terminal_fell_back_not_installed', { app })
             : reason === 'not_local'
               ? t('pages.chat.filesHome.external_terminal_fell_back_not_local')
-              : t('pages.chat.filesHome.external_terminal_fell_back', { app }),
+              : reason === 'no_access'
+                ? t('pages.chat.filesHome.external_terminal_fell_back_no_access')
+                : t('pages.chat.filesHome.external_terminal_fell_back', { app }),
         // The two notes that send the user to the picker link to it.
         offerSettings: reason === 'unpicked' || reason === 'not_installed',
       })
