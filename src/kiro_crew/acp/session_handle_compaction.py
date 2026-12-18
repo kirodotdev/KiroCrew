@@ -24,8 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import (
-    add_credits,
     NATIVE_COMPACTION_CANCELLED,
+    add_credits,
     parse_codex_compaction_update,
     parse_metadata,
     parse_native_compaction_update,
