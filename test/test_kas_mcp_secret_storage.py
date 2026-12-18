@@ -760,28 +760,24 @@ async def test_the_handshake_declares_only_when_asked_on_a_sign_in_host(
 
 
 @pytest.mark.asyncio
-async def test_a_fabric_on_handshake_declares_no_secret_storage(monkeypatch, runtime_fabric_on):
-    """The front hands the engine kirocrew-core as an http element, which the engine
-    reads a sign-in for under a key the store refuses; with the switch on none is declared."""
-    monkeypatch.setattr(kss, "persistence_enabled", lambda: True)
-    runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
-    runtime._tool_search = None
-    caps = await runtime_spawn_launch._handshake_client_capabilities(runtime)
-    assert "secretStorage" not in caps.get("_meta", {}).get("kiro", {})
-    assert runtime._mcp_secret_server is None
-
-
-@pytest.mark.asyncio
-async def test_a_fabric_off_handshake_declares_secret_storage(monkeypatch):
-    from kiro_crew import edition_locks
-
-    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: False)
-    monkeypatch.setattr(kss, "persistence_enabled", lambda: True)
+@pytest.mark.parametrize("fabric_on", [False, True])
+async def test_the_handshake_serves_an_owner_prefixed_key_with_the_fabric_on_or_off(
+    tmp_path, monkeypatch, fabric_on
+):
+    """The spawn declares secret storage on either path, and the server it holds
+    stores an owner-prefixed key under the unprefixed name."""
+    _config_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric_on else "0")
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
     runtime._tool_search = None
     caps = await runtime_spawn_launch._handshake_client_capabilities(runtime)
     assert caps["_meta"]["kiro"]["secretStorage"] is True
-    assert runtime._mcp_secret_server is not None
+    server = runtime._mcp_secret_server
+    assert server is not None
+    owned = _OWNER + _TOKENS_KEY
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": owned, "value": _TOKEN_VALUE})
+    again = await kss.SecretStorageServer().answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    assert again == {"value": _TOKEN_VALUE}
 
 
 @pytest.mark.asyncio
