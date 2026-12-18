@@ -865,3 +865,54 @@ def test_the_audit_row_names_the_engines_own_tool_beside_the_declared_one(store,
     assert [(r["tool_name"], r["metadata"]["engine_tool"]) for r in rows] == [
         ("fs_write", "goose#edit")
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool_id", "tool", "pattern"),
+    [
+        ("antigravity#edit_file", "", "fs_write"),
+        ("antigravity#view_file", "", "fs_read"),
+        ("goose#edit", "edit", "fs_write"),
+    ],
+)
+def test_an_operator_confirm_pattern_holds_an_engine_own_id(tool_id, tool, pattern) -> None:
+    """The name an unattended approval reads an engine-own id as is also a name an
+    operator ``hooks.confirm_tools`` pattern holds it by."""
+    from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
+    from kiro_crew.hooks import HooksConfig
+
+    def _state(patterns):
+        hooks = SimpleNamespace(_config=HooksConfig(confirm_tools=patterns))
+        return SimpleNamespace(context_builder=SimpleNamespace(hooks=hooks))
+
+    call = _engine_call(tool_id, tool=tool)
+    assert operator_confirms_declared(_state([pattern]), call)
+    assert not operator_confirms_declared(_state(["execute_bash"]), call)
+    assert operator_confirms_declared(SimpleNamespace(), call)  # no hooks config: asks
+    untrusted = _engine_call(tool_id, tool=tool, trusted=False)
+    assert not operator_confirms_declared(_state([pattern]), untrusted)
+
+
+def test_the_rung_leaves_an_operator_confirmed_engine_call_to_the_owner(store, app) -> None:
+    from kiro_crew.dashboard import crew_api_unattended_harness as harness
+
+    app.declared = [*SCOPES, WRITE]
+    grant_id = _grant(store, *SCOPES, WRITE)
+    slot = SimpleNamespace(_app=f"local-grant:{grant_id}", agent="pixel", key="k")
+    turn = SimpleNamespace(
+        slot=slot,
+        state=SimpleNamespace(),
+        session_key="k",
+        client=_Client(),
+        _gate_failed_closed=True,
+    )
+    event = SimpleNamespace(
+        **vars(_engine_call("goose#edit", tool="edit")), child_low_fidelity=False, request_id="r1"
+    )
+    seen = []
+    with (
+        patch.object(chat_runner, "_operator_confirms_call", lambda s, e: False),
+        patch.object(harness, "operator_confirms_declared", lambda s, e: seen.append(e) or True),
+    ):
+        assert asyncio.run(crew_api_unattended.approve_listed_call(turn, event, False, {})) == ""
+    assert seen == [event]
