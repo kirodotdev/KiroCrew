@@ -1338,8 +1338,10 @@ async def api_dashboard_apply(request: web.Request) -> web.Response:
     # Tell an open dashboard its page changed, the same one-key frame the agentic
     # write broadcasts. The tab refetches the page; this carries the slug only.
     state: DashboardState = request.app["state"]
-    _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
+    # After the sync: an open tab refetches on the frame, and its refresh bar must
+    # find the new page's script files already written.
     refresh = await _sync_refresh(state, slug, crew_name)
+    _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
     return web.json_response(
         {
             "ok": True,
@@ -1388,8 +1390,10 @@ async def api_dashboard_rollback(request: web.Request) -> web.Response:
     except Exception as exc:
         return _instance_refusal(exc)
     state: DashboardState = request.app["state"]
-    _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
+    # After the sync: an open tab refetches on the frame, and its refresh bar must
+    # find the new page's script files already written.
     refresh = await _sync_refresh(state, slug, crew_name)
+    _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
     return web.json_response(
         {
             "ok": True,

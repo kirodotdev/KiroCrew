@@ -307,6 +307,31 @@ class TestTheApplyAndRollbackRoutesOverHttp:
         assert reply["dashboard"] == f"[DASHBOARD for {SLUG}]\nUpkeep: x"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [(APPLY_PATH, {"template_id": "fixture-board"}), (ROLLBACK_PATH, {"to_version": 2})],
+        ids=["apply", "rollback"],
+    )
+    async def test_the_tab_is_told_only_after_the_refresh_scripts_are_synced(
+        self, vetted, monkeypatch, path, body
+    ) -> None:
+        """A tab refetches on the frame; its refresh bar must find the new files."""
+        _page_store(monkeypatch)
+        order: list[str] = []
+
+        async def sync(_state, _slug, _crew):
+            order.append("sync")
+            return {}
+
+        monkeypatch.setattr(routes, "_sync_refresh", sync)
+        async with _client() as c:
+            state = c.server.app["state"]
+            monkeypatch.setattr(state, "broadcast_ws", lambda kind, _data: order.append(kind))
+            resp = await c.post(path, json=body, headers={"X-Session-Key": "dashboard:chat-1"})
+            assert resp.status == 200, await resp.text()
+        assert order == ["sync", "dashboard_instance_changed"], order
+
+    @pytest.mark.asyncio
     async def test_apply_with_no_template_and_no_saved_page_is_a_refusal(
         self, vetted, monkeypatch
     ) -> None:

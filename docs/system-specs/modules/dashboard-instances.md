@@ -134,7 +134,8 @@ the sync runs outside their sandbox, so a planted link refuses the sync instead 
 pointing it elsewhere; Keep's reply names such a failure
 under `refresh`. The state read is gated like the page read (owner or relay teammate),
 and a record written by a retired job keeps its data but not its failure.
-Syncs of one Bot run one at a time, each reading the version in force inside its lock,
+Apply, rollback and Keep tell an open tab (`dashboard_instance_changed`) only after the
+sync, so a tab that refetches finds the new scripts written. Syncs of one Bot run one at a time, each reading the version in force inside its lock,
 so the later of two transitions installs the newer version. Types that differ only in
 case are refused, since their files would collide on a case-insensitive disk. A type the
 credential redactor would rewrite is refused too, since types are served to the page's
