@@ -5,7 +5,7 @@
  * shrinks to fit a narrow screen.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
@@ -14,7 +14,8 @@ vi.mock('./api', () => ({
 }))
 
 import { AudienceLabel, AudiencePicker, useAudienceBots } from './audience'
-import { KnowledgeDocsLine } from '../overview/memoryPage/KnowledgeDocsLine'
+import { knowledgeApi } from './api'
+import { KnowledgeDocsLine, knowledgeForBotPath } from '../overview/memoryPage/KnowledgeDocsLine'
 
 function wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -28,6 +29,23 @@ describe('Knowledge audience reads', () => {
     render(<KnowledgeDocsLine bot="ada" onOpen={() => {}} />, { wrapper })
     expect(await screen.findByTestId('memory-knowledge-docs-error')).toBeTruthy()
     expect(screen.queryByTestId('memory-knowledge-docs-line')).toBeNull()
+  })
+
+  it("counts only this bot's own sources and opens Knowledge with the bot picked", async () => {
+    vi.mocked(knowledgeApi).mockResolvedValueOnce([
+      { id: 's1', audience: 'member-ada', audience_bot: 'ada' },
+      { id: 's2', audience: 'member-ada', audience_bot: 'ada' },
+      { id: 's3', audience: 'member-bram', audience_bot: 'bram' },
+      { id: 's4', audience: null, audience_bot: null },
+    ])
+    const onOpen = vi.fn()
+    render(<KnowledgeDocsLine bot="ada" onOpen={onOpen} />, { wrapper })
+    const line = await screen.findByTestId('memory-knowledge-docs-line')
+    expect(line.textContent).toContain('2')
+    expect(line.textContent).not.toContain('4')
+    fireEvent.click(screen.getByRole('button'))
+    expect(onOpen).toHaveBeenCalledWith(knowledgeForBotPath('ada'))
+    expect(knowledgeForBotPath('a b')).toBe('/capabilities?tab=knowledge&audience=a%20b')
   })
 
   it('reports the bot list read failing instead of an empty list alone', async () => {
