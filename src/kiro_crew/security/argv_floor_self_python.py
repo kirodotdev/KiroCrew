@@ -157,18 +157,19 @@ def _python_normal_coding_name(name: str) -> str:
     return name
 
 
-def _python_declares_non_utf8(body: str) -> bool:
-    """True if *body* may make Python decode it as anything but the text it is.
+def _python_decoded_texts(body: str) -> "list[str] | None":
+    """The texts Python may run for *body* beside *body* itself, or None if unknown.
 
     Python reads a program on stdin as UTF-8 unless it declares another encoding,
     and :mod:`ast` reads the text already decoded, so only a declaration can make the
     two differ (a body with a BOM does not parse, so is never data). Python may end
     a line at a ``\\r`` as well as a ``\\n``, so the declaration is read from both
-    splits. A declared codec is accepted only when decoding the body's UTF-8 bytes
-    with it, through the same text reader Python uses, gives back exactly *body*; a
-    codec :func:`codecs.lookup` cannot resolve, or one that changes or cannot
-    decode the text, counts as another encoding.
+    splits. Each declared codec decodes the body's UTF-8 bytes through the same text
+    reader Python uses; a decoded text that differs from *body* is returned for the
+    caller to classify too. A codec :func:`codecs.lookup` cannot resolve, or one that
+    cannot decode the text, gives None: what Python runs is not known.
     """
+    texts = []
     for lines in (body.split("\n"), re.split(r"\r\n|\r|\n", body)):
         name = _python_declared_coding(lines)
         if name is None:
@@ -176,11 +177,12 @@ def _python_declares_non_utf8(body: str) -> bool:
         try:
             raw = io.BytesIO(body.encode("utf-8"))
             codec = _python_normal_coding_name(name)
-            if io.TextIOWrapper(raw, encoding=codec, newline="").read() != body:
-                return True
+            text = io.TextIOWrapper(raw, encoding=codec, newline="").read()
         except (LookupError, ValueError, TypeError):
-            return True  # an unknown codec, or text it cannot decode (UnicodeError)
-    return False
+            return None  # an unknown codec, or text it cannot decode (UnicodeError)
+        if text != body:
+            texts.append(text)
+    return texts
 
 
 def _python_body_is_data(body: str) -> bool:
@@ -199,11 +201,19 @@ def _python_body_is_data(body: str) -> bool:
     limit (a deeply nested expression -- GPT 6.1 F2) is treated as not data, never as
     a crash, and the tree is capped first so the walk is bounded. Python applies a
     source-encoding declaration to a program on stdin too, and :mod:`ast` reading the
-    decoded text does not, so a body that may declare one other than UTF-8 is not
-    data (:func:`_python_declares_non_utf8`).
+    decoded text does not, so when a declared codec decodes the body to other text
+    that text must pass too, and a codec that is unknown or cannot decode the body
+    keeps it (:func:`_python_decoded_texts`).
     """
-    if _python_declares_non_utf8(body):
+    decoded = _python_decoded_texts(body)
+    if decoded is None:
         return False
+    return all(_python_text_is_inert(text) for text in (body, *decoded))
+
+
+def _python_text_is_inert(body: str) -> bool:
+    """True if every statement of *body*, read as already decoded text, only stores
+    or prints (the allowlist :func:`_python_body_is_data` describes)."""
     try:
         tree = ast.parse(body)
         if sum(1 for _ in ast.walk(tree)) > _PYTHON_BODY_NODE_CAP:

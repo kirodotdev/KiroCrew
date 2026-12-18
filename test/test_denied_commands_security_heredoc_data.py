@@ -65,15 +65,20 @@ def _floor(cmd: str) -> "str | None":
         f"python3 - <<'EOF'\n# coding: utf-8 (was: coding: latin-1)\nprint('`{_CLOUD}` \u00e9')\nEOF",
         f"python3 - <<'EOF'\n# coding:\nprint('`{_CLOUD}`')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('`{_CLOUD}`')\nEOF",
+        # A codec that reads the body as other text that is inert too (Python runs
+        # that text, and it only prints).
+        f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('Pass `{_CLOUD}` \u2014 then reopen the page.')\nEOF",
+        f"python3 - <<'EOF'\n# -*- coding: cp1252 -*-\nprint('R\u00e9sum\u00e9: run `{_CLOUD}` first.')\nEOF",
+        f"python3 - <<'EOF'\n#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('`{_CLOUD}` \u00e9')\nEOF",
         # An editor's ``utf-8-unix`` / ``utf-8-dos`` cookie, in either spelling, is
         # UTF-8 to CPython's tokenizer too.
         "python3 - <<'EOF'\n# -*- coding: utf-8-unix -*-\nfrom pathlib import Path\n"
-        f"Path('docs/cloud.md').write_text('Pass `{_CLOUD}` to skip the sign-in.\\n')\nEOF",
+        f"Path('note.md').write_text('Pass `{_CLOUD}` to skip the sign-in.\\n')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: utf-8-unix -*-\nprint('Pass `{_CLOUD}` \u2014 then reopen the page.')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: utf-8-dos -*-\nprint('Pass `{_CLOUD}` to skip the sign-in.')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: utf_8_unix -*-\nprint('Pass `{_CLOUD}` to skip the sign-in.')\nEOF",
         "cd /w && python3 - <<'EOF'\n# -*- coding: utf-8-unix -*-\nfrom pathlib import Path\n"
-        f"Path('docs/cloud.md').write_text('Pass `{_CLOUD}` to skip the sign-in.\\n')\nEOF",
+        f"Path('note.md').write_text('Pass `{_CLOUD}` to skip the sign-in.\\n')\nEOF",
         f"python3 -u - <<'EOF'\n# -*- coding: utf-8-unix -*-\nprint('Pass `{_CLOUD}` to skip the sign-in.')\nEOF",
         # A script stored by ``cat > F``, then run as ``python F``.
         "cat > /tmp/note.py <<'EOF'\nfrom pathlib import Path\n"
@@ -135,10 +140,11 @@ def test_data_heredoc_body_is_allowed(cmd):
         f"python3 - <<'EOF'\ndef f():\n    pass\n{_CLOUD}\nEOF",
         # Python decodes a program on stdin by a declared source encoding, which the
         # data view's reading of the text does not, so a body whose declared codec
-        # reads it as other text, or is unknown, is kept.
-        f"python3 - <<'EOF'\n# coding: latin-1\nprint('`{_CLOUD}` \u00e9')\nEOF",
-        f"python3 - <<'EOF'\n#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('`{_CLOUD}` \u00e9')\nEOF",
+        # is unknown, cannot decode it, or decodes it to a statement the allowlist
+        # refuses is kept.
         f"python3 - <<'EOF'\n# coding=no-such-codec\nprint('`{_CLOUD}`')\nEOF",
+        f"python3 - <<'EOF'\n# coding: ascii\nprint('`{_CLOUD}` \u00e9')\nEOF",
+        f"python3 - <<'EOF'\n# coding: unicode_escape\n# \\x0alen('x')\nprint('`{_CLOUD}`')\nEOF",
     ],
 )
 def test_executed_heredoc_body_is_still_refused(cmd):
@@ -176,6 +182,13 @@ def test_executed_heredoc_body_is_still_refused(cmd):
         "# -*- coding: UTF_8_DOS -*-\nprint('\u00e9')",
         "# -*- coding: latin-1-unix -*-\nprint('x')",
         "# -*- coding: iso_latin_1 -*-\nprint('x')",
+        # A codec that reads the body as other text that is inert too: Python runs
+        # that decoded text, so it is classified as well.
+        "# coding: latin-1\nprint('\u00e9')",
+        "# vim: set fileencoding=iso8859_15 :\nprint('\u00e9')",
+        "# coding: cp1252\nprint('\u00e9')",
+        "#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('\u00e9')",
+        "# -*- coding: latin-1-unix -*-\nprint('\u00e9')",
     ],
 )
 def test_python_body_is_data_accepts_inert(body):
@@ -216,21 +229,18 @@ def test_python_body_is_data_accepts_inert(body):
         # A call hidden in an f-string format spec, and in an annotation, both run.
         "import os\nprint(f\"{1:{os.system('x')}}\")",
         "import os\nx: os.system('y') = 1",
-        # A declared codec that reads the body as other text (a codec, an alias of
-        # one, on line 2, after a carriage return), or an unknown one.
-        "# coding: latin-1\nprint('\u00e9')",
-        "# vim: set fileencoding=iso8859_15 :\nprint('\u00e9')",
-        "# coding: cp1252\nprint('\u00e9')",
+        # A declared codec that is unknown (on line 1, on line 2 after a shebang or a
+        # blank line, after a carriage return, after leading blanks, or after a
+        # nameless ``coding:`` on the same line), or one that cannot decode the body.
         "# coding: no-such-codec\nx = 1",
-        "#!/usr/bin/env python3\n# -*- coding: l1 -*-\nprint('\u00e9')",
-        "# x\r# coding: latin-1\nprint('\u00e9')",
-        "  \t# coding: latin-1\nprint('\u00e9')",
-        "\n# coding: latin-1\nprint('\u00e9')",
-        # A ``coding:`` with no name is skipped, and the next one on the line counts.
-        "# coding: (now) coding: latin-1\nprint('\u00e9')",
-        # A ``latin-1-`` suffix form is latin-1 to CPython, which reads this as
-        # other text.
-        "# -*- coding: latin-1-unix -*-\nprint('\u00e9')",
+        "#!/usr/bin/env python3\n# -*- coding: no-such-codec -*-\nx = 1",
+        "\n# coding: no-such-codec\nx = 1",
+        "# x\r# coding: no-such-codec\nx = 1",
+        "  \t# coding: no-such-codec\nx = 1",
+        "# coding: (now) coding: no-such-codec\nx = 1",
+        "# coding: ascii\nprint('\u00e9')",
+        # A declared codec that decodes the body to a statement the allowlist refuses.
+        "# coding: unicode_escape\n# \\x0alen('x')\nx = 1",
         # CPython reads any ``coding:`` in a first comment line, so it refuses to run
         # this body too; it stays kept.
         "# transcoding: handled elsewhere\nx = 1",

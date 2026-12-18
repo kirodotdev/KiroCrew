@@ -390,8 +390,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _import_rebinds_accepted_name,
         _python_body_is_data,
         _python_declared_coding,
-        _python_declares_non_utf8,
+        _python_decoded_texts,
         _python_normal_coding_name,
+        _python_text_is_inert,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,
