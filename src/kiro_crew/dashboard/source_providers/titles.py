@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import quote
 
 from kiro_crew.dashboard.source_providers import cache, hosts, links, runner, sanitize
-from kiro_crew.dashboard.source_providers.contract import SourceRef
+from kiro_crew.dashboard.source_providers.contract import SourceCapacityError, SourceRef
 from kiro_crew.loop_lock import LoopBoundLock
 
 #: The client keeps a title for the page's life, so this bounds how long a
@@ -30,6 +30,10 @@ _EMPTY_TITLE_TTL_SECS = 60
 _TITLE_CACHE_MAX = 512
 #: A hover bubble shows one line; a longer title is cut rather than refused.
 _MAX_TITLE_LENGTH = 300
+#: Distinct title reads waiting or running at once. A hover of a new URL past it
+#: is refused at once (the client shows the URL), so reads for chips the owner has
+#: left cannot queue up and hold later hovers and panels behind them.
+_MAX_PENDING_TITLE_READS = 8
 
 _TITLE_CACHE: dict[str, tuple[float, str]] = {}
 _INFLIGHT: dict[str, asyncio.Task[str]] = {}
@@ -108,6 +112,10 @@ async def fetch_title(raw_url: str) -> str:
     loop = asyncio.get_running_loop()
     task = _INFLIGHT.get(ref.url)
     if task is None or task.get_loop() is not loop:
+        # Matching URLs join above; only a new distinct read counts against the cap.
+        pending = sum(1 for read in _INFLIGHT.values() if not read.done())
+        if pending >= _MAX_PENDING_TITLE_READS:
+            raise SourceCapacityError("Too many title reads are pending; retry shortly.")
         task = loop.create_task(_read_and_store(ref))
         _INFLIGHT[ref.url] = task
         task.add_done_callback(lambda done: cache._finish_inflight(_INFLIGHT, ref.url, done))

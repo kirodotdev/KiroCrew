@@ -709,6 +709,9 @@ async def api_source_title(request: web.Request) -> web.Response:
     except ValueError:
         _audit_source_api(request, operation, "failed", "invalid_request")
         return web.json_response({"title": ""})
+    except SourceCapacityError:
+        _audit_source_api(request, operation, "failed", "capacity_exhausted")
+        return web.json_response({"title": ""})
     except Exception:
         # A plugin's own exception type lands here too; its text never reaches
         # the body.

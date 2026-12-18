@@ -24,7 +24,7 @@ from source_providers_helpers import _app
 from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.dashboard.source_providers import cache, runner, titles
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 _PR_URL = "https://github.com/acme/repo/pull/7"
 _MR_URL = "https://gitlab.com/acme/repo/-/merge_requests/5"
@@ -334,6 +334,32 @@ async def test_concurrent_hovers_of_one_url_share_one_read(monkeypatch, no_host_
     run.release.set()
     assert await await_until(asyncio.gather(first, second)) == ["Shared"] * 2
     assert len(run.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_url_past_the_pending_cap_answers_the_url_fallback_at_once(
+    monkeypatch, _mock_source_sel, no_host_refresh
+) -> None:
+    run = _GatedRunJson({"title": "Slow"})
+    monkeypatch.setattr(runner, "_run_json", run)
+    cap = titles._MAX_PENDING_TITLE_READS
+    urls = [f"https://github.com/acme/repo/pull/{n}" for n in range(100, 100 + cap)]
+    pending = [asyncio.create_task(titles.fetch_title(url)) for url in urls]
+    await async_wait_until(lambda: len(run.calls) == cap)
+
+    with pytest.raises(source.SourceCapacityError):
+        await titles.fetch_title("https://github.com/acme/repo/pull/999")
+    assert await _title("https://github.com/acme/repo/pull/998") == {"title": ""}
+    audits = [c.kwargs for c in _mock_source_sel.log_api_access.call_args_list]
+    assert {"outcome": "failed", "error": "capacity_exhausted"}.items() <= audits[-1].items()
+    # A hover of a URL already being read still joins that read.
+    joined = asyncio.create_task(titles.fetch_title(urls[0]))
+    assert len(run.calls) == cap
+
+    run.release.set()
+    assert await await_until(asyncio.gather(*pending, joined)) == ["Slow"] * (cap + 1)
+    assert len(run.calls) == cap
+    assert await titles.fetch_title("https://github.com/acme/repo/pull/999") == "Slow"
 
 
 @pytest.mark.asyncio
