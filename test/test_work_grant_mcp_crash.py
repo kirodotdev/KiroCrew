@@ -315,3 +315,61 @@ async def test_two_grants_and_a_close_leave_no_grant(recs, monkeypatch):
     # The one that wrote first is 200; the other, behind the item lock, finds it closed.
     assert closed.status == 200 and sorted(st for st, _b in out) == [200, 409], out
     assert recs.by_key[WORKER_KEY].mcp_granted == ()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_record_write_still_lets_a_close_clear_it(recs, monkeypatch):
+    """PC (r35b check): cancelled while its record write runs in a thread under the
+    board lock, the grant keeps the lock until the write lands, so the close after it
+    finds the grant and drops it."""
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    gate, real = _Gate(), grant._grant_record
+
+    def held(*a: Any, **k: Any):
+        gate.hold()
+        try:
+            return real(*a, **k)
+        finally:
+            gate.leave()
+
+    monkeypatch.setattr(grant, "_grant_record", held)
+    task = asyncio.ensure_future(_call({"item_id": item_id, "servers": ["slack"]}))
+    await gate.reached()
+    task.cancel()
+    body = {"action": "close", "item_id": item_id, "state": "abandoned"}
+    close = asyncio.ensure_future(_record_route(monkeypatch, body))
+    gate.release.set()
+
+    assert (await asyncio.wait_for(close, _WAIT)).status == 200
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, _WAIT)
+    await gate.gone()
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_in_lock_read_writes_nothing(recs, monkeypatch):
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
+
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    gate, real, reads = _Gate(), grant_routes.read_own_item, []
+
+    def read(key: str, item: str):
+        reads.append(item)
+        if len(reads) == 2:  # the read under the board lock
+            gate.hold()
+        return real(key, item)
+
+    monkeypatch.setattr(grant_routes, "read_own_item", read)
+    task = asyncio.ensure_future(_call({"item_id": item_id, "servers": ["slack"]}))
+    await gate.reached()
+    task.cancel()
+    gate.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, _WAIT)
+
+    body = {"action": "close", "item_id": item_id, "state": "abandoned"}
+    assert (await asyncio.wait_for(_record_route(monkeypatch, body), _WAIT)).status == 200
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
