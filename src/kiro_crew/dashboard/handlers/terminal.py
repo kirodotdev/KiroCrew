@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib as _importlib
 import json
 import logging
@@ -100,8 +101,7 @@ from kiro_crew.dashboard.handlers.terminal_transport import (
     _write_terminal_input,
 )
 from kiro_crew.dashboard.origin import check_origin, mark_audit_claimed
-from kiro_crew.executors import subprocess_executor  # noqa: F401 -- facade name
-from kiro_crew.executors import discovery_executor
+from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.sandbox import RLIMIT_PROFILE_NONE, spawn_shim_argv
 from kiro_crew.security import (  # noqa: F401 - is_sensitive_path: tests patch it here
@@ -800,8 +800,44 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
+            sess = _TerminalSession(
+                session_id=session_id, master_fd=-1, proc=None, ws=ws, shell=shell,  # wokeignore:rule=master
+                fence_shells=fence_shells, remote=remote_argv is not None,
+                chat_slot=local_chat_slot,
+            )
+            # Starting a ConPTY child blocks for the length of a process start,
+            # so it runs on the subprocess pool, never the loop thread. A
+            # cancellation while it runs waits for it, then ends the shell it
+            # started, the way the POSIX branch below owns a cancelled spawn.
+            spawn = asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(),
+                functools.partial(WindowsPty, argv, cwd=cwd, env=env, cols=80, rows=24),
+            )
             try:
-                wp = WindowsPty(argv, cwd=cwd, env=env, cols=80, rows=24)
+                try:
+                    wp = await asyncio.shield(spawn)
+                except asyncio.CancelledError:
+                    while not spawn.done():
+                        try:
+                            await asyncio.wait((spawn,))
+                        except asyncio.CancelledError:
+                            pass
+                    if not spawn.cancelled() and spawn.exception() is None:
+                        sess.winpty = spawn.result()
+                    raise
+            except asyncio.CancelledError:
+                cleanup = asyncio.create_task(_kill_session(sess))
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        pass
+                if not cleanup.cancelled() and cleanup.exception() is not None:
+                    logger.warning(
+                        "terminal: ending a cancelled ConPTY spawn failed",
+                        exc_info=cleanup.exception(),
+                    )
+                raise
             except Exception as exc:
                 registry.pop(session_id, None)
                 placeholder = False
@@ -816,11 +852,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     ))
                     await ws.close()
                 return ws
-            sess = _TerminalSession(
-                session_id=session_id, master_fd=-1, proc=None, winpty=wp, ws=ws, shell=shell,  # wokeignore:rule=master
-                fence_shells=fence_shells, remote=remote_argv is not None,
-                chat_slot=local_chat_slot,
-            )
+            sess.winpty = wp
             registry[session_id] = sess
             placeholder = False
             _sel().log_api_access(

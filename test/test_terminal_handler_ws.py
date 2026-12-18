@@ -14,6 +14,7 @@ import logging
 import os
 import pathlib
 import sys
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -794,6 +795,96 @@ class TestApiTerminalWs:
         assert "win-closed" not in registry
         ws.send_str.assert_not_awaited()
         ws.close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_windows_conpty_spawn_leaves_the_event_loop_free(self):
+        """#52472: the ConPTY spawn runs off the loop thread. A callback the
+        spawn schedules on the loop runs while the spawn is still blocked, which
+        an inline spawn on the loop thread can never allow. A spawn error still
+        reaches the client as before."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="win-offloop")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        ws = AsyncMock()
+        ws.closed = False
+        loop = asyncio.get_running_loop()
+        seen: dict = {}
+
+        def _slow_spawn(argv, **kwargs):
+            loop_ran = threading.Event()
+            loop.call_soon_threadsafe(loop_ran.set)
+            seen["loop_ran"] = loop_ran.wait(timeout=5)
+            seen["on_loop_thread"] = threading.current_thread() is threading.main_thread()
+            raise RuntimeError("no pseudo-console here")
+
+        with (
+            patch.object(terminal.platform_compat, "IS_POSIX", False),
+            patch.object(terminal.platform_compat, "IS_WINDOWS", True),
+            patch("kiro_crew.conpty.WindowsPty", side_effect=_slow_spawn),
+            patch.object(terminal, "_get_config", return_value={"enabled": True}),
+            patch.object(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws),
+            patch.object(terminal, "_sel") as mock_sel,
+        ):
+            mock_sel.return_value.log_api_access = MagicMock()
+            assert await terminal.api_terminal_ws(req) is ws
+
+        assert seen == {"loop_ran": True, "on_loop_thread": False}
+        assert "win-offloop" not in registry
+        sent = json.loads(ws.send_str.call_args.args[0])
+        assert sent == {
+            "type": "error",
+            "message": "Failed to start terminal: no pseudo-console here",
+        }
+        ws.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("spawn_fails", [False, True])
+    async def test_windows_open_cancelled_mid_spawn_ends_the_spawned_shell(self, spawn_fails):
+        """A handler cancelled while the ConPTY spawn is in flight holds the
+        cancellation until the spawn returns, then ends the shell it started and
+        releases the reservation: no shell is left running with no session."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="win-cancel")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        ws = AsyncMock()
+        ws.closed = False
+        started = threading.Event()
+        release = threading.Event()
+        wp = MagicMock()
+        wp.pid = 0
+
+        def _spawn(argv, **kwargs):
+            started.set()
+            release.wait(timeout=5)
+            if spawn_fails:
+                raise RuntimeError("no pseudo-console here")
+            return wp
+
+        with (
+            patch.object(terminal.platform_compat, "IS_POSIX", False),
+            patch.object(terminal.platform_compat, "IS_WINDOWS", True),
+            patch.object(terminal.platform_compat, "kill_process_tree_async", AsyncMock()),
+            patch("kiro_crew.conpty.WindowsPty", side_effect=_spawn),
+            patch.object(terminal, "_get_config", return_value={"enabled": True}),
+            patch.object(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws),
+            patch.object(terminal, "_sel") as mock_sel,
+        ):
+            mock_sel.return_value.log_api_access = MagicMock()
+            task = asyncio.create_task(terminal.api_terminal_ws(req))
+            assert await asyncio.to_thread(started.wait, 5)
+            assert registry == {"win-cancel": None}
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert wp.terminate.call_count == (0 if spawn_fails else 1)
+        assert "win-cancel" not in registry
+        ws.send_str.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
