@@ -872,13 +872,16 @@ class SecurityEventLog:
         reason: str = "",
         critical: bool = False,
         redact: "Callable[[str], str] | None" = None,
+        app: str = "",
     ) -> None:
         """Convenience: log a governance (Level 1 ∩ Level 2) decision.
 
         ``outcome`` is the existing permit/deny vocabulary — ``"allowed"`` /
         ``"denied"`` (NOT "approved"; matches the dominant token used across the
         codebase).  ``scope``/``item``/``rule``/``layer`` go in ``metadata`` for
-        ``policy explain`` and forensic queries.
+        ``policy explain`` and forensic queries. ``app``, when the decision used an
+        app-owned chat's own profile, goes there too, as ``log_governance_degraded``
+        records it.
 
         The writer applies the baseline credential/exfiltration passes to
         ``operation``/``resources``/``error`` and metadata values before
@@ -927,6 +930,7 @@ class SecurityEventLog:
                     "rule": rule,
                     "layer": layer,
                     "reason": _redact_and_clip(safe_reason),
+                    **({"app": app} if app else {}),
                 },
             ),
             critical=critical,
