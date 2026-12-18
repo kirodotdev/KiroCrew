@@ -1102,6 +1102,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "never logged or audited.",
     ),
     (
+        "Crew API Kiro bot messaging timeline",
+        "dashboard/crew_api_bot_messaging.py",
+        "The text of each message row served by /v1/crew/bot-messaging/* to the owner "
+        "passes the URL and credential redactors, the owner's own posts too, since a Bot "
+        "can write to the chat with its own key past the facade's scrub.",
+    ),
+    (
         "Crew API memory recall",
         "dashboard/crew_api_memory.py",
         "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
