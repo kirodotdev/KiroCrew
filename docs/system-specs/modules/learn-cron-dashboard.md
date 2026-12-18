@@ -800,6 +800,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   `hold_instead_of_sleep` ends the turn at once, so it hands back its session
   lease and agent-budget place, and its queued retry is held off
   `_start_next_queued_turn` (`holding`) until the backoff, x1-1.5 jitter, ends.
+  A Stop that lands during the binding's stat, before the hold exists, holds
+  nothing: the call answers True and the turn's own Stop re-read drops the retry.
   A Stop during the hold drops that retry, as the in-turn wait's own Stop re-read
   does (the ladder's last row and budget refresh): one recorded before the turn
   ended when the hold ends, and one pressed while it is held (the Stop button or

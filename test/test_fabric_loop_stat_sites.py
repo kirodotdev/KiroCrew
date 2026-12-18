@@ -232,3 +232,31 @@ def test_a_stop_in_the_kas_list_s_stat_hop_answers_the_list_and_holds_nothing(
     asyncio.run(main())
     assert taken == [] and sent == [(5, {"hooks": []})]
 
+
+def test_a_stop_in_the_throttle_hold_s_stat_hop_installs_no_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn's own re-read after the call then drops the retry, once; nothing is held,
+    so a queued follow-up is not kept waiting the backoff."""
+    from kiro_crew.dashboard import chat_runner
+
+    stopped: list[bool] = []
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: bool(stopped))
+    asked: list[bool] = []
+    turn = SimpleNamespace(
+        state=SimpleNamespace(), session_key="chat-1-1", slot=SimpleNamespace(key="s")
+    )
+
+    async def main() -> bool:
+        entered, gate = await _gated_to_thread(monkeypatch, wr)
+        hold = asyncio.create_task(
+            wr.hold_instead_of_sleep(turn, 1.0, on_stop=lambda now: asked.append(now) or True)
+        )
+        await entered.wait()
+        stopped.append(True)  # the turn's Stop lands while the stat runs
+        gate.set()
+        return await hold
+
+    assert asyncio.run(main()) is True  # the turn ends now; it does not sleep the backoff
+    rec = wr.recovery(turn.state)
+    assert "s" not in rec.holds and "s" not in rec.held_stops and asked == []

@@ -1109,6 +1109,10 @@ async def hold_instead_of_sleep(
         return False
     if not await asyncio.to_thread(is_bound, getattr(turn, "session_key", "")):
         return False
+    from kiro_crew.dashboard import chat_runner
+
+    if on_stop is not None and chat_runner._stop_pressed(turn):  # a Stop in the hop above
+        return True  # the turn's own Stop re-read drops the retry; nothing is held
     until = time.monotonic() + delay * random.uniform(1.0, 1.5)
     rec = recovery(turn.state)
     if on_stop is not None:
