@@ -131,9 +131,7 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
         return name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
 
     # The real directories on the path from the root to each walked directory.
-    on_path: dict[str, frozenset[str]] = {
-        str(src_root): frozenset({os.path.realpath(src_root)})
-    }
+    on_path: dict[str, frozenset[str]] = {str(src_root): frozenset({os.path.realpath(src_root)})}
     walked = 0
     copied = 0
 
