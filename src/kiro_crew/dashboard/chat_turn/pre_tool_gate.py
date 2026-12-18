@@ -90,8 +90,9 @@ def _pre_tool_hook_note_cut(stdout: str) -> bool:
     )
 
 
-def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
-    """*notes* (hook name, note) as one steer, and how many notes the budget trimmed.
+def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int, int]:
+    """*notes* (hook name, note) as one steer, how many notes the budget trimmed, and
+    how many ``_CUT_HOOK_NOTE`` notices the steer carries whole.
 
     Each note goes in a ``[Hook context]`` block, the wrapper the prompt hooks use
     (``turn_dispatch_gates``). The text is the hook's, so forged prompt markers in it
@@ -104,7 +105,7 @@ def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
 
     blocks: list[str] = []
     budget = HOOK_DENY_REASON_MAX_CHARS
-    clipped = omitted = 0
+    clipped = omitted = cut_notices = 0
     for name, note in notes:
         if budget <= 0:
             omitted += 1
@@ -121,6 +122,8 @@ def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
         if len(body) < len(note):
             clipped += 1
             cut = "\n[note cut at the shared limit]"
+        elif note == _CUT_HOOK_NOTE:
+            cut_notices += 1
         blocks.append(
             f"[Hook context]\nA note from the PreToolUse hook {who!r} on the tool call"
             f" just approved. It is not the user's words.\n{safe}{cut}\n[End hook context]"
@@ -130,7 +133,7 @@ def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
             f"{omitted} more PreToolUse hook note(s) on this call were left out: the notes"
             f" of one call share {HOOK_DENY_REASON_MAX_CHARS} characters."
         )
-    return "\n\n".join(blocks), clipped + omitted
+    return "\n\n".join(blocks), clipped + omitted, cut_notices
 
 
 async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
@@ -155,7 +158,7 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
     if getattr(turn, "_pre_tool_hook_note_child", False) is True:
         return
     try:
-        text, trimmed = _hook_note_text(notes)
+        text, trimmed, cut = _hook_note_text(notes)
         if not getattr(turn.client, "supports_refusal_steer", False):
             sent = False
             feed = "PreToolUse hook note not shown: this engine takes no mid-turn note"
@@ -166,7 +169,6 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
             feed = "PreToolUse hook note " + (
                 "submitted to the model" if sent else "could not be sent to the model"
             )
-        cut = sum(1 for _, note in notes if note == _CUT_HOOK_NOTE)
         if sent and cut:
             feed += (
                 f" ({cut} cut by the hook output limit: only a notice that it was cut" " was sent)"
