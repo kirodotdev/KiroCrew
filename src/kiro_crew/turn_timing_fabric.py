@@ -115,7 +115,8 @@ def own_first_ready(readiness: Any, start: float) -> None:
     and note when each required server is first seen ready (``mcp_ready``).
 
     It lands at the first record after which one of ``readiness.required`` is ready.
-    *start* is the wait's ``platform_compat.awake_now()``, so both are read on that clock.
+    *start* is the wait's ``platform_compat.awake_now()``; ``mcp_own_ready`` is read on that
+    clock too, from before the wait began, so ``mcp_own_first`` is never the later one.
     With the switch off nothing is read.
     """
     if not _tt.ENABLED:
