@@ -13580,7 +13580,7 @@
         "kas_subagents": "Sub-agent KAS",
         "kas_subagents_desc": "Nelle chat KAS, l’agente predefinito esegue sub-agent rapidi dentro il proprio turno. Disattivo, i sub-agent girano come sessioni a sé nel pannello Sottoagenti.",
         "runtime_fabric": "Runtime Fabric",
-        "runtime_fabric_desc": "Attivo: le sessioni automatiche, come i worker di un conductor, le esecuzioni cron e i sub-agenti, condividono pochi motori di agente, così come le chat della dashboard, con limiti e valori predefiniti pensati per questo. Disattivo: ogni chat mantiene un proprio processo, come prima. Ha effetto dopo il riavvio di {{productName}}.",
+        "runtime_fabric_desc": "Attivo: le sessioni automatiche, come i worker di un conductor, le esecuzioni cron e i sub-agenti, condividono pochi motori di agente, così come le chat della dashboard, con limiti e valori predefiniti pensati per questo. Disattivo: le chat funzionano come senza questa funzione. Ha effetto dopo il riavvio di {{productName}}.",
         "runtime_fabric_desc_summary": "Ha effetto dopo un riavvio.",
         "pod_host_sign_in": "Lascia che le macchine di test di Dev Fleet usino l'accesso di questo computer",
         "pod_host_sign_in_desc": "Il tuo accesso a lungo termine resta su questo computer. Le macchine di test che usano la Kiro CLI o hanno un proprio accesso continuano ad accedere da sole. Dev Fleet non usa mai un accesso aziendale.",
