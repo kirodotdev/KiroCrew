@@ -8187,7 +8187,13 @@ no origin, and paired sign tests on the same per-dimension metric as the provide
 Every hit keeps its rank: an unattributed or repeated hit is a non-gold place, never
 dropped. Answer mode renders hits through the provider render
 path's own framing and neutralizer and runs a reader and judge on the `background` role
-model (`agent.resolve_model("background")`, `"auto"` by default); prompt hashes and the
+model (`agent.resolve_model("background")`, `"auto"` by default). A reply is the reader's
+abstention when, trimmed and lower-cased with trailing full stops cut, it is `i don't know`, with
+`‘`, `’` and `ʼ` read as the straight apostrophe. A judge verdict is yes when, ignoring
+case, its first word is `yes` (an `_` right after it still counts), or when past leading Markdown emphasis, straight or curly
+quote and code marks and at most one echoed prompt label (`Correct` or `Meets the rubric`,
+with those marks around it and an optional `(yes or no)`, then `:`) it is `yes` with nothing
+but marks, full stops and exclamation marks after it; any other verdict is no. Prompt hashes and the
 resolved models go into the report, and `compare` refuses runs that differ in suite,
 variant (for own memory, the eval set), seed, instance limit, cut-offs, budget, models or prompts. The newest 20 runs are kept.
 
