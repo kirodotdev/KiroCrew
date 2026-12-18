@@ -65,6 +65,29 @@ def _pre_tool_hook_note(stdout: str) -> str:
     return redact_via_context(note).strip()
 
 
+#: The note a hook gets when its stdout was clipped at the stream cap mid-note: the
+#: JSON no longer decodes, and the model and the feed are told so instead of nothing.
+_CUT_HOOK_NOTE = (
+    "This hook left a note, but its output passed the 64 KiB hook output limit and"
+    " was cut, so the note could not be read."
+)
+
+
+def _pre_tool_hook_note_cut(stdout: str) -> bool:
+    """Whether *stdout* is a note in Claude Code's shape that the stream cap clipped.
+
+    ``run_script_hook`` ends a clipped stream with ``_HOOK_TRUNCATION_MARKER``; a clipped
+    note no longer decodes, so ``_pre_tool_hook_note`` gives "" for it.
+    """
+    from kiro_crew.hooks import _HOOK_TRUNCATION_MARKER
+
+    return (
+        stdout.endswith(_HOOK_TRUNCATION_MARKER.strip())
+        and '"hookSpecificOutput"' in stdout
+        and '"additionalContext"' in stdout
+    )
+
+
 def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
     """*notes* (hook name, note) as one steer, and how many notes the budget trimmed.
 
@@ -75,6 +98,7 @@ def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
     counted in a closing line, so the trimmed count is never silent.
     """
     from kiro_crew.context import _neutralize_structural_markers
+    from kiro_crew.platform.context import redact_via_context
 
     blocks: list[str] = []
     budget = HOOK_DENY_REASON_MAX_CHARS
@@ -86,7 +110,11 @@ def _hook_note_text(notes: list[tuple[str, str]]) -> tuple[str, int]:
         body = note[:budget]
         budget -= len(body)
         safe = _HOOK_NOTE_MARKER.sub("[marker-removed]", _neutralize_structural_markers(body))
-        who = _HOOK_NOTE_MARKER.sub("[marker-removed]", _neutralize_structural_markers(name))
+        # The hook's name is the operator's text, shown to the model beside the
+        # note, so it is redacted as the note is.
+        who = _HOOK_NOTE_MARKER.sub(
+            "[marker-removed]", _neutralize_structural_markers(redact_via_context(name))
+        )
         cut = ""
         if len(body) < len(note):
             clipped += 1
