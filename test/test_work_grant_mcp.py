@@ -1573,3 +1573,30 @@ async def test_a_clear_is_tried_three_times(losses, cleared, records, monkeypatc
         with pytest.raises(ValueError):
             grant._clear(WORKER_KEY, None)
         assert len(tries) == 3 and _granted(records) == ("slack",)
+
+
+async def test_a_close_whose_clear_loses_three_times_still_lands_and_is_audited(
+    records, delivered, monkeypatch
+):
+    _with_github(monkeypatch)
+    item_id = _open_item()
+    assert (await _call({"item_id": item_id, "servers": ["slack"]}))[0] == 200
+    audits: list[tuple] = []
+    monkeypatch.setattr(routes, "_audit", lambda *a, **k: audits.append((*a, k)))
+    real = records.bind
+
+    def lose(key, execution, **kw):
+        if not execution.mcp_granted:
+            raise ValueError("session changed during admission")
+        real(key, execution, **kw)
+
+    monkeypatch.setattr(execution_context, "bind_session_execution", lose)
+
+    body = {"action": "close", "item_id": item_id, "state": "abandoned"}
+    resp = await asyncio.wait_for(_record_route(monkeypatch, body), timeout=30)
+
+    assert resp.status == 200, resp.text
+    assert wl.read_work_item(CONDUCTOR, item_id).is_terminal
+    assert _granted(records) == ("slack",)
+    row = (WORKER_KEY, grant.OPERATION, "error", f"grants_not_dropped {WORKER_KEY}", {})
+    assert row in audits, audits

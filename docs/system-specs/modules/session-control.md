@@ -1322,12 +1322,20 @@ The board lock is the one serializer: a grant takes the item lock, then the work
 lock, then the board lock (for its `decide`); a close or bind holds the board lock only,
 and its `drop_grants` takes neither grant lock. The clear retries a lost write on a fresh
 read, up to three tries (under the board lock a grant writes the record at most twice:
-the put-back of the grant that just left the lock and the write of the next). The
+the put-back of the grant that just left the lock and the write of the next). That
+bound holds only without cancellation: a grant cancelled at gateway stop after its
+record write is not put back, so its names stay on the record until the revive drop
+(its item closed) or the next close or bind (its item open). The
 grant's commit point is under the board lock: its `decide` is written only while every
 name it added is still on the record, else `item_changed` and only its names are put
 back. A close or bind recorded after the grant's `decide` is a later transition and
 withdraws the grant; while the grant is still delivering it can tell the worker of a
 server that withdrawal has just taken.
+Limit: a clear fails only when three writes by writers that are no grant (the owner's
+agent change, a Bot's memory, and the like) each land inside one of its three
+read-to-write windows, or the record cannot be written. The close or bind still lands,
+the grant stays on the record, and an `error` audit row names `grants_not_dropped` and
+the record's key; the next bind or a revive clears it.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
