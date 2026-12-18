@@ -126,10 +126,16 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
         return
     try:
         text, trimmed = _hook_note_text(notes)
-        sent = await _steer_repeat_loop_notice(turn.client, text)
-        feed = "PreToolUse hook note " + (
-            "sent to the model" if sent else "not shown: this engine takes no mid-turn note"
-        )
+        if not getattr(turn.client, "supports_refusal_steer", False):
+            sent = False
+            feed = "PreToolUse hook note not shown: this engine takes no mid-turn note"
+        else:
+            # The engine takes a steer, so a False here is a failed or timed-out write.
+            # A True is a submitted write: the engine reads it at its next step.
+            sent = await _steer_repeat_loop_notice(turn.client, text)
+            feed = "PreToolUse hook note " + (
+                "submitted to the model" if sent else "could not be sent to the model"
+            )
         if sent and trimmed:
             feed += (
                 f" ({trimmed} of {len(notes)} cut or left out: the notes of one call"
