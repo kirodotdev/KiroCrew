@@ -1146,13 +1146,19 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # The MCP gateway broker starts after the socket binds, from the auto-share
     # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
-    # took about 4 s on a heavy home. A chat that starts before it lands runs
-    # its servers per chat until it is reset. Last run's overlays are moved aside
-    # first, in one rename (deleted after the bind): they name last run's stubs,
-    # so such a chat would start a server since removed.
+    # took about 4 s on a heavy home, and 2 min on a loaded host after a restart.
+    # A chat that starts before it lands runs its servers per chat until it is
+    # reset, so the hold taken here makes the chats the dashboard starts on its
+    # own (resumed after a restart, pre-started) wait for it, at most
+    # ``live_manager.BOOT_APPLY_WAIT_SECS`` from now; the auto-share task
+    # releases it. A turn a person sends does not wait. Last run's overlays are
+    # moved aside first, in one rename (deleted after the bind): they name last
+    # run's stubs, so such a chat would start a server since removed.
+    from kiro_crew.mcp_gateway.live_manager import hold_starts_until_boot_apply
     from kiro_crew.mcp_gateway.overlay_prune import set_aside_overlays
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
+    hold_starts_until_boot_apply()
     await asyncio.to_thread(
         set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
     )

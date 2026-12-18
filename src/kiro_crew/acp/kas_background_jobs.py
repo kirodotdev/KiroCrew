@@ -4,8 +4,11 @@ With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard ch
 Kiro Agent (KAS) starts with ``universalBackgroundTool`` on and ``autoMoveToBackground``
 on (``_meta.kiro.settings``, :func:`jobs_settings`): a long tool call moves to a job when
 the turn stops waiting for it, and when the job ends KAS starts a turn of its own on the
-session (its ``job-end-wake``). Every other session on the process states the setting
-off, as does every session while the preview is off, so off is main's behaviour.
+session (its ``job-end-wake``). A model cron run and a ``spawn_run`` sub-agent state it
+on the same way and read those turns themselves before they end, so their result
+still carries what each job did (:func:`run_reads_jobs`, ``agent_sdk.background_settle``). Every other session on the
+process states the setting off, as does every session while the preview is off, so
+off is main's behaviour.
 
 What this module reads, before any session reader sees the frame
 (:func:`observe_frame`, called by the runtime's reader loop for each frame it routes to
@@ -74,6 +77,20 @@ def jobs_settings(enabled: bool) -> dict[str, Any]:
     return {SETTING_KEY: {"enabled": False}}
 
 
+def run_reads_jobs(session_key: str) -> bool:
+    """Whether *session_key* is held by a cron run or a sub-agent that reads its own jobs.
+
+    Only a key the run admitted before its session started
+    (``agent_sdk.background_settle.admit``): that run waits for its jobs and reads the
+    turns their ends start before it ends. And only while Kiro Crew's own job limits
+    (the job cap, memory relief, a time-limited Trust's end) watch the store, which
+    the dashboard installs: a gateway without them gives these runs no jobs.
+    """
+    from kiro_crew.agent_sdk.background_settle import admitted
+
+    return admitted(session_key or "") and bt.STORE.watched()
+
+
 def engine_has_jobs(agent_capabilities: Mapping[str, Any] | None) -> bool:
     """Whether the engine's ``initialize`` answer lists the three job client methods.
 
@@ -117,13 +134,14 @@ def session_gets_jobs(
     """Whether a KAS session's start states the setting on.
 
     The preview, ``agent.agent_started_turns`` (off, nothing reads the turn a job's end
-    starts, so no job may start one), the engine floor, and a plain chat.
+    starts, so no job may start one), the engine floor, and a plain chat or a run that
+    reads its own jobs (:func:`run_reads_jobs`).
     """
     return (
         preview_on(cfg)
         and started_turns_on(cfg)
         and engine_has_jobs(agent_capabilities)
-        and is_plain_chat(session_key, agent)
+        and (is_plain_chat(session_key, agent) or run_reads_jobs(session_key))
     )
 
 
@@ -170,7 +188,9 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
     # The operating contract says how jobs behave only where this start stated them on.
-    bt.record_session_jobs(session_key, on)
+    # It tells a chat how to tell its person about a job; a run that reads its own
+    # jobs answers when they end, so it keeps today's contract.
+    bt.record_session_jobs(session_key, on and not run_reads_jobs(session_key))
     return on
 
 
@@ -339,6 +359,7 @@ __all__ = [
     "jobs_settings",
     "observe_frame",
     "preview_on",
+    "run_reads_jobs",
     "session_gets_jobs",
     "started_turns_on",
     "starts_wake_turn",

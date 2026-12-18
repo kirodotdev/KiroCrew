@@ -1242,6 +1242,7 @@
    "kiro_crew.platform_lock_compat",
    "kiro_crew.platform_owner_compat",
    "kiro_crew.port_resolution",
+   "kiro_crew.preflight",
    "kiro_crew.publish_provider",
    "kiro_crew.redaction_seams",
    "kiro_crew.remote_control",

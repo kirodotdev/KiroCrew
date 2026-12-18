@@ -153,7 +153,7 @@ def _build_registry() -> ProviderRegistry:
             # satisfy the same separator-free shape the install handler demands
             # of the slug — otherwise a path-like name could resolve outside
             # the skills root.
-            if not _SAFE_SLUG_RE.match(name):
+            if not _SAFE_SLUG_RE.fullmatch(name):
                 logger.warning("Skipping edition skill provider with unsafe name %r", name)
                 continue
             # Structural check: a provider missing part of the protocol (say,
@@ -545,7 +545,7 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     # Determine the local slug for the installed skill. An explicit user-supplied
     # name still wins: the provider names the DEFAULT key, not the user's choice.
     slug = _slugify(custom_name) if custom_name else _install_slug(provider, skill_id, skill_id)
-    if not slug or not _SAFE_SLUG_RE.match(slug):
+    if not slug or not _SAFE_SLUG_RE.fullmatch(slug):
         return web.json_response(
             {"error": f"Cannot derive safe slug from '{skill_id}'", "code": "invalid_slug"},
             status=400,

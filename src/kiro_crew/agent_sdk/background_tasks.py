@@ -82,7 +82,9 @@ STATUSES = frozenset(
 LIVE_STATUSES = frozenset({STATUS_RUNNING, STATUS_LAUNCHED})
 
 #: Who stopped a cancelled task. The first four are KAS's own words; the rest are
-#: Kiro Crew's own stops. There is no run-time limit, so no reason names one.
+#: Kiro Crew's own stops. A job has no run-time limit of its own; a cron run or a
+#: sub-agent that waits for its jobs stops the ones left at its deadline
+#: (``run_deadline``, ``agent_sdk.background_settle``).
 STOP_REASONS = frozenset(
     {
         "user",
@@ -92,12 +94,14 @@ STOP_REASONS = frozenset(
         "memory_watchdog",
         "trust_expired",
         "job_cap",
+        "run_deadline",
     }
 )
 STOP_MEMORY_WATCHDOG = "memory_watchdog"
-CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap"})
+CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap", "run_deadline"})
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_JOB_CAP = "job_cap"
+STOP_RUN_DEADLINE = "run_deadline"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -665,6 +669,10 @@ class BackgroundTaskStore:
         else:
             del self._interrupted[session_key]
 
+    def watched(self) -> bool:
+        """Whether a gateway-wide listener (Kiro Crew's own job limits) is installed."""
+        return bool(self._global)
+
     def add_global_listener(self, listener: Listener) -> Callable[[], None]:
         """Hear every change of every session; the returned call stops it."""
         self._global.append(listener)
@@ -931,9 +939,13 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     queue reads no wake; a chat that gets jobs cold-starts instead. False while the
     preview is off, so the pool is used as on main. Blocking (config reads).
     """
-    from kiro_crew.acp.kas_background_jobs import is_plain_chat, started_turns_on
+    from kiro_crew.acp.kas_background_jobs import is_plain_chat, run_reads_jobs, started_turns_on
 
-    return preview_on() and started_turns_on() and is_plain_chat(session_key, agent or "")
+    return (
+        preview_on()
+        and started_turns_on()
+        and (is_plain_chat(session_key, agent or "") or run_reads_jobs(session_key))
+    )
 
 
 #: Session key -> whether its KAS session's last start or load stated jobs on

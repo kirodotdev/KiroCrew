@@ -9,8 +9,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { createTestStore } from '../../test/helpers'
+import { ApiError } from '../../api/apiError'
+import { i18nT } from '../../i18n/t'
 
-const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewWorkerRecap: vi.fn(), resumeChatSlot: vi.fn() }))
+const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewWorkerRecap: vi.fn(), resumeChatSlot: vi.fn(), decideApproval: vi.fn() }))
 // Whether the stub composer's own React keydown takes Escape, as the real
 // textarea does when it cancels an optimize.
 const composer = vi.hoisted(() => ({ takesEscape: false }))
@@ -51,6 +53,7 @@ function mount(onOpenKey = vi.fn()) {
 beforeEach(() => {
   api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [{ key: 'chat-old', title: 'Old task', agent: 'kirocrew', status: 'closed', group: 'done', last_activity: '', ledger_item: '', created_by: ROOT }] })
   api.resumeChatSlot.mockReset()
+  api.decideApproval.mockReset()
 })
 
 describe('BotSessionsPanelTab Escape', () => {
@@ -279,5 +282,196 @@ describe('BotSessionsPanelTab closed session', () => {
     fireEvent.click(await screen.findByTestId('bot-session-reopen'))
     expect(await screen.findByRole('alert')).toBeInTheDocument()
     expect(onOpenKey).not.toHaveBeenCalled()
+  })
+})
+
+// A turn an app woke the Bot in runs on the app's own session: the tab reads it,
+// never types to it, reopens it or sends it to the chat page.
+describe('BotSessionsPanelTab app wake', () => {
+  function mountWake(slots: object[], workers: object[]) {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore({ dashboard: { slots } } as never)
+    render(
+      <QueryClientProvider client={qc}><Provider store={store}>
+        <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={slots as never} slotsLoaded openKey="resp-g-wabc"
+          onOpenKey={vi.fn()} onOpenInChat={vi.fn()} />
+      </Provider></QueryClientProvider>,
+    )
+  }
+
+  // The owner-only list names the app; the shared slot row never carries it.
+  const RUNNING = [{
+    key: 'resp-g-wabc', title: 'Kiro Software Factory', agent: 'ada', status: 'working', group: 'working',
+    last_activity: '', ledger_item: '', created_by: ROOT, woken_by: 'Kiro Software Factory',
+  }]
+
+  it('reads "app" for a running wake until the owner list names it', async () => {
+    api.crewWorkers.mockReturnValue(new Promise(() => {}))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const slots = [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true }]
+    const store = createTestStore({ dashboard: { slots } } as never)
+    render(
+      <QueryClientProvider client={qc}><Provider store={store}>
+        <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={slots as never} slotsLoaded openKey="resp-g-wabc"
+          onOpenKey={vi.fn()} onOpenInChat={vi.fn()} />
+      </Provider></QueryClientProvider>,
+    )
+    expect(await screen.findByTestId('bot-session-wake-now')).toHaveTextContent('Working for app')
+    expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
+    expect(screen.queryByTestId('bot-session-reopen')).toBeNull()
+  })
+
+  // shortcut: a wake waiting on a question (`needs_input`) reads as working; say it waits for an answer once the view carries that state.
+  it('shows a wake waiting on a question as working, read-only', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, needs_input: true }],
+      RUNNING,
+    )
+    await waitFor(() => expect(screen.getByTestId('bot-session-wake-now')).toHaveTextContent('Working for Kiro Software Factory'))
+    expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
+    expect(screen.queryByTestId('bot-session-wake-approval')).toBeNull()
+  })
+
+  it('shows a running wake read-only, naming the app', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true }],
+      RUNNING,
+    )
+    await waitFor(() => expect(screen.getByTestId('bot-session-wake-now')).toHaveTextContent('Working for Kiro Software Factory'))
+    expect(screen.getByTestId('bot-session-wake')).toHaveTextContent("Kiro Software Factory woke Ada. You can't type to this session.")
+    expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
+    expect(screen.queryByTestId('bot-session-open-in-chat')).toBeNull()
+    expect(screen.queryByTestId('bot-session-recap-toggle')).toBeNull()
+  })
+
+  it('answers a running wake\'s tool approval in place', async () => {
+    api.decideApproval.mockResolvedValue({ ok: true })
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'Read the build log', tool_input: '{"path":"build.log"}', tool_kind: 'read' } }],
+      RUNNING,
+    )
+    expect(await screen.findByTestId('bot-session-wake-approval')).toHaveTextContent('Read the build log')
+    const input = screen.getByTestId('approval-input')
+    expect(input).toHaveAttribute('data-cued-scroll')
+    expect(input).toHaveTextContent('{"path":"build.log"}')
+    expect(input).toHaveAccessibleName(i18nT('components.crewMode.approval_input_label'))
+    expect(input).toHaveAttribute('tabindex', '0')
+    expect(screen.queryByTestId('bot-session-wake-note')).toBeNull()
+    expect(screen.getByTestId('bot-session-wake-approve')).toHaveClass('bg-accent')
+    fireEvent.click(screen.getByTestId('bot-session-wake-approve'))
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'native', id: 'r1', slot: 'resp-g-wabc', mid: 'm1' }, 'approve'))
+  })
+
+  it('rejects only the call it shows, not the rest of a native batch', async () => {
+    api.decideApproval.mockResolvedValue({ ok: true })
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'rm', tool_input: 'x', tool_kind: 'execute' } }],
+      RUNNING,
+    )
+    fireEvent.click(await screen.findByTestId('bot-session-wake-reject'))
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'native', id: 'r1', slot: 'resp-g-wabc', mid: 'm1' }, 'reject_once'))
+  })
+
+  it.each(['approve', 'reject'])('shows an expired approval as settled after %s', async (action) => {
+    api.decideApproval.mockRejectedValue(new ApiError(404, 'no pending approval', JSON.stringify({
+      error: 'no pending approval', code: 'approval_not_pending',
+    })))
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'Read the build log', tool_input: '{"path":"build.log"}', tool_kind: 'read' } }],
+      RUNNING,
+    )
+    fireEvent.click(await screen.findByTestId(`bot-session-wake-${action}`))
+    expect(await screen.findByRole('status')).toHaveTextContent(i18nT('components.approvalCard.approval_no_longer_pending'))
+    expect(screen.queryByTestId('bot-session-wake-approve')).toBeNull()
+    expect(screen.queryByTestId('bot-session-wake-reject')).toBeNull()
+    expect(screen.queryByText(i18nT('components.approvalCard.decision_failed'))).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps a failed decision retryable for a plain failure', async () => {
+    api.decideApproval.mockRejectedValue(new Error('Failed to fetch'))
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'Read the build log', tool_input: '{"path":"build.log"}', tool_kind: 'read' } }],
+      RUNNING,
+    )
+    fireEvent.click(await screen.findByTestId('bot-session-wake-approve'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18nT('components.approvalCard.decision_failed'))
+    expect(screen.getByTestId('bot-session-wake-approve')).toBeEnabled()
+    expect(screen.getByTestId('bot-session-wake-reject')).toBeEnabled()
+    expect(screen.queryByText(i18nT('components.approvalCard.approval_no_longer_pending'))).toBeNull()
+  })
+
+  it('warns before an irreversible cloud command and offers Allow once', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'aws s3 rb', tool_input: 's3://b', tool_kind: 'execute', soft_confirm: 'aws-s3-rb', soft_confirm_why: 'Deletes the bucket.' } }],
+      RUNNING,
+    )
+    expect(await screen.findByTestId('soft-confirm-warning')).toHaveTextContent('Deletes the bucket.')
+    expect(screen.getByTestId('bot-session-wake-approve')).toHaveTextContent('Allow once')
+    expect(screen.getByTestId('bot-session-wake-approve')).not.toHaveClass('bg-accent')
+  })
+
+  it('offers Reject alone for a deny-rule override', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'rm', tool_input: '-rf x', tool_kind: 'execute', deny_override: '1' } }],
+      RUNNING,
+    )
+    expect(await screen.findByTestId('bot-session-wake-reject')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-session-wake-approve')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('bot-session-wake-blocked').textContent).toBe("A Kiro Crew rule blocks this command. A turn Kiro Software Factory started can't override it."))
+  })
+
+  it('shows an ended wake with its reply and no reopen', async () => {
+    mountWake([], [{
+      key: 'resp-g-wabc', title: 'Kiro Software Factory', agent: 'ada', status: 'closed', group: 'done',
+      last_activity: '', ledger_item: '', created_by: ROOT, summary: 'Filed the bug as #12.',
+      woken_by: 'Kiro Software Factory', wake_result: 'completed',
+    }])
+    expect(await screen.findByTestId('bot-session-wake-reply')).toHaveTextContent('Filed the bug as #12.')
+    const wake = screen.getByTestId('bot-session-wake')
+    expect(wake).toHaveAttribute('data-cued-scroll')
+    expect(wake).toHaveAttribute('tabindex', '0')
+    expect(wake).toHaveAttribute('role', 'region')
+    expect(wake).toHaveAccessibleName(i18nT('pages.membersPage.sessions_panel_wake_reply'))
+    expect(screen.queryByTestId('bot-session-reopen')).toBeNull()
+    expect(screen.getByTestId('bot-session-title')).toHaveTextContent('Kiro Software Factory')
+    expect(screen.queryByTestId('bot-session-wake-result')).toBeNull()
+  })
+
+  it('does not claim an evicted wake ended with no reply', async () => {
+    await act(async () => { mountWake([], []) })
+    expect(screen.getByTestId('bot-session-wake-note')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-session-wake-reply')).toBeNull()
+    expect(screen.queryByTestId('bot-session-wake-no-reply')).toBeNull()
+  })
+
+  it('says a retained completed wake ended with no reply', async () => {
+    mountWake([], [{
+      key: 'resp-g-wabc', title: 'Kiro Software Factory', agent: 'ada', status: 'closed', group: 'done',
+      last_activity: '', ledger_item: '', created_by: ROOT, summary: '',
+      woken_by: 'Kiro Software Factory', wake_result: 'completed',
+    }])
+    expect(await screen.findByTestId('bot-session-wake-no-reply')).toHaveTextContent('The turn ended with no reply.')
+    expect(screen.queryByTestId('bot-session-wake-reply')).toBeNull()
+  })
+
+  it('says an ended wake failed', async () => {
+    mountWake([], [{
+      key: 'resp-g-wabc', title: 'Kiro Software Factory', agent: 'ada', status: 'closed', group: 'done',
+      last_activity: '', ledger_item: '', created_by: ROOT, summary: '',
+      woken_by: 'Kiro Software Factory', wake_result: 'failed',
+    }])
+    const result = await screen.findByTestId('bot-session-wake-result')
+    expect(result).toHaveTextContent('The turn failed.')
+    expect(screen.getByTestId('bot-session-title').previousElementSibling).toHaveClass('text-danger')
+    expect(result.querySelector('[role="alert"]')).not.toBeNull()
+    expect(screen.queryByTestId('bot-session-wake-no-reply')).toBeNull()
   })
 })
