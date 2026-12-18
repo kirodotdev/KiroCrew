@@ -68,3 +68,13 @@ def test_distinct_times_and_as_of_rank_as_before() -> None:
     unit = ItemUnit("u", items, ())
     assert _ask(unit, 4) == ["c", "b", "a", "u"]
     assert _ask(unit, 4, as_of=T0 + DAY) == ["b", "a", "u"]
+
+
+def test_a_run_planned_before_the_tie_order_is_not_resumed() -> None:
+    from kiro_crew.dashboard.handlers import memory_provider_bench as bench
+
+    current = {"providers": [RecencyBaseline().info.to_dict()]}
+    # A plan written while tied items kept their written order.
+    planned = {"providers": [{**current["providers"][0], "version": ""}]}
+    assert bench._provider_changed(current, current) == ""
+    assert bench._provider_changed(planned, current) == "baseline:recency"

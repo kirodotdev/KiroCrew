@@ -150,11 +150,19 @@ class NoneBaseline(_BaselineBase):
         super().__init__(TargetInfo(id="baseline:none", name="No memory"))
 
 
+#: Newest first, and of items that share a time the one written last first.
+RECENCY_VERSION = "ties-newest-1"
+
+
 class RecencyBaseline(_BaselineBase):
     """The latest items, newest first, up to *budget_chars*: the long-context baseline."""
 
     def __init__(self, budget_chars: int = 16_000) -> None:
-        super().__init__(TargetInfo(id="baseline:recency", name="Most recent turns"))
+        # The version names the tie order: a run planned under another one is not
+        # resumed, so one report never pools two orders.
+        super().__init__(
+            TargetInfo(id="baseline:recency", name="Most recent turns", version=RECENCY_VERSION)
+        )
         self.budget_chars = budget_chars
 
     async def query(self, unit: ItemUnit, text: str, k: int, as_of: float | None) -> list[Hit]:

@@ -112,8 +112,70 @@ def test_a_later_part_never_takes_another_sessions_id() -> None:
     inst = _instance(ItemUnit("u", items, ()), items)
     assert [(s.session_id, [t.turn_id for t in s.turns]) for s in inst.sessions] == [
         ("s1", ["a"]),
-        ("s1#1", ["b"]),
         ("s1#2", ["c"]),
+        ("s1#1", ["b"]),
+    ]
+
+
+def _layout(items: tuple[BenchItem, ...]) -> list[tuple[str, str, list[str]]]:
+    inst = _instance(ItemUnit("u", items, ()), items)
+    return [(s.session_id, s.timestamp, [t.turn_id for t in s.turns]) for s in inst.sessions]
+
+
+def test_a_replaced_value_never_takes_the_place_of_its_update(tmp_path) -> None:
+    # The own-memory builder lists a fact's old value after every current fact. Here it
+    # shares the minute of an earlier fact and its first 80 characters with the update,
+    # so whichever of the two is written first is the one the store keeps.
+    prefix = "Deliveries for the owner go to the side door of the house, then ring the bell twice, "
+    current = BenchItem("cur", prefix + "at Oak Road 9.", "fact", T0 + 60 * DAY)
+    old = BenchItem("old", prefix + "at Elm Street 4.", "fact", T0 + 30 * DAY)
+    items = (
+        BenchItem("other", "The owner edits code in Neovim.", "fact", T0 + 30 * DAY),
+        current,
+        old,
+    )
+    rows, _ = _drive(tmp_path, ItemUnit("own", items, ()), "where do deliveries go")
+    assert current.text in rows and old.text not in rows, sorted(rows)
+
+
+def test_interleaved_sessions_are_written_session_by_session_in_list_order() -> None:
+    items = (
+        BenchItem("a", "one", at=T0, session_id="s1"),
+        BenchItem("b", "two", at=T0, session_id="s2"),
+        BenchItem("c", "three", at=T0 + DAY, session_id="s1"),
+        BenchItem("d", "four", at=T0, session_id="s2"),
+    )
+    assert _layout(items) == [
+        ("s1", _stamp(T0), ["a"]),
+        ("s1#1", _stamp(T0 + DAY), ["c"]),
+        ("s2", _stamp(T0), ["b", "d"]),
+    ]
+
+
+def test_a_time_seen_again_later_starts_a_new_part() -> None:
+    items = (
+        BenchItem("x", "first", at=T0, session_id="s1"),
+        BenchItem("y", "a day later", at=T0 + DAY, session_id="s1"),
+        BenchItem("z", "back to the first minute", at=T0, session_id="s1"),
+    )
+    assert _layout(items) == [
+        ("s1", _stamp(T0), ["x"]),
+        ("s1#1", _stamp(T0 + DAY), ["y"]),
+        ("s1#2", _stamp(T0), ["z"]),
+    ]
+
+
+def test_an_item_with_no_time_takes_its_sessions_time_where_it_stands() -> None:
+    items = (
+        BenchItem("a", "dated", at=T0, session_id="s1"),
+        BenchItem("b", "no time", at=None, session_id="s1"),
+        BenchItem("c", "a day later", at=T0 + DAY, session_id="s1"),
+        BenchItem("d", "no time again", at=None, session_id="s1"),
+    )
+    assert _layout(items) == [
+        ("s1", _stamp(T0), ["a", "b"]),
+        ("s1#1", _stamp(T0 + DAY), ["c"]),
+        ("s1#2", _stamp(T0), ["d"]),
     ]
 
 
@@ -141,3 +203,26 @@ def test_an_undated_item_stays_in_its_sessions_first_part() -> None:
         ("s1", _stamp(T0), ["a", "b"]),
         ("s", "", ["c", "d"]),
     ]
+
+
+def test_a_run_planned_before_per_item_dates_is_not_resumed(tmp_path) -> None:
+    from kiro_crew.dashboard.handlers import memory_provider_bench as bench
+
+    current = {"providers": [ScratchBuiltinTarget(tmp_path, embed_fn=EMBED).info.to_dict()]}
+    # A plan written while the target dated a whole session by its first item.
+    planned = {"providers": [{**current["providers"][0], "version": ""}]}
+    assert bench._provider_changed(current, current) == ""
+    assert bench._provider_changed(planned, current) == "builtin"
+
+
+def test_naming_the_parts_of_a_session_is_linear_in_its_times() -> None:
+    from denied_commands_security_helpers import _interpreter_work, _linear_work
+
+    def unit_of(n: int) -> tuple[ItemUnit, tuple[BenchItem, ...]]:
+        # One session, every item a minute after the last: one part per item.
+        items = tuple(BenchItem(f"f{i}", f"fact {i}", "fact", T0 + 60.0 * i) for i in range(n))
+        return ItemUnit("u", items, ()), items
+
+    units = [unit_of(n) for n in (400, 800, 1200)]
+    work = [_interpreter_work(lambda u=u, i=i: _instance(u, i)) for u, i in units]
+    assert _linear_work(work), work

@@ -8222,11 +8222,14 @@ provider is benchmarked without the live-memory egress grant: a public suite sen
 memory, and a copy of own memory needs the run's own acknowledgement at plan and at resume. Crew's own memory is never
 benchmarked through `BuiltinMemoryProvider` (it maps a store id to the person's store);
 `ScratchBuiltinTarget` opens one temporary `VectorMemoryStore` per unit and reuses the
-retrieval ruler's `ingest_instance` and `retrieve_for_query`; a session whose items
-carry different times is written as one session per time, so each row keeps its own
-item's time for the decay (an undated item takes its session's). Baselines `none` and
+retrieval ruler's `ingest_instance` and `retrieve_for_query`; items are written in the
+unit's order (sessions as they first appear, each session's items in list order), and a
+session is cut into parts between consecutive items whose times differ, so each row keeps
+its own item's time for the decay (an undated item takes its session's). Baselines `none` and
 `recency` give the floor and the long-context reference; `recency` ranks newest first,
-and of items that share a time the one written last first.
+and of items that share a time the one written last first. `ScratchBuiltinTarget` and
+`recency` each carry a `version` naming these rules, so a resume refuses
+(`provider_changed`) a run planned under other ones.
 
 Suites (`eval/bench/suites/`): LoCoMo and LongMemEval through the existing adapters,
 BEAM (100K and 500K), MemoryAgentBench FactConsolidation and EventQA (Parquet, read
