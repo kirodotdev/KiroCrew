@@ -84,7 +84,7 @@ async def test_same_request_cannot_widen_hard_cap(tmp_path):
 @pytest.mark.asyncio
 async def test_default_config_accepts_the_cap_the_page_shows(tmp_path):
     cfg = tmp_path / "config.json"
-    # With nothing persisted the page shows the loader's default cap (64) as the
+    # With nothing persisted the page shows the loader's default cap (32) as the
     # input's max and sends it back on Save; a count under it must save.
     res = await _put({"max_subagents": 20, "subagent_auto_max": 32}, cfg)
     assert res.status == 200
