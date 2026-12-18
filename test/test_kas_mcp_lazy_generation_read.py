@@ -293,6 +293,7 @@ def test_a_launcher_that_answers_inside_its_own_wait_is_heard(tmp_path, monkeypa
     monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda key: [Path("a")])
 
     async def _slow(reader, writer) -> None:
+        # nosemgrep: kirocrew.test-sleep-as-barrier -- the slow server's answer delay is the test's input: past a start's wait, inside the launcher's; no state marks that point
         await asyncio.sleep(0.3)  # flake-ok: past a start's wait, inside the launcher's
         writer.write(b"1\n")
         await writer.drain()
