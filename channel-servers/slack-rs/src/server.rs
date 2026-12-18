@@ -13,7 +13,9 @@
 //! passes Kiro Crew's scrub before it runs.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,14 +30,17 @@ use serde_json::{Map, Value, json};
 use crate::files::{self, FileError, Gate};
 use crate::gate::{Posture, Scrub};
 use crate::inbox::{Inbox, MAX_TIMEOUT_MS, PAGE, hears_data};
+use crate::markdown;
 use crate::obj;
-use crate::slack::Slack;
+use crate::slack::{self, Slack};
 use crate::socket::SocketFeed;
 use crate::tools::{HARNESS, MODEL, ToolDef};
 use crate::util::{log, py_str, repr};
 
 const SESSION_STATUSES: [&str; 3] = ["active", "processing", "suspended"];
 const TITLE_MAX: usize = 200;
+/// Why a further write in one call is refused: the grant or the conversation is gone.
+const REVOKED: &str = "Kiro Crew's policy does not let this bot use this channel now";
 /// The events shim's side query while a message is held: Stop presses only.
 const STOP_QUERY: &str = "message.stop";
 pub const INSTRUCTIONS: &str = "Slack. A conversation is a Slack channel or DM id, as the message you got names it. \
@@ -43,6 +48,9 @@ Threads exist: reply_in_thread with a top-level message id opens a thread under 
 Reply in the thread a message came from. A thread is about one topic: post news \
 about another topic in that topic's own thread or the channel, not where you were asked. \
 Reactions, edits of your own messages, history and threads exist{search}. \
+Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, \
+code blocks and pipe tables show as such; <@U…> mentions and <#C…> channel links work \
+too. A message past 12,000 characters is posted as several messages. \
 {session}\
 A person's attached file shows as a (file) line with its id; download_file saves it \
 in your work dir's received/ folder, and upload_file posts a file from your work dir, \
@@ -202,10 +210,109 @@ impl App {
             .map_err(|e| format!("slack {method}: {}", e.0))
     }
 
-    fn own_post(&self, bot: &str, conv: &str, r: &Value) {
+    fn own_post(&self, bot: &str, conv: &str, r: &Value) -> String {
         let ts = py_str(r.get("ts"));
         let ts = if ts.is_empty() { "None".into() } else { ts };
         self.grants.own(bot, conv, &ts);
+        ts
+    }
+
+    /// Kiro Crew's grant and conversation policy, asked again before a further write.
+    async fn may_write(&self, bot: &str, conv: &str) -> bool {
+        if !self.posting.lock().unwrap().contains(bot) {
+            return false;
+        }
+        if let Some(p) = &self.posture {
+            let (p, c) = (p.clone(), conv.to_string());
+            let ok = tokio::task::spawn_blocking(move || p.conversation(&c))
+                .await
+                .unwrap_or(false);
+            if !ok {
+                return false;
+            }
+        }
+        // Asked again: set_posting(false) may have landed during the wait above.
+        self.posting.lock().unwrap().contains(bot)
+    }
+
+    /// One post or edit; a block Slack refuses is sent again as its text alone.
+    async fn write(&self, bot: &str, method: &str, mut body: Map<String, Value>) -> ToolResult {
+        let conv = body
+            .get("channel")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let may = || -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(self.may_write(bot, &conv))
+        };
+        match self.slack.call_may(method, body.clone(), &may).await {
+            Ok(v) => Ok(v),
+            Err(e) if e.0 == slack::REVOKED_ERROR => Err(REVOKED.into()),
+            Err(e)
+                if body
+                    .get("blocks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|b| !b.is_empty())
+                    && markdown::BLOCK_REFUSALS.contains(&e.0.as_str()) =>
+            {
+                if !self.may_write(bot, &conv).await {
+                    return Err(REVOKED.into());
+                }
+                // An edit clears the refused message's old blocks; a new post has none.
+                if method == "chat.update" {
+                    body.insert("blocks".into(), json!([]));
+                } else {
+                    body.remove("blocks");
+                }
+                match self.slack.call_may(method, body, &may).await {
+                    Ok(v) => Ok(v),
+                    Err(e) if e.0 == slack::REVOKED_ERROR => Err(REVOKED.into()),
+                    Err(e) => Err(format!("slack {method}: {}", e.0)),
+                }
+            }
+            Err(e) => Err(format!("slack {method}: {}", e.0)),
+        }
+    }
+
+    /// Post the text in `a`, cut into several messages when it passes the block cap.
+    async fn post(
+        &self,
+        bot: &str,
+        conv: &str,
+        a: &Map<String, Value>,
+        thread: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let parts = markdown::bodies(arg(a, "text"), arg(a, "format"))?;
+        let total = parts.len();
+        let mut ids: Vec<String> = Vec::new();
+        for mut body in parts {
+            if !ids.is_empty() && !self.may_write(bot, conv).await {
+                // Kiro Crew revoked posting while the earlier parts were in flight.
+                return Err(format!(
+                    "{REVOKED}; parts 1-{} of {total} were posted first (message_ids {})",
+                    ids.len(),
+                    ids.join(", ")
+                ));
+            }
+            body.insert("channel".into(), json!(conv));
+            if let Some(t) = thread {
+                body.insert("thread_ts".into(), json!(t));
+            }
+            let r = match self.write(bot, "chat.postMessage", body).await {
+                Ok(r) => r,
+                Err(e) if ids.is_empty() => return Err(e),
+                // The parts already posted stay; say which, so a retry sends only the rest.
+                Err(e) => {
+                    return Err(format!(
+                        "{e}; parts 1-{} of {total} were posted first (message_ids {})",
+                        ids.len(),
+                        ids.join(", ")
+                    ));
+                }
+            };
+            ids.push(self.own_post(bot, conv, &r));
+        }
+        Ok(ids)
     }
 
     fn folder_of(&self, bot: &str) -> Result<PathBuf, String> {
@@ -222,35 +329,31 @@ impl App {
         match name {
             "send_message" => {
                 self.check(bot, "send", conv, "")?;
-                let r = self
-                    .api(
-                        "chat.postMessage",
-                        obj! {"channel" => conv, "text" => arg(a, "text")},
-                    )
-                    .await?;
-                self.own_post(bot, conv, &r);
-                Ok(json!({"message_id": r.get("ts"), "conversation": conv}))
+                let ids = self.post(bot, conv, a, None).await?;
+                let mut out = json!({"message_id": ids[0], "conversation": conv});
+                if ids.len() > 1 {
+                    out["message_ids"] = json!(ids);
+                }
+                Ok(out)
             }
             "reply_in_thread" => {
                 let thread = arg(a, "thread_id");
                 self.check(bot, "reply", conv, thread)?;
-                let r = self
-                    .api(
-                        "chat.postMessage",
-                        obj! {"channel" => conv, "text" => arg(a, "text"), "thread_ts" => thread},
-                    )
-                    .await?;
-                self.own_post(bot, conv, &r);
-                Ok(json!({"message_id": r.get("ts"), "conversation": conv, "thread_id": thread}))
+                let ids = self.post(bot, conv, a, Some(thread)).await?;
+                let mut out =
+                    json!({"message_id": ids[0], "conversation": conv, "thread_id": thread});
+                if ids.len() > 1 {
+                    out["message_ids"] = json!(ids);
+                }
+                Ok(out)
             }
             "update_message" => {
                 let mid = arg(a, "message_id");
                 self.check(bot, "edit", conv, mid)?;
-                self.api(
-                    "chat.update",
-                    obj! {"channel" => conv, "ts" => mid, "text" => arg(a, "text")},
-                )
-                .await?;
+                let mut body = markdown::update_body(arg(a, "text"), arg(a, "format"))?;
+                body.insert("channel".into(), json!(conv));
+                body.insert("ts".into(), json!(mid));
+                self.write(bot, "chat.update", body).await?;
                 Ok(json!({"ok": true}))
             }
             "add_reaction" => {
@@ -578,5 +681,174 @@ impl ServerHandler for Handler {
             Err(msg) => text_result(format!("Error executing tool {name}: {msg}"), true),
         };
         Ok(result.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn app_at(base: &str) -> App {
+        let (inbox, _) = Inbox::new("slack", "a", HashMap::new(), None, HashSet::new()).unwrap();
+        App {
+            slack: Slack::new(base, "xoxb-fake", false),
+            token: "xoxb-fake".into(),
+            reply_only: false,
+            instructions: String::new(),
+            keys: HashMap::new(),
+            tools: Vec::new(),
+            inbox,
+            feed: None,
+            grants: ReplyGrants::new(&HashMap::new()),
+            posting: Mutex::new(HashSet::from(["momo".to_string()])),
+            posture: None,
+            scrub: None,
+            work_dirs: HashMap::new(),
+            gate: None,
+            file_max: 0,
+            file_hosts: Vec::new(),
+        }
+    }
+
+    /// Kiro Crew turns posting off while part 1 of a split post is in flight: part 2
+    /// is never sent, and the error names part 1's id.
+    #[tokio::test]
+    async fn a_split_post_stops_when_posting_is_revoked_between_parts() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        let shared: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let (count, cell) = (posts.clone(), shared.clone());
+        let router = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move || {
+                let (count, cell) = (count.clone(), cell.clone());
+                async move {
+                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(app) = cell.get() {
+                        app.posting.lock().unwrap().remove("momo");
+                    }
+                    (
+                        [("content-type", "application/json")],
+                        format!(r#"{{"ok":true,"ts":"{n}.0"}}"#),
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let _ = shared.set(app.clone());
+        let mut a = Map::new();
+        a.insert(
+            "text".into(),
+            json!(format!("{}\n", "x".repeat(99)).repeat(250)),
+        );
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "part 2 was never sent");
+        assert!(
+            err.contains("does not let this bot use this channel now"),
+            "{err}"
+        );
+        assert!(
+            err.contains("parts 1-1 of 3 were posted first (message_ids 1.0)"),
+            "{err}"
+        );
+    }
+
+    /// Slack refuses the block while Kiro Crew turns posting off: the text retry is
+    /// never sent.
+    #[tokio::test]
+    async fn a_refused_block_is_not_retried_once_posting_is_revoked() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        let shared: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let (count, cell) = (posts.clone(), shared.clone());
+        let router = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move || {
+                let (count, cell) = (count.clone(), cell.clone());
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(app) = cell.get() {
+                        app.posting.lock().unwrap().remove("momo");
+                    }
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"ok":false,"error":"invalid_blocks"}"#,
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let _ = shared.set(app.clone());
+        let mut a = Map::new();
+        a.insert("text".into(), json!("| a | b |\n| - | - |\n| 1 | 2 |"));
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(
+            posts.load(Ordering::SeqCst),
+            1,
+            "the text retry was never sent"
+        );
+        assert_eq!(err, REVOKED);
+    }
+
+    /// Slack rate-limits a post while Kiro Crew turns posting off: the post is not
+    /// resent after its Retry-After.
+    #[tokio::test]
+    async fn a_rate_limited_post_is_not_resent_once_posting_is_revoked() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+        let shared: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let (count, cell) = (posts.clone(), shared.clone());
+        let router = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move || {
+                let (count, cell) = (count.clone(), cell.clone());
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(app) = cell.get() {
+                        app.posting.lock().unwrap().remove("momo");
+                    }
+                    (
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "0")],
+                        "",
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = Arc::new(app_at(&base));
+        let _ = shared.set(app.clone());
+        let mut a = Map::new();
+        a.insert("text".into(), json!("hello"));
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "never resent");
+        assert_eq!(err, REVOKED);
+    }
+
+    /// The connection to Slack drops while Kiro Crew turns posting off: the post is
+    /// not resent.
+    #[tokio::test]
+    async fn a_post_whose_connection_drops_is_not_resent_once_posting_is_revoked() {
+        // A port nothing listens on: every attempt is a refused connection.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", free.local_addr().unwrap());
+        drop(free);
+        let app = Arc::new(app_at(&base));
+        app.posting.lock().unwrap().remove("momo");
+        let mut a = Map::new();
+        a.insert("text".into(), json!("hello"));
+        a.insert("format".into(), json!("markdown"));
+        let err = app.post("momo", "C1", &a, None).await.unwrap_err();
+        assert_eq!(err, REVOKED);
     }
 }
