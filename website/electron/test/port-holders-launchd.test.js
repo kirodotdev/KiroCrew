@@ -154,3 +154,105 @@ test("off macOS a PID-1 gateway stays service-managed and launchctl is never run
   assert.strictEqual(result.serviceHolder, true);
   assert.deepStrictEqual(launchctl, []);
 });
+
+// ── service attestation ─────────────────────────────────────────────────────
+// The installed service gateway, attested by its manager's job pid AND this
+// home's gateway.lock held open. Either fact alone proves nothing.
+
+const SERVICE_PRINT = [
+  "gui/501/dev.kirocrew.gateway = {",
+  "\tactive count = 1",
+  "\tstate = running",
+  "\tpid = 4242",
+  "\tlast exit code = 0",
+  "}",
+].join("\n");
+
+function attestingHolders({
+  platform = "darwin",
+  servicePid = 4242,
+  lockHolds = true,
+  serviceError = null,
+} = {}) {
+  const calls = [];
+  const owner = createPortHolders({
+    fs: {},
+    os,
+    path,
+    execFile: (file, args, _options, callback) => {
+      calls.push([file, ...args]);
+      if (file === "/bin/launchctl") {
+        if (serviceError) callback(serviceError, "", "");
+        else callback(null, SERVICE_PRINT.replace("pid = 4242", `pid = ${servicePid}`), "");
+      } else if (file === "/bin/systemctl") {
+        if (serviceError) callback(serviceError, "", "");
+        else callback(null, `${servicePid}\n`, "");
+      } else {
+        callback(new Error(`unexpected ${file}`), "", "");
+      }
+    },
+    processObj: { platform, getuid: () => 501 },
+    dirname: "/virtual",
+    isWindows: false,
+    log: () => {},
+    getSpawnedExecutablePaths: () => [],
+    holdsHomeGatewayLock: async () => lockHolds,
+  });
+  return { owner, calls };
+}
+
+test("launchdServicePid reads the gateway job's pid", async () => {
+  const { owner } = attestingHolders();
+  assert.strictEqual(await owner.launchdServicePid("dev.kirocrew.gateway"), 4242);
+});
+
+test("launchdServicePid is 0 when the job cannot be read", async () => {
+  const { owner } = attestingHolders({ serviceError: new Error("boom") });
+  assert.strictEqual(await owner.launchdServicePid("dev.kirocrew.gateway"), 0);
+});
+
+test("systemdServicePid reads the unit's MainPID", async () => {
+  const { owner } = attestingHolders({ platform: "linux", servicePid: 777 });
+  assert.strictEqual(await owner.systemdServicePid("kirocrew.service"), 777);
+});
+
+test("attestServiceGateway: the launchd job pid holding the lock attests", async () => {
+  const { owner } = attestingHolders();
+  assert.strictEqual(await owner.attestServiceGateway(4242), true);
+});
+
+test("attestServiceGateway: the job pid without the lock does not attest", async () => {
+  const { owner } = attestingHolders({ lockHolds: false });
+  assert.strictEqual(await owner.attestServiceGateway(4242), false);
+});
+
+test("attestServiceGateway: the lock holder that is not the job pid does not attest", async () => {
+  const { owner } = attestingHolders();
+  assert.strictEqual(await owner.attestServiceGateway(9999), false);
+});
+
+test("attestServiceGateway: an unreadable job list attests nothing", async () => {
+  const { owner } = attestingHolders({ serviceError: new Error("boom") });
+  assert.strictEqual(await owner.attestServiceGateway(4242), false);
+});
+
+test("attestServiceGateway: on Linux the systemd MainPID holding the lock attests", async () => {
+  const { owner, calls } = attestingHolders({ platform: "linux", servicePid: 4242 });
+  assert.strictEqual(await owner.attestServiceGateway(4242), true);
+  assert.deepStrictEqual(calls[0], ["/bin/systemctl", "show", "--property=MainPID", "--value", "dev.kirocrew.gateway.service"]);
+});
+
+test("attestServiceGateway: without a lock predicate nothing attests and no probe runs", async () => {
+  let runs = 0;
+  const owner = createPortHolders({
+    fs: {}, os, path,
+    execFile: () => { runs += 1; },
+    processObj: { platform: "darwin", getuid: () => 501 },
+    dirname: "/virtual",
+    isWindows: false,
+    log: () => {},
+    getSpawnedExecutablePaths: () => [],
+  });
+  assert.strictEqual(await owner.attestServiceGateway(4242), false);
+  assert.strictEqual(runs, 0);
+});

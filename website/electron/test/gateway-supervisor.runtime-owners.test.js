@@ -627,6 +627,7 @@ function managedStaleHarness({
       else if (file === "/bin/launchctl") {
         launchctl.push(args[1]);
         if (launchdFails) callback(new Error("launchctl failed"), "", "");
+        else if (String(args[1]).includes("/dev.kirocrew.gateway")) { callback(null, "gui/501/dev.kirocrew.gateway = {\n\tstate = running\n\tpid = 0\n}\n", ""); }
         else callback(null, `\tservices = {\n${launchdJobs.map((pid) => `\t\t ${pid} - \tjob.${pid}\n`).join("")}\t}\n`, "");
       } else if (args.includes("ppid=")) callback(null, "1", "");
       else if (args[0] === "stop") {
@@ -671,7 +672,7 @@ test("a managed update's previous-version orphan that cannot say whether it is b
   assert.doesNotMatch(state.dialogs[0].detail, /kirocrew stop/);
   assert.ok(state.logs.some((line) => line.includes("pid 123 on :5476 answered the idle check with down")));
   // The launchd job list is what makes this gateway a plain local one the app may stop.
-  assert.deepStrictEqual(state.launchctl.slice(0, 3), ["gui/501", "user/501", "system"]);
+  assert.deepStrictEqual(state.launchctl.filter((t) => !String(t).includes("dev.kirocrew.gateway")), ["gui/501", "user/501", "system"]);
 });
 
 test("Stop on a previous-version orphan runs the port stop, then starts the bundled backend", async () => {
