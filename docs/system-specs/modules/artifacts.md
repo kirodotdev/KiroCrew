@@ -348,6 +348,7 @@ in-app-browser hand-off below applies.
 | `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
 | `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
+| `source_mirror_pending_as_given` | bool | `true` beside `source_mirror_pending` when `current.html` holds the held save exactly as given; written only beside a stamp, never in a response. A save held by an earlier store has no mark: that store wrote each `\n` as the platform line separator (`\r\n` on Windows), so reads and the mirror retry undo that, and the file gets the text the user saved. Until that hold ends, every save and Snapshot of the record keeps that form and leaves the mark unset, so a write that fails part-way never leaves bytes the record misnames; a Snapshot's version is written from the text as given. When that hold ends (the file is written, the artifact demotes, or `relocate` clears the stamp), `current.html` is rewritten as given, only after the record without the stamp is written; if that rewrite fails, the copy keeps the earlier form |
 | `created_at` / `updated_at` | string | ISO 8601 UTC microseconds |
 
 ## Public API
@@ -2756,13 +2757,15 @@ Each `create()` writes the initial content to `current.html` and snapshots
 it as `versions/v1.html`. `update(slug, content=…, snapshot=False)` updates the
 live state without adding a numbered version; `snapshot=True` also increments
 `version` and writes `versions/v{N}.html`. A version is a byte copy of
-`current.html`. A linked artifact reads clean (`live_dirty` false) when the file's
-text equals the latest version in either of two forms: its UTF-8 bytes with each
-`os.linesep` the store's text write made turned back into `\n`, so a CRLF file reads
-clean after a Snapshot; or with every `\r\n` and lone `\r` read as `\n`, so a version
-another machine's store wrote, carried in by a restored snapshot, matches an unchanged
-LF file. The MCP `artifact_update` path defaults
-to snapshots, while dashboard Save does not unless it sends `snapshot: true`.
+`current.html`, with one exception: a Snapshot of a record that holds an older store's
+save writes the version from the text as given. A linked artifact reads clean
+(`live_dirty` false) when the file's text equals the latest version in one of three
+forms: its UTF-8 bytes as stored, so a CRLF file reads clean after a Snapshot; those
+bytes with each `os.linesep` turned back into `\n`, for a version an older Windows store
+wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
+so a version another machine's store wrote, carried in by a restored snapshot, matches
+an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
+dashboard Save does not unless it sends `snapshot: true`.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
