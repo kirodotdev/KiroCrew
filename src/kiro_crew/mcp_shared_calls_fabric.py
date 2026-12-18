@@ -10,12 +10,15 @@ reaches this module through ``mcp_shared_dispatch_fabric`` only when the switch 
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import itertools
 import queue
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any, Callable
 
+from kiro_crew import session_directive
 from kiro_crew.mcp_shared_calls import DeferredTool, _StepPool
 
 #: The pending-call bound with the runtime fabric on, past any fleet one gateway runs, so
@@ -52,6 +55,21 @@ WIRE_BYTES = "\x00kirocrew-wire-bytes"
 STEP_RANK_DEFAULT = 2
 
 
+_CALL_VOUCH: ContextVar["list[str] | None"] = ContextVar("kirocrew_call_vouch", default=None)
+
+
+class _CallVouch(list):  # type: ignore[type-arg]
+    """``session_directive._VOUCHED`` per call: the slot of the call stepping on this thread."""
+
+    def _on(self, op: str, *args: Any) -> Any:
+        return getattr(list, op)(self if (own := _CALL_VOUCH.get()) is None else own, *args)
+
+    __setitem__ = functools.partialmethod(_on, "__setitem__")  # type: ignore[assignment]
+    __getitem__ = functools.partialmethod(_on, "__getitem__")  # type: ignore[assignment]
+    __len__ = functools.partialmethod(_on, "__len__")  # type: ignore[assignment]
+    clear = functools.partialmethod(_on, "clear")  # type: ignore[assignment]
+
+
 class OnStepPool(DeferredTool):
     """A tool call that runs, whole, as its first step on the step pool.
 
@@ -69,6 +87,9 @@ class OnStepPool(DeferredTool):
         self._inner: DeferredTool | None = None
         self._queued_at = time.monotonic()
         self.phase = "queued"
+        self._vouch: list[str] = []  # this call's, across its steps
+        if not isinstance(session_directive._VOUCHED, _CallVouch):
+            session_directive._VOUCHED = _CallVouch(session_directive._VOUCHED)
 
     @property
     def whole_call(self) -> bool:
@@ -79,17 +100,21 @@ class OnStepPool(DeferredTool):
         return self._inner.due_at() if self._inner is not None else self._queued_at
 
     def step(self) -> str | None:
-        if self._inner is not None:
-            return self._inner.step()
-        run, self._run = self._run, None
-        if run is None:  # pragma: no cover - the driver never steps a settled call
-            return None
-        self.phase = "running"
-        result = run()
-        if isinstance(result, DeferredTool):
-            self._inner = result
-            return None
-        return result
+        token = _CALL_VOUCH.set(self._vouch)
+        try:
+            if self._inner is not None:
+                return self._inner.step()
+            run, self._run = self._run, None
+            if run is None:  # pragma: no cover - the driver never steps a settled call
+                return None
+            self.phase = "running"
+            result = run()
+            if isinstance(result, DeferredTool):
+                self._inner = result
+                return None
+            return result
+        finally:
+            _CALL_VOUCH.reset(token)
 
     def cancel(self) -> None:
         self._run = None
