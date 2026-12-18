@@ -22,6 +22,7 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
@@ -39,7 +40,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.115.0",
+    "agent_version": "0.117.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -213,7 +214,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31215,
+      30629,
       1000000
     ],
     "usage_cost": null
@@ -240,7 +241,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31216,
+      30630,
       1000000
     ],
     "usage_cost": null
@@ -251,16 +252,16 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31216,
+      30630,
       1000000
     ],
-    "usage_cost": 0.20390799999999998
+    "usage_cost": 0.200512
   },
   {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      31214,
+      30628,
       2,
       0,
       0
@@ -273,7 +274,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31243,
+      30655,
       1000000
     ],
     "usage_cost": null
@@ -300,7 +301,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31244,
+      30656,
       1000000
     ],
     "usage_cost": null
@@ -311,16 +312,16 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31244,
+      30656,
       1000000
     ],
-    "usage_cost": 0.40792799999999996
+    "usage_cost": 0.327252
   },
   {
     "frame": "response",
     "id": 5,
     "prompt_tokens": [
-      31242,
+      30654,
       2,
       0,
       0
@@ -360,9 +361,9 @@
       {
         "kind": "tool_result",
         "tool_call_id": "claude-tool-1",
-        "tool_output": "{\"trigger\": \"manual\", \"preTokens\": 31244, \"postTokens\": 2656, \"durationMs\": 317}",
+        "tool_output": "{\"trigger\": \"manual\", \"preTokens\": 30656, \"postTokens\": 2670, \"durationMs\": 132}",
         "tool_output_bytes": 80,
-        "tool_output_digest": "0d9e6141f7efa13e23909809dc625258ceede53619c27aa8720487da29206eae"
+        "tool_output_digest": "0054a3be415f31f7040f3b4d5c0b968487a4c1dc5e40469167cd4a6f501f9629"
       }
     ],
     "frame": "session/update",
@@ -374,7 +375,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      2656,
+      2670,
       1000000
     ],
     "usage_cost": null
@@ -396,7 +397,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13052,
+      12637,
       1000000
     ],
     "usage_cost": null
@@ -423,7 +424,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13053,
+      12638,
       1000000
     ],
     "usage_cost": null
@@ -434,16 +435,16 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13053,
+      12638,
       1000000
     ],
-    "usage_cost": 0.6026039999999999
+    "usage_cost": 0.515936
   },
   {
     "frame": "response",
     "id": 7,
     "prompt_tokens": [
-      13051,
+      12636,
       2,
       0,
       0
