@@ -198,6 +198,7 @@ beforeEach(() => {
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
 })
 
+  vi.mocked(api.resumeChatSlot).mockReset().mockResolvedValue({} as never)
 afterEach(() => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
