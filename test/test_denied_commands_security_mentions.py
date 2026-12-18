@@ -75,3 +75,79 @@ class TestNameAsDataIsNotAnInvocation:
         # one of them; the denylist shape means an unrecognised program defaults to
         # "this could execute the name".
         assert _denied_by(cmd) is not None
+
+    # A nested-shell verb (eval/source/.) sitting as a data consumer's argument is printed
+    # text, not a command: ``echo eval '<script>'`` runs echo and prints the words. The
+    # payload walk treats such a verb as a carrier only when the consumer's output reaches a
+    # shell; here it goes to stdout, so the command is allowed (as on main).
+    _MINT = f"true;T={_TOK};{_NAME} $T"
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            f"echo eval '{_MINT}'",
+            f"printf 'eval %s' '{_MINT}'",
+        ],
+    )
+    def test_a_printed_nested_shell_verb_is_data_allowed(self, cmd):
+        assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The consumer's output IS read by a shell, so the exemption is withdrawn and the
+            # printed script is judged: a pipe into an evaluator, or a command substitution in
+            # an evaluator's argument / program position.
+            f"echo eval '{_MINT}' | bash",
+            f"echo eval '{_MINT}' | sh -s",
+            f"eval \"$(echo '{_MINT}')\"",
+            f"bash -c \"$(printf '%s' '{_MINT}')\"",
+            # Any redirect / process substitution / pipe / exec / grouping / function on the
+            # WHOLE line turns the exemption off (stdout can be routed to a shell from
+            # anywhere), so the printed verb is judged and the mint is refused.
+            f"echo eval '{_MINT}' > /tmp/f; bash /tmp/f",
+            f"echo eval '{_MINT}' > /tmp/f && . /tmp/f",
+            f"echo eval '{_MINT}' | at now",
+            f"echo eval '{_MINT}' > >(bash)",
+            f"exec > >(bash); echo eval '{_MINT}'",
+            f"exec >/tmp/f; echo eval '{_MINT}'; bash /tmp/f",
+            f"{{ echo eval '{_MINT}'; }} > /tmp/f; . /tmp/f",
+            f"(echo eval '{_MINT}') | bash",
+            f"f(){{ echo eval '{_MINT}'; }}; f | sh",
+            f"x=$(echo eval '{_MINT}'); $x",
+        ],
+    )
+    def test_a_printed_verb_feeding_a_shell_is_still_blocked(self, cmd):
+        assert _denied_by(cmd) is not None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The printed `echo eval '<mint>'` and a second, EXECUTED `eval '<mint>'` carry the
+            # SAME string. The exemption must drop the printed one by its verb index, not by
+            # payload text, or it removes the executed one too and the mint runs.
+            f"echo eval '{_MINT}' && eval '{_MINT}'",
+            f"echo eval '{_MINT}' & eval '{_MINT}'",
+            f"echo eval '{_MINT}'\neval '{_MINT}'",
+            f"printf 'eval %s' '{_MINT}'; eval '{_MINT}'",
+        ],
+    )
+    def test_a_printed_verb_beside_an_identical_executed_verb_is_blocked(self, cmd):
+        assert _denied_by(cmd) is not None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            f"bash -c 'echo eval \"{_MINT}\"'",
+            f"sh -c 'echo eval \"{_MINT}\"'",
+        ],
+    )
+    def test_a_printed_verb_inside_a_c_string_is_a_known_over_refusal(self, cmd):
+        # KNOWN OVER-REFUSAL (declared in the PR not-covered list): the data-consumer exemption
+        # for a printed nested-shell verb applies only to a TOP-LEVEL simple command, never one
+        # carried inside a ``-c`` string (or ``$( )`` / backtick / ``eval``). ``bash -c 'echo
+        # eval "<script>"'`` only prints the script and mints nothing, so this is a refusal on
+        # the safe side; the 15f4aa96 head refused it too. Narrowing the exemption to reach it
+        # safely is deferred (it must keep refusing when the -c output is itself piped or
+        # redirected to a shell), so it stays refused here.
+        assert _denied_by(cmd) is not None
