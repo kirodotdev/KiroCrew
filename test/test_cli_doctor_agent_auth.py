@@ -14,6 +14,7 @@ import sys
 import pytest
 
 from kiro_crew import cli_doctor
+from kiro_crew.agent_sdk.kiro_cli_release import kiro_cli_update_step
 from kiro_crew.auth import bridge
 from kiro_crew.doctor_checks import confinement
 
@@ -1448,8 +1449,9 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         out = capsys.readouterr().out
         assert "your Kiro CLI selection stays on kiro-cli's v2 engine" in out
         assert "Fix: To update that copy, run this, then restart Kiro Crew:" in out
-        # The step line names the doctor's own binary (its shell spelling is per platform).
-        assert os.path.abspath("/opt/kiro-cli") in out.split("Fix: To update that copy", 1)[1]
+        # The step is the helper's own text for doctor's binary, so no spelling is retyped here.
+        step = kiro_cli_update_step(os.path.abspath("/opt/kiro-cli"), os.environ).splitlines()
+        assert all(line in out for line in step)
         assert "switch agent.acp_backend to kiro" not in out
         assert len(issues) == 1 and issues[0].startswith("kiro-cli is too old for its v3")
 
@@ -1461,8 +1463,9 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "./kiro-cli")
         monkeypatch.chdir(tmp_path)
         cli_doctor._doctor_kas([])
-        fix = capsys.readouterr().out.split("Fix: To update that copy", 1)[1]
-        assert str(tmp_path / "kiro-cli") in fix
+        out = capsys.readouterr().out
+        step = kiro_cli_update_step(str(tmp_path / "kiro-cli"), os.environ).splitlines()
+        assert all(line in out for line in step)
 
     _V3_HELP = (
         "Usage: kiro-cli acp [OPTIONS]\n  --agent-engine <ENGINE>  [possible values: v2, v3]\n"
