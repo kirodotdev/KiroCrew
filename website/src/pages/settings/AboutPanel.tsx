@@ -250,7 +250,13 @@ export function AboutPanel() {
   // Desktop manual check action
   const checkMutation = useMutation({
     mutationFn: () => desktopApi!.check(),
-    onMutate: () => queryClient.setQueryData(['update-state'], null),
+    // A running install keeps its state: clearing it would drop the install
+    // card until the next stage event.
+    onMutate: () => {
+      if (queryClient.getQueryData<UpdateState | null>(['update-state'])?.state !== 'installing') {
+        queryClient.setQueryData(['update-state'], null)
+      }
+    },
   })
   // Explicit consent actions (macOS Software Update semantics): downloading
   // and installing each happen only when the user clicks.
@@ -1033,7 +1039,7 @@ export function AboutPanel() {
             <Btn
               primary={isDesktop}
               onClick={() => (isDesktop ? checkMutation.mutate() : gwUpdate.gwCheck.mutate())}
-              disabled={isDesktop ? checking : gwUpdate.gwCheck.isPending}
+              disabled={isDesktop ? checking || cardInstalling : gwUpdate.gwCheck.isPending}
               data-testid="about-check-for-updates"
             >
               <RefreshCw size={13} className={`lucide-inline ${(isDesktop ? checking : gwUpdate.gwCheck.isPending) ? 'animate-spin' : ''}`} /> {i18nT('pages.settings.aboutPanel.check_for_updates')}
@@ -1115,9 +1121,10 @@ export function AboutPanel() {
                 <div className="shrink-0 flex items-center gap-2">
                   {channelMutation.isPending && <RefreshCw size={13} className="lucide-inline animate-spin text-muted" />}
                   <SegmentedControl
-                    segments={[{ key: 'stable', label: i18nT('pages.settings.aboutPanel.stable') }, { key: 'insider', label: i18nT('pages.settings.aboutPanel.insider') }]}
+                    // No channel move while an install runs: the move re-checks the feed.
+                    segments={[{ key: 'stable', label: i18nT('pages.settings.aboutPanel.stable'), disabled: cardInstalling }, { key: 'insider', label: i18nT('pages.settings.aboutPanel.insider'), disabled: cardInstalling }]}
                     value={channel === 'insider' ? 'insider' : 'stable'}
-                    onChange={next => { if (next !== channel && !channelMutation.isPending) channelMutation.mutate(next) }}
+                    onChange={next => { if (next !== channel && !channelMutation.isPending && !cardInstalling) channelMutation.mutate(next) }}
                     layoutId="update-channel"
                     // Both lanes stay visible: the wrapper is shrink-0 (so the
                     // responsive measurement would be circular) and Card's
@@ -1472,7 +1479,7 @@ export function AboutPanel() {
                 <AgentUpdateRequestCard
                   request={pendingAgentRequest}
                   foundVersion={updateState?.version}
-                  busy={agentInstallArmed || cardBusy || installDispatched}
+                  busy={agentInstallArmed || cardBusy || installDispatched || cardInstalling}
                   panelError={agentRequestPanelError}
                   onInstall={installFromAgentRequest}
                   onDeclined={() => agentRequest.refetch()}
@@ -1522,7 +1529,7 @@ export function AboutPanel() {
               actions={showCheckButton && (
                 <Btn
                   className="whitespace-nowrap"
-                  disabled={checking}
+                  disabled={checking || cardInstalling}
                   onClick={() => checkMutation.mutate()}
                   data-testid="update-install-again"
                 >
@@ -1539,7 +1546,7 @@ export function AboutPanel() {
               Where it shows, the gateway-update body above draws no restart of
               its own, so the card has one; where the app does not run the
               gateway (an adopted one), that body keeps its own. */}
-          <DesktopGatewayRestartRow state={desktopRestart} />
+          <DesktopGatewayRestartRow state={desktopRestart} disabled={cardInstalling} />
         </>) : (
           <AboutPanelGatewayUpdates
             gwUpdate={gwUpdate}

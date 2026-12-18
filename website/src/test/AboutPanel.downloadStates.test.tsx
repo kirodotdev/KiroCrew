@@ -147,6 +147,22 @@ describe('AboutPanel download states', () => {
     }
   })
 
+  it('disables every control that would reset the update state while an install runs', async () => {
+    // A check clears the shared update state, which dropped the install card
+    // until the next stage event; a channel move re-checks the feed.
+    const { setState } = mountWithStates({ channelSwitchable: true, channel: 'stable', stampedChannel: 'stable' })
+    ;(window as unknown as { updateAPI: Record<string, unknown> }).updateAPI.setChannel = vi.fn().mockResolvedValue({ ok: true })
+    const checkBtn = await screen.findByTestId('about-check-for-updates')
+    expect(checkBtn).not.toBeDisabled()
+    setState({ state: 'installing', version: '0.1.3', stage: 'preparing', reopens: true })
+    await screen.findByTestId('update-install-stage')
+    expect(screen.getByTestId('about-check-for-updates')).toBeDisabled()
+    // The label stays: the stage line beside it says why.
+    expect(screen.getByTestId('about-check-for-updates').textContent).toContain(i18nT('pages.settings.aboutPanel.check_for_updates'))
+    setState({ state: 'downloaded', version: '0.1.3' })
+    await waitFor(() => expect(screen.getByTestId('about-check-for-updates')).not.toBeDisabled())
+  })
+
   it('claims no stage for an install that sends none (the managed lane, an older shell)', async () => {
     const { setState } = mountWithStates()
     setState({ state: 'installing', version: '0.1.3' })
