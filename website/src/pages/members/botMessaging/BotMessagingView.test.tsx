@@ -329,6 +329,23 @@ describe('Bot messaging channel pane', () => {
     expect(drawer.className).toContain('max-w-[340px]')
   })
 
+  it('no member can be removed until the user list says which one is the owner', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
+    renderPane()
+    await screen.findByText('hi')
+    await act(async () => { screen.getByRole('button', { name: 'Channel details' }).click() })
+    await screen.findByTestId('bot-messaging-info')
+    expect(screen.queryAllByTestId('bot-messaging-remove-member')).toEqual([])
+  })
+
+  it('the owner\'s own row offers no remove once the user list is in', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    await act(async () => { screen.getByRole('button', { name: 'Channel details' }).click() })
+    await waitFor(() => expect(screen.getAllByTestId('bot-messaging-remove-member')).toHaveLength(1))
+    expect(screen.getByTestId('bot-messaging-remove-member')).toHaveAccessibleName('Remove Momo Helper')
+  })
+
   it('a reaction with no glyph shows its own name, never another reaction', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({ thumbsdown: ['momo'] })])
     renderPane()

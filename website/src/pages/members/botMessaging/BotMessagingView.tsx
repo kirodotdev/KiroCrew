@@ -413,7 +413,9 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
                 : isBot(id) ? t(c.listen[id] === 'mentions' ? 'pages.botMessaging.member_mentions' : 'pages.botMessaging.member_watching')
                   : ''}
             </span>
-            {c.kind === 'channel' && id !== me && (
+            {/* No remove until the user list says who the owner is (`me` is ''
+                before it loads): the owner's own row never gets one. */}
+            {c.kind === 'channel' && !!me && id !== me && (
               <Btn
                 aria-label={t('pages.botMessaging.remove_member', { name: name(id) })}
                 title={t('pages.botMessaging.remove_member', { name: name(id) })}
