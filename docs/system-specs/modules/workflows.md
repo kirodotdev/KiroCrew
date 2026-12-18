@@ -169,9 +169,11 @@ Semantics, from `runner._RunContext.agent`:
   is refused `mcp_servers_fixed`, naming the session. A later list is compared with the
   first call's selection, not checked again in the later call's `cwd`. Limit: when the
   named session's process has died and a later call from another `cwd` builds it again,
-  the new session reads that dir's spec, and a named server that dir does not declare,
-  or mutes, is not in it. It fails toward fewer tools, never more: the record's selection
-  still switches off every server it does not name (`worker_mcp_selection.narrowed_spec`).
+  the new session reads that dir's spec. The rebuilt session keeps the first call's server
+  names, so it never gains a server: the record's selection still switches off every
+  server it does not name (`worker_mcp_selection.narrowed_spec`). But it takes that dir's
+  own settings for each server, so a named server the dir does not declare, or mutes, is
+  missing, and a tool the first dir disabled (`disabledTools`) can be present.
   The step author sees no refusal and no note; the call runs, and the model has no tools
   from that server. The turn's own re-bind (`prepare` without
   `step_agent`, which `WorkflowScope.prompt` runs after every step's prepare) keeps

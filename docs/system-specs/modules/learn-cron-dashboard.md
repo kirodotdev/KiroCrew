@@ -786,6 +786,10 @@ land is a miss (below): it is tried again, and the bell rings from the
   Every batch decide re-reads its item under the board lock (`before_write`) and is
   refused when the item has an open ask, which a decide would clear; an ask recorded
   after the pass read the items is kept, and the decide's text goes to `STARTS.failed`.
+  Limits: a restart refusal's decide is guarded against an open ask only when the item
+  file reads; if that read fails for a moment, the decide can still clear the ask. When a
+  restart-refusal decide fails on a storage error, the item keeps only the refusal reason
+  and the gateway log does not name the storage error.
   The summary read and `retry_unbound`'s reply (read before that call queues anything)
   show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
   `unfinished` reasons of 300 characters, neither key when none is kept; the
