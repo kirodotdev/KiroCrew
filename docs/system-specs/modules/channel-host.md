@@ -259,7 +259,8 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   (`boot.workflows_on`, read per message from the live config). The same hold
   applies in a chat whose session was started with the workflow tools and keeps
   them after the switch is turned off (`deliver._session_has_workflows`, asked
-  by the key the chat's turns claim). (An MCP event's
+  by the key the chat's turns claim, with the live session under that key:
+  `chat.has_kas_workflows`). (An MCP event's
   wake is always held under either grant: the auto events shim passes
   `hold_under_grants`.) Under `hold_under_grants` the YOLO that holds is the
   dashboard's gateway grant or the session's own per-chat YOLO
