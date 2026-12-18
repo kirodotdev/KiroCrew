@@ -33,10 +33,13 @@ class InvalidMatcherHook(NamedTuple):
 
 class InvalidMatchers(NamedTuple):
     """The hooks the scan found: ``total`` counts them all, ``hooks`` names the first
-    :data:`_NAMED_MAX`, each field cut to :data:`_FIELD_MAX` characters."""
+    :data:`_NAMED_MAX`, each field cut to :data:`_FIELD_MAX` characters. ``lifecycle``
+    is true when any of them is on an event without a tool call (a document form
+    ``SessionStart`` hook, say), where a matcher is never read."""
 
     hooks: list[InvalidMatcherHook]
     total: int
+    lifecycle: bool = False
 
 
 #: How many dropped hooks the scan names; it counts the rest. The notice shows fewer.
@@ -116,10 +119,12 @@ def _invalid_matchers(
     found: list[InvalidMatcherHook] = []
     total = 0
     kept = 0
+    lifecycle = False
 
-    def _found(event: object, matcher: object) -> None:
-        nonlocal total
+    def _found(event: object, matcher: object, *, tool_event: bool = True) -> None:
+        nonlocal total, lifecycle
         total += 1
+        lifecycle = lifecycle or not tool_event
         if len(found) < _NAMED_MAX:
             found.append(InvalidMatcherHook(_kept(str(event)), _shown(matcher)))
 
@@ -130,7 +135,7 @@ def _invalid_matchers(
                 continue
             for entry in entries:
                 if kept >= _MAX_SPEC_HOOKS:
-                    return InvalidMatchers(found, total)
+                    return InvalidMatchers(found, total, lifecycle)
                 if not isinstance(entry, dict) or not _command_ok(entry.get("command")):
                     continue
                 # ``_hook`` reads a matcher on a tool event only.
@@ -163,10 +168,10 @@ def _invalid_matchers(
                         _event_for_hook_trigger(loose[0].get("trigger")) or ""
                     )
                     if events is None or event in events:
-                        _found(doc.get("trigger"), doc["matcher"])
+                        _found(doc.get("trigger"), doc["matcher"], tool_event=event in _TOOL_EVENTS)
         finally:
             _document_audit_muted.reset(token)
-    return InvalidMatchers(found, total)
+    return InvalidMatchers(found, total, lifecycle)
 
 
 def invalid_matcher_spec_hooks(

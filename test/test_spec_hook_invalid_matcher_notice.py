@@ -88,12 +88,12 @@ def test_an_observer_backend_names_only_the_events_it_runs() -> None:
     from kiro_crew.agent_sdk.spec_hooks_matchers import _invalid_matchers
 
     events = spec_hooks.OBSERVER_HOOK_EVENTS
-    assert _invalid_matchers(_object_spec(), events) == ([("postToolUse", '["fs_read"]')], 1)
+    assert _invalid_matchers(_object_spec(), events) == ([("postToolUse", '["fs_read"]')], 1, False)
     action = {"type": "command", "command": "x.sh"}
     docs = _document_spec()["hooks"] + [
         {"trigger": "postToolUse", "matcher": "^p$", "action": action}
     ]
-    assert _invalid_matchers({"hooks": docs}, events) == ([("postToolUse", "^p$")], 1)
+    assert _invalid_matchers({"hooks": docs}, events) == ([("postToolUse", "^p$")], 1, False)
 
 
 @pytest.mark.parametrize("spec", [_object_spec(), _document_spec()], ids=["object", "documents"])
@@ -197,6 +197,21 @@ def test_a_new_session_gets_one_notice_naming_event_matcher_and_kinds(monkeypatc
     assert 'postToolUse matcher ["fs_read"]' in text
     assert "@builtin, @<server> or @<server>/<tool glob>" in text
     assert "a regular expression is not read" in text
+    assert "remove its matcher" not in text
+
+
+def test_a_lifecycle_hook_is_told_to_drop_its_matcher_not_to_split(monkeypatch) -> None:
+    """A startup hook reads no matcher: splitting it per tool would add startup hooks."""
+    action = {"type": "command", "command": "x.sh"}
+    spec = {
+        "hooks": [{"trigger": "agentSpawn", "matcher": "^(fs_read|fs_write)$", "action": action}]
+    }
+    (row,) = _rows(monkeypatch, spec)
+    text = row["content"]
+    assert "agentSpawn matcher ^(fs_read|fs_write)$" in text
+    assert "no tool call reaches" not in text
+    assert "it never runs" in text
+    assert "remove its matcher instead" in text
 
 
 def test_the_notice_shows_once_per_chat(monkeypatch) -> None:
@@ -286,7 +301,7 @@ def test_the_reader_reads_the_session_spec(monkeypatch) -> None:
     found = invalid_matcher_spec_hooks(
         "a", "/p", session_key="k", kas_checkout="/c", kas_folder="/f"
     )
-    assert found == ([("preToolUse", _REGEX)], 1)
+    assert found == ([("preToolUse", _REGEX)], 1, False)
     assert seen == [("a", "/p", "k", "/c", "/f")]
 
 

@@ -902,13 +902,21 @@ def _invalid_matcher_hooks_notice(agent: str, found: InvalidMatchers) -> str:
     if more > 0:
         text += f"; and {more} more"
     noun, them = ("hook does", "it") if found.total == 1 else ("hooks do", "them")
+    reach = "it never runs" if found.total == 1 else "they never run"
+    reach = reach if found.lifecycle else f"no tool call reaches {them}"
+    lifecycle = (
+        " A hook on an event without a tool call (such as SessionStart) reads no "
+        "matcher: remove its matcher instead."
+        if found.lifecycle
+        else ""
+    )
     return (
         f"ℹ Agent {agent}: {found.total} {noun} not run because Crew cannot read the "
-        f"matcher ({text}), so no tool call reaches {them}. A matcher is read as a tool "
+        f"matcher ({text}), so {reach}. A matcher is read as a tool "
         "name or glob of letters, digits and _ . - * ?, or as @builtin, @<server> or "
         f"@<server>/<tool glob>, up to {_MAX_MATCHER_LEN} characters; a regular "
-        "expression is not read. Rewrite the matcher in one of those forms, with one "
-        "hook per tool where it named several."
+        "expression is not read. Rewrite a tool hook's matcher in one of those forms, "
+        f"with one hook per tool where it named several.{lifecycle}"
     )
 
 
