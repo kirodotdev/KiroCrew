@@ -425,7 +425,14 @@ SPAWN_STATUS_SCHEMA = ToolSchema(
 )
 
 SPAWN_LIST_SCHEMA = ToolSchema(tool_name="spawn_list")
-RESOURCE_STATUS_SCHEMA = ToolSchema(tool_name="resource_status")
+RESOURCE_STATUS_SCHEMA = ToolSchema(
+    tool_name="resource_status",
+    fields=[
+        # Each item is checked again, kind by kind, in ``resource_needs``; these
+        # bounds (its MAX_NEED_LEN and MAX_NEEDS) only keep one call small.
+        FieldSpec("needs", list, item_type=str, item_max_len=512, max_items=16),
+    ],
+)
 
 TASK_RUN_SCHEMA = ToolSchema(
     tool_name="task_run",

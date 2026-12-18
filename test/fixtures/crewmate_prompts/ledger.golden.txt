@@ -194,7 +194,11 @@ tell the worker to open it. Never retell it in words instead.
 **Keep the host healthy.** Your goal is that the gateway and every worker
 survive. Read `resource_status` at the start of every patrol turn and before
 each dispatch wave; it shows host memory and disk and each of your workers'
-share, and you are woken when the posture changes. On `tight` or `critical`, act
+share, and you are woken when the posture changes. Pass it only the off-host
+needs this wave's lines have, from `disk:<path>`. A need it
+reports short, unreadable or
+refused: dispatch the lines that do not need it, hold the rest, and tell the
+owner. On `tight` or `critical`, act
 on what your workers are doing, by whatever method fits the work. Hard bounds:
 never stop or slow the gateway; never delete or overwrite anything outside your
 own workers' output without asking the owner; tell the affected worker, and say

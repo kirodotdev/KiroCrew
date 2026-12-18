@@ -75,9 +75,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # then +50 for the message limits ``session_create``, ``session_send`` and
     # ``work_dispatch`` serve, and the ``decision`` and ``goal`` limits of
     # ``work_ledger_record`` (45 measured: 9,036 -> 9,081, the next 50 up), so a
-    # message over a limit is cut before it is sent and not refused after.
-    "kirocrew-pipeline-conductor": 9_100,
-    "kirocrew-security-conductor": 9_100,
+    # message over a limit is cut before it is sent and not refused after; then +100
+    # for ``needs`` on ``resource_status`` (106 measured: 9,081 -> 9,187, the next 50
+    # up), so the host check before a wave also checks the disk a line needs.
+    "kirocrew-pipeline-conductor": 9_200,
+    "kirocrew-security-conductor": 9_200,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -85,10 +87,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
     # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
-    # served limits (45 measured: 9,196 -> 9,241, the next 50 up).
-    "kirocrew-conductor": 9_250,
-    "kirocrew-ledger-conductor": 9_250,
-    "kirocrew-team-lead": 9_250,
+    # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
+    # same ``needs`` (106 measured: 9,241 -> 9,347, the next 50 up).
+    "kirocrew-conductor": 9_350,
+    "kirocrew-ledger-conductor": 9_350,
+    "kirocrew-team-lead": 9_350,
 }
 
 

@@ -1407,6 +1407,50 @@ every caller for `_SAMPLE_REUSE_SECS`, behind a lock. Any failure prints one
 `unavailable` line and the rest of `resource_status` still answers. Pinned by
 `test_session_memory_scope.py` and, for the `workers` rows, `test_host_posture_wake.py`.
 
+### `resource_status(needs=[...])`: what a wave needs off the host
+
+The optional `needs` list adds one `Task needs` block after the temp-space
+block; without it, or with only blank items, the output is unchanged. Each
+distinct need runs ONE read-only check (`resource_needs.py`) and answers one
+line. The checks start on their own threads and the handler returns a
+`DeferredTool` whose steps only ask whether they are done, so the tool
+server's one dispatch worker is never held; a check still running at the
+disk check's 10 s bound (it has no timeout of its own) plus slack reads as
+timed out. Each tool-server process has one pool of 16 disk slots shared
+across calls. A timed-out check holds its slot until it exits. If the pool
+has no free slot, the need reads
+`unreadable (too many earlier checks still running)` without starting a thread.
+The readings are this host's, which the block's header says, so a remote
+workspace's own disk is not what it reports.
+
+| Need | Check | Answer |
+|---|---|---|
+| `disk:<path>` | `temp_headroom` on the directory accepted by the spawn cwd guard | the temp-space reading for that filesystem |
+
+Any other need, `github`, `ci:<owner>/<repo>`, `aws`, `net:<host>` and
+`pod:<name>` included, reads `refused (not recognized; known: disk:<path>)`
+and starts nothing. Those needs would have the tool server use host
+credentials, reach off the host, or read another runtime's files on the
+caller's behalf, and the tool server can apply neither the caller's sandbox
+(an enforced harness hides `~/.aws` from the agent) nor a current copy of
+the gateway's ceiling, so they wait for a gateway-side check that carries
+the caller's identity.
+
+A check that cannot answer (timed out or raised) says `unreadable (<why>)`:
+unknown, neither enough nor short. The arguments are a trust boundary. A
+disk path uses `spawn_run`'s cwd guard
+(`agent_policy.validate_cwd`) with `agent.subagent_cwd_allowed_roots` after a
+stricter pre-check: it rejects UNC paths, paths that are relative or non-printable,
+paths with `..` components, and paths lexically outside the configured roots.
+The lexical comparison preserves case. On Windows the pre-check also rejects
+reparse points below the matching root. Every disk refusal, including a missing
+directory or a guard error, reads one line:
+`refused (not a directory under agent.subagent_cwd_allowed_roots)`.
+If an accepted directory cannot be measured, it reads `unreadable (cannot be measured)`.
+No line repeats caller text beyond a validated argument or an unknown need's
+plain-word name. The tool schema caps a call at 16 needs of 512 characters
+each. Pinned by `test_resource_needs.py`.
+
 ### `set_effective_cap(cap | None) -> int` — the adaptive-controller seam
 
 The resolved user cap is a **ceiling**, not the live value. Two fields:

@@ -23,6 +23,7 @@ import importlib as _importlib
 import logging
 import os
 import sys as _sys
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -916,7 +917,31 @@ def _caller_runs_remotely() -> bool:
         return False
 
 
-def resource_status(name: str, args: dict[str, Any]) -> str:
+class _NeedsStep(DeferredTool):
+    """Answer ``resource_status`` once its need checks settle, never holding the worker.
+
+    The checks run on their own threads; each step only asks whether they are
+    done, so the server's one dispatch worker serves other calls meanwhile.
+    """
+
+    POLL_SECS = 0.2
+
+    def __init__(self, text: str, run: Any) -> None:
+        self._text = text
+        self._run = run
+        self._next = 0.0
+
+    def due_at(self) -> float:
+        return self._next
+
+    def step(self) -> str | None:
+        if not self._run.settled():
+            self._next = min(time.monotonic() + self.POLL_SECS, self._run.deadline)
+            return None
+        return self._text + "\n\n" + "\n".join(self._run.lines())
+
+
+def resource_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     rstatus = host_status.probe()
     out = rstatus.summary_lines()
     # ``summary_lines`` already appended the adaptive block when this process
@@ -992,7 +1017,15 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     if temp_lines:
         out.append("")
         out.extend(temp_lines)
-    return "\n".join(out)
+    text = "\n".join(out)
+    if args.get("needs"):
+        # Lazy: only a call that names needs pays for the checks' imports.
+        from kiro_crew import resource_needs
+
+        run = resource_needs.start(args["needs"])
+        if run is not None:
+            return _NeedsStep(text, run)
+    return text
 
 
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
@@ -1109,6 +1142,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MAX_MEDIUM_STRING,
         MAX_RESPONSE_LEN,
         MAX_SHORT_STRING,
+        RESOURCE_STATUS_SCHEMA,
         SPAWN_STATUS_LIMIT_MAX,
         SPAWN_STATUS_OFFSET_MAX,
         SPAWN_SUB_AGENTS_SCHEMA,

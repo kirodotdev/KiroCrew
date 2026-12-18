@@ -43,6 +43,7 @@ from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
 from kiro_crew.validation import (
     MAX_LONG_STRING,
+    RESOURCE_STATUS_SCHEMA,
     SPAWN_STATUS_LIMIT_MAX,
     SPAWN_STATUS_OFFSET_MAX,
 )
@@ -378,6 +379,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "injection-failure alerts still ring. Spawns under a silent cron are "
         "always silent, with or without this flag."
     )
+    needs_field = next(field for field in RESOURCE_STATUS_SCHEMA.fields if field.name == "needs")
     return [
         {
             "name": "spawn_run",
@@ -886,8 +888,25 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "ENOSPC however much memory is free. "
                 "Read-only and advisory — it does NOT reserve or enforce "
                 "anything, and headroom can change between the check and your "
-                "action, so treat it as guidance, not a guarantee."
+                "action, so treat it as guidance, not a guarantee. "
+                "Pass `needs` to also check what your work needs off this host: "
+                "one read-only check each, one line each, a few seconds in all."
             ),
-            "inputSchema": {"type": "object", "properties": {}},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "needs": {
+                        "type": "array",
+                        "maxItems": needs_field.max_items,
+                        "items": {"type": "string", "maxLength": needs_field.item_max_len},
+                        "description": (
+                            "Optional. Each one of: `disk:<path>` (free space; a path under "
+                            "agent.subagent_cwd_allowed_roots). A check that cannot "
+                            "answer says `unreadable` and why: treat that as unknown, "
+                            "neither enough nor short."
+                        ),
+                    }
+                },
+            },
         },
     ]
