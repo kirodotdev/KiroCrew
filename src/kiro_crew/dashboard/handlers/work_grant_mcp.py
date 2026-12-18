@@ -416,9 +416,12 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
             session_key = slot_transcript_key(session_ledger.ledger_key(worker_key))
-        cleared = await asyncio.to_thread(_clear, session_key, slot)
-        if cleared is not None and slot is not None:
-            await deliver(state, slot, session_key, cleared, "", reload_row=WITHDRAWN_ROW)
+        # On the worker's grant lock, as a grant writes: one in flight lands or rolls
+        # back first, so this clear reads its result and no grant writes inside it.
+        async with _WORKER_LOCKS.setdefault(session_key, asyncio.Lock()):
+            cleared = await asyncio.to_thread(_clear_twice, session_key, slot)
+            if cleared is not None and slot is not None:
+                await deliver(state, slot, session_key, cleared, "", reload_row=WITHDRAWN_ROW)
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("grants of %s were not dropped at close", worker_key, exc_info=True)
 
@@ -445,15 +448,20 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
     try:
-        try:
-            _clear(record_key, None)
-        except Exception:  # noqa: BLE001 - the write lost: once more on a fresh read
-            _clear(record_key, None)
+        _clear_twice(record_key, None)
         logger.warning("grant on %s dropped at revive", record_key)
         return True
     except Exception as exc:  # noqa: BLE001 - see the docstring
         logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
         return False
+
+
+def _clear_twice(session_key: str, slot: Any) -> str | None:
+    """:func:`_clear`, once more on a fresh read when a writer that is no grant won."""
+    try:
+        return _clear(session_key, slot)
+    except Exception:  # noqa: BLE001 - the write lost: once more on a fresh read
+        return _clear(session_key, slot)
 
 
 def _clear(session_key: str, slot: Any) -> str | None:
