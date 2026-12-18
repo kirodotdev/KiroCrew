@@ -91,6 +91,8 @@ from kiro_crew.port_resolution import (  # noqa: F401
     _gateway_owns_port,
     _is_kirocrew_process,
     _marker_port,
+    _service_attested_gateway,
+    _service_job_pid,
     resolve_client_port,
     resolve_client_port_ex,
     resolve_client_port_src,

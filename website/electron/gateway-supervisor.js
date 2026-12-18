@@ -334,6 +334,7 @@ function createGatewaySupervisor({
     psPpid,
     psGroup,
     isLaunchdJob,
+    attestServiceGateway,
     snapshotGatewayPortPids,
     mintPortPids,
     unverifiedIncumbent,
@@ -350,9 +351,14 @@ function createGatewaySupervisor({
     log: glog,
     getSpawnedExecutablePaths: () => spawnedExecutablePaths,
     sleep: (ms) => new Promise((resolve) => setTimeoutFn(resolve, ms)),
+    // createHomeLock is composed just below, after this factory returns, so
+    // the lock predicate reaches attestation through a late-bound getter: by
+    // the time any probe runs, the binding is assigned. Until then (or off
+    // POSIX) attestation stays unavailable and classification is unchanged.
+    holdsHomeGatewayLock: (pid) => holdsHomeGatewayLockRef(pid),
   });
   const {
-    holdsHomeGatewayLock,
+    holdsHomeGatewayLock: holdsHomeGatewayLockImpl,
     sameHomeGatewayPid,
     runGatewayStop,
     runPortStop,
@@ -361,6 +367,9 @@ function createGatewaySupervisor({
     fs, path, execFile, app, processObj, home: KIROCREW_HOME, port: PORT, isWindows: IS_WIN, log: glog,
     lsofHoldsFile, snapshotGatewayPortPids, resolveGatewayBin,
   });
+  let holdsHomeGatewayLockRef = () => Promise.resolve(false);
+  holdsHomeGatewayLockRef = holdsHomeGatewayLockImpl;
+  const holdsHomeGatewayLock = holdsHomeGatewayLockImpl;
   // The SSH forward a client-only launch reaches its crew through, when the
   // crew opted in. Its PATH is recovered the same way the gateway's is, because
   // ssh runs the user's ProxyCommand (an SSM helper, typically) by name.
@@ -670,6 +679,10 @@ function createGatewaySupervisor({
       getPpid: psPpid,
       // A PID-1 holder launchd runs no job for is an orphan, not a service.
       isLaunchdJob: IS_MAC ? isLaunchdJob : null,
+      // The installed service gateway, attested by its manager and this
+      // home's gateway.lock, is "service" even when its launcher spelling
+      // matches no recognised shape (a renamed wrapper / hook bootstrap).
+      attestServiceGateway,
       log: glog,
       holders,
     });

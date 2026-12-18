@@ -1359,3 +1359,88 @@ test("isKirocrewCommand: a composed edition's `-m kirocrew_<edition>` gateway is
   assert.ok(!isKirocrewCommand("python -m kiro_crew"));
   assert.ok(!isKirocrewCommand("python -m kiro_crew run /tmp/spec.md"));
 });
+
+// ── service attestation ─────────────────────────────────────────────────────
+// A service gateway launched through a wrapper whose spelling matches no
+// recognised shape (a renamed hook bootstrap: `python …/bootstrap.py gateway`)
+// classified "foreign" and the app refused its own port. Attestation -- the
+// service manager's job pid plus this home's gateway.lock held open -- proves
+// the listener is the installed service gateway whatever its launcher is
+// called. It may only ever yield "service": never an eviction, never a kill.
+
+const RENAMED_WRAPPER = "/x/python3.12 -s -P /home/u/.local/share/kirocrew/pyhook/bootstrap.py gateway --no-open";
+
+test("classifyPortOwner: an attested service gateway with an unrecognised spelling is 'service'", async () => {
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => RENAMED_WRAPPER,
+    attestServiceGateway: async () => true,
+  });
+  assert.strictEqual(owner, "service");
+});
+
+test("classifyPortOwner: without attestation the renamed wrapper stays foreign", async () => {
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => RENAMED_WRAPPER,
+  });
+  assert.strictEqual(owner, "foreign");
+});
+
+test("classifyPortOwner: a refusing attester changes nothing", async () => {
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => RENAMED_WRAPPER,
+    attestServiceGateway: async () => false,
+  });
+  assert.strictEqual(owner, "foreign");
+});
+
+test("classifyPortOwner: a throwing attester fails closed to the spelling verdict", async () => {
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => RENAMED_WRAPPER,
+    attestServiceGateway: async () => { throw new Error("launchctl failed"); },
+  });
+  assert.strictEqual(owner, "foreign");
+});
+
+test("classifyPortOwner: attestation never upgrades a recognised gateway to evictable", async () => {
+  // Even for a canonical spelling the attested verdict is "service" (reuse,
+  // never evict), never "kirocrew" (the only takeover-authorising outcome).
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => "python -m kiro_crew gateway --port 5476",
+    attestServiceGateway: async () => true,
+  });
+  assert.strictEqual(owner, "service");
+});
+
+test("forceStopPort: never signals an attested service gateway, whatever its spelling", async () => {
+  const killed = [];
+  const res = await forceStopPort(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => RENAMED_WRAPPER,
+    attestServiceGateway: async () => true,
+    kill: (pid, sig) => killed.push([pid, sig]),
+    sleep: async () => {},
+  });
+  assert.deepStrictEqual(killed, [], "an attested service gateway must not be signalled");
+  assert.strictEqual(res.killed, 0);
+  assert.strictEqual(res.serviceHolder, true);
+  assert.strictEqual(res.freed, false);
+});
+
+test("forceStopPort: a refusing attester keeps the renamed wrapper untouchable foreign", async () => {
+  const killed = [];
+  const res = await forceStopPort(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => RENAMED_WRAPPER,
+    attestServiceGateway: async () => false,
+    kill: (pid, sig) => killed.push([pid, sig]),
+    sleep: async () => {},
+  });
+  assert.deepStrictEqual(killed, [], "an unattested foreign holder must not be signalled");
+  assert.strictEqual(res.serviceHolder, false);
+  assert.strictEqual(res.foreignHolder, true);
+});

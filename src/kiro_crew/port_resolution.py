@@ -35,7 +35,9 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import re
 import shlex
+import subprocess
 import sys
 import urllib.parse
 from typing import Any
@@ -593,6 +595,74 @@ def _args_look_like_kirocrew(args: str) -> bool:
     return False
 
 
+#: The installed gateway service's identity, per platform. ``LAUNCHD_LABEL``
+#: is the launchd Label (``dev.kirocrew.gateway``); ``SERVICE_NAME`` is the
+#: systemd unit stem (``kirocrew`` -> ``kirocrew.service``). Read from
+#: :mod:`kiro_crew.service.common` lazily inside the attestation helpers so
+#: this leaf module does not grow an import edge onto the service controllers.
+_SERVICE_LAUNCHD_LABEL = "dev.kirocrew.gateway"
+_SERVICE_SYSTEMD_UNIT = "kirocrew.service"
+
+
+def _service_job_pid() -> int:
+    """The pid the OS service manager runs the installed gateway service as.
+
+    ``launchctl print gui/<uid>/dev.kirocrew.gateway``'s ``pid =`` line on
+    macOS; ``systemctl show --property=MainPID`` on Linux. ``0`` when the
+    service is not loaded/running or cannot be read: an unproven answer
+    attests nothing. Never raises.
+    """
+    try:
+        if platform_compat.IS_MACOS:
+            target = f"gui/{os.getuid()}/{_SERVICE_LAUNCHD_LABEL}"
+            out = subprocess.run(
+                ["/bin/launchctl", "print", target],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if out.returncode != 0:
+                return 0
+            match = re.search(r"^\s*pid = (\d+)\s*$", out.stdout or "", re.MULTILINE)
+            pid = int(match.group(1)) if match else 0
+            return max(0, pid)
+        if platform_compat.IS_LINUX:
+            out = subprocess.run(
+                ["/bin/systemctl", "show", "--property=MainPID", "--value", _SERVICE_SYSTEMD_UNIT],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if out.returncode != 0:
+                return 0
+            pid = int((out.stdout or "").strip() or 0)
+            return max(0, pid)
+    except Exception:  # noqa: BLE001 -- attestation is best-effort; fail closed
+        return 0
+    return 0
+
+
+def _service_attested_gateway(pid: int) -> bool:
+    """Whether *pid* is this home's installed service gateway, by attestation.
+
+    Two facts, both the host's rather than the process's argv: the OS service
+    manager runs *pid* as its gateway job (:func:`_service_job_pid`), AND
+    *pid* is the live holder of this home's ``gateway.lock``
+    (:func:`kiro_crew.gateway_lock.lock_holder`). Either fact alone proves
+    nothing -- a pid can be reused and a lock file outlives its writer -- so
+    every unprovable leg is ``False``. POSIX only: Windows has no launchd/
+    systemd job to attest with and proves its gateway through the trusted
+    executable path instead. Never raises.
+    """
+    try:
+        if not platform_compat.IS_POSIX or pid <= 0:
+            return False
+        if _service_job_pid() != pid:
+            return False
+        from kiro_crew.config.paths import config_dir
+        from kiro_crew.gateway_lock import lock_holder
+
+        return lock_holder(config_dir()).pid == pid
+    except Exception:  # noqa: BLE001 -- attestation is best-effort; fail closed
+        return False
+
+
 def _is_kirocrew_process(pid: int) -> bool:
     """Return ``True`` if *pid* looks like a Kiro Crew gateway process.
 
@@ -602,12 +672,22 @@ def _is_kirocrew_process(pid: int) -> bool:
     ``python.exe`` so the image name alone is ambiguous there) and defers
     classification to :func:`_args_look_like_kirocrew`.
 
+    A holder whose command line matches no recognised spelling can still be
+    this home's gateway: the installed service may run through a wrapper a
+    user renamed (a hook bootstrap, a dev checkout). :func:`_service_attested_gateway`
+    proves that case from the service manager's job pid plus this home's
+    ``gateway.lock`` -- facts the process cannot forge by choosing its argv --
+    so the desktop's port-owner classification and ``kirocrew stop`` agree the
+    listener is ours instead of refusing our own service gateway as foreign.
+    Attestation is consulted only after the spelling test fails, so the fast
+    path for every ordinary gateway is unchanged.
+
     ``process_command_line`` returns ``""`` on any failure (dead PID, missing
     ``ps``, WMI error), which classifies as "not a match" — ``cli_server._stop``'s
     separate ``listening_pid_tool_available()`` check already surfaces the
     tool-absent case, so this never needs to raise.
     """
     out = platform_compat.process_command_line(pid)
-    if not out:
-        return False
-    return _args_look_like_kirocrew(out)
+    if out and _args_look_like_kirocrew(out):
+        return True
+    return _service_attested_gateway(pid)

@@ -101,6 +101,12 @@ function descendantPids(rootPid, psTable) {
  * @param {(ms:number) => Promise<void>} [deps.sleep]  the wait between bind
  *        checks while that answer stays refused, and between the Windows
  *        snapshot's netstat attempts.
+ * @param {(pid:number) => Promise<boolean>} [deps.holdsHomeGatewayLock]  whether
+ *        `pid` holds this home's gateway.lock open (home-lock.js). Injected
+ *        because createHomeLock is composed after createPortHolders in the
+ *        supervisor; null keeps service attestation unavailable.
+ * @param {string} [deps.serviceLabel]  the installed gateway service's label
+ *        (launchd Label / systemd unit name), read by attestation only.
  */
 function createPortHolders({
   fs,
@@ -114,6 +120,8 @@ function createPortHolders({
   getSpawnedExecutablePaths,
   isPortBindable = portBindable,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  holdsHomeGatewayLock = null,
+  serviceLabel = "dev.kirocrew.gateway",
 }) {
   const windowsRealpath = (candidate) => fs.realpathSync.native(candidate);
 
@@ -326,6 +334,72 @@ function createPortHolders({
     return launchdJobPids().then((jobs) => (jobs ? jobs.has(Number(pid)) : null));
   }
 
+  // The pid launchd runs the installed gateway service as, from
+  // `launchctl print gui/<uid>/<label>`. 0 when the job is not loaded, not
+  // running, or cannot be read: an unproven answer attests nothing.
+  function launchdServicePid(label) {
+    let uid;
+    try {
+      uid = typeof processObj.getuid === "function" ? processObj.getuid() : os.userInfo().uid;
+    } catch {
+      return Promise.resolve(0);
+    }
+    if (!Number.isInteger(uid)) return Promise.resolve(0);
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/launchctl",
+        ["print", `gui/${uid}/${label}`],
+        { timeout: 5000, maxBuffer: 1024 * 1024 },
+        (error, stdout) => {
+          if (error) { resolve(0); return; }
+          const match = /^\s*pid = (\d+)\s*$/m.exec(String(stdout || ""));
+          const pid = match ? parseInt(match[1], 10) : 0;
+          resolve(Number.isInteger(pid) && pid > 0 ? pid : 0);
+        },
+      );
+    });
+  }
+
+  // The MainPID systemd runs the installed gateway unit as. 0 when the unit
+  // is not loaded, inactive, or systemctl cannot be read.
+  function systemdServicePid(unit) {
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/systemctl",
+        ["show", "--property=MainPID", "--value", unit],
+        { timeout: 5000 },
+        (error, stdout) => {
+          if (error) { resolve(0); return; }
+          const pid = parseInt(String(stdout || "").trim(), 10);
+          resolve(Number.isInteger(pid) && pid > 0 ? pid : 0);
+        },
+      );
+    });
+  }
+
+  // Whether the OS service manager attests `pid` as this home's installed
+  // gateway service: `pid` is the pid the manager runs the service job/unit
+  // as (launchd job pid on macOS, systemd MainPID on Linux) AND `pid` holds
+  // this home's gateway.lock open. Both facts are the host's, not the
+  // process's argv: a renamed wrapper, a hook bootstrap, or a dev checkout
+  // running as the service classifies "service" (reuse, never evict) instead
+  // of "foreign" (the port-conflict refusal). Either fact alone proves
+  // nothing -- a pid can be reused and a lock file outlives its writer -- so
+  // an unprovable leg resolves false. Windows has neither manager here and
+  // proves its gateway through the trusted-executable path instead.
+  function attestServiceGateway(pid) {
+    if (IS_WIN || !holdsHomeGatewayLock) return Promise.resolve(false);
+    const servicePid = processObj.platform === "darwin"
+      ? launchdServicePid(serviceLabel)
+      : processObj.platform === "linux"
+        ? systemdServicePid(serviceLabel.endsWith(".service") ? serviceLabel : `${serviceLabel}.service`)
+        : Promise.resolve(0);
+    return servicePid.then(async (servicePidValue) => {
+      if (!servicePidValue || servicePidValue !== Number(pid)) return false;
+      return Boolean(await holdsHomeGatewayLock(pid));
+    });
+  }
+
   // Every live descendant of `pid`, deepest first. Empty when ps cannot run
   // or hangs: the caller still signals `pid` itself, exactly as before. The
   // execFile timeout only signals ps; a ps stuck in an uninterruptible read
@@ -386,6 +460,9 @@ function createPortHolders({
       getPpid: psPpid,
       // An orphan nothing restarts is evicted like any wedged holder.
       isLaunchdJob: processObj.platform === "darwin" ? isLaunchdJob : null,
+      // A service gateway attested by its manager + this home's lock is never
+      // signalled, whatever spelling its launcher chose.
+      attestServiceGateway: attestServiceGateway,
       kill: (pid, signal) => processObj.kill(pid, signal),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       failClosedOnProbeError: true,
@@ -421,6 +498,9 @@ function createPortHolders({
     psGroup,
     launchdJobPids,
     isLaunchdJob,
+    launchdServicePid,
+    systemdServicePid,
+    attestServiceGateway,
     snapshotGatewayPortPids,
     mintPortPids,
     unverifiedIncumbent,

@@ -989,6 +989,7 @@ async function forceStopPort(
     sleep,
     getPpid = null,
     isLaunchdJob = null,
+    attestServiceGateway = null,
     isKirocrew = isKirocrewCommand,
     verifyTimeoutMs = 4000,
     pollIntervalMs = 250,
@@ -1043,6 +1044,17 @@ async function forceStopPort(
   let serviceHolder = false;
   for (const pid of owners) {
     const cmd = (await getCommand(pid)).trim();
+    // A service gateway attested by the OS service manager (its pid is the
+    // registered job's pid) AND holding this home's gateway.lock is ours even
+    // when its command line matches no recognised spelling -- a wrapper script
+    // a user renamed, a hook bootstrap, a dev checkout. Attestation only ever
+    // routes to the reuse/skip path below, never to a kill, so it cannot widen
+    // what may be signalled. See classifyPortOwner.
+    if (attestServiceGateway && (await attestServiceGateway(pid).catch(() => false))) {
+      serviceHolder = true;
+      log(`force-stop: SKIP pid=${pid} — service-attested KiroCrew gateway holding this home's gateway.lock (${cmd.slice(0, 80)})`);
+      continue;
+    }
     const ours = isKirocrew(cmd);
     if (ours) {
       // A service-managed gateway is respawned by launchd/systemd the moment we
@@ -1206,6 +1218,13 @@ async function probePortBinding(port, { getListenPids, log = () => {} }) {
  * @param {(pid:number)=>Promise<string>}    deps.getCommand     ps -o command=
  * @param {(pid:number)=>Promise<string>}    [deps.getPpid]      ps -o ppid=; see isServiceManaged
  * @param {(pid:number)=>Promise<boolean|null>} [deps.isLaunchdJob] macOS only; see isServiceManaged
+ * @param {(pid:number)=>Promise<boolean>|null} [deps.attestServiceGateway]  true only when the
+ *        OS service manager attests `pid` as its gateway job (launchd job pid /
+ *        systemd MainPID) AND `pid` holds this home's gateway.lock open. Lets a
+ *        service gateway whose launcher spelling matches no recognised shape
+ *        (a renamed wrapper, a hook bootstrap) still classify "service". Only
+ *        ever yields "service" -- never "kirocrew" -- so it cannot authorise an
+ *        eviction. Null (the default, and always on Windows) changes nothing.
  * @param {(pid:number)=>boolean} [deps.isOwnChild]  true when `pid` is the live
  *        gateway child this app spawned. Such a holder is "kirocrew" without a
  *        command-line read: the app holds that ChildProcess, which is stronger
@@ -1219,6 +1238,7 @@ async function classifyPortOwner(
   port,
   {
     getListenPids, getCommand, getPpid = null, isLaunchdJob = null,
+    attestServiceGateway = null,
     isKirocrew = isKirocrewCommand, isOwnChild = null, log = () => {}, holders = null,
   }
 ) {
@@ -1274,6 +1294,17 @@ async function classifyPortOwner(
       log(`port-owner: :${port} held by pid=${pid} whose command line could not be read — owner unidentified, will not evict and will not adopt`);
       found.push({ pid, command: null });
       continue;
+    }
+    // Service attestation (see forceStopPort): the OS service manager's own
+    // job pid plus this home's gateway.lock held open. Either fact alone is
+    // not identity -- a pid can be reused, a lock file outlives its writer --
+    // but together they prove the listener is the service gateway this home
+    // installed, whatever spelling its launcher chose. The verdict is
+    // "service" (reuse, never evict, never adopt-as-remote), never
+    // "kirocrew", so attestation can never authorise a takeover or a kill.
+    if (attestServiceGateway && (await attestServiceGateway(pid).catch(() => false))) {
+      log(`port-owner: :${port} held by SERVICE-ATTESTED KiroCrew pid=${pid} (${cmd.slice(0, 80)}) — reuse, never evict`);
+      return "service";
     }
     const ours = isKirocrew(cmd);
     if (ours) {

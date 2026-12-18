@@ -97,6 +97,98 @@ class TestIsKirocrewProcess:
         with self._cmdline(""):
             assert _is_kirocrew_process(1234) is False
 
+    # --- service attestation -------------------------------------------------
+    # A gateway the installed service runs through a wrapper whose spelling
+    # matches no recognised shape (a renamed hook bootstrap) must still be
+    # recognised -- from the service manager's job pid plus this home's
+    # gateway.lock, never from argv alone. The attestation helpers live in
+    # port_resolution; patch them there (the patch-namespace contract).
+
+    RENAMED_WRAPPER = (
+        "/x/python3.12 -s -P /home/u/.local/share/kirocrew/pyhook/bootstrap.py"
+        " gateway --no-open"
+    )
+
+    def test_attested_service_gateway_with_unrecognised_spelling_is_ours(self):
+        from kiro_crew.cli_server import _is_kirocrew_process
+
+        with (
+            self._cmdline(self.RENAMED_WRAPPER),
+            patch(
+                "kiro_crew.port_resolution._service_attested_gateway",
+                return_value=True,
+            ) as attest,
+        ):
+            assert _is_kirocrew_process(1234) is True
+        attest.assert_called_once_with(1234)
+
+    def test_unattested_unrecognised_spelling_stays_foreign(self):
+        from kiro_crew.cli_server import _is_kirocrew_process
+
+        with (
+            self._cmdline(self.RENAMED_WRAPPER),
+            patch(
+                "kiro_crew.port_resolution._service_attested_gateway",
+                return_value=False,
+            ),
+        ):
+            assert _is_kirocrew_process(1234) is False
+
+    def test_attestation_not_consulted_for_recognised_spelling(self):
+        from kiro_crew.cli_server import _is_kirocrew_process
+
+        with (
+            self._cmdline("python3 -m kiro_crew gateway"),
+            patch(
+                "kiro_crew.port_resolution._service_attested_gateway",
+                side_effect=AssertionError("attestation must not run on the fast path"),
+            ),
+        ):
+            assert _is_kirocrew_process(1234) is True
+
+    def test_attested_when_job_pid_and_lock_holder_agree(self):
+        from kiro_crew.port_resolution import _service_attested_gateway
+
+        holder = MagicMock(pid=4242)
+        with (
+            patch("kiro_crew.port_resolution.platform_compat.IS_POSIX", True),
+            patch("kiro_crew.port_resolution._service_job_pid", return_value=4242),
+            patch("kiro_crew.gateway_lock.lock_holder", return_value=holder),
+            patch("kiro_crew.config.paths.config_dir", return_value=Path("/virtual/home")),
+        ):
+            assert _service_attested_gateway(4242) is True
+
+    def test_not_attested_when_lock_holder_differs(self):
+        from kiro_crew.port_resolution import _service_attested_gateway
+
+        holder = MagicMock(pid=9999)
+        with (
+            patch("kiro_crew.port_resolution.platform_compat.IS_POSIX", True),
+            patch("kiro_crew.port_resolution._service_job_pid", return_value=4242),
+            patch("kiro_crew.gateway_lock.lock_holder", return_value=holder),
+            patch("kiro_crew.config.paths.config_dir", return_value=Path("/virtual/home")),
+        ):
+            assert _service_attested_gateway(4242) is False
+
+    def test_not_attested_when_not_the_job_pid(self):
+        from kiro_crew.port_resolution import _service_attested_gateway
+
+        with (
+            patch("kiro_crew.port_resolution.platform_compat.IS_POSIX", True),
+            patch("kiro_crew.port_resolution._service_job_pid", return_value=777),
+            patch(
+                "kiro_crew.gateway_lock.lock_holder",
+                side_effect=AssertionError("lock must not be probed for a non-job pid"),
+            ),
+        ):
+            assert _service_attested_gateway(4242) is False
+
+    def test_not_attested_off_posix(self):
+        from kiro_crew.port_resolution import _service_attested_gateway
+
+        with patch("kiro_crew.port_resolution.platform_compat.IS_POSIX", False):
+            assert _service_attested_gateway(4242) is False
+
 
 class TestArgsLookLikeKirocrew:
     """Rigorous tests for the pure command-line classifier ``_args_look_like_kirocrew``.
