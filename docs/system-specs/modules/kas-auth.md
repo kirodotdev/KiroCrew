@@ -1295,7 +1295,10 @@ started in a new process, runs on whatever account the vault holds then.
   `lts_sign_in.same_account` drives the one oss log warning when the vault and
   kiro-cli hold different accounts, so a Builder ID in the vault beside another
   kiro-cli account is warned about too; the LTS refusal still needs two profile
-  ARNs that differ.
+  ARNs that differ. The spawn-time probe (`auth/bridge.vault_holds_identity`,
+  through `lts_sign_in.vault_selection`) runs that check only with `warn=True`
+  beside a vault entry; a `warn=False` probe (the usage poll among them) reads no
+  kiro-cli store.
 - The product entry point for the flow is the **Kiro sign-in** card, the whole
   Settings > Kiro account tab (settings tab key `kiro-account`,
   `website/src/pages/developer/KiroSignInCard.tsx`). The tab shows on every

@@ -7482,7 +7482,10 @@ builds the whole reply in one worker thread inside
 `lts_sign_in.one_kiro_cli_store_read`: the first resolver read that returns answers
 every question in that reply and is audited as every read is, a read that raises is
 read and audited again, and the next reply reads afresh
-(`test/test_kas_bundle_sign_in_reads.py`). The relay check's own reader
+(`test/test_kas_bundle_sign_in_reads.py`). `GET /api/acp-backends` asks its sign-in
+questions (`acp_backend_status._sign_in_fields`) and `GET /api/models` its relay
+check (`models_kas_bundle._crew_sign_in_starts_spawn`) inside one such block each,
+under the same test. The relay check's own reader
 (`kas_route.kiro_cli_signed_out`, through `store_identity_fingerprint`, audit id
 `kiro_prerequisite.identity_fingerprint`) is shared in the same block through
 `lts_sign_in.kiro_cli_identity_read`: its first definitive answer serves every

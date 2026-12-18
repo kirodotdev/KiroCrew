@@ -59,7 +59,7 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
     The spawn-time question the KAS relay asks before choosing its auth owner
     (:mod:`kiro_crew.acp.kas_host_auth`), also reported by ``kirocrew doctor``
     and asked by the dashboard's usage poll. Answered by the shared sign-in
-    resolver (:func:`kiro_crew.lts_sign_in.select`, oss policy), so it picks
+    resolver's vault half (:func:`kiro_crew.lts_sign_in.vault_selection`), so it picks
     the source the LTS checks pick: a vault entry means the vault and only
     the vault; an empty vault means kiro-cli (``False``). A lapsed entry, or a vault
     that cannot be read, is still ``True`` (fail closed): the spawn is Crew-owned
@@ -72,7 +72,10 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
 
     ``warn=False`` logs those diagnostics at DEBUG instead of WARNING, for a
     caller that asks on a timer (the usage poll) where a spawn-time diagnostic
-    would repeat on every tick; the verdict is the same either way.
+    would repeat on every tick. It also skips the resolver's two-accounts warning,
+    the only part that reads kiro-cli's store, so the verdicts differ only when that
+    read fails with an unexpected error beside a vault entry: ``False`` with
+    ``warn=True``, ``True`` without.
     """
     log = logger.warning if warn else logger.debug
     from kiro_crew import workload_identity
@@ -90,7 +93,7 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
     from kiro_crew import lts_sign_in as sign_in
 
     try:
-        chosen = sign_in.select(policy=sign_in.OSS)
+        chosen = sign_in.vault_selection(warn=warn)
     except sign_in.SignInError as exc:
         if exc.source is sign_in.Source.VAULT:
             log("Crew sign-in vault unusable; KAS spawns Crew-owned: %s", exc)
@@ -99,7 +102,7 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
     except Exception as exc:  # noqa: BLE001 - a vault probe must never fail a spawn
         log("Crew sign-in probe failed (%s); KAS spawns cli-owned", type(exc).__name__)
         return False
-    if chosen.source is not sign_in.Source.VAULT:
+    if chosen is None:
         return False
     if chosen.problem is not None:
         log("%s", chosen.problem)
