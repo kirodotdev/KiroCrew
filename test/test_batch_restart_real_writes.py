@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -305,3 +306,28 @@ def test_a_refused_restart_skips_an_ask_recorded_after_its_read(monkeypatch) -> 
     _restart(gateway)
     assert wl.read_work_item(CONDUCTOR, asked).ask is not None
     assert "(needs a person)" in (wl.read_work_item(CONDUCTOR, plain).decision or "")
+
+
+def test_a_decide_whose_ask_check_cannot_read_the_item_keeps_the_ask(monkeypatch) -> None:
+    """The under-lock ask check's read fails once: the decide is refused, the ask kept."""
+    gateway = _Gateway(monkeypatch)
+    (asked,) = _dispatch(gateway, 1)
+    wl.apply_ask_record(CONDUCTOR, asked, what="answer the worker")
+    real, failed = wl.read_work_item, []
+
+    def fails_once(key: str, item_id: str, *, strict: bool = False):  # the store's two answers
+        dirty_check = sys._getframe(1).f_code.co_name == "_current_item_and_board"
+        if item_id == asked and not failed and not dirty_check:  # the ask check's read
+            failed.append(strict)
+            if strict:
+                raise PermissionError("the item cannot be read right now")
+            return None
+        return real(key, item_id, strict=strict)
+
+    monkeypatch.setattr(wl, "read_work_item", fails_once)
+    write, _bind = batch_fabric._batch_writers(gateway.state, CONDUCTOR)
+    why = asyncio.run(write("decide", {"item_id": asked, "decision": "work_dispatch: x"}))
+    crew_log_emit.flush()
+    assert failed and wl.read_work_item(CONDUCTOR, asked).ask is not None
+    assert "could not be read" in why  # named, and kept for retry_unbound's reply
+    assert batch.STARTS.failed[CONDUCTOR][asked] == "work_dispatch: x"
