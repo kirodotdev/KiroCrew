@@ -4,11 +4,12 @@ Two halves.
 
 The FIRST half drives the real ``_run_chat`` with a scripted ``tool_call`` frame
 and checks that a ``tool.risk`` record reaches the tool card through BOTH doors a
-client reads -- the live ``chat_message`` frame ``slot.append`` broadcasts from
-inside the call, and the transcript line the history writer persists -- from ONE
-write, and that it lands on the TOOL row rather than on the assistant reply. The
-absence case is the one that has to hold on every ordinary turn: with the seam
-off, a tool row must be exactly what it is today.
+client reads -- the live ``chat_message_update`` patch of the row, and the
+transcript line the history writer persists -- and that it lands on the TOOL row
+rather than on the assistant reply. The absence case is the one that has to hold
+on every ordinary turn: with the seam off, a tool row must be exactly what it is
+today. ``TestTheCallDoesNotWaitForTheAnswer`` pins that the turn reads the
+call's next event while the answer is still pending.
 
 The SECOND half is the mutation check the feature's whole claim rests on:
 permission behaviour is BYTE-IDENTICAL with the point answering and with it
@@ -22,6 +23,7 @@ branch, which contains no approval code at all.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -38,6 +40,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_persistence import _build_message_entry_uncached
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.decisions import pool as decisions_pool
 from kiro_crew.decisions.points import tool_risk as tr
 from kiro_crew.history import ConversationLog
 from kiro_crew.providers.base import LLMEvent
@@ -238,8 +241,8 @@ class TestTheRecordRidesTheToolCard:
         assert json.loads(json.dumps(entry))["meta"]["decisions_tool_risk"] == RECORD
 
     @pytest.mark.asyncio
-    async def test_the_live_frame_carries_it_because_it_is_set_before_the_broadcast(self, tmp_path):
-        """``slot.append`` broadcasts from inside the call, so a later write misses it."""
+    async def test_the_live_tab_gets_it_as_a_patch_of_the_rows_own_mid_and_ts(self, tmp_path):
+        """The row is broadcast before the answer exists; the badge follows as a row patch."""
         state, client = _runner(tmp_path)
         slot = _slot()
         broadcast: list[dict] = []
@@ -252,7 +255,21 @@ class TestTheRecordRidesTheToolCard:
 
         tools = [m for m in broadcast if m.get("role") == "tool"]
         assert len(tools) == 1
-        assert tools[0]["meta"]["decisions_tool_risk"] == RECORD
+        assert "decisions_tool_risk" not in tools[0]["meta"]
+        patches = [
+            c.args[1]
+            for c in state.broadcast_ws.call_args_list
+            if c.args[0] == "chat_message_update"
+            and "decisions_tool_risk" in (c.args[1].get("meta") or {})
+        ]
+        assert patches == [
+            {
+                "slot": slot.key,
+                "ts": tools[0]["ts"],
+                "mid": tools[0]["meta"]["mid"],
+                "meta": {"decisions_tool_risk": RECORD},
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_the_assistant_reply_does_not_wear_it(self, tmp_path):
@@ -404,6 +421,247 @@ class TestTheModeItAnnotates:
         assert calls[0]["diff_path"] == "README.md"
 
 
+# ── the call does not wait for the answer ─────────────────────────────────────
+
+#: Upper bound on every wait below. A healthy run never comes near it; it only
+#: turns a hang into a red test.
+_BOUND = 30.0
+
+
+def _permission_request(tool_call_id: str = "tc-1") -> LLMEvent:
+    return LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=f"rq-{tool_call_id}",
+        title="bash",
+        tool_name="bash",
+        tool_call_id=tool_call_id,
+        tool_kind="execute",
+        tool_input='{"command": "rm -rf /data"}',
+        is_shell=True,
+        options=[{"id": "approve"}, {"id": "reject"}],
+    )
+
+
+class _HeldPoint:
+    """A ``risk_record`` stand-in that answers only when the test releases it."""
+
+    def __init__(self, record: dict | None) -> None:
+        self.record = record
+        self.entered: list[asyncio.Event] = []
+        self.release: list[asyncio.Event] = []
+        self.answered: list[int] = []
+        self.cancelled = asyncio.Event()
+        self.calls: list[int] = []
+
+    def gate(self, n: int) -> tuple[asyncio.Event, asyncio.Event]:
+        while len(self.entered) < n:
+            self.entered.append(asyncio.Event())
+            self.release.append(asyncio.Event())
+        return self.entered[n - 1], self.release[n - 1]
+
+    async def __call__(self, **kwargs):
+        n = kwargs["calls_this_turn"]
+        self.calls.append(n)
+        entered, release = self.gate(n)
+        entered.set()
+        try:
+            await asyncio.wait_for(release.wait(), _BOUND)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        self.answered.append(n)
+        return self.record
+
+
+def _scripted(client, steps) -> None:
+    """Script one turn whose events and checks run in *steps*, in order.
+
+    A step is an ``LLMEvent`` to yield or an ``async`` callable to await. The
+    runner pulls the next step only after it has handled the previous event, so a
+    callable sees what the runner did with every event before it.
+    """
+
+    async def _once():
+        for step in steps:
+            if isinstance(step, LLMEvent):
+                yield step
+            else:
+                await step()
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    client.stream = MagicMock(side_effect=lambda *_a, **_k: _once())
+
+
+class TestTheCallDoesNotWaitForTheAnswer:
+    @pytest.mark.asyncio
+    async def test_the_permission_request_is_answered_while_the_decision_is_pending(self, tmp_path):
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        state.is_yolo_active = MagicMock(return_value=False)
+        point = _HeldPoint(RECORD)
+        entered, release = point.gate(1)
+        seen: dict[str, object] = {}
+
+        async def _while_pending():
+            await asyncio.wait_for(entered.wait(), _BOUND)
+            seen["approved"] = [c.args[0] for c in client.approve_tool.call_args_list]
+            seen["answered"] = list(point.answered)
+            release.set()
+
+        _scripted(client, [_tool_call(), _permission_request(), _while_pending])
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert seen == {"approved": ["rq-tc-1"], "answered": []}
+        assert _record_of(_tool_rows(slot)[0]) == RECORD
+
+    @pytest.mark.asyncio
+    async def test_the_late_badge_lands_on_its_own_row_live_and_saved(self, tmp_path):
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        entered, release = point.gate(1)
+        seen: dict[str, object] = {}
+
+        async def _before_the_answer():
+            await asyncio.wait_for(entered.wait(), _BOUND)
+            seen["meta"] = dict(_tool_rows(slot)[0]["meta"])
+            release.set()
+
+        _scripted(
+            client,
+            [_tool_call("tc-1"), _before_the_answer, LLMEvent(kind=EVENT_TEXT_CHUNK, text="ok")],
+        )
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert "decisions_tool_risk" not in seen["meta"], "the row exists before its badge"
+        row = _tool_rows(slot)[0]
+        assert _record_of(row) == RECORD
+        assert row["meta"]["tool_call_id"] == "tc-1"
+        entry = _build_message_entry_uncached(row)
+        assert entry is not None and entry["meta"]["decisions_tool_risk"] == RECORD
+        patch_frames = [
+            c.args[1]
+            for c in state.broadcast_ws.call_args_list
+            if c.args[0] == "chat_message_update"
+            and "decisions_tool_risk" in (c.args[1].get("meta") or {})
+        ]
+        assert [p["mid"] for p in patch_frames] == [row["meta"]["mid"]]
+
+    @pytest.mark.asyncio
+    async def test_the_turn_end_waits_for_a_pending_badge_before_saving(self, tmp_path):
+        """The turn's last call is still being decided when the stream ends."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        entered, release = point.gate(1)
+        real_settle = chat_runner._settle_tool_risk_badges
+        at_settle: dict[str, object] = {}
+
+        async def _settle_badges(turn, *rest):
+            await asyncio.wait_for(entered.wait(), _BOUND)
+            at_settle["answered"] = list(point.answered)
+            release.set()
+            await real_settle(turn, *rest)
+
+        _scripts(client, [_tool_call()])
+        with (
+            _quiet_sel(),
+            patch.object(tr, "risk_record", point),
+            patch.object(chat_runner, "_settle_tool_risk_badges", _settle_badges),
+        ):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert at_settle == {"answered": []}, "still pending when the stream ended"
+        assert _record_of(_tool_rows(slot)[0]) == RECORD
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_fails_cancels_its_pending_badge_cleanly(self, tmp_path, caplog):
+        """Every exit of the turn cancels its decisions, as it cancelled the inline await."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        entered, _release = point.gate(1)
+
+        async def _then_fail():
+            await asyncio.wait_for(entered.wait(), _BOUND)
+            raise RuntimeError("stream broke")
+
+        _scripted(client, [_tool_call("tc-1"), _tool_call("tc-2"), _then_fail])
+        with caplog.at_level("ERROR", logger="asyncio"):
+            with _quiet_sel(), patch.object(tr, "risk_record", point):
+                await asyncio.wait_for(
+                    chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2
+                )
+            await asyncio.wait_for(point.cancelled.wait(), _BOUND)
+            await _settle(slot)
+            gc.collect()
+
+        assert point.calls == [1] and point.answered == []
+        assert not any("decisions_tool_risk" in (r.get("meta") or {}) for r in _tool_rows(slot))
+        assert not [r for r in caplog.records if "Task was destroyed" in r.getMessage()]
+
+    @pytest.mark.asyncio
+    async def test_a_turns_decisions_run_one_at_a_time_in_call_order(self, tmp_path):
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+        second_in, second_out = point.gate(2)
+        seen: dict[str, object] = {}
+
+        async def _order():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            seen["second_started_early"] = second_in.is_set()
+            first_out.set()
+            await asyncio.wait_for(second_in.wait(), _BOUND)
+            second_out.set()
+
+        _scripted(client, [_tool_call("tc-1"), _tool_call("tc-2"), _order])
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert seen == {"second_started_early": False}
+        assert point.calls == [1, 2]
+        rows = _tool_rows(slot)
+        assert [r["meta"]["tool_call_id"] for r in rows] == ["tc-1", "tc-2"]
+        assert all(_record_of(r) == RECORD for r in rows)
+
+    @pytest.mark.asyncio
+    async def test_no_task_starts_past_the_call_that_crosses_the_cap(self, tmp_path):
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        total = tr.MAX_CALLS_PER_TURN + 3
+        _scripts(client, [_tool_call(f"tc-{n}") for n in range(1, total + 1)])
+
+        with _quiet_sel(), _answering(None) as calls:
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        # The cap-crossing call does not queue behind the others, so only the set is fixed.
+        assert sorted(c["calls_this_turn"] for c in calls) == list(
+            range(1, tr.MAX_CALLS_PER_TURN + 2)
+        )
+
+    def test_a_row_that_left_the_window_takes_no_badge(self):
+        state = MagicMock()
+        slot = _slot()
+        gone = {"role": "tool", "content": "Tool: bash", "ts": "t1", "meta": {"mid": "m1"}}
+        slot.messages = [{"role": "tool", "content": "Tool: bash", "ts": "t1", "meta": {}}]
+
+        assert (
+            chat_runner._stamp_tool_risk_row(state, slot, gone, {"decisions_tool_risk": RECORD})
+            is False
+        )
+        assert "decisions_tool_risk" not in gone["meta"]
+        state.broadcast_ws.assert_not_called()
+
+
 # ── the mutation check: permission behaviour is byte-identical ────────────────
 
 
@@ -423,6 +681,7 @@ def _approval_trace(client, mock_sel) -> dict:
 async def _trusted_turn_with_a_permission_request(tmp_path, record: dict | None) -> dict:
     state, client = _runner(tmp_path)
     slot = _slot()
+    state._slots[slot.key] = slot  # the live tab, as a running turn has
     state.is_yolo_active = MagicMock(return_value=False)
     _scripts(
         client,
@@ -519,3 +778,386 @@ class TestPermissionBehaviourIsUnchanged:
         assert _record_of(rows[0]) == RECORD, "the card still carries its note"
         assert client.reject_tool.call_args_list, "and the call was refused anyway"
         assert client.approve_tool.call_args_list == [], "never approved"
+
+
+class TestQueuedBadgesKeepTheirCallsFacts:
+    @pytest.mark.asyncio
+    async def test_the_cap_crossing_call_does_not_queue_behind_pending_decisions(self, tmp_path):
+        """The cap is recorded while every earlier decision is still held."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        cap = tr.MAX_CALLS_PER_TURN
+        first_in, _first_out = point.gate(1)
+        crossing_in, crossing_out = point.gate(cap + 1)
+        seen: dict[str, object] = {}
+
+        async def _while_first_is_held():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            await asyncio.wait_for(crossing_in.wait(), _BOUND)
+            seen["answered"] = list(point.answered)
+            crossing_out.set()
+            for n in range(1, cap + 1):
+                point.gate(n)[1].set()
+
+        steps = [_tool_call(f"tc-{n}") for n in range(1, cap + 2)] + [_while_first_is_held]
+        _scripted(client, steps)
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert seen == {
+            "answered": []
+        }, "the crossing call reached the point before call 1 answered"
+        assert cap + 1 in point.answered
+
+    @pytest.mark.asyncio
+    async def test_a_queued_call_records_the_approval_it_ran_under(self, tmp_path):
+        """YOLO turned on after the call was approved does not rewrite its policy."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        state.is_yolo_active = MagicMock(return_value=False)
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+        second_in, second_out = point.gate(2)
+        policies: dict[int, object] = {}
+        real_call = point.__call__
+
+        async def _recording(**kwargs):
+            policies[kwargs["calls_this_turn"]] = kwargs["policy"]
+            return await real_call(**kwargs)
+
+        async def _switch_then_release():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            state.is_yolo_active = MagicMock(return_value=True)
+            state.yolo_reaches = MagicMock(return_value=True)
+            first_out.set()
+            await asyncio.wait_for(second_in.wait(), _BOUND)
+            second_out.set()
+
+        _scripted(client, [_tool_call("tc-1"), _tool_call("tc-2"), _switch_then_release])
+        with _quiet_sel(), patch.object(tr, "risk_record", _recording):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert policies[2] == policies[1]
+        assert policies[2] != "yolo"
+
+    @pytest.mark.asyncio
+    async def test_a_normal_finish_waits_for_every_queued_call(self, tmp_path):
+        """The stream ends with call 2 still queued; the turn waits and both land."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+        second_in, second_out = point.gate(2)
+        real_settle = chat_runner._settle_tool_risk_badges
+
+        async def _release_in_order(turn, *rest):
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            first_out.set()
+            await asyncio.wait_for(second_in.wait(), _BOUND)
+            second_out.set()
+            await real_settle(turn, *rest)
+
+        _scripts(client, [_tool_call("tc-1"), _tool_call("tc-2")])
+        with (
+            _quiet_sel(),
+            patch.object(tr, "risk_record", point),
+            patch.object(chat_runner, "_settle_tool_risk_badges", _release_in_order),
+        ):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert point.calls == [1, 2] and point.answered == [1, 2]
+        assert all(_record_of(r) == RECORD for r in _tool_rows(slot))
+
+
+class TestAnInterruptedTurnAsksNothingMore:
+    @pytest.mark.asyncio
+    async def test_a_stopped_turn_cancels_queued_calls_without_waiting(self, tmp_path):
+        """A Stop acknowledged as cancelled: the queued call is never asked."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+
+        async def _then_stop():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+
+        steps = [_tool_call("tc-1"), _tool_call("tc-2"), _then_stop]
+
+        async def _once():
+            for step in steps:
+                if isinstance(step, LLMEvent):
+                    yield step
+                else:
+                    await step()
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="cancelled")
+
+        client.stream = MagicMock(side_effect=lambda *_a, **_k: _once())
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+            first_out.set()
+            await _settle(slot)
+
+        assert point.calls == [1]
+
+    @pytest.mark.asyncio
+    async def test_an_aborted_terminal_cancels_queued_calls_before_its_handling(self, tmp_path):
+        """The terminal's handling suspends; no queued call is asked meanwhile."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+        real_complete = chat_runner._on_complete
+
+        async def _complete_after_release(turn, event):
+            first_out.set()
+            for _ in range(3):
+                await asyncio.sleep(0)  # flake-ok: lets a queued call reach the lock if live
+            return await real_complete(turn, event)
+
+        async def _wait_first():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+
+        steps = [_tool_call("tc-1"), _tool_call("tc-2"), _wait_first]
+
+        async def _once():
+            for step in steps:
+                if isinstance(step, LLMEvent):
+                    yield step
+                else:
+                    await step()
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="stale_recover")
+
+        client.stream = MagicMock(side_effect=lambda *_a, **_k: _once())
+        with (
+            _quiet_sel(),
+            patch.object(tr, "risk_record", point),
+            patch.object(chat_runner, "_on_complete", _complete_after_release),
+        ):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+            await _settle(slot)
+
+        assert point.calls == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_stream_that_ends_without_a_terminal_event_cancels_queued_calls(self, tmp_path):
+        """An early break (a vetoed switch, a stream cut short) waits for no badge."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, _first_out = point.gate(1)
+
+        async def _once():
+            yield _tool_call("tc-1")
+            yield _tool_call("tc-2")
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+
+        client.stream = MagicMock(side_effect=lambda *_a, **_k: _once())
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+            await asyncio.wait_for(point.cancelled.wait(), _BOUND)
+            await _settle(slot)
+
+        assert point.calls == [1] and point.answered == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("flag", ["tool_interrupted", "synthetic_completion"])
+    async def test_a_tool_interrupted_completion_cancels_queued_calls(self, tmp_path, flag):
+        """A completion the transport synthesized (interrupted tools, a stale turn) waits for none."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, _first_out = point.gate(1)
+
+        async def _once():
+            yield _tool_call("tc-1")
+            yield _tool_call("tc-2")
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn", **{flag: True})
+
+        client.stream = MagicMock(side_effect=lambda *_a, **_k: _once())
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+            await asyncio.wait_for(point.cancelled.wait(), _BOUND)
+            await _settle(slot)
+
+        assert point.calls == [1] and point.answered == []
+
+    @pytest.mark.asyncio
+    async def test_a_stop_recorded_before_its_ack_keeps_the_queued_call_unasked(self, tmp_path):
+        """Stop is recorded on the slot; call 1 finishes before any terminal arrives."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+        released = asyncio.Event()
+
+        async def _stop_then_release():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            slot._stopping = True  # the Stop handler's mark, before the provider acks
+            first_out.set()
+            for _ in range(3):
+                await asyncio.sleep(0)  # flake-ok: lets a queued call reach the lock if live
+            released.set()
+
+        async def _once():
+            yield _tool_call("tc-1")
+            yield _tool_call("tc-2")
+            await _stop_then_release()
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+        client.stream = MagicMock(side_effect=lambda *_a, **_k: _once())
+        with _quiet_sel(), patch.object(tr, "risk_record", point):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+            await _settle(slot)
+
+        assert released.is_set()
+        assert point.calls == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_queued_call_holds_only_the_bounded_arguments(self, tmp_path):
+        """A large raw input is clipped before the call waits at the lock."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        first_in, first_out = point.gate(1)
+        second_in, second_out = point.gate(2)
+        held: dict[int, int] = {}
+        real_call = point.__call__
+
+        async def _recording(**kwargs):
+            held[kwargs["calls_this_turn"]] = len(kwargs["arguments"])
+            return await real_call(**kwargs)
+
+        big = '{"content": "' + "x" * 500_000 + '"}'
+
+        async def _release():
+            await asyncio.wait_for(first_in.wait(), _BOUND)
+            first_out.set()
+            await asyncio.wait_for(second_in.wait(), _BOUND)
+            second_out.set()
+
+        def _call(cid):
+            event = _tool_call(cid)
+            event.tool_input = big
+            return event
+
+        _scripted(client, [_call("tc-1"), _call("tc-2"), _release])
+        with _quiet_sel(), patch.object(tr, "risk_record", _recording):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert held and all(n <= tr.MAX_ARGUMENT_CHARS for n in held.values())
+
+
+class TestTheOrderAndTheBudgetHoldOffTheLoop:
+    @pytest.mark.asyncio
+    async def test_a_slow_scrub_does_not_let_a_later_call_ask_first(self, tmp_path):
+        """The order is taken when the call is seen, not when its scrub ends."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        second_scrubbed = asyncio.Event()
+
+        async def _off_loop(func, *args):
+            text = func(*args)
+            if "slow" in text:
+                await asyncio.wait_for(second_scrubbed.wait(), _BOUND)
+            else:
+                second_scrubbed.set()
+            return text
+
+        _scripts(
+            client,
+            [
+                _tool_call("tc-1", arguments='{"command": "slow"}'),
+                _tool_call("tc-2", arguments='{"command": "fast"}'),
+            ],
+        )
+        with (
+            _quiet_sel(),
+            _answering(RECORD) as calls,
+            patch.object(decisions_pool, "off_loop", _off_loop),
+        ):
+            await asyncio.wait_for(chat_runner._run_chat(state, slot, "clean up /data"), _BOUND * 2)
+        await _settle(slot)
+
+        assert [c["calls_this_turn"] for c in calls] == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_a_scrub_stuck_in_the_pool_cannot_hold_the_turns_end(self, tmp_path):
+        """Settling has one deadline, and pool queueing counts against it."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        never = asyncio.Event()
+        stuck = asyncio.Event()
+
+        queued: list = []
+
+        async def _off_loop(func, *args):
+            queued.append((func, args))
+            stuck.set()
+            # Longer than the turn's own bound below: only cancellation ends it.
+            await asyncio.wait_for(never.wait(), _BOUND * 4)
+            return func(*args)
+
+        async def _reached():
+            await asyncio.wait_for(stuck.wait(), _BOUND)
+
+        _scripted(client, [_tool_call("tc-1"), _reached])
+        with (
+            _quiet_sel(),
+            _answering(RECORD) as calls,
+            patch.object(decisions_pool, "off_loop", _off_loop),
+            patch.object(tr, "wait_budget", lambda: 0.0),
+            patch.object(tr, "LOG_BUDGET_SECS", 0.0),
+        ):
+            run = asyncio.ensure_future(chat_runner._run_chat(state, slot, "clean up /data"))
+            finished, _ = await asyncio.wait({run}, timeout=_BOUND)
+            if not finished:
+                run.cancel()
+                await asyncio.wait({run}, timeout=_BOUND)
+        await _settle(slot)
+
+        assert finished, "the turn's end waited on a badge stuck before its ask"
+
+        assert stuck.is_set() and calls == []
+        assert not any("decisions_tool_risk" in (r.get("meta") or {}) for r in _tool_rows(slot))
+        # The scrub still sitting in the pool's queue cannot reach the raw input.
+        [(job, job_args)] = queued
+        assert "rm -rf /data" not in repr(job_args)
+        assert job(*job_args) == ""
+
+    @pytest.mark.asyncio
+    async def test_a_stop_while_badges_settle_drops_them_not_the_reply(self, tmp_path):
+        """The model has ended; a Stop during the badge wait must not hold the turn."""
+        state, client = _runner(tmp_path)
+        slot = _slot()
+        point = _HeldPoint(RECORD)
+        entered, _release = point.gate(1)
+        real_settle = chat_runner._settle_tool_risk_badges
+
+        async def _settle_badges(turn, *rest):
+            await asyncio.wait_for(entered.wait(), _BOUND)
+            slot._stopping = True  # the Stop handler's mark while the ask is in flight
+            await real_settle(turn, *rest)
+
+        _scripts(client, [_tool_call()])
+        with (
+            _quiet_sel(),
+            patch.object(tr, "risk_record", point),
+            patch.object(tr, "wait_budget", lambda: _BOUND),
+            patch.object(chat_runner, "_settle_tool_risk_badges", _settle_badges),
+        ):
+            run = asyncio.ensure_future(chat_runner._run_chat(state, slot, "clean up /data"))
+            finished, _ = await asyncio.wait({run}, timeout=_BOUND / 2)
+            if not finished:
+                run.cancel()
+                await asyncio.wait({run}, timeout=_BOUND)
+        await _settle(slot)
+
+        assert finished, "the settle wait ignored the Stop"
+        assert point.cancelled.is_set() and point.answered == []
+        assert not any("decisions_tool_risk" in (r.get("meta") or {}) for r in _tool_rows(slot))

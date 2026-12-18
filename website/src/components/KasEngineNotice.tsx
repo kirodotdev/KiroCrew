@@ -16,13 +16,10 @@ import { Btn } from './ui'
 /** Same cache entry the Agent Harness engine card reads (`KasBundleCard`). */
 const STATUS_QUERY_KEY = ['kas-bundle'] as const
 
-/** Poll cadence while the gateway is downloading the engine. */
-export const KAS_ENGINE_INSTALL_POLL_MS = 2_000
-/**
- * Poll cadence otherwise, so a download a chat started is noticed. The status
- * read is a config read and a directory stat in the gateway: no network.
- */
-export const KAS_ENGINE_IDLE_POLL_MS = 20_000
+// In their own module so the setup gate reads them without pulling this
+// lazily loaded notice into the first bundle.
+export { KAS_ENGINE_IDLE_POLL_MS, KAS_ENGINE_INSTALL_POLL_MS } from './kasEnginePoll'
+import { KAS_ENGINE_IDLE_POLL_MS, KAS_ENGINE_INSTALL_POLL_MS } from './kasEnginePoll'
 
 /**
  * App-level notice for Kiro Crew's own KAS engine, mounted beside the sign-in
@@ -55,7 +52,11 @@ export default function KasEngineNotice() {
   })
   const retryMut = useMutation({
     mutationFn: () => api.kasBundleInstall(),
-    onSuccess: data => qc.setQueryData(STATUS_QUERY_KEY, data),
+    // A poll still in flight would write the older answer over this one.
+    onSuccess: async data => {
+      await qc.cancelQueries({ queryKey: STATUS_QUERY_KEY })
+      qc.setQueryData(STATUS_QUERY_KEY, data)
+    },
   })
 
   const outageFailure = useOutageFailure(

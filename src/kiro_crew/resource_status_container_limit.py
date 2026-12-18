@@ -37,9 +37,9 @@ def warn_container_limit_at_critical(cfg: KiroCrewConfig) -> None:
     if critical_gb <= 0:
         return
     # Lazy: ``subagent`` is heavy, and this runs off the boot path.
-    from kiro_crew.subagent import _container_cgroup_reading
+    from kiro_crew.subagent import CGROUP_SCOPE_AGENTS, _container_cgroup_reading
 
-    limit_bytes, _ = _container_cgroup_reading()
+    limit_bytes, _ = _container_cgroup_reading(scope=CGROUP_SCOPE_AGENTS)
     if limit_bytes is None:
         return
     limit_gib = limit_bytes / _GIB

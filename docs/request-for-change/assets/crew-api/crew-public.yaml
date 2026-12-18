@@ -2751,8 +2751,8 @@ paths:
       - src/kiro_crew/dashboard/crew_api_chat_rows.py (listed and chat_id, the chat list's own rule and ids)
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed: (1)
-        The machine owner reads one chat''s messages as message items, the user''s and the assistant''s text, and
+      description: 'Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7)
+        added 2026-12-17, proposed: (1) The machine owner reads one chat''s messages as message items, the user''s and the assistant''s text, and
         its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope
         serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now;
         any other id, an incognito or temporary chat''s included, is 404 not_found, the same answer as an id
@@ -2772,7 +2772,14 @@ paths:
         redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in
         error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an
         mcp_approval_request item: that item''s id is the instance-wide apr_ id, and the transcript keeps no link
-        from a finished prompt to it (#53284).'
+        from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the
+        dashboard''s chat rows carry it, copied unchanged, or null when the row has none; a tool call''s is the ts
+        of the row that opened it. An mcp_call also carries crew.tool_call_id, the call''s meta.tool_call_id, or
+        null when it names none. Only this route gives these fields; the chat stream does not. Amendment,
+        2026-12-17, proposed: (8) The machine owner''s own dashboard session gets every text redacted as the
+        dashboard redacts it for the owner, so the texts follow the owner''s credential-redaction setting;
+        every other caller, the owner''s credential sent in Authorization included, gets them redacted in
+        full, whatever the setting.'
   /v1/crew/chats/{chat_id}/stream:
     get:
       operationId: get_v1_crew_chats_chat_id_stream

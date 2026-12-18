@@ -4174,7 +4174,7 @@ reservation taken after the clear, and the replacement session, start unflagged.
 reset keeps the stored directory. `arm_project_reset(..., clears_cwd=True)` sets
 that mark on every live alias, since aliases share one session.
 
-A consume spends a reset that only project changes armed with no teardown when the session under its key already runs in the chat's project (the provider's `cwd` equals `slot.project`): a new chat's first turn creates its session in the picked project after the pick armed the reset, and a teardown at that turn's end would stop what the turn started in the session, a Kiro Workflows run included. `transcript_binding.arm_project_reset` keeps the slot's `_pending_reset_project_only` mark only while no other reset is owed, and a model switch's reset (`arm_model_switch_reset`) and a session environment change clear it, so their teardown always lands.
+A consume spends a reset that only project changes armed with no teardown when the Kiro Agent session under its key already runs in the chat's project (the provider's `cwd` equals `slot.project`): a new chat's first turn creates its session in the picked project after the pick armed the reset, and a teardown at that turn's end would stop what the turn started in the session, a Kiro Workflows run included. A session on any other harness holds no such run and is torn down as before. `transcript_binding.arm_project_reset` keeps the slot's `_pending_reset_project_only` mark only while no other reset is owed, and a model switch's reset (`arm_model_switch_reset`) and a session environment change clear it, so their teardown always lands.
 Pinned by `test/test_project_reset_spares_a_session_in_the_project.py`.
 
 **Earlier session ids.** A key's `sid` changes when its conversation moves to
@@ -4185,6 +4185,11 @@ after a rewind ([kas-workflows](kas-workflows.md)).
 So `set` keeps the id it replaces, the mapped one or the one a clear left in
 `discarded_sid`, in the entry's `previous_sids` list, newest first and at most
 `MAX_PREVIOUS_SIDS` (8); mapping the same id again keeps no copy.
+Only an id whose entry's `provider` names a harness with its own workflow engine
+(`kas`) goes into the list, since no other session parents a run; the mapped id
+and `discarded_sid` are kept on every harness.
+A `provider` that is not a string (a hand-edited or damaged map file) names no
+harness, so its id is not kept and the new mapping is saved.
 `SessionMap.sids_by_key()` answers every key's ids, the mapped one first, then
 `discarded_sid`, then the earlier ones. Nothing resumes an earlier id, and nothing
 but that reader uses the list.
@@ -5508,8 +5513,11 @@ may still compact before answering. No tool-dispatch gate guarantees reply order
 
 Every responsive turn receives gateway-owned, prompt-only principles: write the
 first sentence to the person within the first few lines of thought, before
-planning tool calls or the full answer (a one-line acknowledgement when the answer
-needs work), then delegate
+planning tool calls or the full answer (when a tool will check or find the
+answer, that sentence says only what will be checked and the answer comes once,
+after the tools, unless that tool's own instructions ask for no text before it; text
+after the tools never restates an answer already given, only what is new or one
+short line that nothing changed), then delegate
 substantial remaining work within existing permissions, answer a burst of messages
 with one reply that adds only what is new (the reference marks the interrupted
 turn's assistant rows as already shown), and inspect the existing

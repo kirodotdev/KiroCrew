@@ -437,13 +437,16 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_browser_windows,
 )
-from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
+from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_channel_host_start,
+)
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fake_computer_use_display_hold,
+    _fresh_accessibility_child_reading,
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,
@@ -637,6 +640,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
     _reset_bedrock_kb_client_setups,
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
+    _reset_sel_clean_text_memo,
 )
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,

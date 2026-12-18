@@ -4526,6 +4526,10 @@ The prompt keeps only what a server cannot say about itself: that an expected
 server is missing. Today that is the Computer Use pointer, the slot a closed spec
 gate resolves to.
 
+`CRON` is built at import by `cron_instructions()`: on native Windows, which
+refuses a `command` cron at create, it recommends a `script` job alone, and every
+other platform gets the text that names both.
+
 Each text opens with a one-line summary of at most `MAX_SUMMARY_CHARS` (250) and
 stays within `MAX_INSTRUCTIONS_CHARS` (4,096), measured 2026-10-27:
 

@@ -339,37 +339,112 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
   signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
 });
 
-// Asks macOS for Computer Use's Accessibility grant, from a setup click, for
+// Asks macOS for one of Computer Use's two grants, from a setup click, for
 // the gateway this app runs. One word in, one word back from a closed set: the
 // main process decides from the sender, the window's last real input and who
-// started the gateway (computer-use-grant.js). macOS only; absent in plain
-// browsers and in windows on another machine's gateway.
+// started the gateway (computer-use-grant.js). `state` reads this app's own
+// readings of both grants and takes no argument. `onChanged` hears that those
+// readings changed while a permission guide this document's Allow showed is
+// open, with no payload, and returns its unsubscribe. macOS only; absent in
+// plain browsers and in windows on another machine's gateway.
 if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMainWorld("computerUseGrantAPI", {
   ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
+  state: () => ipcRenderer.invoke("computer-use:grant-state"),
+  onChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("computer-use:grant-changed", handler);
+    return () => ipcRenderer.removeListener("computer-use:grant-changed", handler);
+  },
 });
 
-// The desktop agent (runtime/desktop-agent/): its settings, the panel's
-// shortcut and tray Stop, the panel's state, mic claim and size, and the stop
-// every other dashboard document hears when the panel starts listening.
-// The main process decides from the sender and the gateway's owner; `offered`
-// in `getConfig()` is false where it cannot work. A shortcut press that lands
-// before the page subscribes is kept, once, for its first subscriber. macOS
-// only; absent in plain browsers and in windows on another machine's gateway.
+// The permission guide's page under System Settings (runtime/permission-guide/):
+// the tile's name and icon, the tile's drag and the close button, which take no
+// argument, and `handoff`, which takes the prompts the guide's "Ask the agent"
+// staged and resolves whether the main window staged them. Main answers only
+// the guide's own window. `onHandoff` is the main window's side: it hears those
+// prompts, which main sends only to the main window while it shows the
+// dashboard, answers (or resolves) true once it staged them, and returns its
+// unsubscribe. This document takes each request up with main first, and calls
+// its listeners only once main granted it, so main checks the request's time
+// and any newer hand-off there, once, before the page is asked to be left. It
+// answers main once its listener answered, and false with no listener, so main
+// closes the guide only on a yes; a request main did not grant gets no answer,
+// since main no longer waits on it. macOS only; absent in plain browsers and in
+// windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const handoffListeners = new Set();
+  const stageHandoff = async (prompts) => {
+    for (const cb of [...handoffListeners]) {
+      try {
+        if ((await cb(prompts)) === true) return true;
+      } catch {
+        /* a listener that threw staged nothing */
+      }
+    }
+    return false;
+  };
+  const answerHandoff = (id, staged) => ipcRenderer.send("permission-guide:handoff-answer", id, staged);
+  ipcRenderer.on("permission-guide:stage-handoff", (_event, request) => {
+    const asked = request !== null && typeof request === "object" ? request : {};
+    if (!handoffListeners.size) return answerHandoff(asked.id, false);
+    void ipcRenderer.invoke("permission-guide:handoff-take", asked.id).then(
+      (taken) => (taken === true ? stageHandoff(asked.prompts).then((staged) => answerHandoff(asked.id, staged)) : undefined),
+      () => {
+        /* not taken up: main no longer waits on it */
+      },
+    );
+  });
+  contextBridge.exposeInMainWorld("permissionGuideAPI", {
+    tile: () => ipcRenderer.invoke("permission-guide:tile"),
+    drag: () => ipcRenderer.send("permission-guide:drag"),
+    close: () => ipcRenderer.send("permission-guide:close"),
+    handoff: (prompts) => ipcRenderer.invoke("permission-guide:handoff", prompts),
+    onHandoff: (cb) => {
+      handoffListeners.add(cb);
+      return () => {
+        handoffListeners.delete(cb);
+      };
+    },
+  });
+}
+
+// The desktop agent (runtime/desktop-agent/): its settings, opening the Ask
+// app, the panel's shortcut, Ask app summon and tray Stop, the panel's state,
+// mic claim and size, and the stop every other dashboard document hears when
+// the panel starts listening. The main process decides from the sender and the
+// gateway's owner; `offered` in `getConfig()` is false where it cannot work. A
+// shortcut press or summon that lands before the page subscribes is kept, once,
+// for its first subscriber. macOS only; absent in plain browsers and in windows
+// on another machine's gateway.
 if (!REMOTE_GATEWAY && process.platform === "darwin") {
   const subscribe = (channel, cb) => {
     const handler = () => cb();
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.removeListener(channel, handler);
   };
-  const shortcutListeners = new Set();
-  let shortcutPending = false;
-  ipcRenderer.on("desktop-agent:shortcut", () => {
-    if (shortcutListeners.size === 0) {
-      shortcutPending = true;
-      return;
-    }
-    for (const cb of [...shortcutListeners]) cb();
-  });
+  /** A subscribe for *channel* that keeps one arrival with no subscriber for the first one. */
+  const keptForFirstSubscriber = (channel) => {
+    const listeners = new Set();
+    let pending = false;
+    ipcRenderer.on(channel, () => {
+      if (listeners.size === 0) {
+        pending = true;
+        return;
+      }
+      for (const cb of [...listeners]) cb();
+    });
+    return (cb) => {
+      const listener = () => cb();
+      listeners.add(listener);
+      if (pending) {
+        pending = false;
+        queueMicrotask(listener);
+      }
+      return () => listeners.delete(listener);
+    };
+  };
+  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut");
+  const onSummon = keptForFirstSubscriber("desktop-agent:summon");
   contextBridge.exposeInMainWorld("desktopAgentAPI", {
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
@@ -380,15 +455,10 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       }
       return ipcRenderer.invoke("desktop-agent:set-config", cfg && typeof cfg === "object" ? request : null);
     },
-    onShortcut: (cb) => {
-      const listener = () => cb();
-      shortcutListeners.add(listener);
-      if (shortcutPending) {
-        shortcutPending = false;
-        queueMicrotask(listener);
-      }
-      return () => shortcutListeners.delete(listener);
-    },
+    // Starts the Ask app nested in this app; answers whether it opened.
+    openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
+    onShortcut: (cb) => onShortcut(cb),
+    onSummon: (cb) => onSummon(cb),
     // What the panel is doing; the main process answers true once it has
     // applied it. The panel asks for a run only after that answer.
     reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {

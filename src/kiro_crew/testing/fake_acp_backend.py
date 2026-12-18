@@ -1134,7 +1134,8 @@ def _handle(msg: dict[str, Any]) -> None:
         store = _native_store()
         if store and method == "_kiro/session/delete":
             _native_delete(store, str(params.get("sessionId", "")))
-        _result(req_id, {})
+        # KAS answers its delete with a Boolean ``success`` (``mcp-live-apply-live.jsonl``).
+        _result(req_id, {"success": True} if method == "_kiro/session/delete" else {})
     elif method == "session/set_mode":
         # Reported again here, not only after session/new: the host counts every
         # frame queued before its set_mode request as describing the pre-switch

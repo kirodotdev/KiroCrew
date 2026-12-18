@@ -1341,6 +1341,11 @@ def _render_contract(
     # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
     if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
         agent_prompt = _sections.background_jobs_section(agent_prompt)
+    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
+    from kiro_crew import platform_compat
+
+    if platform_compat.IS_WINDOWS:
+        agent_prompt = _sections.windows_cron_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom

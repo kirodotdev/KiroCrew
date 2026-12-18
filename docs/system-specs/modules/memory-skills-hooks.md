@@ -232,8 +232,38 @@ See [Memory across surfaces and channels](#memory-across-surfaces-and-channels).
 ### The engine's own memory store (`agent.orchestrator_memory`)
 
 Everything above is Kiro Crew's memory. The KAS engine keeps a SEPARATE local
-store of the host's own memories, which Kiro Crew neither writes nor reads: it
-is reached only by the engine, inside the session. Crew's bundle launch supplies
+store of the host's own memories, which Kiro Crew never writes. Two readers reach
+it, both through the engine: a recalling chat, inside its session, and the three
+owner-only read routes below. No page reads those routes yet; the Memory page's
+Kiro Memory row is a later phase of the RFC.
+
+**The Kiro Memory read routes** (`dashboard/handlers/memory_kiro.py`,
+`dashboard/kiro_memory_engine.py`; design in
+[the Kiro Memory source RFC](../../request-for-change/rfc-kiro-memory-source.md)).
+Three owner-only GET routes, `/api/memory/kiro`, `/api/memory/kiro/items/{id}` and
+`/api/memory/kiro/sync`, send the engine's session-less `_kiro/memory/list`, `get`
+and `getSyncStatus`, and no other method. The caller gates run first, so a caller
+who is not the owner at this machine is refused before anything about the source
+is read: the host owner's own dashboard session (`is_host_owner_dashboard_request`,
+never a Shared Crew teammate, an app or an internal caller), and the local operator
+at this machine (`request_principal(...).provenance is Provenance.LOCAL_OPERATOR`):
+never a caller the Kiro relay handed over, a tailnet caller, or one the auth
+middleware did not name, and an unreadable principal is not the local operator. Then the source gates, each answering `{"available": false, "reason"}`
+with no engine call: this switch on (an unreadable config counts as off),
+`crew_reachable_by_others()` false, `kas_bundle.crew_sign_in_lapsed()` (through `agent_sdk.kas_bundle`) false, and a
+borrowable runtime. `kiro_memory_engine.borrow` takes a live KAS runtime of the
+owner's own personal chat (a session whose provider stated `read_only`, on an
+owner-minted, non-member key; an idle one first, then the most recent), then the
+gateway's background runtime (`SessionManager.peek_background_runtime`), and only
+one `spawned_under` the account signed in now. It never starts a process. A read
+holds a tenancy claim on the runtime for the call. Answers pass the memory
+redactor, and a data key the redactor would change (`counts.byScope`) is dropped.
+The engine's own refusal text is not passed on; the route answers a fixed reason.
+
+The source rests on the engine answering a session-less request whatever
+`memory.mode` the process's `initialize` stated: by reading the engine, only
+`userMemoryOptIn: {"enabled": false}` refuses one. So the routes hold every gate
+themselves. Crew's bundle launch supplies
 a validated stage BFF endpoint, as specified in [ACP client](acp-client.md), so
 KAS can resolve the signed-in user's store and cloud synchronization settings.
 This does not grant session writes or reflection, and account and organization
@@ -268,7 +298,17 @@ they cannot override those gateway facts. Bot DM keys remain excluded. The
 session has no channel dispatcher, Slack link (paused links included), outbound
 mirror or inbound-resume mirror. No app owns the session; the chat's privacy
 mode reads stored memory at all (`persistent` or `incognito`, never `temporary`); and nobody but the local
-operator can reach this Crew (`crew_reachable_by_others`, which fails closed —
+operator can reach this Crew (`crew_reachable_by_others`: a network sharing path
+on, an unreadable tailnet login allowlist (`access.tailnet_identity_config_unreadable`,
+noted at gateway start with the Shared Crew preview on; without it no direct tailnet
+listener runs and token auth already refuses forwarded tailnet peers while the
+allowlist is unknown), a team on the Kiro relay that can or might reach it
+(`kiro_relay.caller.relay_team_may_reach`: a team binding, or the relay on with no
+binding yet, from boot until the first lease binds and after a dropped connection,
+when the lease settings the relay client started with could bind as a team: a team
+key or a workload identity, not the Crew's own Kiro sign-in; `RelayIngress.team_capable`,
+set at gateway start); every check reads in-memory state, never the config files,
+or anyone else seen; it fails closed —
 an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
 same store). Every other local KAS session states `disabled` for itself, and

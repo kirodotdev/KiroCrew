@@ -128,8 +128,39 @@ def build_loopback_opener() -> urllib.request.OpenerDirector:
     ``_LoopbackOnly`` displaces the default ``HTTPSHandler`` the same way.
     """
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly()
+        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly(), _AsciiHostHTTPHandler()
     )
+
+
+def ascii_host_connection(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+    """``socket.create_connection`` with an ASCII host passed as bytes.
+
+    ``getaddrinfo`` encodes a str host with the ``idna`` codec, and importing it
+    (``encodings.idna`` and ``stringprep``) costs each helper server about 0.2 MB.
+    A loopback host is ASCII, so bytes resolve the same address without it.
+    """
+    host, port = address
+    if isinstance(host, str) and host.isascii():
+        # typeshed types the host as str; ``getaddrinfo`` takes bytes too.
+        return socket.create_connection(
+            (host.encode("ascii"), port), *args, **kwargs  # type: ignore[arg-type]
+        )
+    return socket.create_connection(address, *args, **kwargs)
+
+
+class _AsciiHostHTTPConnection(http.client.HTTPConnection):
+    """An ``HTTPConnection`` that dials through :func:`ascii_host_connection`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: D107 -- contract inherited
+        super().__init__(*args, **kwargs)
+        self._create_connection = ascii_host_connection
+
+
+class _AsciiHostHTTPHandler(urllib.request.HTTPHandler):
+    """Displaces the default ``HTTPHandler``: the same request on that connection."""
+
+    def http_open(self, req):  # noqa: D102 -- contract inherited
+        return self.do_open(_AsciiHostHTTPConnection, req)
 
 
 class _DeadlineSocket(socket.socket):
@@ -193,8 +224,10 @@ def _deadline_tcp_connection(
     """``socket.create_connection`` for a send that must end by *deadline*."""
     host, port = address
     error: OSError | None = None
+    # An ASCII host as bytes, as in ascii_host_connection: no ``idna`` codec import.
+    asked = host.encode("ascii") if isinstance(host, str) and host.isascii() else host
     for family, kind, proto, _name, sockaddr in socket.getaddrinfo(
-        host, port, 0, socket.SOCK_STREAM
+        asked, port, 0, socket.SOCK_STREAM
     ):
         sock = _DeadlineSocket(family, kind, proto, deadline=deadline)
         try:

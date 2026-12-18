@@ -178,7 +178,11 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.resource_status import pressure_level_held, read_memory_pressure_level
-from kiro_crew.sandbox import _agents_slice_cgroup_dir
+from kiro_crew.sandbox import (  # noqa: F401 - the last two read by host_memory
+    _agents_slice_cgroup_dir,
+    _agents_slice_expected_cgroup_dir,
+    _probe_cgroup_scope,
+)
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -312,17 +316,24 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _LEGACY_DEFAULT_MAX,
     _MEMORY_PRICE_HOLDERS,
     _MEMORY_STAT_READ_CAP,
+    CGROUP_SCOPE_AGENTS,
+    CGROUP_SCOPE_GATEWAY,
+    CGROUP_SCOPE_OWN,
     MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
     MEMORY_CAUSE_READ_UNANSWERED,
+    _agent_spawns_wrapped,
     _agents_slice_available_gb,
     _attributed_count,
     _auto_ceiling,
     _available_memory_gb,
+    _bounds_agents,
     _cgroup_available_gb,
+    _cgroup_level_readings,
     _cgroup_memory_roots,
     _configured_max_subagents,
     _container_cgroup_available_gb,
     _container_cgroup_reading,
+    _gateway_available_memory_gb,
     _host_available_gb,
     _host_mem_term,
     _macos_available_memory_gb,
@@ -340,6 +351,7 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     check_memory_available,
     compute_max_subagents,
     compute_memory_sized_parallel_cap,
+    gateway_cgroup_levels,
     out_of_view_memory_pressure_file,
     out_of_view_memory_stall_us,
     pop_memory_check_cause,
