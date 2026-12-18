@@ -156,7 +156,7 @@ class GroupGate:
     def _cooldown(self, entry: Mapping) -> float:
         try:
             value = int(entry.get("cooldown_s", self._cooldown_default_s))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             value = self._cooldown_default_s
         return float(max(0, value))
 

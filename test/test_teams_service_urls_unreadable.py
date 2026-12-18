@@ -215,3 +215,19 @@ async def test_a_seen_at_too_large_for_a_float_keeps_the_route(tmp_path: Path) -
     store.remember("a:conv3", _SVC)
     await store.flush()
     assert _conversations(path) == ["a:conv1", "a:conv2", "a:conv3"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stamp", ["NaN", "Infinity", "-Infinity"])
+async def test_a_non_finite_seen_at_is_read_as_unknown(tmp_path: Path, stamp: str) -> None:
+    path = tmp_path / "teams_service_urls.json"
+    await _seed(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["conversations"]["a:conv1"]["seen_at"] = 0
+    path.write_text(
+        json.dumps(data).replace('"seen_at": 0', f'"seen_at": {stamp}'), encoding="utf-8"
+    )
+
+    store = ServiceUrlStore(path=path)
+    await store.ensure_loaded()
+    assert store._seen["a:conv1"] == 0.0
