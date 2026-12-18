@@ -1053,10 +1053,11 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
 - A chat's row says `needs_input` also when one of its runs waits on a person
   (`slot_projection.kas_slot_needs_person`), for the sidebar's line and filter, and
   carries the chat's own question alone as `own_needs_input`. Pause all
-  (`_waits_on_person`), the workers panel's status and the terminal chat's asks
-  read `own_needs_input`, since only the chat's own question blocks its turn: Pause
-  all stops a running chat whose run waits. The Crew API's chat status reads
-  `needs_input`, as every website reader does.
+  (`_waits_on_person`) and the workers panel's status read `own_needs_input`,
+  since only the chat's own question blocks its turn: Pause all stops a running
+  chat whose run waits. The terminal chat's asks (`cli_chat_headless.asks_now`),
+  the Crew API's chat status and every website reader read `needs_input`, so a
+  headless run whose workflow step waits for an answer ends as asked.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step

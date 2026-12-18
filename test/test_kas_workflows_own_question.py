@@ -2,9 +2,10 @@
 
 The sidebar's ``needs_input`` folds in a Kiro Agent run that waits on a person
 (``kas_slot_needs_person``), so a chat whose own turn runs can read as waiting.
-Pause all, the workers panel and the terminal chat read ``own_needs_input``, the
-chat's own question only, as ``needs_input`` was on main: Pause all stops a running
-chat whose run waits, the panel shows it working and the terminal chat asks nothing.
+Pause all and the workers panel read ``own_needs_input``, the chat's own question
+only: Pause all stops a running chat whose run waits and the panel shows it working.
+The terminal chat reads ``needs_input``, so a run that waits on a person ends a
+headless run as asked.
 """
 
 from __future__ import annotations
@@ -64,12 +65,10 @@ def test_the_workers_panel_shows_a_member_asking_only_for_its_own_question(
     assert _status(row) == status
 
 
-@pytest.mark.parametrize("own_question, kinds", [(False, []), (True, ["question"])])
-def test_the_terminal_chat_reports_a_question_only_for_the_chats_own(
-    monkeypatch, own_question, kinds
-):
+@pytest.mark.parametrize("own_question", [False, True])
+def test_the_terminal_chat_reports_a_question_for_a_runs_wait_too(monkeypatch, own_question):
     # Given: member w1's row, its run waiting on a person, with or without its own question
     row = _member_row(monkeypatch, own_question=own_question)
 
-    # When / Then: what the terminal chat reports as waiting for a person
-    assert [e["kind"] for e in asks_now({"w1": row}, {"w1"}, [], "", False)] == kinds
+    # When / Then: the terminal chat reports one question, since the run cannot end unanswered
+    assert [e["kind"] for e in asks_now({"w1": row}, {"w1"}, [], "", False)] == ["question"]
