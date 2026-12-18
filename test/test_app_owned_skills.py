@@ -144,7 +144,7 @@ def test_a_live_skill_reports_when_its_body_last_changed(loader: SkillsLoader) -
     assert entry is not None and entry["updatedAt"] == "2026-11-30T00:53:20+00:00"
 
     store.set_enabled("weekly", False)
-    os.utime(store.ns / ".disabled" / "weekly.md", (stamp + 60, stamp + 60))
+    os.utime(store.ns / ".disabled" / "weekly" / "SKILL.md", (stamp + 60, stamp + 60))
     entry = store.entry("weekly")
     assert entry is not None and entry["updatedAt"] == "2026-11-30T00:54:20+00:00"
 
@@ -235,6 +235,54 @@ def test_turning_off_removes_context_and_needs_no_approval(loader: SkillsLoader)
     assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
 
 
+def test_turning_off_keeps_the_whole_folder_and_turning_on_brings_it_back(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    notes = loader._dir / APP / "user" / "weekly" / "notes.md"
+    notes.write_text("the owner's notes", "utf-8")
+    store.set_enabled("weekly", False)
+    assert not (loader._dir / APP / "user" / "weekly").exists()
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+    store.set_enabled("weekly", True)
+    assert notes.read_text("utf-8") == "the owner's notes"
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+
+
+def test_turning_off_over_the_owners_nested_skills_is_refused_and_touches_nothing(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    nested = loader._dir / APP / "user" / "weekly" / "mine"
+    nested.mkdir()
+    (nested / "SKILL.md").write_text(_body("mine"), "utf-8")
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.set_enabled("weekly", False)
+    assert err.value.code == "app_skill_has_nested"
+    assert (nested / "SKILL.md").is_file()
+    assert not (loader._dir / APP / "user" / ".disabled" / "weekly").exists()
+    entry = store.entry("weekly")
+    assert entry is not None and entry["enabled"] is True
+
+
+def test_turning_on_never_replaces_a_skill_the_owner_made_meanwhile(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.set_enabled("weekly", False)
+    mine = _owners_skill(loader, "weekly")
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.set_enabled("weekly", True)
+    assert err.value.code == "app_skill_slug_taken"
+    assert mine.read_text("utf-8") == _body("weekly", "the owner's own")
+
+
 def test_only_an_approved_skill_can_be_turned_on_or_off(loader: SkillsLoader) -> None:
     store = store_mod.AppSkillStore(loader, APP)
     store.create("weekly", _body("weekly"))
@@ -320,7 +368,7 @@ def test_a_link_planted_in_the_namespace_is_refused(
 
 @pytest.mark.parametrize(
     ("which", "name"),
-    [("pending", "weekly.md"), ("disabled", "weekly.md"), ("dismissed", "weekly.json")],
+    [("pending", "weekly.md"), ("disabled", "weekly/SKILL.md"), ("dismissed", "weekly.json")],
 )
 def test_a_delete_never_removes_through_a_linked_state_folder(
     loader: SkillsLoader, tmp_path: Path, which: str, name: str
@@ -329,6 +377,7 @@ def test_a_delete_never_removes_through_a_linked_state_folder(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     victim = elsewhere / name
+    victim.parent.mkdir(parents=True, exist_ok=True)
     victim.write_text("not the app's", encoding="utf-8")
     ns = loader._dir / APP / "user"
     ns.mkdir(parents=True)

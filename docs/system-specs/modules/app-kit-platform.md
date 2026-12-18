@@ -2225,7 +2225,9 @@ bytes the owner reviews, the bytes promoted and the hash the app holds are one. 
 holds at most 100 skills with a live or pending body.
 
 **Layout and approval.** Under `<skills>/<app>/user/`: `<slug>/SKILL.md` is the live
-body; `.disabled/<slug>.md` the approved body while the app has turned it off;
+body; `.disabled/<slug>/` the whole skill folder while the app has turned it off (moved
+there as it was, so files the owner keeps beside `SKILL.md` come back on turn-on, and
+refused `app_skill_has_nested` when the owner keeps skills inside it);
 `.pending/<slug>.md` and `.json` the candidate and its record; `.dismissed/<slug>.json`
 the dismissed candidate's hash; `.owned/<slug>.json` the marker an approval writes when
 it makes `<slug>/` live, and the only thing that makes a live folder the app's (a folder

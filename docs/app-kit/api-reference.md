@@ -3669,7 +3669,9 @@ changed. Send the `hash` you last read as `base_hash`; a `409` `hash_mismatch`
 means it changed since, so read it again. A `DELETE` answers `409` `app_skill_has_nested` when the person keeps skills of
 their own inside that skill's folder; nothing is removed. A create answers `409`
 `app_skill_slug_taken` when the person keeps a skill of their own at that slug, which
-your app never reads, changes or removes. Turning a skill off or on needs no approval.
+your app never reads, changes or removes. Turning a skill off or on needs no approval;
+turning it off keeps its folder whole, and is refused `409` `app_skill_has_nested` when
+the person keeps skills inside it.
 Your agent's `skill://` mapping of `skills/<app>/*/SKILL.md` covers these skills, and they
 are withheld while your app is disabled. Uninstalling your app moves them to a backup
 the person keeps.

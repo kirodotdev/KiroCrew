@@ -12,8 +12,9 @@ only removes context.
 Layout, all under ``<skills>/<app>/user/``:
 
 * ``<slug>/SKILL.md``: the approved body, live and in the catalog.
-* ``.disabled/<slug>.md``: the approved body while the app has turned it off. A
-  dot directory, so discovery never walks it.
+* ``.disabled/<slug>/``: the whole skill folder while the app has turned it off,
+  moved there as it was, so anything the owner keeps beside ``SKILL.md`` comes back
+  when it is turned on. A dot directory, so discovery never walks it.
 * ``.pending/<slug>.md`` and ``.pending/<slug>.json``: the candidate nobody has
   approved yet and its record (``kind``, ``created_at``).
 * ``.dismissed/<slug>.json``: the hash of the candidate the owner dismissed, so the
@@ -385,6 +386,42 @@ def _remove_file(path: Path) -> bool:
     return True
 
 
+def _move_dir(src: Path, dst: Path) -> None:
+    """Rename the real directory *src* to *dst*, an absent name, following no link.
+
+    Both parents are screened and, where the platform can pin, the rename runs
+    between pinned descriptors of them, so a parent swapped for a link after the
+    screen is refused rather than followed.
+    """
+    from kiro_crew import pinned_fs
+
+    unavailable = AppSkillError(
+        "namespace_unavailable", 409, "the app's skill folder is not a plain directory"
+    )
+    _refuse_unless_dir_or_absent(src.parent)
+    _refuse_unless_dir_or_absent(dst.parent)
+    if not _is_real_dir(src) or os.path.lexists(dst):
+        raise unavailable
+    if pinned_fs.supports_pinned_walk() and os.rename in os.supports_dir_fd:
+        try:
+            src_fd = pinned_fs.open_dir_pinned(src.parent, what="app skill folder")
+        except pinned_fs.PinnedPathRefusal:
+            raise unavailable from None
+        try:
+            try:
+                dst_fd = pinned_fs.open_dir_pinned(dst.parent, what="app skill folder")
+            except pinned_fs.PinnedPathRefusal:
+                raise unavailable from None
+            try:
+                os.rename(src.name, dst.name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+            finally:
+                os.close(dst_fd)
+        finally:
+            os.close(src_fd)
+        return
+    os.rename(src, dst)
+
+
 def _list_names(directory: Path) -> list[str]:
     """The entry names of a real *directory*, or none."""
     if not _is_real_dir(directory):
@@ -471,10 +508,11 @@ class AppSkillStore:
             text = _read_file(skill_dir / "SKILL.md", MAX_CONTENT_BYTES)
             if text is not None:
                 return _Live(text, True, _modified_iso(skill_dir / "SKILL.md"))
-        disabled = self.ns / _DISABLED_DIR / f"{slug}.md"
-        text = _read_file(disabled, MAX_CONTENT_BYTES)
-        if text is not None:
-            return _Live(text, False, _modified_iso(disabled))
+        disabled = self.ns / _DISABLED_DIR / slug
+        if _is_real_dir(disabled):
+            text = _read_file(disabled / "SKILL.md", MAX_CONTENT_BYTES)
+            if text is not None:
+                return _Live(text, False, _modified_iso(disabled / "SKILL.md"))
         return None
 
     def _pending(self, slug: str) -> tuple[str, dict[str, Any]] | None:
@@ -495,8 +533,10 @@ class AppSkillStore:
         for name in _list_names(self.ns):
             if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / name) and self._owns(name):
                 found.add(name)
+        for name in _list_names(self.ns / _DISABLED_DIR):
+            if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / _DISABLED_DIR / name):
+                found.add(name)
         for sub, suffix in (
-            (_DISABLED_DIR, ".md"),
             (_PENDING_DIR, ".md"),
             (_DISMISSED_DIR, ".json"),
         ):
@@ -641,8 +681,8 @@ class AppSkillStore:
                 "app_skill_not_live", 409, "only an approved skill can be turned on or off"
             )
         if live.enabled != enabled:
-            name = self.live_name(slug)
-            disabled = self.ns / _DISABLED_DIR
+            live_dir = self.ns / slug
+            parked = self.ns / _DISABLED_DIR / slug
             if enabled:
                 if self._foreign(slug):
                     raise AppSkillError(
@@ -651,19 +691,36 @@ class AppSkillStore:
                         "the owner keeps a skill of this name; it was left untouched",
                     )
                 self._mark_owned(slug)
-                if not self.loader.create_skill(name, live.content):
+                try:
+                    _move_dir(parked, live_dir)
+                except (OSError, AppSkillError):
                     self._unmark_owned(slug)
                     raise AppSkillError(
                         "namespace_unavailable", 409, "the skill could not be turned on"
-                    )
-                _remove_file(disabled / f"{slug}.md")
+                    ) from None
             else:
-                self._write(_DISABLED_DIR, f"{slug}.md", live.content)
-                if not self.loader.delete_skill(name):
-                    _remove_file(disabled / f"{slug}.md")
+                from kiro_crew.skills import SkillHasNestedSkills
+
+                try:
+                    # Moving the folder would take the owner's nested skills with it.
+                    SkillHasNestedSkills.refuse_if_any(self.live_name(slug), live_dir)
+                except SkillHasNestedSkills:
+                    raise AppSkillError(
+                        "app_skill_has_nested",
+                        409,
+                        "the owner keeps other skills inside this skill's folder",
+                    ) from None
+                except OSError:
                     raise AppSkillError(
                         "namespace_unavailable", 409, "the skill could not be turned off"
-                    )
+                    ) from None
+                _make_dir(self.ns / _DISABLED_DIR)
+                try:
+                    _move_dir(live_dir, parked)
+                except OSError:
+                    raise AppSkillError(
+                        "namespace_unavailable", 409, "the skill could not be turned off"
+                    ) from None
                 self._unmark_owned(slug)
             invalidate_catalogs(self.root)
         return self.entry(slug) or {}
@@ -689,7 +746,8 @@ class AppSkillStore:
                 ) from None
         if live is not None and live.enabled and removed:
             self._unmark_owned(slug)
-        removed = _remove_file(self.ns / _DISABLED_DIR / f"{slug}.md") or removed
+        if live is not None and not live.enabled:
+            removed = self._remove_parked(slug) or removed
         if self._drop_pending(slug):
             removed = True
             self._emit_consumed(slug, "withdrawn")
@@ -697,6 +755,18 @@ class AppSkillStore:
         if live is not None:
             invalidate_catalogs(self.root)
         return removed
+
+    def _remove_parked(self, slug: str) -> bool:
+        """Remove the turned-off folder ``.disabled/<slug>/``; a link there is unlinked."""
+        parked = self.ns / _DISABLED_DIR / slug
+        _refuse_unless_dir_or_absent(self.ns / _DISABLED_DIR)
+        if platform_compat.is_link_or_junction(parked):
+            platform_compat.unlink_link_or_junction(parked)
+            return True
+        if not _is_real_dir(parked):
+            return False
+        shutil.rmtree(parked)
+        return True
 
     def _emit_consumed(self, slug: str, outcome: str, name: str = "") -> None:
         _emit_consumed(self.app, slug, outcome, name)
@@ -805,7 +875,7 @@ class AppSkillStore:
                 if not self.loader.update_skill(name, text):
                     raise PendingApprovalRefused("promotion_failed")
             else:
-                self._write(_DISABLED_DIR, f"{slug}.md", text)
+                _write_file(self.ns / _DISABLED_DIR / slug, "SKILL.md", text)
         except (OSError, AppSkillError):
             raise PendingApprovalRefused("promotion_failed") from None
         self._drop_pending(slug)
