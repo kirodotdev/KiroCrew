@@ -1441,6 +1441,20 @@ export default [
     },
   },
 
+  // Bot messaging's development mock: sample chat messages, typed by people and
+  // Bots in a made-up channel, that stand in for the server's data. They are
+  // message content, not interface copy, so translating them would be as wrong as
+  // translating a real message. Dev builds only: `BOT_MESSAGING_MOCK` is
+  // `import.meta.env.DEV && ...` (botMessagingApi.ts), so a release build never
+  // loads it. Its one piece of UI copy, the "Mock data" badge, is in the catalog
+  // (`pages.botMessaging.mock_badge`); keep this module data-only.
+  {
+    files: ['src/pages/members/botMessaging/botMessagingMockApi.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
   // Developer diagnostics for the APP AUTHOR, printed to the browser console when
   // an app subscribes to a WS event its manifest has not declared a scope for.
   // Translating them would be actively wrong, not merely wasteful: each one quotes
