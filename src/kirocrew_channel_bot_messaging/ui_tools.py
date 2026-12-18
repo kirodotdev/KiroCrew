@@ -41,19 +41,43 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             row["unread"] = store.unread(person, c["id"])
         return row
 
-    @mcp.tool(meta=ui, description="Crew API only: make a channel.")
+    @mcp.tool(
+        meta=ui,
+        description="Crew API only: make a channel, with its first members "
+        "([{member, kind}]) in the same write.",
+    )
     async def create_channel(
-        ctx: Context, conversation: str, title: str = "", private: bool = False
+        ctx: Context,
+        conversation: str,
+        title: str = "",
+        private: bool = False,
+        members: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         label = w.caller(ctx, AUDIENCE_UI)
         valid_id(conversation, "conversation")
+        roster: dict[str, str] = {}
+        for m in members or []:
+            member, kind = str(m.get("member", "")), str(m.get("kind", "bot"))
+            valid_id(member, "member")
+            if kind not in KINDS:
+                raise ToolError("kind must be bot or person")
+            roster.setdefault(member, kind)
 
         def check() -> None:
             if store.channel(conversation) is not None:
                 raise StoreError(f"channel {conversation} exists")
 
         data = {"title": title[:MAX_TITLE], "private": bool(private)}
-        w.append(conversation, "channel.created", label, data, check)
+        # One transaction: a channel never stands with half its roster, holding
+        # its name, after a failure between two writes.
+        events = [("channel.created", label, data)] + [
+            ("member.added", label, {"member": m, "kind": k}) for m, k in roster.items()
+        ]
+        try:
+            store.append_all(conversation, events, check)
+        except StoreError as exc:
+            raise ToolError(str(exc)) from None
+        w.wake()
         return {"conversation": conversation}
 
     @mcp.tool(meta=ui, description="Crew API only: add a bot or a person to a channel.")
@@ -90,7 +114,16 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         ctx: Context, person: str, conversation: str, text: str
     ) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
-        return w.post(conversation, person, "person", text)
+        posted = w.post(conversation, person, "person", text)
+        # The message as committed, so the caller needs no second read that a
+        # restart could fail after the post went in.
+        seq = int(posted["message_id"])
+        msg = store.message(conversation, seq)
+        if msg is None:
+            return {**posted, "message": None}
+        # As list_messages gives a row: ``ts`` is the event's time, not the id.
+        [row] = store.events_after(seq - 1, 1)
+        return {**posted, "message": {**msg, "system": False, "ts": row.ts}}
 
     @mcp.tool(
         meta=ui, description="Crew API only: add (or, with remove, take back) a person's reaction."

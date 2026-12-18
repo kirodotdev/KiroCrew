@@ -143,6 +143,30 @@ class Store:
             raise
         return int(cur.lastrowid or 0)
 
+    def append_all(
+        self,
+        channel: str,
+        events: list[tuple[str, str, dict[str, Any]]],
+        check: Callable[[], None] | None = None,
+    ) -> list[int]:
+        """Insert *events* (``(type, by, data)``) in one transaction: all of them or none."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if check is not None:
+                check()
+            seqs = []
+            for type_, by, data in events:
+                cur = self.db.execute(
+                    'INSERT INTO events (channel, ts, type, "by", data) VALUES (?, ?, ?, ?, ?)',
+                    (channel, time.time(), type_, by, json.dumps(data, separators=(",", ":"))),
+                )
+                seqs.append(int(cur.lastrowid or 0))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return seqs
+
     def react(
         self,
         channel: str,

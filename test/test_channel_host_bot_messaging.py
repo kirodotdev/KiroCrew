@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -88,7 +89,8 @@ class TestSetting:
         cfg = KiroCrewConfig()
         cfg.dashboard.feature_previews = dict(previews)
         cfg.channel_servers.servers = {
-            "slack": {"command": ["/usr/bin/true"], "bots": {"b": {"session": "s"}}}
+            # An absolute command on every OS: "/usr/bin/true" is not one on Windows.
+            "slack": {"command": [sys.executable], "bots": {"b": {"session": "s"}}}
         }
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
         await boot.start_channel_host(orch, lambda name: True)
@@ -1088,6 +1090,16 @@ def test_status_shows_a_channel_still_waiting_for_its_first_session() -> None:
     assert out["last_error"] == "busy"
 
 
+def test_no_configured_server_takes_bot_messaging_s_own_name() -> None:
+    # Same state root: the two would share one runtime record and cursor file.
+    from kiro_crew.channel_host import settings
+
+    assert bot_messaging.SERVER in settings.RESERVED_NAMES
+    raw = {"command": [sys.executable], "bots": {"b": {"session": "s"}}}
+    assert settings.parse_server(bot_messaging.SERVER, raw) is None
+    assert settings.parse_server("slack", raw) is not None
+
+
 class _FakeChat:
     """The running bot messaging, with the server's UI tools answered from memory."""
 
@@ -1147,7 +1159,7 @@ class _FakeChat:
         return {
             "list_channels": {"channels": [channel]},
             "list_messages": {"messages": [message]},
-            "post_as_person": {"message_id": "7", "conversation": "launch"},
+            "post_as_person": {"message_id": "7", "conversation": "launch", "message": message},
             "chat_status": {"last_seq": 41, "cursors": {}},
         }.get(tool, {"ok": True})
 
@@ -1255,6 +1267,8 @@ class TestRoutes:
         assert r.status == 204
         r = await client.delete("/v1/crew/bot-messaging/conversations/launch/members/momo")
         assert r.status == 204
+        # The post's answer carries the message: no read-back a restart could fail.
+        assert ("list_messages" in [t for t, _a in client.chat.calls]) is False
         calls = [
             (t, a) for t, a in client.chat.calls if t not in ("list_messages", "list_channels")
         ]
@@ -1288,10 +1302,16 @@ class TestRoutes:
         )
         assert r.status == 201
         adds = [a for t, a in client.chat.calls if t in ("create_channel", "add_member")]
+        # One call: the channel and its roster commit together or not at all.
         assert adds == [
-            {"conversation": "launch", "private": False},
-            {"conversation": "launch", "member": "owner", "kind": "person"},
-            {"conversation": "launch", "member": "momo", "kind": "bot"},
+            {
+                "conversation": "launch",
+                "private": False,
+                "members": [
+                    {"member": "owner", "kind": "person"},
+                    {"member": "momo", "kind": "bot"},
+                ],
+            },
         ]
         assert client.chat.added == ["momo"] and client.chat.refreshed == 1
         r = await client.post("/v1/crew/bot-messaging/channels", json={"name": "!!!"})

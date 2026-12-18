@@ -481,6 +481,23 @@ def test_the_posture_gate_keeps_a_bot_out_of_a_conversation_it_refuses(
     assert status["messages"] == []
 
 
+def test_a_channel_is_made_with_its_roster_and_a_post_returns_its_message(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    ui = Mcp(url, "ui-key")
+    roster = [{"member": "zezhen", "kind": "person"}, {"member": "momo", "kind": "bot"}]
+    ui.invoke("create_channel", conversation="made-whole", members=roster)
+    status = ui.invoke("channel_status", conversation="made-whole")
+    assert sorted(m["id"] for m in status["members"]) == ["momo", "zezhen"]
+    with pytest.raises(ToolFailed, match="exists"):
+        ui.invoke("create_channel", conversation="made-whole", members=roster)
+    posted = ui.invoke("post_as_person", person="zezhen", conversation="made-whole", text="hi")
+    msg = posted["message"]
+    assert (msg["message_id"], msg["user"], msg["text"]) == (posted["message_id"], "zezhen", "hi")
+    assert isinstance(msg["ts"], float) and msg["system"] is False
+
+
 def test_a_bot_reads_a_person_s_pasted_credential_scrubbed(server: tuple[str, Path]) -> None:
     # Stored as written, so the history a Bot reads goes through the gate's scrub,
     # as the delivered turn and the dashboard do.

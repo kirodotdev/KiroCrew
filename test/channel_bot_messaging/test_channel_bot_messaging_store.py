@@ -60,6 +60,25 @@ def test_events_take_insert_only(store: Store) -> None:
     assert s.last_seq() == 4
 
 
+def test_a_channel_and_its_roster_are_written_together_or_not_at_all(store: Store) -> None:
+    s = store
+    before = s.last_seq()
+
+    def refuse() -> None:
+        raise StoreError("no")
+
+    with pytest.raises(StoreError):
+        s.append_all("c2", [("channel.created", "ui", {"title": ""})], refuse)
+    assert s.last_seq() == before and s.channel("c2") is None
+    events = [
+        ("channel.created", "ui", {"title": "Two"}),
+        ("member.added", "ui", {"member": "zezhen", "kind": "person"}),
+        ("member.added", "ui", {"member": "momo", "kind": "bot"}),
+    ]
+    assert len(s.append_all("c2", events)) == 3
+    assert [m["id"] for m in s.members("c2")] == ["momo", "zezhen"]
+
+
 def test_a_repeated_reaction_writes_one_event(store: Store) -> None:
     # A retried PUT, or a Bot reacting twice, would start a second Bot turn.
     s = store

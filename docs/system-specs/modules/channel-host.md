@@ -134,7 +134,12 @@ longer its parent.
   (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
   `remove_member`, `post_as_person`, `react_as_person`, `set_listen_mode`,
   `mark_read`, `list_channels`, `list_messages`, `channel_status` and
-  `chat_status`.
+  `chat_status`. `create_channel` takes the first members too and writes the
+  channel and its roster in one transaction (`Store.append_all`), and
+  `post_as_person` answers with the committed message, so the Crew API needs no
+  second read after either. A `channel_servers.servers` entry named
+  `bot-messaging` is refused (`settings.RESERVED_NAMES`): it would share this
+  server's state files.
 - **Events.** `events_poll` keeps the Slack tool's shape; its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, with a short preview, not the whole
@@ -158,7 +163,8 @@ longer its parent.
   to a channel (the server restarts on its port with them; a child that read its
   keys before a Bot was added is restarted again before it counts as ready,
   `ServerProcess.keys_version`). Off: no server
-  starts, every `/v1/crew/bot-messaging/*` route answers 404 `not_found` to every caller,
+  starts, every `/v1/crew/bot-messaging/*` route answers the owner 404 `not_found`
+  (an app is refused first, 403 `owner_only`, on or off),
   the Bot list shows no Channels section, and no channel session mounts its tools.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per

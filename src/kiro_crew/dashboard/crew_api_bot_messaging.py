@@ -231,9 +231,10 @@ async def _post_message(request: web.Request) -> web.Response:
         )
     finally:
         chat.finish_owner_post(channel, text, token, str(posted.get("message_id") or ""))
-    rows = (await _call("list_messages", {"conversation": channel, "limit": 50}))["messages"]
-    row = next((r for r in rows if r["message_id"] == posted["message_id"]), None)
-    if row is None:
+    # The post's own answer carries the committed message: no second call, so a
+    # restart after the post cannot make a sent message read as unsent.
+    row = posted.get("message")
+    if not isinstance(row, dict):
         raise _Refused(503, "instance_unavailable", "the message was posted but not read back")
     return web.json_response(message(row), status=201)
 
@@ -313,9 +314,15 @@ async def _create_channel(request: web.Request) -> web.Response:
     # Every member is resolved first: a Bot removed since the dialog loaded refuses
     # the request before the channel takes its name.
     kinds = await _resolve(list(dict.fromkeys([_owner(), *members])))
-    await _call("create_channel", {"conversation": channel, "private": private})
-    for who, kind in kinds.items():
-        await _call("add_member", {"conversation": channel, "member": who, "kind": kind})
+    # The channel and its roster in one write: all of it, or nothing and the name free.
+    await _call(
+        "create_channel",
+        {
+            "conversation": channel,
+            "private": private,
+            "members": [{"member": who, "kind": kind} for who, kind in kinds.items()],
+        },
+    )
     await _chat().refresh_members()
     rows = (await _call("list_channels", {"person": _owner()}))["channels"]
     row = next(r for r in rows if r["id"] == channel)
