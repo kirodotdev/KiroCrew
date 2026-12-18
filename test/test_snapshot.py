@@ -1683,9 +1683,7 @@ class TestPublishCollisions:
         assert reservation.exists(), "retention deleted a claim a live run may own"
         assert reservation.stat().st_size == 0
 
-    def test_retention_never_prunes_a_bundle_stamped_in_its_own_second(
-        self, env, monkeypatch
-    ):
+    def test_retention_never_prunes_a_bundle_stamped_in_its_own_second(self, env, monkeypatch):
         """A same-second run's fresh bundle is not an old backup: with --keep 1,
         pruning it would let the two runs each unlink the other's publish and both
         report success with no backup left. A future stamp is still pruned, so a
@@ -1730,3 +1728,24 @@ class TestPublishCollisions:
         assert "is a file, not a directory" in capsys.readouterr().out
         assert staged == [], "staging ran for a refused output path"
         assert target.read_text() == "existing file"
+
+    def test_an_output_path_it_cannot_search_is_a_permission_refusal(
+        self, env, capsys, monkeypatch
+    ):
+        """Python 3.12's exists() raises on an unsearchable ancestor: one refusal line."""
+        _, _, _, tmp_path = env
+        target = tmp_path / "locked" / "out"
+        real_exists = Path.exists
+
+        def _exists(self, *a, **k):
+            if self == target:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_exists(self, *a, **k)
+
+        monkeypatch.setattr(Path, "exists", _exists)
+        staged: list[int] = []
+        monkeypatch.setattr(snapshot_mod, "_build_snapshot", lambda *a, **k: staged.append(1))
+
+        assert snapshot_main([str(target)] + unpinnable_argv()) == 1
+        assert "No snapshot was written: permission denied" in capsys.readouterr().out
+        assert staged == []

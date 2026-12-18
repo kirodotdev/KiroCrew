@@ -94,6 +94,24 @@ def test_keep_one_keeps_the_bundle_just_written_after_the_clock_went_back(
     assert left != [future.name]
 
 
+def test_list_leaves_out_an_empty_publish_claim(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    real = _touch(out / "kirocrew-snapshot-20240101T000000Z.tar.gz", 1_000_000_000)
+    (out / "kirocrew-snapshot-20240101T000000Z-2.tar.gz").write_bytes(b"")
+    listed = _snapshot([str(out), "--list"])
+    assert str(real) in listed
+    assert "-2.tar.gz" not in listed
+
+
+def test_a_bundle_gone_since_listing_sorts_oldest(tmp_path: Path) -> None:
+    from kiro_crew.snapshot_order import newest_first
+
+    kept = _touch(tmp_path / "kirocrew-snapshot-20240101T000000Z.tar.gz", 1_000_000_000)
+    gone = tmp_path / "no-stamp-and-gone.tar.gz"
+    assert newest_first([gone, kept]) == [kept, gone]
+
+
 def test_one_second_stamps_tie_break_on_mtime(tmp_path: Path) -> None:
     from kiro_crew.snapshot_order import newest_first
 

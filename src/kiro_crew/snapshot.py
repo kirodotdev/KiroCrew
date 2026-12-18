@@ -793,7 +793,8 @@ def snapshot_main(
         if not out.is_dir():
             print(f"No snapshots found in {out}")
             return 0
-        snaps = newest_first(list(out.glob("kirocrew-snapshot-*.tar.gz")))
+        # An empty file is a publish claim, not a bundle (`_claim_bundle_name`).
+        snaps = newest_first([p for p in out.glob("kirocrew-snapshot-*.tar.gz") if _fsize(p) > 0])
         for s in snaps:
             print(s)
         if not snaps:
@@ -803,7 +804,15 @@ def snapshot_main(
     # Refused BEFORE anything is staged: `_build_snapshot` would otherwise copy the
     # whole data home and only then hit this as a FileExistsError traceback from the
     # publish directory's mkdir.
-    if out.exists() and not out.is_dir():
+    try:
+        out_is_file = out.exists() and not out.is_dir()
+    except PermissionError as e:
+        # Python 3.12's exists() raises on an ancestor it cannot search: the same
+        # refusal the staging handler gives, with its audit entry, not a traceback.
+        _audit("snapshot_rejected", f"reason=permission_denied detail={e}")
+        print(f"❌ No snapshot was written: permission denied on {_safe_name(e.filename, str(e))}.")
+        return 1
+    if out_is_file:
         print(f"❌ {out} is a file, not a directory; no snapshot was taken.")
         return 1
 
@@ -1053,7 +1062,8 @@ def snapshot_main(
         # pin it), and a name with no stamp reads as older, as newest_first ranks it.
         if _bundle_stamp(old.name) == ts:
             continue
-        old.unlink()
+        # A same-second run's retention may have pruned it first.
+        old.unlink(missing_ok=True)
         print(f"🗑  Pruned: {_safe_name(old.name)}")
     if held:
         reasons = ", ".join(sorted({str(s["reason"]) for s in omitted}))
@@ -1066,7 +1076,7 @@ def snapshot_main(
             + ", ".join(_safe_name(p.name) for p in held)
         )
 
-    remaining = len(list(out.glob("kirocrew-snapshot-*.tar.gz")))
+    remaining = len([p for p in out.glob("kirocrew-snapshot-*.tar.gz") if _fsize(p) > 0])
     print(f"📦 Snapshots in {out}: {remaining} (keep={args.keep})")
     # Opt-in only. The same predicate that held the prune decides the exit, so a caller
     # never has to re-classify `skipped` reasons itself.
