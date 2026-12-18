@@ -286,6 +286,16 @@ describe('Bot messaging channel pane', () => {
     expect(screen.queryByTestId('bot-messaging-create-error')?.textContent ?? '').toBe('')
   })
 
+  it('Create before the user list loads sends no owner id, which the server adds', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
+    const create = vi.spyOn(botMessagingApi, 'createChannel').mockResolvedValue({ ...TEAM, id: 'early', name: 'early' })
+    await act(async () => { renderIn(<NewChannelDialog bot="momo" />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'early' } })
+    await act(async () => { screen.getByTestId('bot-messaging-create').click() })
+    expect(create).toHaveBeenCalledWith({ name: 'early', members: ['momo'], private: false })
+  })
+
   it('a failed read says so', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockRejectedValue(new Error('offline'))
     renderPane()

@@ -633,7 +633,10 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
     const mine = ++attempt.current
     setCreating(true)
     try {
-      const c = await actions.createChannel({ name, members: [...fixed, ...picked], private: priv })
+      // The owner is shown ticked but not sent: the server adds the owner itself,
+      // and `me` is '' until the user list loads.
+      const members = [...fixed, ...picked].filter(id => id && id !== me)
+      const c = await actions.createChannel({ name, members, private: priv })
       if (attempt.current !== mine) return
       close()
       botMessagingView.openChannel(c.id)
