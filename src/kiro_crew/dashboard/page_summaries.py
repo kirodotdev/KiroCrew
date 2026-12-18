@@ -240,8 +240,9 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
     try:
         from kiro_crew.members import crew_panel_enabled
 
-        # With the Crew Dashboard off, no page data goes to a model.
-        if not crew_panel_enabled():
+        # With the Crew Dashboard off, no page data goes to a model. A config read:
+        # off the loop.
+        if not await asyncio.to_thread(crew_panel_enabled):
             return 0
         summaries = await asyncio.to_thread(applied_summaries, slug)
         if not summaries or not slot:
@@ -268,6 +269,10 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 logger.warning("page summary %r: its inputs do not fit one prompt", summary["name"])
                 text = _over_budget_text(chars)
             else:
+                if await _paused(slot):
+                    # A paused Bot starts no new model turn of its own, as its
+                    # pause promises; its data waits for the Resume.
+                    return ran
                 await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
                 text = await _summarize(state, summary, inputs, slot)
             if not text:
@@ -282,6 +287,14 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
     except Exception:
         logger.warning("page summaries for %s failed", slug, exc_info=True)
         return 0
+
+
+async def _paused(slot: str) -> bool:
+    """Whether the Bot whose thread is *slot* is paused now."""
+    from kiro_crew import crew_pause
+
+    await crew_pause.ensure_loaded()
+    return bool(crew_pause.root_paused(slot))
 
 
 #: Serializes the book's read-modify-write across the worker threads that mark it.

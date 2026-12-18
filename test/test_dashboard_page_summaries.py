@@ -400,3 +400,11 @@ def test_no_page_data_goes_to_a_model_with_the_crew_dashboard_off(wired, monkeyp
 
     monkeypatch.setattr(members, "crew_panel_enabled", lambda: False)
     assert _tick() == 0 and wired["calls"] == []
+
+
+def test_a_paused_bot_starts_no_summary_model_turn(wired, monkeypatch) -> None:
+    from kiro_crew import crew_pause
+
+    monkeypatch.setattr(crew_pause, "root_paused", lambda slot: slot == "slot-1")
+    assert _tick() == 0 and wired["calls"] == []
+    assert "tried" not in (page_summaries._read_book().get("ada-bot") or {}).get("ci_summary", {})
