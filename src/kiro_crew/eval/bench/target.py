@@ -163,7 +163,10 @@ class RecencyBaseline(_BaselineBase):
             for i in self._items.get(unit.unit_id, [])
             if as_of is None or i.at is None or i.at <= as_of
         ]
-        items.sort(key=lambda i: (i.at or 0.0), reverse=True)
+        # Items that share a time (every turn of a LongMemEval or LoCoMo session) rank
+        # the one written last first: within a session it is the newest.
+        ranked = sorted(enumerate(items), key=lambda p: (p[1].at or 0.0, p[0]), reverse=True)
+        items = [i for _, i in ranked]
         out: list[Hit] = []
         used = 0
         for item in items:

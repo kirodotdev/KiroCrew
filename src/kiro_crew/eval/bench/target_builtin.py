@@ -34,18 +34,40 @@ def _stamp(at: float | None) -> str:
 
 
 def _instance(unit: ItemUnit, items: Sequence[BenchItem]) -> BenchInstance:
-    """The unit's items as one instance: a session per item session, a turn per item."""
-    order: list[str] = []
-    turns: dict[str, list[BenchTurn]] = {}
-    times: dict[str, float | None] = {}
+    """The unit's items as one instance: a session per item session and time, a turn per item.
+
+    The ingest dates every row of a session by the session's time, so a session whose
+    items carry different times is written as one session per time: the first keeps
+    the session's id, the others take ``<id>#<n>``, and each row then keeps its own
+    item's time for the store's decay, to the minute: ``_stamp``'s precision, and the
+    precision the ingest's timestamp parser reads. An item with no time (``None``, or
+    the ``0.0`` a builder writes for an unknown one, which the recency baseline also
+    ranks as oldest) joins its session's first part and is dated as that part is.
+    """
+    order: list[tuple[str, str]] = []
+    names: dict[tuple[str, str], str] = {}
+    turns: dict[tuple[str, str], list[BenchTurn]] = {}
+    first: dict[str, tuple[str, str]] = {}
+    taken = {item.session_id or "s" for item in items}
     for item in items:
         sid = item.session_id or "s"
-        if sid not in turns:
-            order.append(sid)
-            turns[sid] = []
-            times[sid] = item.at
-        turns[sid].append(BenchTurn(item.item_id, sid, "", item.text, _stamp(item.at)))
-    sessions = tuple(BenchSession(sid, tuple(turns[sid]), _stamp(times[sid])) for sid in order)
+        stamp = _stamp(item.at)
+        key = first[sid] if not item.at and sid in first else (sid, stamp)
+        if key not in turns:
+            name = sid
+            if sid in first:
+                n = 1
+                while f"{sid}#{n}" in taken:
+                    n += 1
+                name = f"{sid}#{n}"
+                taken.add(name)
+            else:
+                first[sid] = key
+            order.append(key)
+            names[key] = name
+            turns[key] = []
+        turns[key].append(BenchTurn(item.item_id, names[key], "", item.text, stamp))
+    sessions = tuple(BenchSession(names[k], tuple(turns[k]), k[1]) for k in order)
     return BenchInstance(unit.unit_id, sessions, ())
 
 
