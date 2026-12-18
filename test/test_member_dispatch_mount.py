@@ -155,7 +155,7 @@ class TestCapabilitySet:
             / "fixtures"
             / "acp_frames"
             / "antigravity"
-            / "turn-live-mcp.jsonl"
+            / "turn-live-member-dispatch.jsonl"
         )
         frames = [
             json.loads(line)
@@ -180,7 +180,9 @@ class TestCapabilitySet:
 
         # Parsed, not substring-matched: the recording header also carries
         # "_meta", so a text search would pass on provenance alone.
-        assert ("probe", "echo_probe") in {pair for fr in frames for pair in _mcp_pairs(fr)}
+        pairs = {pair for fr in frames for pair in _mcp_pairs(fr)}
+        assert ("kirocrew-dashboard", "session_status") in pairs
+        assert ("kirocrew-panel", "panel_publish") in pairs
 
     def test_codex_holds_both_things_membership_needs(self):
         """The mount it rides, and the gate that makes the mount safe.
