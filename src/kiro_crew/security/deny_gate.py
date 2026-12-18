@@ -485,14 +485,15 @@ def _inline_interpreter_bindings(text: str) -> str:
 
 
 # The most characters the bindings may ADD to the copy ``_inline_interpreter_bindings``
-# builds: eight times ``MAX_SCANNABLE_COMMAND_CHARS``, the budget
-# ``argv_floor_git_tar._CARRIED_READ_CHAR_BUDGET`` sets for carried commands.  Every
-# use of a bound name becomes its literal, a use inside the literal included, so one
-# long literal whose name recurs grows the copy by uses times length: a 10 KiB command
-# built a copy of 18 million characters, and both interpreter rows then read all of it
-# on the event loop.  A command whose copy would grow past the budget is refused
-# unread (fail closed), the way ``_MAX_SUBSTITUTION_DEPTH`` refuses a deep nest.
-_INTERP_COPY_CHAR_BUDGET = 8 * 20 * 1024
+# builds: 32 times ``MAX_SCANNABLE_COMMAND_CHARS`` (maintainer decision on #41564:
+# 8 x 20 KiB refused a long ``gh pr create --body='...'`` that names ``crew``, whose
+# ``body`` words add about 180,000).  Every use of a bound name becomes its literal,
+# a use inside the literal included, so one long literal whose name recurs grows the
+# copy by uses times length: a 10 KiB command built a copy of 18 million characters,
+# and both interpreter rows then read all of it on the event loop.  A command whose
+# copy would grow past the budget is refused unread (fail closed), the way
+# ``_MAX_SUBSTITUTION_DEPTH`` refuses a deep nest.
+_INTERP_COPY_CHAR_BUDGET = 32 * 20 * 1024
 _INTERP_COPY_REFUSAL = f"interpreter bindings add more than {_INTERP_COPY_CHAR_BUDGET} characters"
 _INTERP_COPY_NOTE = (
     "a command that reuses a quoted value by name until the uses add more than"

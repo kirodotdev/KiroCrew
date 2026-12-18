@@ -32,8 +32,8 @@ from kiro_crew.security.deny_waiver import deny_key_is_self_guard
 
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
-_BUDGET = 8 * 20 * 1024  # deny_gate._INTERP_COPY_CHAR_BUDGET, spelled out
-_REFUSAL = "interpreter bindings add more than 163840 characters"
+_BUDGET = 32 * 20 * 1024  # deny_gate._INTERP_COPY_CHAR_BUDGET, spelled out
+_REFUSAL = "interpreter bindings add more than 655360 characters"
 _CREW_PATH = "/srv/" + _NAME + "/logs"
 _INTERPRETER_RULES = {_RULE_KILL + "-interpreter", _RULE_MINT + "-argv"}
 
@@ -80,10 +80,10 @@ def _copies_built(monkeypatch) -> "list[str]":
 def _at_budget(extra: int = 0) -> str:
     """A command whose bindings add exactly ``_BUDGET + extra`` characters.
 
-    ``v`` is bound to a 513-character literal and read 320 times, its own binding
-    included: 320 * 512 is the budget. ``ww='0'`` adds one, ``www=''`` takes one off.
+    ``v`` is bound to a 513-character literal and read 1,280 times, its own binding
+    included: 1,280 * 512 is the budget. ``ww='0'`` adds one, ``www=''`` takes one off.
     """
-    command = "v='" + "0" * 511 + "'; echo " + " ".join(["v"] * 319) + "; ls " + _CREW_PATH
+    command = "v='" + "0" * 511 + "'; echo " + " ".join(["v"] * 1279) + "; ls " + _CREW_PATH
     if extra > 0:
         command = "ww='0'; " * extra + command
     if extra < 0:
@@ -197,7 +197,7 @@ class TestUnderTheBudgetEveryAnswerIsMains:
             assert verdict == _without_budget(monkeypatch, command), command[:200]
             by_interpreter_row += any(row in (verdict or "") for row in rows)
         # The corpus reaches both sides of the budget and both interpreter rows' copy.
-        assert under > 70 and over > 10 and by_interpreter_row > 10
+        assert under > 70 and over > 5 and by_interpreter_row > 10
 
     @pytest.mark.parametrize("command", _REFUSED)
     def test_a_known_interpreter_payload_is_still_refused_by_its_row(self, command):
@@ -217,6 +217,62 @@ class TestUnderTheBudgetEveryAnswerIsMains:
         assert is_denied(command) is None
 
 
+_OLD_BUDGET = 8 * 20 * 1024  # the first budget, which refused the long --body below
+
+
+def _long_pr_body() -> str:
+    """A ``gh pr create --body='...'`` of about 12,000 characters naming the repo.
+
+    The option form reads as a binding of ``body``, and the text says ``body`` 14
+    times, so the copy grows by 15 times the body's length: past the first budget.
+    """
+    prose = "This change keeps the docs and the tests in step with the code. "
+    parts = [prose * 12 + "The body of the request names the change. " for _ in range(14)]
+    text = "".join(parts)
+    text = (text + prose * 200)[:12000]
+    assert text.count("body") == 14
+    return "gh pr create -R kirodotdev/KiroCrew --title 'docs: tidy' --body='" + text + "'"
+
+
+def _patch_script() -> str:
+    """A ``python3 - <<'PY'`` patch script with short bound names, as in this repo."""
+    old = "    return value\n" * 60
+    new = "    return value  # checked\n" * 60
+    return (
+        "cd /srv/" + _NAME + " && python3 - <<'PY'\n"
+        "from pathlib import Path\n"
+        "p = 'src/kiro_crew/security/deny_gate.py'\n"
+        f"o = '''{old}'''\n"
+        f"n = '''{new}'''\n"
+        "s = Path(p).read_text()\n"
+        "assert s.count(o) == 1, p\n"
+        "Path(p).write_text(s.replace(o, n))\n"
+        "print(p, len(o), len(n))\n"
+        "PY"
+    )
+
+
+def _heredoc_fixture() -> str:
+    """A heredoc fixture whose lines repeat the key a value is bound to."""
+    lines = [f"worker = '{'w' * 120}'"] + [f"worker {i} ready" for i in range(400)]
+    return "cat > ~/" + _NAME + "/fixture.txt <<'EOF'\n" + "\n".join(lines) + "\nEOF"
+
+
+class TestRealCommandShapesAreAllowed:
+    # The three shapes the Security Scope Review named; the long --body one was
+    # refused by the first budget and must be allowed.
+    @pytest.mark.parametrize("make", [_long_pr_body, _patch_script, _heredoc_fixture])
+    def test_the_shape_is_allowed_with_mains_answer(self, monkeypatch, make):
+        command = make()
+        assert len(command) <= 20 * 1024
+        assert 0 < _growth(command) <= _BUDGET
+        assert is_denied(command) is None
+        assert _without_budget(monkeypatch, command) is None
+
+    def test_the_long_body_was_past_the_first_budget(self):
+        assert _OLD_BUDGET < _growth(_long_pr_body()) <= _BUDGET
+
+
 class TestTheBudgetIsExact:
     @pytest.mark.parametrize("extra", [-1, 0])
     def test_a_copy_that_grows_by_the_budget_or_less_is_built_and_read(self, monkeypatch, extra):
@@ -234,7 +290,7 @@ class TestTheBudgetIsExact:
         assert is_denied(command) == (
             "Blocked by security policy: " + _REFUSAL + "\n"
             "a command that reuses a quoted value by name until the uses add more than"
-            " 163840 characters is refused; shorten the value or run the script from a file"
+            " 655360 characters is refused; shorten the value or run the script from a file"
         )
         assert built == []
 
@@ -271,6 +327,21 @@ class TestPastTheBudgetNothingIsRead:
         command = _at_budget(500).replace(_CREW_PATH, "/srv/logs")
         assert is_denied(command) is None
         assert measured == []
+
+    @pytest.mark.parametrize("row", sorted(security._INTERPRETER_RULE_PATTERNS))
+    def test_with_one_row_switched_on_the_budget_still_holds(self, monkeypatch, row):
+        rows = security._INTERPRETER_RULE_PATTERNS
+        enabled = [
+            r.pattern
+            for r in security.BUILTIN_DENIED_RULES
+            if r.pattern not in rows or r.pattern == row
+        ]
+        assert row in enabled
+        built = _copies_built(monkeypatch)
+        assert _REFUSAL in (is_denied(_at_budget(1), denied_regexes=enabled) or "")
+        assert built == []
+        assert is_denied(_at_budget(0), denied_regexes=enabled) is None
+        assert [len(copy) for copy in built] == [len(_at_budget(0)) + _BUDGET]
 
     def test_with_both_rows_switched_off_nothing_is_measured_or_refused(self, monkeypatch):
         built = _copies_built(monkeypatch)
