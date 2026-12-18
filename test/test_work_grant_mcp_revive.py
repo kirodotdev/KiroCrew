@@ -97,10 +97,7 @@ def _granted_record_for_a_closed_item(key: str, worker: str):
     execution_context.bind_session_execution(key, record, replace_existing=True)
 
 
-@pytest.mark.parametrize("losses", [1, 2, 3])
-async def test_a_resume_whose_drop_write_loses_is_retried_then_goes_on(
-    tmp_path, monkeypatch, losses
-):
+async def test_a_resume_whose_drop_write_loses_goes_on(tmp_path, monkeypatch):
     from kiro_crew.worker_mcp_selection import session_scope
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
@@ -110,7 +107,7 @@ async def test_a_resume_whose_drop_write_loses_is_retried_then_goes_on(
     lost: list[str] = []
 
     def losing(session_key, execution, **kw):
-        if session_key == key and len(lost) < losses:
+        if session_key == key:
             lost.append(session_key)
             raise ValueError("session changed during admission")
         return real(session_key, execution, **kw)
@@ -121,4 +118,4 @@ async def test_a_resume_whose_drop_write_loses_is_retried_then_goes_on(
 
     assert outcome.refusal is None and outcome.slot is not None
     granted = "slack" in (session_scope(key)[0] or ())
-    assert granted is (losses == grant._CLEAR_TRIES)
+    assert granted and lost == [key]  # one try: the next revive tries again

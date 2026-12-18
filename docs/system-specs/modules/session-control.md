@@ -1287,29 +1287,42 @@ conductor (`code_channel`, 403, before anything is read, since such a caller is 
 with published fields only), the caller's own ledger (`no_ledger`), the
 item on it (`item_not_found`, also for another conductor's item), open
 (`item_not_open`) and bound to an open local session (`item_not_bound`); no open ask
-(`item_asked`); the refusals the `decide` meets ahead of its `before_write`
-(`crew_log_off`, `crew_log_unit_unknown`, the size refusals, `cache_dirty`), which the
-route meets by running the `decide` through the same path with a `before_write` that
-stops it unwritten; then, in the record write, the backend in `SELECTION_BACKENDS`
-(`mcp_selection_unsupported`) and each name one the worker's own spec gives, narrowed
-by the conductor's own selection without its grants (`starter_scope`, the list
-dispatch and `[WORKER MCP]` read), so a grant never passes on (`unknown_mcp_server`,
-the dispatch check). Only then do names already held answer `already_granted`,
-writing nothing. It then appends the names to the
-record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
-`decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
-decision, decision time or ask changed, it closed, its worker or instance changed,
-or it is gone, since the grant read it, and `item_asked` when the item carries an open
-ask, since the decide would clear the person's ask: only this
-grant's names are taken off the record, other grants' stay, no notice is sent, and the
-conductor retries; grants on one item run one at a time, from the item read to the
-notice or the rollback, under a per-item lock, and grants on one worker from its record
-write on under a per-worker lock taken after it, so a grant on the worker's earlier item
-never rolls back a name a grant on its next item reported), through the record route's
-one commit-and-record path (`_record_conductor_write`: the board lock and the
-crew-log entry the ledger is rebuilt from, so a rebuild keeps it; refused
-`crew_log_off` with the crew log off, as every ledger write); a failed ledger write,
-or a store error answered as the record route answers it, puts the record back. Delivery is at a turn boundary: KAS marks the provider
+(`item_asked`, since the answer's `decide` would clear the person's ask); then, in the
+record write, the backend in `SELECTION_BACKENDS` (`mcp_selection_unsupported`) and
+each name one the worker's own spec gives, narrowed by the conductor's own selection
+without its grants (`starter_scope`, the list dispatch and `[WORKER MCP]` read), so a
+grant never passes on (`unknown_mcp_server`, the dispatch check). Only then do names
+already held answer `already_granted`, writing nothing. It then appends the names to
+the record's `mcp_granted` (`selection_of` reads selection plus grants), with the
+record read as the compare-and-set base. That write IS the grant: the record is the one
+place that says which servers a worker was granted, and nothing takes the write back
+because a later step failed. Grants on one item run one at a time under a per-item
+lock, so the second of two never loses the compare-and-set and each notice is told once.
+After the write the worker is told (below), the audit row is written, and one
+best-effort `decide` answers the worker's question on the item, through the record
+route's one commit-and-record path (`_record_conductor_write`: the board lock and the
+crew-log entry). Its `before_write` skips it (`item_changed`) when the item closed,
+holds an ask, was decided or rebound since the grant read it, so no answer replaces a
+person's ask or a newer decision. A skipped or refused answer (`crew_log_off`,
+`cache_dirty`, a store error, the size refusals) leaves the grant standing: 200 with a
+`note` that the servers were granted and the answer was not recorded, and why. A lost
+answer (a refusal, a cancel or a crash between the record write and the answer) leaves
+the worker's question open, and the conductor answers it with its own `decide`; a
+repeat grant call for names already held answers `already_granted` and writes nothing,
+so it never answers a question the worker asked since.
+A board flagged dirty is refused (`cache_dirty`) under the board lock before the
+record write, as every write on it is, and nothing is written. The grant's `ok` audit
+row is written with the record write, in the same drained step, so a cancel that lets
+the write land does not skip it.
+Limit: a question the worker reports while a grant's record write or notice is still
+in flight can read answered by that grant's answer `decide`, because the answer's check
+compares the item's decision, decision time and worker, not its reports.
+Limit: a `spawn_continue(mcp_servers=)` cancelled while its grant is being written keeps
+the added servers on the run's record (the cancel skips the put-back); they stay for
+the rest of the conversation, as a granted continue's names do, until `spawn_release`
+or prune ends it (`continue_mcp_grant` module doc), and every name is one the parent's
+own set gives.
+Delivery is at a turn boundary: KAS marks the provider
 (`mark_mcp_config_changed`, applied by `apply_pending_mcp_reinjection` at the next
 turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. A
 fixed automation notice built from the names is queued and an idle worker is
@@ -1318,8 +1331,10 @@ notices still owed per slot on the state, `_work_grant_owed_notices`, told once 
 whichever callback survives; a withdrawal drops them unsaid, a `gone` answer drops only that call's own
 notice, or the key's whole list when the slot under the key is no longer this one; a slot that
 leaves with no `gone` answer keeps its list until the next `deliver` call, and a new slot
-that takes the same key first is told what is still owed under it), so it holds without the conductor sending anything. A delivery that raises
-after both writes answers 200 with `delivery: not_delivered` and a `note` that the grant
+that takes the same key first is told what is still owed under it), so it holds without the conductor sending anything. The table stays: a notice queued before the
+reload makes `reload_if_idle` read the worker as busy (`_is_busy` counts the queue), so
+the told turn would run on the process without the servers. A delivery that raises
+answers 200 with `delivery: not_delivered` and a `note` that the grant
 stands and the notice was not delivered, never a 500. No `allowedTools` or
 `autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does
 binding a new item to the session, which covers a retire, a destroy, a revived slot
@@ -1327,37 +1342,15 @@ and a failed clear (`drop_grants`, called from the record route; never for an it
 to a peer's slot, whose key can equal a local worker's); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
 were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
-The board lock is the one serializer: a grant takes the item lock, then the worker
-lock, then the board lock (for its `decide`); a close or bind holds the board lock only,
-and its `drop_grants` takes neither grant lock. The clear retries a lost write on a fresh
-read, up to three tries (under the board lock a grant writes the record at most twice:
-the put-back of the grant that just left the lock and the write of the next). That
-bound holds only without cancellation: a grant cancelled at gateway stop after its
-record write is not put back, so its names stay on the record until the revive drop
-(its item closed) or the next close or bind (its item open). The
-grant's commit point is under the board lock: its `decide` is written only while every
-name it added is still on the record, else `item_changed` and only its names are put
-back. A close or bind recorded after the grant's `decide` is a later transition and
-withdraws the grant; while the grant is still delivering it can tell the worker of a
-server that withdrawal has just taken.
-Limit: a clear fails only when three writes by writers that are no grant (the owner's
-agent change, a Bot's memory, and the like) each land inside one of its three
-read-to-write windows, or the record cannot be written. The close or bind still lands,
-the grant stays on the record, and an `error` audit row names `grants_not_dropped` and
-the record's key; the next bind or a revive clears it.
-Limit: a grant refused after its record write (a ledger write that lands between the
-dry run and the board lock, or a write that fails) puts its names back, unless the
-put-back itself fails (`outcome_unknown`, the names stay on the record). A worker
-start that read the record in that window composed its servers from it. Those names
-had passed the fence (`_grant_record` refuses a name the worker's spec and the
-conductor's selection do not give). That session keeps them until its servers are
-next composed from the record: its next start, a later grant's delivery, or a later
-close's or bind's clear when it takes grants off the record and delivers.
-Limit: the dry run sizes its `decide` from every requested name, the real one from the
-names added, so the dry text is longer by the repeated names' part: up to about 2 KB
-(16 names of up to 128 characters, both texts cut at 2,000). When a request repeats a
-name the worker already holds, an item within that much of one log line can be refused
-`work_entry_too_large` where the real write would fit. Nothing is written; asking for only the new names passes.
+A close or bind holds the board lock only, and its `drop_grants` takes no grant lock.
+The clear writes once on a fresh read; a write that loses raises, the close or bind
+still lands, the grant stays on the record, and an `error` audit row names
+`grants_not_dropped` and the record's key; the next bind or a revive clears it.
+The check that the item is still open and bound to the same worker, and the record
+write, run as one step under the board lock a close and a bind hold (after the item
+lock, never the other way): a close or bind lands either before it, and the grant is
+refused `item_changed` with nothing written, or after it, and its own `drop_grants`
+clears the grant.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is

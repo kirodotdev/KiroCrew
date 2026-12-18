@@ -1851,12 +1851,15 @@ execution record is derived and before the manager counts the submission:
   the record back. A stale mirror with a named list is a 400 `worker_spec_stale`
   (on `spawn_run` too); a compare-and-set miss inside the grant, or a record that
   cannot be put back because another write landed first, is a 503
-  `outcome_unknown`, as `work_grant_mcp` answers; the admitted child is abandoned
+  `outcome_unknown`; the admitted child is abandoned
   on every refusal of a run known not to have started, and the undo runs whatever
   the abandon does (`continue_mcp_grant.abandon_and_undo`). A dispatch that raises
   is different: its run may have started, so the grant is put back, the admitted
   child is left as the new-run route leaves it on a raise (not abandoned), and the
-  answer is 503 `outcome_unknown` (`continue_mcp_grant.dispatch_raised`). Known
+  answer is 503 `outcome_unknown` (`continue_mcp_grant.dispatch_raised`). A
+  cancel there (gateway stop) puts the grant back the same way, under main's
+  `_drain_before_cancelling` so a second cancel cannot cut it, and re-raises; the
+  dispatch itself is not shielded. Known
   limit: a raise after the run started (`spawn_async`'s awaits after
   `claim_and_start`: `taskq_child_registered_async`, `await_pending_defer`,
   `_drain_queue`) takes the servers this call added off a live run's record. A run
