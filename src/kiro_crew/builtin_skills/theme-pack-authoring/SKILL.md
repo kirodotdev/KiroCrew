@@ -215,20 +215,20 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 **Install IS the validator.** Two ways to run it:
 
 - **Agent:** propose the `theme.install` change card with
-  `source = {"type": "local", "path": "/path/to/pack"}`. The card shows the
-  validated pack, destination, whether it replaces an installed pack, and its
-  Level 2 contents; the person's press runs the same local-folder install code.
-  Finish editing before you propose: a source changed after preview is refused
-  and needs a new card or refreshed preview. The card never changes the selected
-  theme.
+  `source = {"type": "local", "path": "/path/to/pack"}`. The card installs a
+  new pack only: it shows the validated pack, destination and Level 2 contents;
+  the person's press runs the same local-folder install code. Finish editing
+  before you propose: a source changed after preview is refused and needs a new
+  card or refreshed preview. An installed destination is refused; update it
+  through Settings instead. The card never changes the selected theme.
 - **Person:** Settings → Display → Appearance → Install Theme supports a local
   folder path, a `github.com` repo URL, or an uploaded `.zip` file. GitHub and ZIP
   are Settings-only sources, not `theme.install` card parameters.
 
-A refusal message names exactly what to change; re-install overwrites, which is
-the update path. Iterate by editing the pack source and re-installing — do not
-hand-edit the installed copy under the data directory, which bypasses
-validation.
+A refusal message names exactly what to change. Settings re-install overwrites,
+which is the update path. Iterate by editing the pack source and installing a new
+pack through a card, or update an installed pack from Settings — do not hand-edit
+the installed copy under the data directory, which bypasses validation.
 
 In a Kiro Crew dev checkout, `_validate_theme_dir(pack_dir, installing=True)`
 from `kiro_crew.dashboard.theme_validate` runs the same check programmatically.

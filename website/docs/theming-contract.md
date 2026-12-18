@@ -640,18 +640,17 @@ uploaded `.zip` archive in Settings → Display → Install theme. An agent can
 propose only `source: {type: "local", path}` as a `theme.install` change card;
 GitHub and ZIP card sources are intentionally out of scope.
 
-The card shows the pack's name and destination slug, local source, validator
-result (level, variable counts and size), whether it is new or replaces a pack,
-and the actual Level 2 contents. Nothing is installed until the person presses
-the button. The press runs the existing local install route under the owner's
-dashboard session and the card hook's exact-plan check; the agent receives no
-token or direct install route.
+The card installs new packs only. It shows the pack's name and destination slug,
+local source, validator result (level, variable counts and size), and the actual
+Level 2 contents. An installed destination is refused with a pointer to update it
+from Settings. Nothing is installed until the person presses the button. The press
+runs the existing local install route under the owner's dashboard session and the
+card hook's exact-plan check; the agent receives no token or direct install route.
 
-Preview validates a temporary copied stage and records its slug, level and file
-digest. Apply stages again under the sandbox-hidden import staging area and
-compares those three fields before promotion; a changed source is refused with
-`409 changed_since_preview`. Destination state is not bound: the press re-runs
-the normal containment, editor-collision, legacy-continuity and per-slug-lock
-promotion checks. After every successful press the browser refreshes the theme
-catalog. Installing never changes the selected theme; selection remains in
-Display settings.
+Preview validates a copied stage under the sandbox-hidden import staging area and
+records its slug, level and file digest. Apply stages again there and compares those
+three fields before promotion; a changed source is refused with `409
+changed_since_preview`. Under the promotion lock, a card also refuses if the new
+pack's destination became occupied after preview. Settings retains the update path.
+After every successful press the browser refreshes the theme catalog. Installing
+never changes the selected theme; selection remains in Display settings.

@@ -614,6 +614,65 @@ class TestCopyInstalledTheme:
             _copy_installed_theme(d, dst)
         assert not (dst / "branding" / "logo.png").exists()
 
+    def test_flat_listing_stops_at_the_entry_ceiling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        src = tmp_path / "src"
+        src.mkdir()
+        for index in range(500):
+            (src / f"entry-{index:03}.txt").write_bytes(b"")
+        consumed = 0
+        real_scandir = os.scandir
+
+        class _CountingScandir:
+            def __init__(self, path: object) -> None:
+                self._listing = real_scandir(path)
+
+            def __enter__(self):
+                self._listing.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._listing.__exit__(*args)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal consumed
+                entry = next(self._listing)
+                consumed += 1
+                return entry
+
+        monkeypatch.setattr(os, "scandir", _CountingScandir)
+
+        with pytest.raises(ValueError, match="maximum entry count \\(160\\)"):
+            _copy_installed_theme(src, tmp_path / "dst")
+
+        assert consumed <= 161
+
+    def test_unreadable_directory_is_a_value_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        src = tmp_path / "src"
+        blocked = src / "blocked"
+        blocked.mkdir(parents=True)
+        real_scandir = os.scandir
+
+        def refuse_blocked(path: object):
+            try:
+                candidate = Path(path)
+            except TypeError:
+                return real_scandir(path)
+            if candidate == blocked:
+                raise PermissionError("blocked")
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", refuse_blocked)
+
+        with pytest.raises(ValueError, match="theme source directory is not readable"):
+            _copy_installed_theme(src, tmp_path / "dst")
+
     def test_source_containing_themes_dir_rejected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

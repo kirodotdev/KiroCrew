@@ -29,8 +29,8 @@ def _theme_tree_digests(root: Path) -> dict[str, str]:
     Not ``safe_read_file_bytes_nolink``: its sensitive-path gate refuses the
     press's stage, which sits under the sandbox-hidden ``import-staging`` leaf of
     the data home. Every stage hashed here is one the gateway wrote and
-    validated, the preview's temporary one and the press's alike, and its source
-    files were read through that gate when they were copied in.
+    validated, and its source files were read through that gate when they were
+    copied in.
     """
     out: dict[str, str] = {}
     root_real = os.path.realpath(root)

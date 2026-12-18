@@ -322,15 +322,17 @@ sources.
   SEL-recorded, and no card is stored.
 - **Preview.** The local path passes the Settings installer's UNC, linked-ancestor,
   symlink and sensitive-path screens. The gateway copies it with no-link reads into
-  a temporary stage, enforcing the validator's largest byte and entry ceilings before
-  each staged write, then validates that stage. The preview records the validated
-  stage's `slug`, `level` and digest. It also resolves the destination, refuses source
-  containment and editor-record collisions, and reports whether the install is new or
-  replaces a pack. Preview takes no install lock and binds no destination bytes.
+  a temporary stage under the sandbox-hidden `import-staging` root, enforcing the
+  validator's largest byte and entry ceilings before each staged write, then validates
+  that stage. The preview records the validated stage's `slug`, `level` and digest. It
+  also resolves the destination, refuses source containment and editor-record
+  collisions, and refuses an installed destination with a pointer to update it from
+  Settings. Preview takes no install lock and binds no destination bytes.
 - **Card.** Rows show the theme and destination slug, local source, level, variable
-  counts, size, new or replacement state, and Level 2 contents. Only a pack that
-  ships overlay or top-bar HTML carries `code_exec`; persona-only or audio-only Level
-  2 packs name those contents without the script warning.
+  counts, size, and Level 2 contents. Only a pack that ships overlay or top-bar HTML
+  carries `code_exec`; persona-only or audio-only Level 2 packs name those contents
+  without the script warning. The card installs new packs only; updates remain in
+  Settings.
 - **Apply.** The owner's press runs the existing local-folder install route under the
   card hook's exact-plan check. `_do_install` copies the source again into a per-call
   directory under the sandbox-hidden `import-staging` root, validates it, and compares
@@ -338,11 +340,13 @@ sources.
   `changed_since_preview` and promotes nothing. `import-staging` and `themes` are direct
   children of the data home, so promotion uses the existing same-filesystem atomic
   rename. The route then runs the normal legacy-continuity, containment,
-  editor-collision and per-slug-lock promotion code. Settings installs carry no card
-  identity and continue to install the source as it exists at the press.
+  editor-collision and per-slug-lock promotion code. Under the promotion lock, a card
+  refuses if its destination became occupied after preview, before any bytes move.
+  Settings installs carry no card identity and continue to install or update the source
+  as it exists at the press.
 - **After apply.** The browser refreshes the custom-theme catalog after every install.
   Installing does not change the selected theme; selection remains in Display settings.
-- **Undo.** None. The route keeps no copy of a pack it replaces.
+- **Undo.** None. A card adds a new pack but has no identity-checked delete step.
 
 ## HTTP Routes
 

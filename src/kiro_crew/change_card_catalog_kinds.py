@@ -836,11 +836,11 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_THEME_INSTALL,
-            "Install a theme pack from a local folder. The card shows the pack, "
-            "its validator result, and whether it replaces an installed pack; "
-            "nothing is installed until the user presses the button. `source` is "
-            "{type: 'local', path}. GitHub and ZIP installs remain available in "
-            "Settings.",
+            "Install a new theme pack from a local folder. The card shows the pack "
+            "and its validator result; an installed destination is refused and must "
+            "be updated from Settings. Nothing is installed until the user presses "
+            "the button. `source` is {type: 'local', path}. GitHub and ZIP installs "
+            "remain available in Settings.",
             _obj(
                 {
                     "source": {

@@ -215,7 +215,7 @@ def test_a_permitting_policy_previews_as_before(policy, tmp_path, decisions, the
     assert context["name"] == "Governed Pack"
     assert context["slug"] == "lcars"
     assert context["level"] == 0
-    assert context["replaces"] is False
+    assert "replaces" not in context
     assert "selected_theme" not in context
     assert len(context["digest"]) == 64
     assert preview

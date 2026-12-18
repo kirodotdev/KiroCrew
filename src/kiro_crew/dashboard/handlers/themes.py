@@ -424,33 +424,31 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
 
     # Preflight the complete tree before creating the destination. Empty source
     # directories still count toward the ceiling, but only directories needed
-    # as parents of copied files belong in the validated snapshot.
-    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
-        # A subdirectory that is itself a link must never be descended.
-        # `is_link_or_junction`, not `os.path.islink`: islink() is False for a
-        # Windows JUNCTION, and `os.walk` reports a junction as an ordinary
-        # directory, so an islink-only guard descends it. A pack carrying a
-        # junction back to its own root would then recurse until a path-length
-        # OSError escapes as a 500 -- reachable wherever local install is
-        # enabled on Windows.
-        for d in dirnames:
-            if is_link_or_junction(os.path.join(dirpath, d)):
-                raise ValueError(
-                    "refusing to install symlinked directory: "
-                    f"{os.path.relpath(os.path.join(dirpath, d), src)}"
-                )
-        # Prune meta/VCS directories in-place (matches the old _ignore set).
-        dirnames[:] = [d for d in dirnames if d.lower() not in _THEME_META_IGNORE]
-        for name in dirnames:
-            rel = os.path.relpath(os.path.join(dirpath, name), src)
-            _reserve_entry(rel)
-        for name in filenames:
-            if name.lower() in _THEME_META_IGNORE:
-                continue
-            spath = os.path.join(dirpath, name)
-            rel = os.path.relpath(spath, src)
-            _reserve_entry(rel)
-            files.append((spath, rel))
+    # as parents of copied files belong in the validated snapshot. ``scandir``
+    # streams each listing so the entry ceiling bounds what is read and retained.
+    pending = [os.fspath(src)]
+    while pending:
+        dirpath = pending.pop()
+        try:
+            with os.scandir(dirpath) as listing:
+                for entry in listing:
+                    if entry.name.lower() in _THEME_META_IGNORE:
+                        continue
+                    rel = os.path.relpath(entry.path, src)
+                    _reserve_entry(rel)
+                    if entry.is_dir():
+                        # `is_link_or_junction`, not `os.path.islink`: islink()
+                        # is False for a Windows JUNCTION. Reject it before it
+                        # can be retained for descent.
+                        if is_link_or_junction(entry.path):
+                            raise ValueError(
+                                f"refusing to install symlinked directory: {rel}"
+                            )
+                        pending.append(entry.path)
+                    else:
+                        files.append((entry.path, rel))
+        except OSError:
+            raise ValueError("theme source directory is not readable") from None
 
     dst.mkdir(parents=True, exist_ok=True)
     for spath, rel in files:
@@ -894,7 +892,7 @@ def _do_install(
                 if destination != slug:
                     if expect is not None and (
                         destination != expect.get("destination_slug")
-                        or _destination_occupied(destination) != expect.get("replaces")
+                        or _destination_occupied(destination)
                     ):
                         return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                     if not _swap_onto(destination):
@@ -920,8 +918,7 @@ def _do_install(
                 return None, containment_error, 400
             with _theme_install_lock(slug):
                 if expect is not None and (
-                    slug != expect.get("destination_slug")
-                    or _destination_occupied(slug) != expect.get("replaces")
+                    slug != expect.get("destination_slug") or _destination_occupied(slug)
                 ):
                     return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                 # Collision check INSIDE the lock, immediately before promotion: an
@@ -929,8 +926,9 @@ def _do_install(
                 # (don't clobber the user's editor theme). Doing it here (not before
                 # the lock) closes the race where a concurrent create writes
                 # <slug>.json between an outside-the-lock check and the promote,
-                # leaving BOTH a .json record and a <slug>/ dir (duplicate slug). An
-                # existing installed <slug>/ dir IS overwritten — that's the update path.
+                # leaving BOTH a .json record and a <slug>/ dir (duplicate slug). A
+                # Settings install may overwrite an existing <slug>/ dir; a card
+                # press with an occupied destination returned above.
                 if (_themes_dir() / f"{slug}.json").exists():
                     return None, f"a custom theme named '{slug}' already exists", 409
                 if not _swap_onto(slug):
@@ -1176,13 +1174,17 @@ def _tree_file_stats(root: Path) -> tuple[int, int, list[str]]:
 
 
 def preview_theme_install(source: Any) -> dict[str, Any]:
-    """Validate a local-folder card source without installing it.
+    """Validate a new local-folder card source without installing it.
 
-    The preview records the source snapshot's slug, level and digest, the
-    destination the current installed state implies, whether it replaces a
-    pack, and the card rows derived from the validated stage.
+    The preview records the source snapshot's slug, level and digest plus the
+    destination and card rows derived from the validated stage. An occupied
+    destination is an update, which remains a Settings-only install.
     """
-    tmp_root = Path(tempfile.mkdtemp(prefix="theme-preview-"))
+    tmp_root = Path(
+        tempfile.mkdtemp(
+            prefix="theme-preview-", dir=staging_dir(IMPORT_STAGING_DIRNAME)
+        )
+    )
     try:
         src = source if isinstance(source, dict) else {}
         if src.get("type") != "local":
@@ -1193,14 +1195,20 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
         summary, verr = _validate_theme_dir(stage, installing=True)
         if verr is not None or summary is None:
             return {"error": verr or "invalid theme"}
-        files, total, level2 = _tree_file_stats(stage)
-        identity = _staged_theme_identity(stage, summary)
         destination_slug, refusal, _status = _preview_theme_destination(
             summary, source_root
         )
         if destination_slug is None:
             return {"error": refusal}
-        replaces = _destination_occupied(destination_slug)
+        if _destination_occupied(destination_slug):
+            return {
+                "error": (
+                    f"'{destination_slug}' is already installed; "
+                    "update it from Settings → Themes"
+                )
+            }
+        files, total, level2 = _tree_file_stats(stage)
+        identity = _staged_theme_identity(stage, summary)
         return {
             "name": summary["name"],
             "slug": identity["slug"],
@@ -1213,7 +1221,6 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
             "files": files,
             "bytes": total,
             "level2": level2,
-            "replaces": replaces,
             "digest": identity["digest"],
             "destination_slug": destination_slug,
         }

@@ -89,7 +89,6 @@ def _context(**extra: Any) -> dict[str, Any]:
         "files": 7,
         "bytes": 2048,
         "level2": ["html"],
-        "replaces": True,
     }
     ctx.update(extra)
     return ctx
@@ -106,7 +105,7 @@ def test_preview_shows_the_pack_the_source_and_the_install_plan():
     assert rows["Level"]["after"] == "L2"
     assert rows["Variables"]["after"] == "dark 12 · light 9"
     assert rows["Size"]["after"] == "7 files · 2.0 KB"
-    assert rows["Installed"]["after"] == "replaces this pack"
+    assert "Installed" not in rows
     assert "File changes" not in rows
     assert "Current theme" not in rows
     assert rows["Level 2 contents"]["after"] == "overlay or top-bar HTML"
@@ -120,15 +119,15 @@ def test_preview_shows_the_pack_the_source_and_the_install_plan():
     assert preview["undo_unavailable_reason"] == catalog.UNDO_NO_IDENTITY_CHECK
 
 
-def test_a_level_zero_pack_is_normal_risk_and_a_new_install():
+def test_a_level_zero_pack_is_normal_risk_without_an_install_state_row():
     p = catalog.validate_params(
         KIND,
         {"source": {"type": "local", "path": "/packs/daybreak"}},
     )
-    preview = catalog.build_preview(KIND, p, {}, _context(level=0, level2=[], replaces=False))
+    preview = catalog.build_preview(KIND, p, {}, _context(level=0, level2=[]))
     assert preview["risk"] == "normal"
     rows = {row["label"]: row for row in preview["changes"]}
-    assert rows["Installed"]["after"] == "new install"
+    assert "Installed" not in rows
     assert "Current theme" not in rows
     assert "File changes" not in rows
     assert preview["apply"][0]["body"] == {"source": {"type": "local", "path": "/packs/daybreak"}}
@@ -221,7 +220,6 @@ def test_read_context_validates_the_local_pack(tmp_path, monkeypatch):
     assert ctx["variables"] == {"dark": 3, "light": 3}
     assert ctx["files"] == 2
     assert ctx["bytes"] > 0
-    assert ctx["replaces"] is False
     assert ctx["destination_slug"] == "lcars"
     assert "destination_digest" not in ctx
     assert "selected_theme" not in ctx
@@ -271,7 +269,7 @@ def test_read_context_redacts_an_invalid_manifest_error(tmp_path, monkeypatch):
     assert "[REDACTED: credential]" in exc.value.message
 
 
-def test_preview_reports_a_reinstall_and_installs_nothing(tmp_path, monkeypatch):
+def test_preview_refuses_a_reinstall_and_installs_nothing(tmp_path, monkeypatch):
     themes_root = _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src", name="LCARS")
     theme, err, status = theme_handlers._do_install("local", {"path": str(src)})
@@ -286,8 +284,7 @@ def test_preview_reports_a_reinstall_and_installs_nothing(tmp_path, monkeypatch)
     )
     (src / "readme.md").write_text("new notes", encoding="utf-8")
     ctx = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
-    assert ctx["replaces"] is True
-    assert "diff" not in ctx
+    assert ctx == {"error": "'lcars' is already installed; update it from Settings → Themes"}
     # The dry run wrote nothing: the installed pack is still the original.
     assert sorted(p.name for p in (themes_root / "lcars").iterdir()) == [
         "theme.json",
@@ -348,6 +345,26 @@ def test_install_stage_is_under_the_sandbox_hidden_import_root(tmp_path, monkeyp
     assert len(copied_to) == 1
     assert copied_to[0].is_relative_to(tmp_path / "import-staging")
     assert not copied_to[0].is_relative_to(themes_root)
+
+
+def test_preview_stage_is_under_the_sandbox_hidden_import_root(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src")
+    calls: list[dict[str, object]] = []
+    real_mkdtemp = theme_handlers.tempfile.mkdtemp
+
+    def record_mkdtemp(*args, **kwargs):
+        calls.append(dict(kwargs))
+        return real_mkdtemp(*args, **kwargs)
+
+    monkeypatch.setattr(theme_handlers.tempfile, "mkdtemp", record_mkdtemp)
+    preview = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
+
+    assert preview.get("error") is None
+    assert len(calls) == 1
+    assert calls[0]["prefix"] == "theme-preview-"
+    assert calls[0]["dir"] == tmp_path / "import-staging"
+    assert list((tmp_path / "import-staging").iterdir()) == []
 
 
 def test_level_zero_pack_with_empty_overlays_previews_and_installs(tmp_path, monkeypatch):
@@ -784,11 +801,18 @@ def test_a_source_changed_after_the_preview_is_refused(tmp_path, monkeypatch, mu
         )
 
         mutate(src)
-        # The changed source is still a pack the installer accepts, so the
-        # refusal below is the identity check and not the validator.
+        # The changed source is still a pack the installer accepts. A changed
+        # slug that now names an installed destination is rejected by the new
+        # card-only rule; the old card press below still reaches its identity
+        # check first.
         changed = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
-        assert changed.get("error") is None
-        assert changed["level"] == level_after
+        if mutate is _take_installed_slug:
+            assert changed == {
+                "error": "'victim' is already installed; update it from Settings → Themes"
+            }
+        else:
+            assert changed.get("error") is None
+            assert changed["level"] == level_after
 
         r = await c.post(
             card["plan"]["apply"][0]["path"],
@@ -818,54 +842,36 @@ def test_a_source_changed_after_the_preview_is_refused(tmp_path, monkeypatch, mu
     _run(state, go, monkeypatch, tmp_path)
 
 
-def test_legacy_destination_preview_replaces_and_press_installs_there(tmp_path, monkeypatch):
+def test_legacy_destination_preview_refuses_an_installed_pack(tmp_path, monkeypatch):
     themes = _isolate_themes(tmp_path, monkeypatch)
     _legacy_pack(themes / "custom")
     source = _legacy_pack(tmp_path / "source", accent="#00aa00")
 
     previewed = theme_handlers.preview_theme_install({"type": "local", "path": str(source)})
 
-    assert previewed["slug"].startswith("custom-")
-    assert previewed["destination_slug"] == "custom"
-    assert previewed["replaces"] is True
-    assert "diff" not in previewed
-    theme, err, status = theme_handlers._do_install("local", {"path": str(source)}, previewed)
-    assert (err, status) == (None, 200)
-    assert theme is not None and theme["slug"] == "custom"
-    assert not (themes / previewed["slug"]).exists()
+    assert previewed == {"error": "'custom' is already installed; update it from Settings → Themes"}
     installed = json.loads((themes / "custom" / "variables.json").read_text("utf-8"))
-    assert installed["dark"]["--accent"] == "#00aa00"
+    assert installed["dark"]["--accent"] != "#00aa00"
 
 
-def test_legacy_reinstall_card_names_the_slug_it_installed_under(tmp_path, monkeypatch):
+def test_legacy_reinstall_never_becomes_a_card(tmp_path, monkeypatch):
     source = _legacy_pack(tmp_path / "source", accent="#00aa00")
     state = _State()
 
     async def go(c):
-        _legacy_pack(tmp_path / "themes" / "custom")
+        themes = tmp_path / "themes"
+        _legacy_pack(themes / "custom")
+        installed_before = _tree(themes / "custom")
+
         r = await _propose(c, {"source": {"type": "local", "path": str(source)}})
-        assert r.status == 200, await r.text()
-        card = await r.json()
-        rows = {row["label"]: row for row in card["changes"]}
-        assert rows["Theme"]["after"] == "主题 (custom)"
 
-        r = await c.post(
-            card["plan"]["apply"][0]["path"],
-            json=card["plan"]["apply"][0]["body"],
-            headers=_step(card),
-        )
-        assert r.status == 200, await r.text()
-        assert (await r.json())["slug"] == "custom"
-
-        store = state._change_card_store
-        stored = store.get(card["id"])
-        # The source snapshot's own slug is hashed, and no theme is installed under it.
-        source_slug = stored["context"]["slug"]
-        assert source_slug.startswith("custom-")
-        assert not (tmp_path / "themes" / source_slug).exists()
-        assert stored["result"]["summary"] == "Done: installed theme “主题” (custom, L0)"
-        heard = store.take_unreported(stored["slot_key"])
-        assert [h["summary"] for h in heard] == ["Done: installed theme “主题” (custom, L0)"]
+        assert r.status == 400, await r.text()
+        assert await r.json() == {
+            "error": "'custom' is already installed; update it from Settings → Themes",
+            "code": "invalid_theme",
+        }
+        assert _tree(themes / "custom") == installed_before
+        assert state._change_card_store.pending(SK) == []
 
     _run(state, go, monkeypatch, tmp_path)
 
@@ -917,7 +923,6 @@ def test_card_press_refuses_a_new_destination_taken_through_settings(tmp_path, m
 
     async def go(c):
         card = await (await _propose(c, {"source": {"type": "local", "path": str(src)}})).json()
-        assert state._change_card_store.get(card["id"])["context"]["replaces"] is False
 
         installed = await c.post(
             "/api/themes/install",
@@ -942,7 +947,7 @@ def test_card_press_refuses_a_new_destination_taken_through_settings(tmp_path, m
     _run(state, go, monkeypatch, tmp_path)
 
 
-def test_card_press_refuses_a_replacement_removed_through_settings(tmp_path, monkeypatch):
+def test_replacement_never_becomes_a_card(tmp_path, monkeypatch):
     installed_src = _make_theme(tmp_path / "installed-src", name="Installed Pack")
     replacement_src = _make_theme(tmp_path / "replacement-src", name="Replacement Pack")
     _change_content(replacement_src)
@@ -955,30 +960,20 @@ def test_card_press_refuses_a_replacement_removed_through_settings(tmp_path, mon
             headers=OWNER,
         )
         assert installed.status == 200, await installed.text()
+        installed_before = _tree(tmp_path / "themes" / "lcars")
 
-        card = await (
-            await _propose(
-                c,
-                {"source": {"type": "local", "path": str(replacement_src)}},
-            )
-        ).json()
-        assert state._change_card_store.get(card["id"])["context"]["replaces"] is True
-
-        removed = await c.delete("/api/themes/lcars", headers=OWNER)
-        assert removed.status == 200, await removed.text()
-        assert not (tmp_path / "themes" / "lcars").exists()
-
-        pressed = await c.post(
-            card["plan"]["apply"][0]["path"],
-            json=card["plan"]["apply"][0]["body"],
-            headers=_step(card),
+        proposed = await _propose(
+            c,
+            {"source": {"type": "local", "path": str(replacement_src)}},
         )
-        assert pressed.status == 409, await pressed.text()
-        assert (await pressed.json())["code"] == "changed_since_preview"
-        assert not (tmp_path / "themes" / "lcars").exists()
-        stored = state._change_card_store.get(card["id"])
-        assert stored["status"] == "failed"
-        assert stored["error"]["code"] == "changed_since_preview"
+
+        assert proposed.status == 400, await proposed.text()
+        assert await proposed.json() == {
+            "error": "'lcars' is already installed; update it from Settings → Themes",
+            "code": "invalid_theme",
+        }
+        assert _tree(tmp_path / "themes" / "lcars") == installed_before
+        assert state._change_card_store.pending(SK) == []
 
     _run(state, go, monkeypatch, tmp_path)
 

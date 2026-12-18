@@ -1008,12 +1008,6 @@ def build_preview(
                 "label": "Size",
                 "after": f"{context.get('files', 0)} files · {_human_bytes(context.get('bytes', 0))}",
             },
-            {
-                "field": "replaces",
-                "label": "Installed",
-                "before": "installed" if context.get("replaces") else "not installed",
-                "after": "replaces this pack" if context.get("replaces") else "new install",
-            },
         ]
         # What the pack really ships at Level 2, not what it declares. Only
         # overlay/top-bar HTML runs script (in the dashboard's sandbox), so only
@@ -1395,9 +1389,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         # revision stays in the definition's history.
         KIND_WORKFLOW_SAVE,
         KIND_WORKFLOW_UPDATE,
-        # A theme install overwrites the installed pack's directory; the route
-        # keeps no snapshot of the bytes it replaced, so there is nothing an
-        # Undo could restore.
+        # A card installs only into an empty theme slot. It has no
+        # identity-checked delete step, so it offers no automatic Undo.
         KIND_THEME_INSTALL,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
