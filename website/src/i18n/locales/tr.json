@@ -3191,7 +3191,7 @@
       "retry": "Yeniden dene",
       "risk_code_exec": "Bu işlem, bu makinede üçüncü taraf kod çalıştırır.",
       "risk_hook": "Bu komut, “{{runs_before}}” altında listelenen her adımdan önce bu bilgisayarda çalışır. <hooks>Kancalar</hooks> bölümünden kapatabilirsiniz.",
-      "risk_theme_install": "Bu paket, panonun içinde korumalı bir çerçevede betik çalıştıran kaplama veya üst çubuk HTML'i içerir.",
+      "risk_theme_install": "Düzey 2 temalar pano içinde betik çalıştırabilir.",
       "risk_widen": "Bu, botların size sormadan daha fazlasını yapmasına olanak tanır.",
       "risk_widen_ack": "Bunun izinleri genişlettiğini anlıyorum",
       "risk_widen_import": "Bu bot, size sormadan şunları kullanacak: {{servers}}.",

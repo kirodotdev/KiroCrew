@@ -1,4 +1,4 @@
-/** `theme.install`: every successful press refreshes the theme catalog. */
+/** `theme.install`: manifest-only rows and catalog refresh after a press. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -29,9 +29,15 @@ const card = (): Card => ({
   kind: 'theme.install',
   revision: 1,
   status: 'pending',
-  risk: 'normal',
-  title: 'Install theme “LCARS”',
-  changes: [{ field: 'theme', label: 'Theme', after: 'LCARS (lcars)' }],
+  risk: 'code_exec',
+  title: 'Update theme “LCARS”',
+  changes: [
+    { field: 'theme', label: 'Theme', after: 'LCARS (lcars)' },
+    { field: 'action', label: 'Action', after: 'Update installed theme' },
+    { field: 'level', label: 'Level', after: 'L2' },
+    { field: 'variables', label: 'Variables', after: 'Checked by Settings during install' },
+    { field: 'code', label: 'May run script', after: 'Level 2' },
+  ],
   editable: [],
   params: { source: { type: 'local', path: '/packs/lcars' } },
   plan: {
@@ -42,7 +48,7 @@ const card = (): Card => ({
         body: { source: { type: 'local', path: '/packs/lcars' } },
       },
     ],
-    undo: [],
+    undo: null,
   },
   created_at: 1_700_000_000,
   expires_at: 4_000_000_000_000,
@@ -68,7 +74,17 @@ beforeEach(() => {
 })
 
 describe('theme.install card', () => {
-  it('refreshes the catalog after every successful install', async () => {
+  it('renders update and declared-Level-2 rows without tree statistics', () => {
+    mount(card())
+    expect(screen.getByText('Update theme “LCARS”')).toBeInTheDocument()
+    expect(screen.getByText('Update installed theme')).toBeInTheDocument()
+    expect(screen.getByText('Checked by Settings during install')).toBeInTheDocument()
+    expect(screen.getByText('May run script')).toBeInTheDocument()
+    expect(screen.queryByText('Level 2 contents')).not.toBeInTheDocument()
+    expect(screen.queryByText('Size')).not.toBeInTheDocument()
+  })
+
+  it('refreshes the catalog after every successful press', async () => {
     plan.run.mockResolvedValue({ ok: true })
     mount(card())
     fireEvent.click(screen.getByTestId('change-card-apply'))

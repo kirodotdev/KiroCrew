@@ -721,10 +721,8 @@ def _sync_read_state(
     p = params
     ev0 = evidence[0] if evidence else {}
     if kind == catalog.KIND_THEME_INSTALL:
-        # No state is read here. The pack the card shows is recorded in its
-        # context (slug, level and file digest, ``_theme_install_context``), and
-        # the install route promotes only a staged snapshot that matches it: a
-        # source changed since the preview is refused there, on the bytes staged.
+        # The preview facts live in the card context. Press re-reads the
+        # manifest identity before the Settings install route runs.
         return {}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = resolve_setting(p)
@@ -1299,25 +1297,16 @@ def _crewmate_label(key: str) -> str:
 
 
 def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
-    """The dry-run facts a ``theme.install`` card shows.
+    """Manifest-only facts a ``theme.install`` proposal may show.
 
-    Validation runs here so a bad pack is refused before a card exists; the
-    apply step re-runs the same validation in the real install route.
-
-    The result's ``slug``, ``level`` and ``digest`` are also what the press is
-    held to: the install route reads them from this stored context and refuses
-    (``409 changed_since_preview``) a staged pack that differs in any of them.
-
-    A preview reads the local source, so it passes the install route's own
-    admission first (``capabilities.theme_install``, fail closed, the same SEL
-    record): a policy that bans theme installs refuses the card before any
-    source is read.
+    The route's governance admission runs first. An invalid source returns one
+    fixed status to the proposing agent; Settings owns detailed validation at
+    press time.
     """
     from kiro_crew.dashboard.handlers.themes import (
         _theme_install_admission,
         preview_theme_install,
     )
-    from kiro_crew.security import redact_exfiltration_urls_then_credentials
 
     refused = _theme_install_admission()
     if refused is not None:
@@ -1337,10 +1326,11 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
         raise catalog.CardCatalogError("theme_install_denied", message)
 
     result = preview_theme_install(params.get("source"))
-    error = result.get("error")
-    if isinstance(error, str) and error:
-        error = redact_exfiltration_urls_then_credentials(error)
-        raise catalog.CardCatalogError("invalid_theme", error)
+    if isinstance(result.get("error"), str):
+        raise catalog.CardCatalogError(
+            "invalid_theme",
+            "that folder is not a valid theme pack; open it in Settings to see why",
+        )
     return result
 
 

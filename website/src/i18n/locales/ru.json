@@ -7967,7 +7967,7 @@
       "primary_template_update": "Сохранить шаблон",
       "primary_template_mcp_server": "Добавить сервер",
       "primary_theme_install": "Установить тему",
-      "risk_theme_install": "Этот пакет содержит HTML оверлея или верхней панели, который выполняет скрипты в изолированном фрейме внутри панели.",
+      "risk_theme_install": "Темы уровня 2 могут выполнять скрипты внутри панели.",
       "primary_trust_app": "Доверять приложению",
       "reason_label": "Причина от {{name}}",
       "refresh_preview": "Обновить предпросмотр",

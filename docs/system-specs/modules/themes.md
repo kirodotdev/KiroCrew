@@ -314,40 +314,28 @@ cannot reach the hardcoded shadow value.
 An agent cannot call `POST /api/themes/install`: the route requires the owner's
 dashboard session. It can propose a `theme.install` change card with one parameter,
 `source: {type: "local", path}`. GitHub URLs and uploaded ZIP archives remain
-available in Settings → Display → Appearance → Install Theme; they are not change-card
-sources.
+Settings-only sources.
 
-- **Admission first.** Before the preview reads the folder, it runs the install
-  route's `capabilities.theme_install` admission. A denial is fail-closed and
-  SEL-recorded, and no card is stored.
-- **Preview.** The local path passes the Settings installer's UNC, linked-ancestor,
-  symlink and sensitive-path screens. The gateway copies it with no-link reads into
-  a temporary stage under the sandbox-hidden `import-staging` root, enforcing the
-  validator's largest byte and entry ceilings before each staged write, then validates
-  that stage. The preview records the validated stage's `slug`, `level` and digest. It
-  also resolves the destination, refuses source containment and editor-record
-  collisions, and refuses an installed destination with a pointer to update it from
-  Settings. Preview takes no install lock and binds no destination bytes.
-- **Card.** Rows show the theme and destination slug, local source, level, variable
-  counts, size, and Level 2 contents. Only a pack that ships overlay or top-bar HTML
-  carries `code_exec`; persona-only or audio-only Level 2 packs name those contents
-  without the script warning. The card installs new packs only; updates remain in
-  Settings.
-- **Apply.** The owner's press runs the existing local-folder install route under the
-  card hook's exact-plan check. `_do_install` copies the source again into a per-call
-  directory under the sandbox-hidden `import-staging` root, validates it, and compares
-  that protected stage's slug, level and digest with the card. A mismatch returns `409`
-  `changed_since_preview` and promotes nothing. Under the slug lock the card rechecks
-  the editor record, then promotes with `os.rename` rather than the Settings replacement
-  path. A destination that appears at that rename returns `409 changed_since_preview`
-  and remains intact. An `EXDEV` cross-filesystem rename returns `409
-  theme_install_cross_device` and points the person to Settings → Display → Appearance →
-  Install theme. Settings local, GitHub and ZIP installs carry no card identity; exactly
-  as on main, they stage at `themes/.install-staging-<token>` and retain `_swap_onto`'s
-  replace/update path.
-- **After apply.** The browser refreshes the custom-theme catalog after every install.
-  Installing does not change the selected theme; selection remains in Display settings.
-- **Undo.** None. A card adds a new pack but has no identity-checked delete step.
+- **Admission first.** Preview runs the route's fail-closed,
+  SEL-recorded `capabilities.theme_install` admission before reading the source.
+- **Preview.** The path passes Settings' local-source screen. The gateway performs
+  one pinned, no-link, size-capped read of `theme.json`; it does not walk, copy or
+  digest the pack. The card shows the manifest name, slug, emoji and declared level,
+  labels `os.path.lexists(themes/<slug>)` as **install** or **update**, and states
+  that Settings checks variables at install. Declared Level 2 is `code_exec` and
+  carries a short **May run script** row. A refused proposal returns fixed
+  `invalid_theme` text and exposes no validator or manifest detail to the agent.
+- **Apply.** The owner's press runs the existing `POST /api/themes/install` route
+  under the card hook's exact-plan check. It first re-reads `theme.json` the same
+  pinned way and returns `409 changed_since_preview` if the slug, the declared level,
+  or install-versus-update differs (so a card shown as a new install never replaces
+  a pack that appeared after the preview). It then calls Settings' local-folder install path unchanged, as that path
+  exists at press time. Updates therefore use Settings' normal stage, validation,
+  `_swap_onto` and replacement behavior; the card has no private stage, digest,
+  copy, lock or rename path.
+- **After apply.** The browser refreshes the custom-theme catalog. Installing does
+  not change the selected theme.
+- **Undo.** None; the card has no identity-checked delete step.
 
 ## HTTP Routes
 

@@ -47,14 +47,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential redactors, inside URLs too, before it is stored.",
     ),
     (
-        "A theme card's refusal to its proposing agent",
-        "dashboard/change_cards_readers.py",
-        "The validator's reason for refusing a proposed theme pack, returned to the "
-        "agent that proposed it. The reason can quote values from the pack's "
-        "theme.json, so it passes the exfiltration-URL and credential redactors "
-        "before it is returned.",
-    ),
-    (
         "Change-card details shown before Apply",
         "change_card_catalog_plans.py",
         "Values a change card shows in full so the user sees what Apply runs: an "

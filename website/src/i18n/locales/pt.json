@@ -7832,7 +7832,7 @@
       "primary_template_update": "Salvar modelo",
       "primary_template_mcp_server": "Adicionar servidor",
       "primary_theme_install": "Instalar tema",
-      "risk_theme_install": "Este pacote inclui HTML de sobreposição ou de barra superior que executa scripts em um quadro isolado no painel.",
+      "risk_theme_install": "Temas de nível 2 podem executar scripts no painel.",
       "primary_trust_app": "Confiar no app",
       "reason_label": "Motivo de {{name}}",
       "refresh_preview": "Atualizar prévia",

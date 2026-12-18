@@ -299,27 +299,6 @@ def _short(value: Any, limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _human_bytes(value: Any) -> str:
-    """A byte count in the unit a person reads (B / KB / MB)."""
-    size = value if isinstance(value, int) and not isinstance(value, bool) else 0
-    if size < 0:
-        size = 0
-    if size < 1024:
-        return f"{size} B"
-    if size < 1024 * 1024:
-        return f"{size / 1024:.1f} KB"
-    return f"{size / (1024 * 1024):.1f} MB"
-
-
-# The Level-2 contents a theme card names, in the order it names them. Persona
-# text reaches the agent only once the owner allows that exact text.
-_THEME_LEVEL2_LABELS = (
-    ("html", "overlay or top-bar HTML"),
-    ("persona", "persona text the agent reads once you allow it"),
-    ("audio", "audio"),
-)
-
-
 def _theme_source_label(source: dict[str, Any]) -> str:
     """One line naming a local-folder ``theme.install`` source."""
     return f"local folder: {source.get('path', '')}"
@@ -987,11 +966,16 @@ def build_preview(
         slug = str(context.get("destination_slug") or context.get("slug") or "")
         raw_level = context.get("level")
         level: int = raw_level if isinstance(raw_level, int) else 0
-        raw_vars = context.get("variables")
-        variables: dict[str, Any] = raw_vars if isinstance(raw_vars, dict) else {}
-        out["title"] = f"Install theme “{_short(name, 80)}”"
+        action = "update" if context.get("action") == "update" else "install"
+        verb = "Update" if action == "update" else "Install"
+        out["title"] = f"{verb} theme “{_short(name, 80)}”"
         out["changes"] = [
             {"field": "theme", "label": "Theme", "after": f"{name} ({slug})"},
+            {
+                "field": "action",
+                "label": "Action",
+                "after": "Update installed theme" if action == "update" else "Install new theme",
+            },
             {
                 "field": "source",
                 "label": "Source",
@@ -1001,32 +985,20 @@ def build_preview(
             {
                 "field": "variables",
                 "label": "Variables",
-                "after": f"dark {variables.get('dark', 0)} · light {variables.get('light', 0)}",
-            },
-            {
-                "field": "size",
-                "label": "Size",
-                "after": f"{context.get('files', 0)} files · {_human_bytes(context.get('bytes', 0))}",
+                "after": "Checked by Settings during install",
             },
         ]
-        # What the pack really ships at Level 2, not what it declares. Only
-        # overlay/top-bar HTML runs script (in the dashboard's sandbox), so only
-        # it makes the card code_exec. A context with no list fails closed.
-        raw_l2 = context.get("level2")
-        level2 = raw_l2 if isinstance(raw_l2, list) else (["html"] if level >= 2 else [])
         if level >= 2:
-            names = [label for key, label in _THEME_LEVEL2_LABELS if key in level2]
             out["changes"].append(
                 {
-                    "field": "level2",
-                    "label": "Level 2 contents",
-                    "after": ", ".join(names) or "none",
+                    "field": "code",
+                    "label": "May run script",
+                    "after": "Level 2",
                 }
             )
-        out["risk"] = RISK_CODE_EXEC if "html" in level2 else RISK_NORMAL
-        # The card's press runs the dashboard's own Install Theme route, under
-        # the owner's cookie and the hook's exact-plan check. No agent-callable
-        # install route and no token exist for this.
+        out["risk"] = RISK_CODE_EXEC if level >= 2 else RISK_NORMAL
+        # The press runs the dashboard's own Install Theme route under the
+        # owner's cookie and the hook's exact-plan check.
         out["apply"] = [step("POST", "/api/themes/install", {"source": p["source"]})]
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
@@ -1389,8 +1361,7 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         # revision stays in the definition's history.
         KIND_WORKFLOW_SAVE,
         KIND_WORKFLOW_UPDATE,
-        # A card installs only into an empty theme slot. It has no
-        # identity-checked delete step, so it offers no automatic Undo.
+        # A theme card has no identity-checked delete or restore step.
         KIND_THEME_INSTALL,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,

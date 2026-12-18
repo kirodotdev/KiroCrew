@@ -20,7 +20,6 @@ Endpoints
 from __future__ import annotations
 
 import asyncio
-import errno
 import json
 import logging
 import os
@@ -40,22 +39,22 @@ from aiohttp import web
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
-from kiro_crew.dashboard.theme_install_snapshot import _staged_theme_identity
 from kiro_crew.dashboard.theme_validate import (
     _THEME_ASSET_CSP,
     _THEME_ASSET_CT,
     _THEME_CLONE_TIMEOUT_SEC,
     _THEME_DEFAULT_EMOJI,
     _THEME_EMOJI_MAX_LEN,
-    _THEME_ENTRIES_BY_LEVEL,
     _THEME_FILE_CAPS,
+    _THEME_FORMAT_VERSION,
     _THEME_GITHUB_HOSTS,
     _THEME_LEGACY_SLUG,
     _THEME_MANIFEST_NAME,
+    _THEME_MAX_LEVEL,
     _THEME_META_IGNORE,
+    _THEME_NAME_MAX_LEN,
     _THEME_OVERLAY_CSP,
     _THEME_TOTAL_BYTES_BY_LEVEL,
-    _classify_theme_file,
     _installed_theme_dir,
     _read_json_file,
     _resolve_theme_asset,
@@ -93,27 +92,13 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import (
     is_sensitive_canonical_path,
     redact_and_truncate,
-    redact_exfiltration_urls_then_credentials,
 )
-from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
-#: A ``theme.install`` card's press found a different pack than its preview staged.
-_THEME_CHANGED_SINCE_PREVIEW = "this theme changed since the card was shown; preview it again"
-_THEME_CARD_CROSS_DEVICE = (
-    "this theme pack cannot be installed from a card because the themes directory is on "
-    "another filesystem; install it from Settings → Display → Appearance → Install theme"
-)
-#: The source-pack identity keys a card preview records.
-_PACK_ID = ("slug", "level", "digest")
-_THEME_SOURCE_HOLDS_THEMES_DIR = "source directory must not contain the themes directory"
-_THEME_SOURCE_HOLDS_STAGING_DIR = (
-    "source directory must not contain the theme install staging directory"
-)
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -281,7 +266,7 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         return None, "local 'path' is required"
     try:
         p = Path(path_str).expanduser()
-    except (ValueError, RuntimeError):  # malformed path or unknown ``~user``
+    except ValueError:  # a NUL byte or a lone surrogate in the path
         return None, f"not a directory: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.
@@ -336,6 +321,95 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
+
+
+def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """Read the manifest facts a ``theme.install`` card may preview.
+
+    This intentionally reads only ``theme.json`` through the existing pinned,
+    no-link, size-capped chokepoint. Settings validates the complete pack at
+    press time through :func:`_do_install`.
+    """
+    candidate = source if isinstance(source, dict) else {}
+    if candidate.get("type") != "local":
+        return None, "source.type must be 'local'"
+    root, error = _resolve_local_source(candidate.get("path", ""))
+    if error is not None or root is None:
+        return None, error or "invalid source"
+    try:
+        raw = safe_read_file_bytes_nolink(
+            str(root / _THEME_MANIFEST_NAME),
+            within_root=str(root),
+            max_bytes=_THEME_FILE_CAPS["manifest"],
+        )
+    except (FileTooLargeError, OSError, ValueError):
+        return None, "invalid theme manifest"
+    if raw is None:
+        return None, "invalid theme manifest"
+    try:
+        manifest = loads_user_json(raw.decode("utf-8"))
+    except (RecursionError, UnicodeDecodeError, ValueError):
+        return None, "invalid theme manifest"
+    if not isinstance(manifest, dict):
+        return None, "invalid theme manifest"
+
+    fmt = manifest.get("formatVersion")
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or not (1 <= fmt <= _THEME_FORMAT_VERSION):
+        return None, "invalid theme manifest"
+    level = manifest.get("level", 0)
+    if (
+        not isinstance(level, int)
+        or isinstance(level, bool)
+        or not (0 <= level <= _THEME_MAX_LEVEL)
+    ):
+        return None, "invalid theme manifest"
+    name = manifest.get("name", "")
+    if not isinstance(name, str) or not name.strip():
+        return None, "invalid theme manifest"
+    emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
+    if not isinstance(emoji, str):
+        return None, "invalid theme manifest"
+
+    slug = _slugify_theme_name(_theme_identity_source(manifest))
+    return (
+        {
+            "name": name.strip()[:_THEME_NAME_MAX_LEN] or "pack",
+            "slug": slug,
+            "destination_slug": slug,
+            "emoji": emoji.strip()[:_THEME_EMOJI_MAX_LEN] or _THEME_DEFAULT_EMOJI,
+            "level": level,
+            # Preview reads the manifest only. Settings checks both palettes at
+            # press time, so the card says that instead of claiming a count.
+            "variables": {"dark": None, "light": None},
+            "action": "update" if os.path.lexists(_installed_theme_dir(slug)) else "install",
+        },
+        None,
+    )
+
+
+def preview_theme_install(source: Any) -> dict[str, Any]:
+    """Return manifest-only facts for a local ``theme.install`` proposal."""
+    context, error = _read_theme_card_manifest(source)
+    return context if context is not None else {"error": error or "invalid theme"}
+
+
+def _card_previewed_theme(request: web.Request) -> dict[str, Any] | None:
+    """Stored preview context for an admitted theme-card press, else ``None``."""
+    from kiro_crew.dashboard.handlers.change_cards import (
+        HEADER_CARD_ID,
+        CardError,
+        card_store_for,
+        is_admitted_card_step,
+    )
+
+    if not is_admitted_card_step(request):
+        return None
+    try:
+        record = card_store_for(request.app["state"]).get(request.headers.get(HEADER_CARD_ID))
+    except CardError:
+        return {}
+    context = record.get("context")
+    return context if isinstance(context, dict) else {}
 
 
 def _clone_github(url: str, dest: Path) -> str | None:
@@ -398,98 +472,64 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
     user-controlled and stays writable throughout, so NOTHING read from it can
     be trusted against an earlier walk. First: ``shutil.copytree(...,
     symlinks=False)`` FOLLOWS links, so a file swapped for a symlink between
-    validate and copy would get its *target's* bytes copied — we screen every
-    entry before classifying it, pin each directory before listing it, and read
-    each file through ``safe_read_file_bytes_nolink`` (open with ``O_NOFOLLOW`` +
-    fd-path containment inside ``src``) so a swapped symlink is rejected, never
-    dereferenced. Second: even a regular-file→regular-file swap could promote
-    unvalidated content, and an unbounded ``read_bytes`` on a swapped huge file
-    could exhaust worker memory. So (a) this copy enforces a hard cumulative
-    byte ceiling (the max tier total, checked per file BEFORE and AFTER each
-    read), and (b) the caller validates the *copied snapshot* in ``dst`` — which
-    no attacker can touch — and promotes only that. The validator's largest
-    entry ceiling is enforced for the entire source tree before the destination
-    is created. Raises ``ValueError`` on the first unsafe, over-budget or
-    past-the-ceiling entry.
+    validate and copy would get its *target's* bytes copied — we walk without
+    following directory links, refuse any non-regular entry, and read each
+    file through ``safe_read_file_bytes_nolink`` (open with ``O_NOFOLLOW`` +
+    fd-path containment inside ``src``) so a swapped symlink is rejected,
+    never dereferenced. Second: even a regular-file→regular-file swap could
+    promote unvalidated content, and an unbounded ``read_bytes`` on a swapped
+    huge file could exhaust worker memory. So (a) this copy enforces a hard
+    cumulative byte ceiling (the max tier total, checked per file BEFORE and
+    AFTER each read), and (b) the caller validates the *copied snapshot* in
+    ``dst`` — which no attacker can touch — and promotes only that. Raises
+    ``ValueError`` on the first unsafe or over-budget entry.
     """
-    byte_budget = max(_THEME_TOTAL_BYTES_BY_LEVEL.values())
-    entry_budget = max(_THEME_ENTRIES_BY_LEVEL.values())
+    src_root = str(src.resolve())
+    budget = max(_THEME_TOTAL_BYTES_BY_LEVEL.values())
     copied = 0
-    entries = 0
-    files: list[tuple[str, str]] = []
-    pins: list[int] = []
-    src_root: str | None = None
-
-    def _reserve_entry(rel: str) -> None:
-        nonlocal entries
-        entries += 1
-        if entries > entry_budget:
-            raise ValueError(
-                f"theme exceeds the maximum entry count ({entry_budget}) at: {rel}"
-            )
-
-    try:
-        # Preflight the complete tree before creating the destination. Empty source
-        # directories still count toward the ceiling, but only directories needed
-        # as parents of copied files belong in the validated snapshot. ``scandir``
-        # streams each listing so the entry ceiling bounds what is read and retained.
-        # That same ceiling bounds the directory descriptors held until return.
-        pending = [os.fspath(src)]
-        while pending:
-            dirpath = pending.pop()
-            try:
-                pin = pin_directory(dirpath)
-                pins.append(pin)
-                if src_root is None:
-                    src_root = fd_real_path(pin) or str(Path(dirpath).resolve())
-                with os.scandir(dirpath) as listing:
-                    for entry in listing:
-                        if entry.name.lower() in _THEME_META_IGNORE:
-                            continue
-                        rel = os.path.relpath(entry.path, src)
-                        _reserve_entry(rel)
-                        if is_link_or_junction(entry.path):
-                            raise ValueError(f"refusing to install symlink: {rel}")
-                        if entry.is_dir(follow_symlinks=False):
-                            pending.append(entry.path)
-                        else:
-                            files.append((entry.path, rel))
-            except OSError:
-                raise ValueError("theme source directory is not readable") from None
-
-        if src_root is None:
-            raise ValueError("theme source directory is not readable")
-        dst.mkdir(parents=True, exist_ok=True)
-        for spath, rel in files:
+    dst.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        # A subdirectory that is itself a link must never be descended.
+        # `is_link_or_junction`, not `os.path.islink`: islink() is False for a
+        # Windows JUNCTION, and `os.walk` reports a junction as an ordinary
+        # directory, so an islink-only guard descends it. A pack carrying a
+        # junction back to its own root would then recurse until a path-length
+        # OSError escapes as a 500 -- reachable wherever local install is
+        # enabled on Windows.
+        for d in dirnames:
+            if is_link_or_junction(os.path.join(dirpath, d)):
+                raise ValueError(
+                    "refusing to install symlinked directory: "
+                    f"{os.path.relpath(os.path.join(dirpath, d), src)}"
+                )
+        # Prune meta/VCS directories in-place (matches the old _ignore set).
+        dirnames[:] = [d for d in dirnames if d.lower() not in _THEME_META_IGNORE]
+        for name in filenames:
+            if name.lower() in _THEME_META_IGNORE:
+                continue
+            spath = os.path.join(dirpath, name)
+            rel = os.path.relpath(spath, src)
             st = os.lstat(spath)
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f"refusing to install non-regular file: {rel}")
             # Pre-read bound: reject before allocating for an oversized file.
-            if copied + st.st_size > byte_budget:
+            if copied + st.st_size > budget:
                 raise ValueError(
-                    f"theme exceeds the maximum install size ({byte_budget} bytes) at: {rel}"
+                    f"theme exceeds the maximum install size ({budget} bytes) at: {rel}"
                 )
-            data = safe_read_file_bytes_nolink(
-                spath, within_root=src_root, canonical_gate=True
-            )
+            data = safe_read_file_bytes_nolink(spath, within_root=src_root, canonical_gate=True)
             if data is None:
                 raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
             # Post-read bound: the file may have been swapped for a bigger
             # regular file between lstat and read — re-check actual bytes.
             copied += len(data)
-            if copied > byte_budget:
+            if copied > budget:
                 raise ValueError(
-                    f"theme exceeds the maximum install size ({byte_budget} bytes) at: {rel}"
+                    f"theme exceeds the maximum install size ({budget} bytes) at: {rel}"
                 )
             target = dst / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    finally:
-        for pin in reversed(pins):
-            try:
-                os.close(pin)
-            except OSError:
-                pass
 
 
 # Concurrent installs of the SAME slug must not clobber each other's staging
@@ -572,38 +612,6 @@ def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
     return False
 
 
-def _source_staging_containment_error(
-    source: Path, *, uses_import_staging: bool
-) -> str | None:
-    """Refuse a source that contains the staging area this install uses."""
-    if _path_is_at_or_under(_themes_dir(), source):
-        return _THEME_SOURCE_HOLDS_THEMES_DIR
-    if uses_import_staging and _path_is_at_or_under(
-        staging_dir(IMPORT_STAGING_DIRNAME), source
-    ):
-        return _THEME_SOURCE_HOLDS_STAGING_DIR
-    return None
-
-
-def _source_containment_error(
-    source: Path, destination: Path, *, uses_import_staging: bool
-) -> str | None:
-    """Refuse a source staging would copy into itself or promotion would delete."""
-    staging_error = _source_staging_containment_error(
-        source, uses_import_staging=uses_import_staging
-    )
-    if staging_error is not None:
-        return staging_error
-    if source.resolve() == destination.resolve():
-        return "source is already the installed theme directory"
-    if _path_is_at_or_under(source, destination):
-        return (
-            f"source directory is inside the install destination '{destination.name}'"
-            " — installing would delete the source"
-        )
-    return None
-
-
 def _installed_theme_identity(slug: str) -> str | None:
     """Identity of the pack installed at ``themes/<slug>/``, or ``None``.
 
@@ -642,116 +650,11 @@ def _installed_theme_identity(slug: str) -> str | None:
         return None
     try:
         data = loads_user_json(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (RecursionError, UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
     return _theme_identity_source(data) or None
-
-
-def _legacy_slug_candidate(summary: dict[str, Any]) -> bool:
-    """Whether a validated pack could keep ``themes/custom``: its identity filters to nothing.
-
-    The first test of :func:`_effective_theme_destination`, which reads nothing from
-    disk, so ``_do_install`` takes the legacy lock only for a pack it can match.
-    """
-    identity = summary.get("identity")
-    return (
-        summary.get("slug") != _THEME_LEGACY_SLUG
-        and isinstance(identity, str)
-        and not _theme_slug_ascii_part(identity)
-    )
-
-
-def _effective_theme_destination(summary: dict[str, Any], source: Path) -> str:
-    """Resolve the slug a validated pack installs under.
-
-    A pre-hash legacy pack keeps ``themes/custom`` while that directory still
-    identifies the same pack, no editor record owns the name, and replacing it
-    would not delete the source. The card preview and ``_do_install`` both
-    decide here; ``_do_install`` calls it under
-    ``_theme_install_lock(_THEME_LEGACY_SLUG)``.
-    """
-    slug = _safe_theme_slug(str(summary.get("slug") or ""))
-    if slug is None:
-        raise ValueError("invalid theme slug")
-    if _legacy_slug_candidate(summary):
-        legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
-        if (
-            # The installed pack is this pack (total read; see helper).
-            _installed_theme_identity(_THEME_LEGACY_SLUG) == summary["identity"]
-            # An editor-created `custom.json` owns the slug — never
-            # clobber it, and never leave a record plus a dir.
-            and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
-            # Promotion displaces `legacy_dest` and then rmtree's the
-            # displaced tree, so a source AT or UNDER it would be
-            # deleted along with any sibling content. Fork instead.
-            and not _path_is_at_or_under(source, legacy_dest)
-        ):
-            return _THEME_LEGACY_SLUG
-    return slug
-
-
-def _destination_occupied(slug: str) -> bool:
-    """Whether an installed pack occupies ``themes/<slug>/``."""
-    return os.path.lexists(_installed_theme_dir(slug))
-
-
-def _preview_theme_destination(
-    summary: dict[str, Any], source: Path
-) -> tuple[str | None, str, int]:
-    """Resolve the destination and checks a local-folder card should show.
-
-    Preview takes no install lock and binds no destination bytes. The press
-    decides through the same destination and containment helpers under its
-    install locks, and re-runs the editor-record check under its slug lock.
-    """
-    slug = _safe_theme_slug(str(summary.get("slug") or ""))
-    if slug is None:
-        return None, "invalid theme slug", 400
-    themes = _themes_dir()
-
-    # Screen every name destination resolution may probe before any helper can
-    # resolve, stat or read through it. ``custom.json`` participates in legacy
-    # continuity when ``custom`` identifies this pack, so it is screened too.
-    screened = (
-        _installed_theme_dir(slug),
-        themes / f"{slug}.json",
-        _installed_theme_dir(_THEME_LEGACY_SLUG),
-        themes / f"{_THEME_LEGACY_SLUG}.json",
-    )
-    for candidate in screened:
-        if is_link_or_junction(candidate):
-            return (
-                None,
-                f"theme destination '{candidate.name}' must not be a symlink or junction",
-                409,
-            )
-
-    slug = _effective_theme_destination(summary, source)
-    destination = _installed_theme_dir(slug)
-    editor_record = themes / f"{slug}.json"
-    for candidate in (destination, editor_record):
-        if candidate not in screened and is_link_or_junction(candidate):
-            return (
-                None,
-                f"theme destination '{candidate.name}' must not be a symlink or junction",
-                409,
-            )
-    if _destination_occupied(slug):
-        return (
-            None,
-            f"'{slug}' is already installed; update it from Settings → Themes",
-            409,
-        )
-    if os.path.lexists(editor_record):
-        return None, f"a custom theme named '{slug}' already exists", 409
-    error = _source_containment_error(
-        source, destination, uses_import_staging=True
-    )
-    if error is not None:
-        return None, error, 400
-    return slug, "", 200
 
 
 def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
@@ -767,21 +670,12 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
-def _do_install(
-    stype: Any,
-    source: dict[str, Any],
-    expect: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any] | None, str | None, int]:
+def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, int]:
     """Blocking theme-install worker — fetch → staged copy → validate the
     snapshot → promote. Runs OFF the
     event loop (discovery pool): ``_clone_github`` (subprocess), ``_validate_theme_dir``
     (os.walk + read_bytes) and ``_copy_installed_theme`` (copytree) are all
     synchronous filesystem/process work.
-
-    A card press (``expect is not None``) keeps its validated snapshot under the
-    sandbox-hidden import staging root and compares its slug, level and digest
-    with the preview before promotion. Settings and ZIP installs stage beside
-    their destination under ``themes/``, matching the existing update path.
 
     Returns ``(theme, error, status)``: on success ``theme`` is the descriptor
     dict and ``error`` is ``None``; on failure ``error`` is the message and
@@ -790,8 +684,6 @@ def _do_install(
     source_fd = -1
     source_stat: os.stat_result | None = None
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-install-"))
-    protected_root: Path | None = None
-    stage: Path | None = None
     try:
         if stype == "local":
             src, err = _resolve_local_source(source.get("path", ""))
@@ -837,48 +729,37 @@ def _do_install(
             pinned_real = fd_real_path(source_fd)
             if pinned_real is not None:
                 src = Path(pinned_real)
-        # Settings and ZIP stage under ``themes`` exactly as on main. A card
-        # stages under the sandbox-hidden import root so its source snapshot is
-        # private from the agent that proposed it. Only that card path needs the
-        # extra import-staging containment refusal.
-        uses_import_staging = expect is not None
-        containment_error = _source_staging_containment_error(
-            src, uses_import_staging=uses_import_staging
-        )
-        if containment_error is not None:
-            return None, containment_error, 400
-
+        # Staging lives INSIDE _themes_dir(), so a source that equals or
+        # contains it would make os.walk recursively copy the staging dir's
+        # own output (unbounded nesting → ENAMETOOLONG → residue). Reject by
+        # containment before creating the snapshot -- judged on the spelling
+        # the walk below uses, after the pin, and by inode identity as well as
+        # by resolved path, so a case-variant spelling of the themes directory
+        # on a case-insensitive filesystem is caught too.
+        if _path_is_at_or_under(_themes_dir(), src):
+            return None, "source directory must not contain the themes directory", 400
         token = uuid.uuid4().hex[:12]
-        if uses_import_staging:
-            protected_root = Path(
-                tempfile.mkdtemp(
-                    prefix="theme-install-", dir=staging_dir(IMPORT_STAGING_DIRNAME)
-                )
-            )
-            stage = protected_root / "pack"
-        else:
-            stage = _themes_dir() / f".install-staging-{token}"
-        staged_snapshot = stage
+        stage = _themes_dir() / f".install-staging-{token}"
         try:
-            _copy_installed_theme(src, staged_snapshot)
+            _copy_installed_theme(src, stage)
             # installing=True: only the install path refuses a pack for pinning
             # the UI font, so a pack installed before that rule keeps loading on
             # the read path (see _validate_overrides_css).
-            summary, err = _validate_theme_dir(staged_snapshot, installing=True)
-            changed = (
-                expect is not None
-                and summary is not None
-                and _staged_theme_identity(staged_snapshot, summary)
-                != {key: expect.get(key) for key in _PACK_ID}
-            )
-        except ValueError as exc:
-            return None, str(exc), 400
+            summary, err = _validate_theme_dir(stage, installing=True)
+        except ValueError as ve:
+            shutil.rmtree(stage, ignore_errors=True)
+            return None, str(ve), 400
+        except BaseException:
+            # Any unexpected failure (OSError etc.) must not leave a staging
+            # snapshot behind — residue accumulates across retries.
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
         if err or summary is None:
+            shutil.rmtree(stage, ignore_errors=True)
             return None, err or "invalid theme", 400
-        if changed:
-            return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
         slug = summary["slug"]
+        identity = summary["identity"]
 
         def _swap_onto(target_slug: str) -> bool:
             """Move the staged snapshot onto ``themes/<target_slug>/``.
@@ -891,8 +772,8 @@ def _do_install(
             displaces the destination and deletes the displaced tree, so a
             source that moved under the destination while the install ran
             would be destroyed by that delete. On ``False`` the destination is
-            restored; the caller refuses the install, and its cleanup removes
-            the staging snapshot.
+            restored and the staging snapshot is removed; the caller refuses
+            the install.
             """
             dest = _installed_theme_dir(target_slug)
             old = dest.with_name(f".{target_slug}.old-{token}")
@@ -905,11 +786,13 @@ def _do_install(
                     and _tree_contains_directory(old, source_stat)
                 ):
                     old.rename(dest)
+                    shutil.rmtree(stage, ignore_errors=True)
                     return False
-                staged_snapshot.replace(dest)
+                stage.replace(dest)
             except OSError:
                 if not dest.exists() and old.exists():
                     old.rename(dest)  # roll back
+                shutil.rmtree(stage, ignore_errors=True)
                 raise
             shutil.rmtree(old, ignore_errors=True)
             return True
@@ -943,81 +826,64 @@ def _do_install(
         # through to the derived slug is exactly the behaviour that shipped
         # without continuity, so a blocked legacy target costs a forked twin
         # rather than a failed install.
-        #
-        # The rule itself is `_effective_theme_destination`, the one the card
-        # preview shows; `_legacy_slug_candidate` is its first test.
         promoted = False
-        if _legacy_slug_candidate(summary):
+        if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
+            legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
             with _theme_install_lock(_THEME_LEGACY_SLUG):
-                destination = _effective_theme_destination(summary, src)
-                if destination != slug:
-                    # A card is bound to the preview's derived slug. Legacy
-                    # continuity changing it to ``custom`` is stale even when
-                    # that name happens to be free at press time.
-                    if expect is not None:
-                        return None, _THEME_CHANGED_SINCE_PREVIEW, 409
-                    if not _swap_onto(destination):
+                if (
+                    # The installed pack is this pack (total read; see helper).
+                    _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
+                    # An editor-created `custom.json` owns the slug — never
+                    # clobber it, and never leave a record plus a dir.
+                    and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
+                    # Promotion displaces `legacy_dest` and then rmtree's the
+                    # displaced tree, so a source AT or UNDER it would be
+                    # deleted along with any sibling content. Fork instead.
+                    and not _path_is_at_or_under(src, legacy_dest)
+                ):
+                    if not _swap_onto(_THEME_LEGACY_SLUG):
                         return None, _source_displaced, 400
-                    stage = None
-                    slug = destination
+                    slug = _THEME_LEGACY_SLUG
                     promoted = True
 
         if not promoted:
+            dest = _installed_theme_dir(slug)
             # Kept for a clear message: staging first makes the copy out of dest
             # safe anyway, but re-installing the installed dir onto itself is a
             # user error worth naming. This is a source-path check, not a
             # registry-state race, so it stays outside the lock.
-            #
+            if src.resolve() == dest.resolve():
+                shutil.rmtree(stage, ignore_errors=True)
+                return None, "source is already the installed theme directory", 400
             # Promotion displaces dest to a `.old` dir and rmtree()s it. When
             # dest is an ANCESTOR of the source, that displaced tree carries
             # the source (and any unrelated siblings) with it, so the rmtree
             # silently destroys them while still returning 200. There is no
             # second slug to fall back to here, so refuse rather than fork the
             # install elsewhere. This check needs the validated slug, so it
-            # cannot run before staging.
-            dest_path = _installed_theme_dir(slug)
-            containment_error = _source_containment_error(
-                src,
-                dest_path,
-                uses_import_staging=expect is not None,
-            )
-            if containment_error is not None:
-                return None, containment_error, 400
+            # cannot run before staging; like the neighbouring guards it must
+            # not leak the snapshot.
+            if _path_is_at_or_under(src, dest):
+                shutil.rmtree(stage, ignore_errors=True)
+                return (
+                    None,
+                    f"source directory is inside the install destination '{dest.name}'"
+                    " — installing would delete the source",
+                    400,
+                )
             with _theme_install_lock(slug):
-                if expect is not None and slug != expect.get("destination_slug"):
-                    return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                 # Collision check INSIDE the lock, immediately before promotion: an
                 # editor-created custom record with the same slug is a hard collision
                 # (don't clobber the user's editor theme). Doing it here (not before
                 # the lock) closes the race where a concurrent create writes
                 # <slug>.json between an outside-the-lock check and the promote,
-                # leaving BOTH a .json record and a <slug>/ dir (duplicate slug).
-                # Cards use lexists so a linked record is refused without probing it;
-                # Settings retains main's exists-and-replace update path.
-                editor_record = _themes_dir() / f"{slug}.json"
-                editor_occupied = (
-                    os.path.lexists(editor_record)
-                    if expect is not None
-                    else editor_record.exists()
-                )
-                if editor_occupied:
+                # leaving BOTH a .json record and a <slug>/ dir (duplicate slug). An
+                # existing installed <slug>/ dir IS overwritten — that's the update path.
+                if (_themes_dir() / f"{slug}.json").exists():
+                    shutil.rmtree(stage, ignore_errors=True)
                     return None, f"a custom theme named '{slug}' already exists", 409
-                if expect is not None:
-                    try:
-                        os.rename(
-                            staged_snapshot, dest_path
-                        )  # rename-ok: a card must never replace an existing pack
-                    except OSError as exc:
-                        if os.path.lexists(dest_path):
-                            return None, _THEME_CHANGED_SINCE_PREVIEW, 409
-                        if exc.errno == errno.EXDEV:
-                            return None, _THEME_CARD_CROSS_DEVICE, 409
-                        raise
-                    stage = None
-                elif not _swap_onto(slug):
+                if not _swap_onto(slug):
                     return None, _source_displaced, 400
-                else:
-                    stage = None
         return (
             {
                 "slug": slug,
@@ -1033,10 +899,6 @@ def _do_install(
         if source_fd >= 0:
             os.close(source_fd)
         rmtree_force(tmp_root)
-        if stage is not None:
-            rmtree_force(stage)
-        if protected_root is not None:
-            rmtree_force(protected_root)
 
 
 def _audit_theme_install_governance(
@@ -1109,11 +971,6 @@ def _install_response(
         payload = {"error": err or "install failed"}
         if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
             payload["code"] = "theme_install_sandbox_unavailable"
-        elif err == _THEME_CHANGED_SINCE_PREVIEW:
-            # The card hook's own code for a stale preview: the card offers a refresh.
-            payload["code"] = "changed_since_preview"
-        elif err == _THEME_CARD_CROSS_DEVICE:
-            payload["code"] = "theme_install_cross_device"
         elif code:
             payload["code"] = code
         return web.json_response(payload, status=status)
@@ -1125,8 +982,7 @@ async def api_themes_install(request: web.Request) -> web.Response:
 
     Body: ``{"source": {"type": "local", "path": "..."}}`` or
     ``{"source": {"type": "github", "url": "https://github.com/..."}}``.
-    GitHub remains a Settings-only source; a ``theme.install`` card carries only
-    the local form. Fetch/move -> validate (data + structure) -> register as
+    Fetch/move -> validate (data + structure) -> register as
     ``_themes_dir()/<slug>/``.
     """
     denied = await _theme_write_refusal(request, "themes.install")
@@ -1144,45 +1000,29 @@ async def api_themes_install(request: web.Request) -> web.Response:
     if not isinstance(source, dict):
         return web.json_response({"error": "missing 'source' object"}, status=400)
     stype = source.get("type")
-    # The pack a card's preview staged, which its press must still find; else ``None``.
-    expect = _card_previewed_pack(request)
+    previewed = _card_previewed_theme(request)
+    if previewed is not None:
+        current, _error = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _read_theme_card_manifest, source
+        )
+        if current is None or any(
+            # "action" too: a card shown as a new install must not replace a pack
+            # that appeared after the preview.
+            current.get(field) != previewed.get(field) for field in ("slug", "level", "action")
+        ):
+            return web.json_response(
+                {"error": "theme changed since preview", "code": "changed_since_preview"},
+                status=409,
+            )
 
     # Offload the blocking fetch/validate/copy to the discovery pool so the
     # coroutine never runs subprocess/os.walk/copytree on the event loop —
     # same off-loop discipline as api_agents_installed. Only request parsing
     # and response construction stay on the loop.
     theme, err, status = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install, stype, source, expect
+        discovery_executor(), _do_install, stype, source
     )
-    if expect is not None and err:
-        err = redact_exfiltration_urls_then_credentials(err)
     return _install_response(theme, err, status)
-
-
-def _card_previewed_pack(request: web.Request) -> dict[str, Any] | None:
-    """The pack a ``theme.install`` card previewed, when its press sent *request*.
-
-    ``None`` for an install no card sent (the dashboard's own Install Theme):
-    nothing binds it. For a step ``change_card_middleware`` admitted, the card's
-    private preview context carries the source slug, level and digest. Fails
-    closed: an unreadable card, or a context missing that identity, matches no
-    install.
-    """
-    from kiro_crew.dashboard.handlers.change_cards import (
-        HEADER_CARD_ID,
-        CardError,
-        card_store_for,
-        is_admitted_card_step,
-    )
-
-    if not is_admitted_card_step(request):
-        return None
-    try:
-        rec = card_store_for(request.app["state"]).get(request.headers.get(HEADER_CARD_ID))
-    except CardError:
-        return {}
-    context = rec.get("context")
-    return context if isinstance(context, dict) else {}
 
 
 def _do_install_zip(
@@ -1202,116 +1042,6 @@ def _do_install_zip(
             return None, str(exc), 400, "theme_zip_invalid"
         theme, err, status = _do_install("local", {"path": str(root)})
         return theme, err, status, None
-    finally:
-        rmtree_force(tmp_root)
-
-
-def _stage_theme_source(
-    source: dict[str, Any], tmp_root: Path
-) -> tuple[Path | None, str | None, Path | None]:
-    """Copy a local card source into a temporary preview stage."""
-    src, err = _resolve_local_source(source.get("path", ""))
-    if err is not None or src is None:
-        return None, err or "invalid source", None
-    containment_error = _source_staging_containment_error(
-        src, uses_import_staging=True
-    )
-    if containment_error is not None:
-        return None, containment_error, None
-    stage = tmp_root / "source"
-    try:
-        _copy_installed_theme(src, stage)
-    except ValueError as exc:
-        return None, str(exc), None
-    return stage, None, src
-
-
-# The Level-2 file categories a theme card names, by what each one does.
-_LEVEL2_CONTENTS = {
-    "overlay": "html",
-    "topbar": "html",
-    "persona": "persona",
-    "audio_manifest": "audio",
-    "audio": "audio",
-    "audio_ambient": "audio",
-}
-
-
-def _tree_file_stats(root: Path) -> tuple[int, int, list[str]]:
-    """``(files, bytes, level2)`` of the regular files under *root* (no links).
-
-    ``level2`` lists the Level-2 contents the tree really ships (``audio``,
-    ``html`` for overlay or top-bar HTML, ``persona``): a pack may declare
-    Level 2 and carry none of them.
-    """
-    files = 0
-    total = 0
-    level2: set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not is_link_or_junction(Path(dirpath) / d)]
-        for name in filenames:
-            entry = Path(dirpath) / name
-            try:
-                if is_link_or_junction(entry) or not entry.is_file():
-                    continue
-                total += entry.stat().st_size
-                files += 1
-            except OSError:
-                continue
-            category, _level = _classify_theme_file(entry.relative_to(root).as_posix().lower())
-            if category in _LEVEL2_CONTENTS:
-                level2.add(_LEVEL2_CONTENTS[category])
-    return files, total, sorted(level2)
-
-
-def preview_theme_install(source: Any) -> dict[str, Any]:
-    """Validate a new local-folder card source without installing it.
-
-    The preview records the source snapshot's slug, level and digest plus the
-    destination and card rows derived from the validated stage. An occupied
-    destination is an update, which remains a Settings-only install.
-    """
-    tmp_root = Path(
-        tempfile.mkdtemp(
-            prefix="theme-preview-", dir=staging_dir(IMPORT_STAGING_DIRNAME)
-        )
-    )
-    try:
-        src = source if isinstance(source, dict) else {}
-        if src.get("type") != "local":
-            return {"error": "source.type must be 'local'"}
-        stage, err, source_root = _stage_theme_source(src, tmp_root)
-        if err is not None or stage is None or source_root is None:
-            return {"error": err or "invalid source"}
-        summary, verr = _validate_theme_dir(stage, installing=True)
-        if verr is not None or summary is None:
-            return {"error": verr or "invalid theme"}
-        destination_slug, refusal, _status = _preview_theme_destination(
-            summary, source_root
-        )
-        if destination_slug is None:
-            return {"error": refusal}
-        files, total, level2 = _tree_file_stats(stage)
-        identity = _staged_theme_identity(stage, summary)
-        return {
-            "name": summary["name"],
-            "slug": identity["slug"],
-            "emoji": summary["emoji"],
-            "level": identity["level"],
-            "variables": {
-                "dark": len(summary["dark"]),
-                "light": len(summary["light"]),
-            },
-            "files": files,
-            "bytes": total,
-            "level2": level2,
-            "digest": identity["digest"],
-            "destination_slug": destination_slug,
-        }
-    except ValueError as exc:
-        return {"error": str(exc)}
-    except OSError:
-        return {"error": "theme source is not accessible"}
     finally:
         rmtree_force(tmp_root)
 

@@ -7562,7 +7562,7 @@
       "primary_template_update": "保存模板",
       "primary_template_mcp_server": "添加服务器",
       "primary_theme_install": "安装主题",
-      "risk_theme_install": "此主题包包含覆盖层或顶栏 HTML，会在仪表板内的沙盒框架中运行脚本。",
+      "risk_theme_install": "2 级主题可能会在仪表板内运行脚本。",
       "primary_trust_app": "信任应用",
       "reason_label": "{{name}} 的理由",
       "refresh_preview": "刷新预览",

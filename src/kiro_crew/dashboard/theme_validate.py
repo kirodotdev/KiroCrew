@@ -520,6 +520,8 @@ def _read_json_file(path: Path, max_bytes: int) -> tuple[Any, str | None]:
         return None, f"{path.name} too large (max {max_bytes} bytes)"
     try:
         return loads_user_json(raw.decode("utf-8")), None
+    except RecursionError:
+        return None, f"{path.name} is nested too deeply"
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         return None, f"{path.name} is not valid JSON: {e}"
 

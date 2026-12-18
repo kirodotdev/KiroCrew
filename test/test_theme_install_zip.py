@@ -438,25 +438,6 @@ class TestInstallZipRoute:
         assert body["slug"] == "zipped"
         assert (themes_dir / "zipped" / "theme.json").is_file()
 
-    def test_zip_install_stages_next_to_the_destination(
-        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        copied_to: list[Path] = []
-        real_copy = th._copy_installed_theme
-
-        def record_copy(source: Path, destination: Path) -> None:
-            copied_to.append(destination)
-            real_copy(source, destination)
-
-        monkeypatch.setattr(th, "_copy_installed_theme", record_copy)
-        theme, error, status, code = th._do_install_zip(_zip(_pack_entries()))
-
-        assert (error, status, code) == (None, 200, None)
-        assert theme is not None
-        assert len(copied_to) == 1
-        assert copied_to[0].parent == themes_dir
-        assert copied_to[0].name.startswith(".install-staging-")
-
     @pytest.mark.asyncio
     async def test_a_refused_archive_installs_nothing(
         self, themes_dir: Path, allow_install: None
@@ -497,8 +478,8 @@ class TestInstallZipRoute:
         made: list[Path] = []
         real_mkdtemp = th.tempfile.mkdtemp
 
-        def _recording_mkdtemp(*, prefix: str, dir: str | Path | None = None) -> str:
-            path = real_mkdtemp(prefix=prefix, dir=dir)
+        def _recording_mkdtemp(*, prefix: str) -> str:
+            path = real_mkdtemp(prefix=prefix)
             made.append(Path(path))
             return path
 
@@ -562,8 +543,8 @@ class TestInstallZipRoute:
         made: list[Path] = []
         real_mkdtemp = th.tempfile.mkdtemp
 
-        def _recording_mkdtemp(*, prefix: str, dir: str | Path | None = None) -> str:
-            path = real_mkdtemp(prefix=prefix, dir=dir)
+        def _recording_mkdtemp(*, prefix: str) -> str:
+            path = real_mkdtemp(prefix=prefix)
             made.append(Path(path))
             return path
 

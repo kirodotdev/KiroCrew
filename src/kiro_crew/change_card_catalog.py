@@ -482,22 +482,25 @@ def result_summary(
     if kind == KIND_THEME_INSTALL:
         ctx = context or {}
         theme_name = str(ctx.get("name") or "theme")
-        # The slug the pack installs under. A legacy ``themes/custom`` pack keeps
-        # that destination, which is not the source snapshot's own ``slug``.
         slug = str(ctx.get("destination_slug") or ctx.get("slug") or "")
+        updating = ctx.get("action") == "update"
         level = ctx.get("level")
         detail = ", ".join(
             part for part in (slug, f"L{level}" if isinstance(level, int) else "") if part
         )
         suffix = f" ({detail})" if detail else ""
         if status == "applied":
-            return f"Done: installed theme “{theme_name}”{suffix}"
+            verb = "updated" if updating else "installed"
+            return f"Done: {verb} theme “{theme_name}”{suffix}"
         if status == "failed":
-            return f"Failed: install theme “{theme_name}”{suffix}"
+            verb = "update" if updating else "install"
+            return f"Failed: {verb} theme “{theme_name}”{suffix}"
         if status == "cancelled":
-            return f"Cancelled: install theme “{theme_name}”"
+            verb = "update" if updating else "install"
+            return f"Cancelled: {verb} theme “{theme_name}”"
         if status == "expired":
-            return f"Expired: install theme “{theme_name}”"
+            verb = "update" if updating else "install"
+            return f"Expired: {verb} theme “{theme_name}”"
     if kind == KIND_CREWMATE_DASHBOARD_PAGE and status in ("applied", "cancelled", "expired"):
         name = params.get("member")
         if status == "applied":
@@ -912,7 +915,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.change_card_catalog_plans import (  # noqa: F401
         _BOOL_VALUES,
-        _THEME_LEVEL2_LABELS,
         _TOOLS_SHOWN,
         _WEEKDAY_NAMES,
         CHECK_IN_LABELS,
@@ -933,7 +935,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _create_schedule_step,
         _cron_body,
         _display,
-        _human_bytes,
         _impact_rows,
         _import_applies_dashboard,
         _import_cron_step,

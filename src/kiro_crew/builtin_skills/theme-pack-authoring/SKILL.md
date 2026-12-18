@@ -215,20 +215,21 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 **Install IS the validator.** Two ways to run it:
 
 - **Agent:** propose the `theme.install` change card with
-  `source = {"type": "local", "path": "/path/to/pack"}`. The card installs a
-  new pack only: it shows the validated pack, destination and Level 2 contents;
-  the person's press runs the same local-folder install code. Finish editing
-  before you propose: a source changed after preview is refused and needs a new
-  card or refreshed preview. An installed destination is refused; update it
-  through Settings instead. The card never changes the selected theme.
+  `source = {"type": "local", "path": "/path/to/pack"}` and `select: false`.
+  Preview reads only `theme.json`, labels the card **Install** or **Update**, and
+  marks a declared Level 2 pack as code execution risk. The person's press
+  re-reads the slug, level and install-or-update label, then runs Settings' own local-folder install as it
+  exists at press time. Settings performs the full validation and may refuse the
+  pack with details; the agent receives fixed status only. The card never changes
+  the selected theme.
 - **Person:** Settings → Display → Appearance → Install Theme supports a local
   folder path, a `github.com` repo URL, or an uploaded `.zip` file. GitHub and ZIP
   are Settings-only sources, not `theme.install` card parameters.
 
-A refusal message names exactly what to change. Settings re-install overwrites,
-which is the update path. Iterate by editing the pack source and installing a new
-pack through a card, or update an installed pack from Settings — do not hand-edit
-the installed copy under the data directory, which bypasses validation.
+A Settings refusal names exactly what to change. Re-install overwrites, and the
+same update path runs from a card press. Iterate by editing the pack source and
+pressing a refreshed card or re-installing from Settings; do not hand-edit the
+installed copy under the data directory, which bypasses validation.
 
 In a Kiro Crew dev checkout, `_validate_theme_dir(pack_dir, installing=True)`
 from `kiro_crew.dashboard.theme_validate` runs the same check programmatically.

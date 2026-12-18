@@ -33,9 +33,9 @@ _DENY = {
 _SILENT = {"version": 1, "boot": {"fail_closed": True}}
 _SOURCE_READERS = (
     "preview_theme_install",
-    "_stage_theme_source",
+    "_read_theme_card_manifest",
     "_resolve_local_source",
-    "_copy_installed_theme",
+    "safe_read_file_bytes_nolink",
 )
 
 
@@ -66,11 +66,8 @@ def decisions(monkeypatch) -> list[dict[str, Any]]:
 def themes_root(tmp_path: Path, monkeypatch) -> Path:
     root = tmp_path / "themes"
     root.mkdir()
-    import_staging = tmp_path / "import-staging"
-    import_staging.mkdir()
     monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: root)
     monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: root / slug)
-    monkeypatch.setattr(theme_handlers, "staging_dir", lambda _leaf: import_staging)
     return root
 
 
@@ -217,7 +214,7 @@ def test_a_permitting_policy_previews_as_before(policy, tmp_path, decisions, the
     assert context["level"] == 0
     assert "replaces" not in context
     assert "selected_theme" not in context
-    assert len(context["digest"]) == 64
+    assert context["action"] == "install"
     assert preview
     assert list(themes_root.iterdir()) == []
     assert [(d["scope"], d["outcome"]) for d in decisions] == [

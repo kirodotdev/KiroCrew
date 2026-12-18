@@ -7562,7 +7562,7 @@
       "primary_template_update": "テンプレートを保存",
       "primary_template_mcp_server": "サーバーを追加",
       "primary_theme_install": "テーマをインストール",
-      "risk_theme_install": "このパックには、ダッシュボード内のサンドボックス化されたフレームでスクリプトを実行するオーバーレイまたはトップバーの HTML が含まれます。",
+      "risk_theme_install": "レベル 2 のテーマは、ダッシュボード内でスクリプトを実行する場合があります。",
       "primary_trust_app": "アプリを信頼",
       "reason_label": "{{name}}の理由",
       "refresh_preview": "プレビューを更新",

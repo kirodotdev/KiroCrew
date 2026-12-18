@@ -638,23 +638,16 @@ lowers the entry. `--strict` becomes a CI gate once the baseline is burned down.
 A person can install from a local folder, a `github.com` repository URL, or an
 uploaded `.zip` archive in Settings → Display → Install theme. An agent can
 propose only `source: {type: "local", path}` as a `theme.install` change card;
-GitHub and ZIP card sources are intentionally out of scope.
+GitHub and ZIP remain Settings-only.
 
-The card installs new packs only. It shows the pack's name and destination slug,
-local source, validator result (level, variable counts and size), and the actual
-Level 2 contents. An installed destination is refused with a pointer to update it
-from Settings. Nothing is installed until the person presses the button. The press
-runs the existing local install route under the owner's dashboard session and the
-card hook's exact-plan check; the agent receives no token or direct install route.
+Preview reads one pinned, no-link, size-capped `theme.json`. It shows the name,
+slug, emoji and declared level, labels an existing destination as an update, and
+marks every declared Level 2 pack `code_exec`. It does not walk, copy or digest
+the pack. Invalid proposals return fixed status without validator or manifest
+detail. The card never changes the selected theme.
 
-Preview validates a copied stage under the sandbox-hidden import staging area and
-records its slug, level and file digest. A card press stages again there and compares
-those three fields before promotion; a changed source is refused with `409
-changed_since_preview`. Under the promotion lock, the card rechecks the editor record
-and promotes with a no-replace rename. A destination that appears at that rename stays
-intact and returns `409 changed_since_preview`. If the card stage and themes directory
-are on different filesystems, `409 theme_install_cross_device` points the person to
-Settings → Display → Appearance → Install theme. Settings local, GitHub and ZIP installs
-stage under `themes/.install-staging-<token>` and retain the replacement/update path from
-main. After every successful press the browser refreshes the theme catalog. Installing
-never changes the selected theme; selection remains in Display settings.
+The person's press re-reads the manifest and answers `409 changed_since_preview`
+if its slug, declared level, or install-or-update label changed. It then runs Settings' local-folder install
+route as it exists at press time, including its full validation, staging,
+replacement and update behavior. The card adds no private copy, stage, rename or
+lock path. After success the browser refreshes the theme catalog.

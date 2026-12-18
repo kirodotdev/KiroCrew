@@ -7832,7 +7832,7 @@
       "primary_template_update": "Salva modello",
       "primary_template_mcp_server": "Aggiungi server",
       "primary_theme_install": "Installa tema",
-      "risk_theme_install": "Questo pacchetto include HTML di overlay o barra superiore che esegue script in un frame isolato nella dashboard.",
+      "risk_theme_install": "I temi di livello 2 possono eseguire script nella dashboard.",
       "primary_trust_app": "Considera attendibile l'app",
       "reason_label": "Motivo di {{name}}",
       "refresh_preview": "Aggiorna anteprima",
