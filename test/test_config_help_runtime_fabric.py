@@ -19,7 +19,6 @@ FABRIC_GATED_KEYS: dict[str, str] = {
     "agent.workflow_default_width": "workflows/runner.py run_width",
     "dashboard.idle_slot_sweep_days": "dashboard/slot_retention.py (worker tabs not counted)",
     "dashboard.session_create_rate": "dashboard/create_rate_limit.py session_create_budget",
-    "memory.consolidate_dispatched_workers": "dashboard/quiet_workers.py",
     "resource_limits.background_cpu_weight": "sandbox_slice.py background CPUWeight",
     "work_ledger.auto_resume": "dashboard/worker_recovery.py auto_resume_on",
     "work_ledger.auto_resume_tries": "dashboard/worker_recovery.py (via auto_resume_on)",
@@ -63,3 +62,31 @@ def test_a_key_main_has_shows_mains_help_and_the_fabric_table_names_the_preview(
         assert key in _HELP, key
         assert "runtime_fabric" not in _HELP[key] and "Runtime Fabric" not in _HELP[key], key
         assert text != _HELP[key], key
+
+
+def _code_outside_config() -> str:
+    from pathlib import Path
+
+    import kiro_crew
+
+    root = Path(kiro_crew.__file__).parent
+    return "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted(root.rglob("*.py"))
+        if "config" not in p.relative_to(root).parts[:1]
+    )
+
+
+def test_every_key_only_the_fabric_adds_has_a_reader_outside_config():
+    """A key the fabric adds that nothing reads is a setting that does nothing."""
+    import re
+
+    from kiro_crew.config.resolution import _FABRIC_FIELDS
+
+    code = _code_outside_config()
+    unread = [
+        f"{section}.{key}"
+        for section, key in _FABRIC_FIELDS
+        if not re.search(rf"\.{key}\b|[\"']{key}[\"']", code)
+    ]
+    assert unread == [], f"fabric keys with no reader outside config/: {unread}"
