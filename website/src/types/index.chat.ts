@@ -1008,6 +1008,8 @@ export interface NativeApprovalTarget {
 export type ApprovalTarget = CoordinatorApprovalTarget | NativeApprovalTarget
 
 export interface PendingApproval {
+  /** "1" on a native deny-rule override, which only its own chat card decides. */
+  deny_override?: string
   origin?: 'native' | 'coordinator'
   request_mid?: string
   /** A coordinator request's server-issued instance (see types/approvalTarget). */
@@ -1084,6 +1086,11 @@ export interface CrewWorker {
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */
   remote_crew?: string
+  /** Set on a turn an app woke the Bot in: the app's name. The row opens a
+   *  read-only view: the session belongs to the app, and an ended one is gone. */
+  woken_by?: string
+  /** An ended wake's result: `completed`, `failed`, `cancelled` or `incomplete`. */
+  wake_result?: string
 }
 
 /** One session's recap from records only, no model call
