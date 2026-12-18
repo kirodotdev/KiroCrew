@@ -6334,8 +6334,12 @@ file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
-outside the 800 took more than 30 s in any of them. macOS and release keep pure
-hash ownership.
+outside the 800 took more than 30 s in any of them. The macOS run has no pin
+file made for its own 16 shards: it passes `--file-shard-weights
+scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
+every measured file by the rule a targets list gets (below), with the Linux
+weights standing in until that lane measures its own. Release keeps pure hash
+ownership.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole
@@ -6394,7 +6398,8 @@ job. `test/test_ci_rewrite_prewarm.py` owns the proof that pytest reads those
 pycs; a change to the cache root in `test/conftest_floor_configure.py` must keep
 `ci_rewrite_prewarm.pycache_prefix` equal to it.
 
-macOS assigns whole files like the other platforms, in eight shards. The shard
+macOS assigns whole files like the other platforms, in sixteen shards placed from
+the Linux weights (above). The shard
 count is the knob to reach for when the suite grows, not the 60-minute cap,
 because that cap is a spend guard as much as a hang guard on a lane billed at ten
 times Linux: a higher cap bounds a runaway more loosely, while a higher count is

@@ -65,8 +65,8 @@ Kiro Crew was still driving it as the v2 harness. `KIRO_SELECTION_BACKEND` in
 `src/kiro_crew/agent_sdk/backends.py` and `confirm_kiro_cli_offers_kas` carry
 the probe that decides at runtime which engine a stored Kiro CLI pick gets.
 The KAS engine, by contrast, is pinned by Kiro Crew: `KAS_PIN_VERSION` in
-`src/kiro_crew/acp/kas_pin.py` is `"0.66.178-node22.23.4"`, verified by sha256
-before install, and moves only when Kiro Crew moves it.
+`src/kiro_crew/acp/kas_pin.py` names one engine release and its Node, verified
+by sha256 before install, and moves only when Kiro Crew moves it.
 
 ### Payload
 

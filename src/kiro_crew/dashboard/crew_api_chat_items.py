@@ -46,6 +46,13 @@ Every text is redacted
 uses). An item's id is a keyed hash of the chat and of its row's own identity
 (``meta.mid``), never of its place, so it stays the same across reads.
 
+Every item carries a ``crew`` object, which only this route gives: ``crew.ts`` is its
+row's ``ts`` as the dashboard's chat rows carry it, copied unchanged (``null`` when the
+row has none), so a reader can place the item among the rows it reads from ``/api``; a
+call's is the ``ts`` of the row that opened it. An ``mcp_call``'s ``crew.tool_call_id``
+is the call's ``meta.tool_call_id`` (``null`` when it names none), the key the
+dashboard gives a tool row's live state.
+
 Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 """
 
@@ -205,6 +212,14 @@ def _identity(row: dict[str, Any]) -> str:
     return f"{row.get('role')}@{row.get('ts', '')}@{digest}"
 
 
+def _ts(row: dict[str, Any]) -> str | None:
+    """The row's ``ts``, else ``None``. Redacted like every text sent here: a time the
+    gateway wrote passes unchanged, and a stored value that is not one cannot carry a
+    credential out."""
+    value = row.get("ts")
+    return _redacted(value) or None if isinstance(value, str) and value else None
+
+
 def _message(row: dict[str, Any]) -> dict[str, Any] | None:
     from kiro_crew.dashboard.system_notices import is_file_changes_row, is_speech_row
 
@@ -220,7 +235,13 @@ def _message(row: dict[str, Any]) -> dict[str, Any] | None:
         if role == "user"
         else {"type": "output_text", "text": _redacted(row.get("content")), "annotations": []}
     )
-    return {"type": "message", "role": role, "status": "completed", "content": [part]}
+    return {
+        "type": "message",
+        "role": role,
+        "status": "completed",
+        "content": [part],
+        "crew": {"ts": _ts(row)},
+    }
 
 
 def _tool_text(value: object) -> str | None:
@@ -241,6 +262,10 @@ def _tool_item(row: dict[str, Any]) -> dict[str, Any]:
         "arguments": _tool_text(meta.get("input")) or "",
         "output": _tool_text(meta.get("output")),
         "error": None,
+        # The opening row's: a later row of the call changes only arguments and output.
+        # Redacted like every other meta string the dashboard sends; the raw id still
+        # groups the call's rows in ``_items``.
+        "crew": {"ts": _ts(row), "tool_call_id": _redacted(_call_id(row)) or None},
     }
 
 

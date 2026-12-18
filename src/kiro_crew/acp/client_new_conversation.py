@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp._dispatch import BackgroundLaunchRecord
 from kiro_crew.acp.client_timeouts import _READ_TIMEOUT
@@ -145,5 +145,5 @@ async def new_conversation(self: ClaudeAcpClient) -> None:
     # The fresh conversation holds none of the pictures the old one was sent.
     self._forget_sent_images()
     self._resumed = False
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     logger.info("ACP session %s replaced by a fresh conversation %s", old_sid, new_sid)
