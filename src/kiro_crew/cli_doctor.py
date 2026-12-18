@@ -144,6 +144,8 @@ from kiro_crew.cli_doctor_parts.mcp_sections import (
     _doctor_mcp_tools,
     _doctor_unused_own_entries,
     _doctor_whoami_governance,
+    _probe_env,
+    _shown,
     _spec_gate_closed,
 )
 from kiro_crew.cli_doctor_parts.model_section import (

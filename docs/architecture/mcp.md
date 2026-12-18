@@ -1025,6 +1025,15 @@ one (`test/test_mcp_probe_stale_error.py`).
   value (`""`, `[]`, `null`) declares no headers and probes like an entry without
   any. A stdio server's `env` follows the same rule (`_ENV_NOT_A_MAP_ERROR`).
   Pinned by `test/test_mcp_discovery_probe_headers_shape.py`.
+- `kirocrew doctor`'s MCP Tools probe reads a managed server's `env` before that
+  rule (`cli_doctor_parts.mcp_sections._probe_env`): a list whose every item is a
+  pair (`"KEY=VALUE"` or `["KEY", "VALUE"]`) is probed as those keys and values,
+  with a warn line naming the keys only, because a spec rewrite drops a list `env`;
+  any other non-object value reaches the probe as written and gets its row, so the
+  report never stops there. Doctor prints env keys or the shape, never a value,
+  escapes surrogates and terminal controls in a key or a probe error, and probes a
+  `disabled` entry as disabled, so it starts nothing.
+  Pinned by `test/test_doctor_mcp_env_not_a_map.py`.
 - On Windows a placeholder name matches its variable in any letter case, as the
   platform's environment does: `${SystemRoot}`, `${env:Path}` and `${SYSTEMROOT}`
   all resolve. Every lookup against `_placeholder_source_env()` goes through
