@@ -34,7 +34,6 @@ from kiro_crew.agent_discovery import (
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
@@ -488,8 +487,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "minimum": 0,
                         "description": (
                             "Tool-call limit for this spawn; its partial result is kept "
-                            "(0 or more; 0 or omitted uses the config default, "
-                            f"{DEFAULT_SUBAGENT_MAX_TURNS} = no limit when unset)"
+                            "(0 or more; 0 or omitted is no limit)"
                         ),
                     },
                     "cwd": {
@@ -645,7 +643,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "minimum": 0,
                         "description": (
                             "Tool-call limit for this turn; its partial result is kept "
-                            "(0 or more; 0 or omitted uses the config default)"
+                            "(0 or more; 0 or omitted is no limit)"
                         ),
                     },
                     "model": {"type": "string", "description": "Model override"},

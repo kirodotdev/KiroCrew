@@ -332,7 +332,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
   // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
   // extractable primitive; mapped so their hand-written search entries
-  // (`agent.max-turns-per-subagent` and the rest in settingsManual.ts) stay
+  // (`agent.max-concurrent-subagents` and the rest in settingsManual.ts) stay
   // anchored to their source.
   'KiroCrewCfgTab.tsx': 'agent',
   'OrchestratorMemoryToggle.tsx': 'agent',

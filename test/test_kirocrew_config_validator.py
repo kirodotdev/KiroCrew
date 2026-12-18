@@ -85,7 +85,7 @@ async def test_default_config_accepts_the_cap_the_page_shows(tmp_path):
     cfg = tmp_path / "config.json"
     # With nothing persisted the page shows the loader's default cap (32) as the
     # input's max and sends it back on Save; a count under it must save.
-    res = await _put({"subagent_max_turns": 100, "max_subagents": 20, "subagent_auto_max": 32}, cfg)
+    res = await _put({"max_subagents": 20, "subagent_auto_max": 32}, cfg)
     assert res.status == 200
     assert _written(cfg)["agent"]["max_subagents"] == 20
 
@@ -101,16 +101,10 @@ async def test_hard_cap_honors_persisted_config(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_subagent_max_turns_has_no_upper_bound(tmp_path):
+async def test_the_retired_turn_limit_is_not_a_setting_the_save_accepts(tmp_path):
     cfg = tmp_path / "config.json"
-    res = await _put({"subagent_max_turns": 9999}, cfg)
-    assert res.status == 200
-    assert _written(cfg)["agent"]["subagent_max_turns"] == 9999
-
-
-@pytest.mark.asyncio
-async def test_subagent_max_turns_zero_is_no_limit_and_negative_is_refused(tmp_path):
-    cfg = tmp_path / "config.json"
-    assert (await _put({"subagent_max_turns": 0}, cfg)).status == 200
-    assert _written(cfg)["agent"]["subagent_max_turns"] == 0
-    assert (await _put({"subagent_max_turns": -1}, cfg)).status == 400
+    for value in (9999, 0, -1, True):
+        res = await _put({"subagent_max_turns": value}, cfg)
+        assert res.status == 400, value
+        assert json.loads(res.text)["error"] == "no recognized settings provided"
+    assert not cfg.exists() or "subagent_max_turns" not in _written(cfg).get("agent", {})

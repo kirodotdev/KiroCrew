@@ -86,15 +86,6 @@
       "guidable": true
     },
     {
-      "id": "agent.max-turns-per-subagent",
-      "label": "Max Turns per Subagent",
-      "tab": "agent",
-      "route": "/settings/agent?highlight=key%3Aagent.subagent_max_turns",
-      "description": "How many tool calls one subagent may make before it stops. A turn is one tool call. 0 means no limit. Default: 0.",
-      "configKey": "agent.subagent_max_turns",
-      "guidable": true
-    },
-    {
       "id": "agent.model-strands",
       "label": "Model (Strands)",
       "tab": "agent",

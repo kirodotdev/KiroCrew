@@ -408,15 +408,6 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             before = dict(agent)
 
             applied: list[str] = []
-            if "subagent_max_turns" in agent_settings:
-                val = agent_settings["subagent_max_turns"]
-                if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-                    _validation_error.append(
-                        ("subagent_max_turns must be an integer of 0 (no limit) or more", 400)
-                    )
-                    return None
-                agent["subagent_max_turns"] = val
-                applied.append("subagent_max_turns")
 
             # Capture the hard cap from the *persisted* config BEFORE applying any
             # subagent_auto_max from this request — deny-by-default prevents a

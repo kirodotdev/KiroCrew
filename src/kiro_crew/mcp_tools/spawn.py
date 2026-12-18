@@ -1079,7 +1079,6 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         spec_is_toolless,
     )
     from kiro_crew.constants import (  # noqa: F401
-        DEFAULT_SUBAGENT_MAX_TURNS,
         LEAKED_TOOL_CALL_NOTE,
         NO_TOOL_CALLS_NOTE,
         UNVERIFIED_MODEL_NOTE,

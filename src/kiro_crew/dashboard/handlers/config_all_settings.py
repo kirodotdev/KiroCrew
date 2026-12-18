@@ -202,7 +202,6 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     "session.pool_size": {"tab": "agent"},
     "session.pool_agent": {"tab": "agent"},
     "session.pool_ttl_secs": {"tab": "agent"},
-    "agent.subagent_max_turns": {"tab": "agent"},
     "agent.max_subagents": {"tab": "agent"},
     "agent.subagent_auto_max": {"tab": "agent"},
     # Settings -> Developer -> Configuration.

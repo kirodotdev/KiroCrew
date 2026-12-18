@@ -311,10 +311,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'indexed for search yet',
   },
   'KiroCrewCfgTab.tsx': {
-    counts: { Input: 1, SimpleSelect: 1, input: 4 },
+    counts: { Input: 1, SimpleSelect: 1, input: 3 },
     reason:
-      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the max-turns and ' +
-      'max-concurrent fields and the CfgNumber and CfgSelect rows (manual: agent.max-turns-per-subagent, ' +
+      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the ' +
+      'max-concurrent field and the CfgNumber and CfgSelect rows (manual: ' +
       'agent.max-concurrent-subagents, agent.kept-ready, agent.uses-bot, agent.retire-after; the same ' +
       'two row components also draw Developer > Config\'s rows, which are not indexed for search yet); the ' +
       'auto-size ceiling field, drawn only while concurrency is 0 (auto) and not indexed for search ' +

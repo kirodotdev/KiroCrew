@@ -106,17 +106,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Max Concurrent Subagents"
   },
   {
-    "id": "agent.max-turns-per-subagent",
-    "labelKey": "pages.overview.kiroCrewCfgTab.max_turns_per_subagent",
-    "tab": "agent",
-    "type": "input",
-    "occurrence": 1,
-    "configKey": "agent.subagent_max_turns",
-    "settingId": "agent.max-turns-per-subagent",
-    "label": "Max Turns per Subagent",
-    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call. 0 means no limit. Default: 0."
-  },
-  {
     "id": "agent.model-strands",
     "label": "Model (Strands)",
     "labelKey": "pages.developer.strandsSetup.model_label",

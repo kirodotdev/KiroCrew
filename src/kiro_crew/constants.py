@@ -344,7 +344,8 @@ SUBAGENT_TIMEOUT_SECS = 10800
 # outside the ACP layer, and may not import it.
 INITIALIZE_TIMEOUT_SECS = 90.0
 
-# Default of ``agent.subagent_max_turns``: 0, no tool-call limit.
+# Tool-call limit of a subagent run whose spawn sets no ``max_turns``: 0, no limit.
+# ``SubagentManager``'s ``default_turn_limit`` when an embedder passes none.
 DEFAULT_SUBAGENT_MAX_TURNS = 0
 
 # Default of ``agent.subagent_max_credits``: the spend at which a run is stopped with

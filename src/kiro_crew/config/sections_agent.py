@@ -47,7 +47,6 @@ from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS as _DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
@@ -1792,10 +1791,6 @@ class AgentConfig:
             "are not changed.",
             enum=["full", "shadow", "withhold"],
         ),
-    )
-    subagent_max_turns: int = field(
-        default=_DEFAULT_SUBAGENT_MAX_TURNS,
-        metadata=_meta("SubAgent Max Turns", "Tool-call limit per subagent; 0 is no limit."),
     )
     subagent_timeout_secs: int = field(
         default=_DEFAULT_SUBAGENT_TIMEOUT_SECS,

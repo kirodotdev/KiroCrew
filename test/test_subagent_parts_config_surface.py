@@ -20,7 +20,6 @@ from kiro_crew.config.loader import KiroCrewConfig
 pytestmark = pytest.mark.usefixtures("close_subagent_managers")
 
 _LIMIT_FIELDS = {
-    "subagent_max_turns": "_default_turn_limit",
     "subagent_timeout_secs": "_default_timeout",
     "subagent_max_credits": "_default_max_credits",
     "subagent_stall_idle_secs": "_stall_idle_secs",

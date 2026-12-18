@@ -431,26 +431,9 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         new_default_display="0 (no deadline)",
         changed_in="#8891",
     ),
-    # A stored 100 may be an intentional cost/turn cap. Value equality cannot
-    # distinguish that choice from a materialized default, so only an absent
-    # key follows the new budget automatically; the operator may adopt or keep.
-    SupersededDefault(
-        dotted_key="agent.subagent_max_turns",
-        old_default=100,
-        new_default=0,
-        new_default_display="0 (no limit)",
-        changed_in="#12203",
-    ),
-    # A stored 1000 and 10800 are the limits the old defaults put on every subagent.
-    # Either may be a cap the operator chose, so both stay report-only: adopting one
-    # lifts that limit, which only the operator decides.
-    SupersededDefault(
-        dotted_key="agent.subagent_max_turns",
-        old_default=1000,
-        new_default=0,
-        new_default_display="0 (no limit)",
-        changed_in="#54932",
-    ),
+    # A stored 10800 is the deadline the old default put on every subagent. It may
+    # be a cap the operator chose, so the row stays report-only: adopting it lifts
+    # that deadline, which only the operator decides.
     SupersededDefault(
         dotted_key="agent.subagent_timeout_secs",
         old_default=10800,

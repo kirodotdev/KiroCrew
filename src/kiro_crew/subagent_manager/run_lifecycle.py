@@ -71,8 +71,8 @@ if TYPE_CHECKING:
 
 
 def _effective_turn_limit_impl(self: RunEventCoordinator, info: SubagentInfo) -> int:
-    """Resolved turn cap for a run: per-spawn ``max_turns`` → config
-    default (``agent.subagent_max_turns``) → hardcoded ``_TURN_LIMIT``.
+    """Resolved turn cap for a run: per-spawn ``max_turns`` → the manager's
+    ``default_turn_limit`` (set only by an embedder) → hardcoded ``_TURN_LIMIT``.
 
     ``0`` at any level means "not set" and falls through to the next.
     """
