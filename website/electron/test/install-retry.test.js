@@ -200,7 +200,8 @@ test("main.js tries the install again before the main window, after the start-ti
   const body = main.slice(main.indexOf("app.whenReady().then("));
   const apply = body.indexOf("runStartupApply(");
   const retry = body.indexOf("await retryInstallAtStart(startupGatewayProbe)");
-  const mainWindow = body.indexOf("windows.createMainWindow()");
+  // Any arguments: main passes window options here.
+  const mainWindow = body.indexOf("windows.createMainWindow(");
   assert.ok(apply !== -1 && retry !== -1 && mainWindow !== -1);
   assert.ok(apply < retry && retry < mainWindow, "the retry runs after the managed apply and before the main window");
   assert.match(body, /if \(await retryInstallAtStart\(startupGatewayProbe\) === "relaunching"\) return;/);
