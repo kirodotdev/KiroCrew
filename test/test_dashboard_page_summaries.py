@@ -241,3 +241,30 @@ def test_the_book_holds_only_the_applied_summaries_and_live_bots(wired, monkeypa
     assert set(page_summaries._read_book()["ada-bot"]) == {"ci_status"}
     page_summaries.forget("ada-bot")
     assert "ada-bot" not in page_summaries._read_book()
+
+
+def test_a_result_for_a_definition_replaced_during_the_call_is_dropped(wired, monkeypatch) -> None:
+    applied = [[SUMMARY]]
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
+
+    async def summarize(_state, _summary, inputs, _slot):
+        wired["calls"].append(inputs)
+        applied[0] = [{**SUMMARY, "prompt": "Say it shorter."}]  # a new page lands meanwhile
+        return "stale answer"
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    assert _tick() == 0
+    assert "records" not in wired  # nothing written over the new page
+    assert "hash" not in page_summaries._read_book()["ada-bot"]["ci_summary"]
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="flock: POSIX file-description locks")
+def test_the_book_is_locked_against_another_process(wired) -> None:
+    from kiro_crew import platform_compat
+
+    path = f"{page_summaries._book_path()}.lock"
+    with page_summaries._book_locked():
+        # Another open of the lock file stands in for another process's.
+        with platform_compat.open_lock_file(path) as other, pytest.raises(OSError):
+            with platform_compat.file_lock(other, exclusive=True, wait=False):
+                pass

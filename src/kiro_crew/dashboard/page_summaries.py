@@ -20,11 +20,13 @@ the window is picked up by the next tick after it; one run per Bot at a time.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -239,6 +241,11 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 text = await _summarize(state, summary, inputs, slot)
             if not text:
                 continue
+            # The page may have changed during the model call (a new prompt, or the
+            # name reused as a refresh type): a result for a definition not in
+            # force is dropped, never written over the new page's record.
+            if summary not in await asyncio.to_thread(applied_summaries, slug):
+                continue
             if not await asyncio.to_thread(_record, slot, slug, member, summary["name"], text):
                 continue
             await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), names)
@@ -251,6 +258,19 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
 
 #: Serializes the book's read-modify-write across the worker threads that mark it.
 _BOOK_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _book_locked() -> Iterator[None]:
+    """The book's read-modify-write, held against this process's threads and against
+    another process (``kirocrew agent delete``'s :func:`forget`) with a file lock."""
+    from kiro_crew import platform_compat
+
+    path = _book_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _BOOK_LOCK, platform_compat.open_lock_file(f"{path}.lock") as fd:
+        with platform_compat.file_lock(fd, exclusive=True):
+            yield
 
 
 def _rows(book: dict[str, Any], slug: str, names: frozenset[str]) -> dict[str, Any]:
@@ -267,7 +287,7 @@ def _mark(slug: str, name: str, digest: str, at: float, names: frozenset[str]) -
 
     Hashes and times only: the book is a file under the data home, so text kept in it
     could reach the page as the gateway's own summary."""
-    with _BOOK_LOCK:
+    with _book_locked():
         book = _read_book_strict()
         rows = _rows(book, slug, names)
         prior = rows.get(name)
@@ -282,7 +302,7 @@ def _mark(slug: str, name: str, digest: str, at: float, names: frozenset[str]) -
 
 def _mark_attempt(slug: str, name: str, at: float, names: frozenset[str]) -> None:
     """Record that *name* was attempted at *at*, keeping its last summarized hash."""
-    with _BOOK_LOCK:
+    with _book_locked():
         book = _read_book_strict()
         row = _rows(book, slug, names).setdefault(name, {})
         row["tried"] = at
@@ -349,7 +369,7 @@ def forget(slug: str) -> None:
 
     TOTAL: an unreadable book is left as it is, logged, and the delete goes on."""
     try:
-        with _BOOK_LOCK:
+        with _book_locked():
             book = _read_book_strict()
             if book.pop(slug, None) is not None:
                 _write_book(book)
