@@ -175,6 +175,44 @@ async def test_rebinds_same_port_when_listener_reported_closed(monkeypatch: Any)
 
 
 @pytest.mark.asyncio
+async def test_a_failed_accept_during_a_probe_rebind_joins_it(monkeypatch: Any) -> None:
+    """The probe's rebind and the exception hook share one recovery, so one bind runs.
+
+    A second recovery started while the first awaits its bind would see the dead
+    site still current, and its retry would release the listener the first bound.
+    """
+    async with _Served(interval=3600) as served:
+        guard = served.guard
+        assert guard is not None
+        guard.arm()
+        old_site = guard.site
+        port = served.port
+        monkeypatch.setattr(guard, "listener_open", lambda: guard.site is not old_site)
+        bind_gate = asyncio.Event()
+        real_new_site = guard._new_site
+        binds: list[int] = []
+
+        async def _slow_new_site() -> Any:
+            binds.append(1)
+            await bind_gate.wait()
+            return await real_new_site()
+
+        monkeypatch.setattr(guard, "_new_site", _slow_new_site)
+        probe_recovery = asyncio.create_task(guard._recover_in_slot("probe found it closed"))
+        await _wait_until(lambda: binds == [1])
+        in_flight = guard._recover_task
+
+        guard._schedule_check("accept failed on the listening socket")
+        assert guard._recover_task is in_flight
+
+        bind_gate.set()
+        assert await probe_recovery is True
+        assert binds == [1]
+        assert guard.recoveries == 1
+        assert await _get_live(port) == 200
+
+
+@pytest.mark.asyncio
 async def test_check_is_a_no_op_while_listener_is_open() -> None:
     async with _Served(interval=3600) as served:
         guard = served.guard

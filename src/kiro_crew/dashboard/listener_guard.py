@@ -516,7 +516,7 @@ class ListenerGuard:
             if self._recover_task is not None and not self._recover_task.done():
                 continue  # a recovery is already in flight; do not race it
             if not self.listener_open():
-                await self._recover("listening socket is closed")
+                await self._recover_in_slot("listening socket is closed")
                 continue
             if await self._probe_once():
                 continue
@@ -529,7 +529,24 @@ class ListenerGuard:
                 pass
             if self._stopped or await self._probe_once():
                 continue
-            await self._recover("loopback HTTP self-probe failed twice", verify=True)
+            await self._recover_in_slot("loopback HTTP self-probe failed twice", verify=True)
+
+    async def _recover_in_slot(self, reason: str, *, verify: bool = False) -> bool:
+        """Run the probe's recovery as the task the exception hook checks for.
+
+        Both detectors share one ``_recover_task``. A failed accept reported while
+        this rebind awaits its bind then finds a recovery in flight
+        (:meth:`_schedule_check`) instead of starting a second one, whose retry
+        would release the listener this one has just bound. A recovery the hook
+        started first is awaited rather than raced.
+        """
+        task = self._recover_task
+        if task is None or task.done():
+            task = asyncio.get_running_loop().create_task(
+                self._recover(reason, verify=verify), name="listener-guard-recover"
+            )
+            self._recover_task = task
+        return await task
 
     async def _probe_once(self) -> bool:
         target = self._current_target()
