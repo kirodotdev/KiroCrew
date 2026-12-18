@@ -300,6 +300,8 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // bot's name. The Memory page links here with ?audience=<bot>.
   const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
   const { bots: audienceBots, error: audienceBotsError } = useAudienceBots()
+  // The picker narrows List (and its search) and Sources only.
+  const audienceFilters = tab === 'list' || tab === 'sources'
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
   const selectTab = (t: Tab) => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) }
@@ -733,14 +735,19 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         </Modal>
       )}
 
-      {/* Whose documents: every source, the Global ones, or one bot's own. */}
+      {/* Whose documents: every source, the Global ones, or one bot's own.
+          Shown only on the tabs it filters (List, its search, and Sources);
+          the Graph and Settings read every source, so a picker there would
+          claim a filter that is not applied. */}
       {/* Wraps on a narrow screen, so the label and the picker never overflow. */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 md:px-6 pb-2 min-w-0">
-        <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
-        <AudiencePicker value={audience} bots={audienceBots}
-          onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()); setSelectedId(null) }} />
-      </div>
-      {audienceBotsError ? (
+      {audienceFilters && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 md:px-6 pb-2 min-w-0">
+          <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
+          <AudiencePicker value={audience} bots={audienceBots}
+            onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()); setSelectedId(null) }} />
+        </div>
+      )}
+      {audienceFilters && audienceBotsError ? (
         <div className="px-4 md:px-6 pb-2">
           <ErrorNotice askAgent testId="knowledge-audience-bots-error"
             title={i18nT('pages.knowledge.audience.bots_failed')}
