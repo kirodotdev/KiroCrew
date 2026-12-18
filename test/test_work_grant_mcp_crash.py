@@ -139,6 +139,9 @@ async def test_a_repeated_cancel_does_not_cut_the_continues_put_back(monkeypatch
     task = asyncio.ensure_future(mod.api_spawn_continue(req))
     await gate.reached()
     task.cancel()  # the second cancel, while the put-back runs
+    for _ in range(20):  # loop turns, no clock: a cut put-back would end the task here
+        await asyncio.sleep(0)
+    assert not task.done(), "the handler returned before its put-back landed"
     gate.release.set()
     with contextlib.suppress(asyncio.CancelledError):
         await asyncio.wait_for(task, _WAIT)
@@ -177,22 +180,40 @@ async def test_a_grant_answers_the_workers_question(recs):
 
 
 @pytest.mark.asyncio
-async def test_a_lost_answer_is_written_by_the_next_grant_call(recs, monkeypatch):
-    """A cancel or a crash between the record write and the answer reads as this."""
+async def test_a_lost_answer_is_not_written_by_the_next_grant_call(recs, monkeypatch):
+    """G3 (r35b check): a repeat call answers ``already_granted`` and writes no decide, so
+    a question the worker asked since is not read as answered by it."""
     item_id = _asked()
-    real = wl.apply_conductor_action
     with monkeypatch.context() as lost:
         lost.setattr(wl, "apply_conductor_action", _refuse_write)
         status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
     assert status == 200 and "not recorded" in body["note"], body
     assert recs.by_key[WORKER_KEY].mcp_granted == ("slack",) and not _answered(item_id)
-    assert wl.apply_conductor_action is real
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="a newer ask")
+    decision = wl.read_work_item(CONDUCTOR, item_id).decision
 
     status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
 
     assert status == 200 and body["already_granted"] == ["slack"] and "note" not in body, body
-    assert _answered(item_id)
-    assert "Granted MCP servers: slack" in wl.read_work_item(CONDUCTOR, item_id).decision
+    assert not _answered(item_id)
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == decision
+
+
+@pytest.mark.asyncio
+async def test_a_raise_out_of_the_answer_keeps_the_grant_and_says_so(recs, monkeypatch):
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
+
+    async def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("answer path broke")
+
+    monkeypatch.setattr(grant_routes, "record_decision", boom)
+    item_id = _asked()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert status == 200 and body["servers_added"] == ["slack"], body
+    assert "not recorded" in body["note"] and "answer path broke" in body["note"], body
+    assert recs.by_key[WORKER_KEY].mcp_granted == ("slack",) and not _answered(item_id)
 
 
 @pytest.mark.asyncio
