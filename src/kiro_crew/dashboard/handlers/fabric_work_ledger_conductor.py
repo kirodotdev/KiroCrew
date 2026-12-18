@@ -150,38 +150,6 @@ async def _batch_record(
     return refusal.status, payload
 
 
-#: Main's refusal of an unrecorded write (``work_ledger_recording._refuse_unrecorded``):
-#: this code and, for a retry, the words only the put-back one carries.
-_UNDONE_CODE, _UNDONE_MARK = "crew_log_unrecorded", "has been undone"
-
-
-async def _record_retrying(
-    state: DashboardState, key: str, body: dict[str, Any], **kwargs: Any
-) -> tuple[int, dict[str, Any]]:
-    """:func:`_batch_record`, again after a refusal that put the write back (5 tries).
-
-    A bind first reads the item: bound to this worker means it landed, so it is never
-    written twice. Another refusal, or "could not be undone", is answered as it came.
-    """
-    from kiro_crew.dashboard import work_dispatch_batch as batch
-
-    for delay in (*batch.RETRY_DELAYS, None):
-        status, payload = await _batch_record(state, key, body, **kwargs)
-        undone = _UNDONE_MARK in str(payload.get("error")) and payload.get("code") == _UNDONE_CODE
-        if status == 200 or not (undone or payload.get("code") == "already_bound"):
-            break
-        if body.get("action") == "bind":
-            item = await asyncio.to_thread(
-                work_ledger.read_work_item, session_ledger.ledger_key(key), str(body.get("item_id"))
-            )
-            worker = session_ledger.ledger_key(str(body.get("worker_session_key")))
-            if item is not None and item.worker_session_key == worker:
-                return 200, {}
-        if delay is None or not undone or not await batch.pause(delay):
-            break
-    return status, payload
-
-
 def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -> tuple[Any, Any]:
     """``(write, bind)`` for a batch's starts: *key*'s own record writes and bind checks.
 
@@ -194,9 +162,7 @@ def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -
     async def _write(action: str, fields: dict[str, Any]) -> str:
         body = {"action": action, **fields}
         try:
-            status, payload = await _record_retrying(
-                state, key, body, attested_caller=attested_caller
-            )
+            status, payload = await _batch_record(state, key, body, attested_caller=attested_caller)
         except Exception as exc:  # noqa: BLE001 - a failing board must not end the caller's loop
             status, payload = 0, {"error": batch._say(exc)}
         if status == 200:
@@ -300,15 +266,6 @@ def batch_item_unstarted(key: str, item_id: str, *, strict: bool = False) -> boo
         and not item.worker_session_key
         and not item.retired_bindings
     )
-
-
-def batch_item_bound_to(key: str, item_id: str, worker: str) -> bool | None:
-    """Whether *item_id* is bound to *worker*; ``None`` when it cannot be read. BLOCKING."""
-    try:
-        item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id, strict=True)
-    except (WorkLedgerError, OSError):
-        return None
-    return item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
 
 
 def _landed(key: str, item_id: str) -> bool | None:
@@ -427,7 +384,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         spec: dict[str, Any] = planned
         preset = PRESET_ITEM_ID.set(minted[index])
         try:
-            status, payload = await _record_retrying(
+            status, payload = await _batch_record(
                 state,
                 key,
                 {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},

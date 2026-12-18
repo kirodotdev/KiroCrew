@@ -772,11 +772,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   nothing on it; the route's `retry_unbound` does not read it.
   A board the pass would neither start an item on nor owe a decide is skipped first
   (`retry_unbound_as(..., dry_run=True)`): no gate asked, no audit row, no log line.
-  A batch write (a create, bind or decide) that main refused as `crew_log_unrecorded`
-  with "has been undone" is tried again, five tries in 7.5 s, none once the gateway is
-  stopping (`fabric_work_ledger_conductor._record_retrying`); "could not be undone" and
-  every other code are not. A bind first reads the item: bound to its worker means it
-  landed, so it is neither written nor seeded twice. When the bind is still refused the
+  Each batch write (a create, bind or decide) is tried once. When the bind is refused the
   opened session is closed (a close that fails is named) and one checked decide says why;
   a seed that was not delivered, with no setup report landed, ends in a decide too. A
   decide that is refused as well, or raises (a failing board volume), leaves its text in

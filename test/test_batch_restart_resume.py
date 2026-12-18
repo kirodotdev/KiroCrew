@@ -673,7 +673,7 @@ def test_a_decide_that_raises_keeps_its_reason_and_the_queue_goes_on(monkeypatch
         raise OSError("board volume failing")
 
     gateway.on_create = fails_first
-    monkeypatch.setattr(batch_fabric, "_record_retrying", raising)
+    monkeypatch.setattr(batch_fabric, "_batch_record", raising)
     writes.write, writes.bind = batch_fabric._batch_writers(SimpleNamespace(), CONDUCTOR)
     batch.STARTS.failed.clear()
     try:
@@ -695,7 +695,7 @@ def test_a_writer_that_raises_ends_neither_restart_loop(monkeypatch) -> None:
         raise OSError("board volume failing")
 
     audits: list[str] = []
-    monkeypatch.setattr(batch_fabric, "_record_retrying", raising)
+    monkeypatch.setattr(batch_fabric, "_batch_record", raising)
     monkeypatch.setattr(routes, "_audit", lambda key, op, outcome, **_k: audits.append(outcome))
     batch.STARTS.failed.clear()
     try:

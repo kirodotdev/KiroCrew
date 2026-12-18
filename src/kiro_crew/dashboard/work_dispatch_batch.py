@@ -399,19 +399,6 @@ def unfinished(
     return {"unfinished_total": len(kept), "unfinished": named} if kept else {}
 
 
-#: Waits between the tries of a refused-and-undone write: 5 tries in 7.5 s.
-RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0)
-_sleep = asyncio.sleep
-
-
-async def pause(secs: float) -> bool:
-    """Wait *secs* in slices; ``False`` as soon as the gateway is stopping."""
-    while secs > 0 and not _stopping():
-        await _sleep(min(secs, 0.25))
-        secs -= 0.25
-    return not _stopping()
-
-
 #: The running start tasks, held so the loop does not drop one mid-batch.
 _TASKS: set["asyncio.Task[None]"] = set()
 
@@ -671,17 +658,8 @@ async def _start_one(
         return
     try:
         why = await bind(item_id, worker)
-    except Exception as exc:  # noqa: BLE001 - what landed is read below
+    except Exception as exc:  # noqa: BLE001 - written on the item
         why = _say(exc)
-    # A bind answered as refused (or raised) may still have landed: then it is started.
-    bound: bool | None = False
-    if why:
-        bound = await asyncio.to_thread(fabric.batch_item_bound_to, key, item_id, worker)
-    if bound is None:  # not known: the session is left as it is, and the decide says so
-        why += f"; whether it landed could not be read, so its session {worker} is left open"
-        await write("decide", {"item_id": item_id, "decision": f"work_dispatch bind: {why}"})
-        return
-    why = "" if bound else why
     if why:
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
         try:
