@@ -1347,9 +1347,11 @@ class TestWindowsTeardownOffLoop:
     def test_kill_process_tree_is_offloaded(self) -> None:
         import inspect
 
-        from kiro_crew import mcp_discovery
+        from kiro_crew import mcp_discovery, mcp_discovery_probe
 
-        src = inspect.getsource(mcp_discovery.probe_server)
+        src = inspect.getsource(mcp_discovery.probe_server) + inspect.getsource(
+            mcp_discovery_probe._reap_windows_tree
+        )
         assert "kill_process_tree" in src, "teardown moved -- retarget this guard"
         # Every kill_process_tree call in the probe path must be wrapped.
         for line in src.splitlines():
@@ -1452,3 +1454,58 @@ class TestWindowsProbeReapLogging:
         assert any(
             r.exc_info is not None for r in failed
         ), "genuine reap failure must retain a traceback"
+
+
+class TestWindowsProbeReapOrder:
+    """A probe that will not stop on stdin close has its tree walked while the root lives.
+
+    ``proc.kill()`` ends only the root on Windows, and ``taskkill /T`` walks down from
+    a live root, so a reap that runs after the kill finds nothing and the server the
+    launcher started keeps running (#52426). Driven on this POSIX host by flipping
+    ``IS_WINDOWS``/``IS_POSIX`` and recording the calls; no process is signaled.
+    """
+
+    async def _run(self, monkeypatch, *, stops_on_stdin_close: bool) -> list[str]:
+        from kiro_crew import mcp_discovery
+
+        for mod in (platform_compat, mcp_discovery.platform_compat):
+            monkeypatch.setattr(mod, "IS_WINDOWS", True)
+            monkeypatch.setattr(mod, "IS_POSIX", False)
+        calls: list[str] = []
+        proc = TestWindowsProbeReapLogging()._make_mock_proc(pid=4242)
+
+        def _reap(pid: int, _sig: int) -> None:
+            calls.append(f"tree:{pid}" if proc.returncode is None else "tree:root-gone")
+
+        def _kill() -> None:
+            calls.append("kill")
+            proc.returncode = 1
+
+        async def _wait() -> int:
+            if proc.stdin.close.called and not stops_on_stdin_close and "kill" not in calls:
+                raise asyncio.TimeoutError
+            return 0
+
+        proc.kill = MagicMock(side_effect=_kill)
+        proc.wait = AsyncMock(side_effect=_wait)
+        monkeypatch.setattr(mcp_discovery.platform_compat, "kill_process_tree", _reap)
+        server = McpServerInfo(name="win-order", command="echo")
+        with (
+            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
+            patch("kiro_crew.mcp_discovery.shutil.which", return_value="C:\\echo.exe"),
+        ):
+            await probe_server(server)
+        return calls
+
+    @pytest.mark.asyncio
+    async def test_a_probe_that_ignores_stdin_close_is_reaped_before_the_kill(
+        self, monkeypatch
+    ) -> None:
+        # One taskkill, against the live root, then the root kill; no second reap.
+        assert await self._run(monkeypatch, stops_on_stdin_close=False) == ["tree:4242", "kill"]
+
+    @pytest.mark.asyncio
+    async def test_a_probe_that_stops_on_stdin_close_is_still_reaped_once(
+        self, monkeypatch
+    ) -> None:
+        assert await self._run(monkeypatch, stops_on_stdin_close=True) == ["tree:4242"]
