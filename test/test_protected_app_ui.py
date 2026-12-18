@@ -409,6 +409,29 @@ async def test_a_failed_ui_copy_still_answers_the_committed_registration(app_hom
     assert body["code"] == "app_ui_copy_failed"
 
 
+def test_a_script_under_a_contained_directory_link_is_copied(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "build").mkdir(parents=True)
+    (ui / "build" / "index.mjs").write_bytes(INSTALLED)
+    make_dir_link(ui / "dist", ui / "build")
+    make_dir_link(ui / "build" / "loop", ui)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "leak.mjs").write_bytes(CHANGED)
+    make_dir_link(ui / "escape", outside)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "dist" / "index.mjs").read_bytes() == INSTALLED
+    assert (dest / "build" / "index.mjs").read_bytes() == INSTALLED
+    assert not (dest / "escape").exists()
+    assert not (dest / "build" / "loop").exists()
+
+
 @pytest.mark.asyncio
 async def test_a_linked_app_folder_is_not_copied_on_registration(tmp_path, app_home):
     """A link at ``apps/<name>`` resolves ``ui`` and its container the same way, so the

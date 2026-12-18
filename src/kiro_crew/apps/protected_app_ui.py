@@ -101,12 +101,13 @@ def _inside(path: str, root: Path) -> bool:
 def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = False) -> None:
     """Copy every regular script file under *src_root* into *dest_root*.
 
-    Links are never followed, at a file or a directory, so nothing outside the tree
-    is read. *allow_hardlinks* is for the source an owner installs from, which the
-    install copies whatever its link count; an app's own folder never gets it, since
-    a hard link there could stand for a file outside the tree. shortcut: a script
-    reached only through an in-tree directory link is not copied, so it is not
-    served; follow contained links if an app ever needs one.
+    A file link is never followed. A directory link is followed only when it
+    resolves inside the tree and to a directory not yet walked, so a link that
+    escapes the tree or loops back is skipped and nothing outside is read. A script
+    reached through a followed directory link is copied at the path it is asked for.
+    *allow_hardlinks* is for the source an owner installs from, which the install
+    copies whatever its link count; an app's own folder never gets it, since a hard
+    link there could stand for a file outside the tree.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
@@ -118,16 +119,23 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     # The facade, not the owner: only the manager family imports its owners.
     from kiro_crew.apps.manager import _COPY_IGNORE, _DEPS_STAGING_SWEEP_RE
 
+    walked: set[str] = set()
+
     def _skipped_dir(dir_path: str, name: str) -> bool:
         # The same names an install leaves out of the app tree (build inputs,
-        # dependency trees, VCS data), and every link or junction.
-        return (
-            name in _COPY_IGNORE
-            or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
-            or is_link_or_junction(Path(dir_path) / name)
-        )
+        # dependency trees, VCS data).
+        if name in _COPY_IGNORE or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None:
+            return True
+        path = Path(dir_path) / name
+        if not is_link_or_junction(path):
+            return False
+        # A link or junction is followed only to a directory inside the tree that
+        # has not been walked yet, which also stops a loop.
+        real = os.path.realpath(path)
+        return not _inside(real, kernel_root) or real in walked
 
-    for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=False):
+    for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=True):
+        walked.add(os.path.realpath(dir_path))
         # A Windows junction is not a symlink to os.walk, so it is pruned by name.
         dirs[:] = [d for d in dirs if not _skipped_dir(dir_path, d)]
         rel_dir = Path(dir_path).relative_to(src_root)
