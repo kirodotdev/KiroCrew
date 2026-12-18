@@ -40,16 +40,41 @@ def kiro_cli_update_step(
     the manager's folder. Any other copy updates itself, run by its full path, the
     command on a line of its own. *windows* defaults to this host; *then* is what the
     person does after it. Blocking: reads the real path.
+
+    The sources, in the order they are checked:
+
+    * the desktop app's own copy: update the app;
+    * a Homebrew cask, its Caskroom folder or the ``Kiro CLI.app`` it puts in
+      ``/Applications``: ``brew upgrade --cask kiro-cli``;
+    * Toolbox, ``~/.toolbox`` or Windows ``%LOCALAPPDATA%\\Toolbox``:
+      ``toolbox update kiro-cli``;
+    * a Linux package, a real path under ``/usr/bin`` or ``/usr/lib`` (the Ubuntu
+      ``.deb`` or the RPM repository): its package manager, named, no command;
+    * any other copy on Windows: its own ``update``, through ``powershell.exe``;
+    * any other copy elsewhere: its own ``update``, by its quoted path.
     """
     if windows is None:
         windows = _ON_WINDOWS
     if is_bundled_kiro_cli(binary, environ):
         return "To update that copy, update the Kiro Crew app, then restart it."
-    real = os.path.realpath(binary).replace("\\", "/").lower()
-    if "/caskroom/" in real or (".app/" in real and _kiro_cli_cask_installed()):
+    real = _normalized(os.path.realpath(binary))
+    if "/caskroom/" in real or (
+        # A cask's app lands in the system Applications folder; one a person
+        # copied into their own ``~/Applications`` is not the cask's.
+        real.startswith("/applications/")
+        and ".app/" in real
+        and _kiro_cli_cask_installed()
+    ):
         command = "brew upgrade --cask kiro-cli"
-    elif "/.toolbox/" in real:
+    elif _in_toolbox(real, windows=windows):
         command = "toolbox update kiro-cli"
+    elif not windows and real.startswith(("/usr/bin/", "/usr/lib/")):
+        # A package owns this file and only root may write it; its own update
+        # would fail or bypass the package. No command: it would need sudo.
+        return (
+            "To update that copy, upgrade its kiro-cli package (dnf, or a new .deb "
+            f"with dpkg), then {then}."
+        )
     elif windows:
         # The call operator runs a quoted path in PowerShell; the powershell.exe
         # wrapper lets the same line run from cmd.exe (``kiro_cli_bundle.login_commands``).
@@ -59,6 +84,32 @@ def kiro_cli_update_step(
     else:
         command = f"{shlex.quote(binary)} update"
     return f"To update that copy, run this, then {then}:\n{command}"
+
+
+def _normalized(path: str) -> str:
+    """*path* with forward slashes, lower-cased, for folder-name matching."""
+    return path.replace("\\", "/").lower()
+
+
+def _in_toolbox(real: str, *, windows: bool) -> bool:
+    """Whether the normalized *real* path is inside a Toolbox root.
+
+    POSIX Toolbox lives in ``~/.toolbox``; Windows Toolbox in
+    ``%LOCALAPPDATA%\\Toolbox`` (``env._windows_toolbox_root``), whose default
+    spelling ``AppData/Local/Toolbox`` is also matched for any account.
+    """
+    if "/.toolbox/" in real:
+        return True
+    if not windows:
+        return False
+    if "/appdata/local/toolbox/" in real:
+        return True
+    from kiro_crew.env import _windows_toolbox_root  # noqa: PLC0415
+
+    root = _windows_toolbox_root(os.path.expanduser("~"), None)
+    if not root:
+        return False
+    return real.startswith(_normalized(os.path.realpath(root)).rstrip("/") + "/")
 
 
 def _kiro_cli_cask_installed() -> bool:
