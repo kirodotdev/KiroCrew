@@ -161,8 +161,14 @@ Seven decisions:
   issues a credential with audience
   `kirocrew-connected-computer`, bound to the gateway id, the device, its
   install fingerprint and the device record's credential generation, for 20 h
-  (`CREDENTIAL_TTL_SECS`). Every dashboard path refuses it. Disconnect, Remove
-  and a local Off bump the generation and end the socket.
+  (`CREDENTIAL_TTL_SECS`). Every dashboard path refuses it. Disconnect and Remove
+  bump the generation and end the socket. A local Off stops sharing at once:
+  `LocalController.off()` (`connected_computers/controller.py`) moves only the
+  local `off_generation` and revokes the local grants (`local_store.revoke_all`,
+  which queues the gateway revoke), stops the connectors, and drains the queued
+  revoke in the background. The gateway advances
+  the device's credential generation only when it processes that revoke, so
+  while the gateway is unreachable the old credential is not yet revoked there.
 - **The local side is on main for Linux.** The connector, grant store and SSH
   enrollment (`kirocrew connected-computer enroll --stdin`) landed with
   [#39409](https://github.com/kirodotdev/KiroCrew/pull/39409)
