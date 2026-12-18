@@ -705,7 +705,8 @@ def test_two_registers_that_differ_only_in_their_agent_get_two_copies() -> None:
     a = http_front._per_chat_keys("browser", _register("agent-a"), launch)
     b = http_front._per_chat_keys("browser", _register("agent-b"), launch)
     assert a[0] != b[0]
-    assert a[1] == b[1]
+    # Nor a record: each agent's copy starts with its own declared env, secrets included.
+    assert a[1] != b[1]
     assert a[0] == http_front._per_chat_keys("browser", _register("agent-a"), launch)[0]
 
 

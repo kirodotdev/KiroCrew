@@ -217,7 +217,7 @@ def test_the_launch_carries_the_agent_environment_as_a_digest_only() -> None:
     )
     wire = per_chat_copy.launch_wire(record, "/work/a", "dashboard:chat-a")
     digest = wire[per_chat_copy.AGENT_ENV_FIELD]
-    assert digest == hashing.hash_effective_env({"INDEX": "value-1"})
+    assert digest == hashing.hash_declared_env({"INDEX": "value-1"})
     assert "INDEX" not in digest and "value-1" not in digest
     no_agent_env = dict(record.__dict__, agent_env={})
     assert (
@@ -228,8 +228,9 @@ def test_the_launch_carries_the_agent_environment_as_a_digest_only() -> None:
     )
 
 
-def test_a_grant_without_the_field_reads_as_no_agent_environment_and_keeps_its_key() -> None:
-    """A daemon and a gateway one release apart: no field, no failure, today's key."""
+def test_a_grant_without_the_field_reads_as_no_agent_environment() -> None:
+    """A daemon and a gateway one release apart: no field, no failure, the key of an
+    empty agent environment (records are gatewayd's memory only, so none is lost)."""
     raw = _wire(work_dir="/work/a")
     raw.pop(per_chat_copy.AGENT_ENV_FIELD, None)
     launch = per_chat_copy.parse_launch(raw)
@@ -238,4 +239,68 @@ def test_a_grant_without_the_field_reads_as_no_agent_environment_and_keeps_its_k
     from kiro_crew.mcp_gateway import hazards
 
     identity = hazards.launch_identity("c" * 64, "e" * 64, "b")
-    assert record_key == per_chat_record.record_key("files", identity, "/work/a", "standard:True")
+    assert record_key == per_chat_record.record_key(
+        "files", f"{identity}::agent-a", "/work/a", "standard:True"
+    )
+
+
+@pytest.mark.parametrize("key", ["OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"])
+@pytest.mark.asyncio
+async def test_a_chat_whose_agent_env_differs_only_in_a_secret_is_not_answered_from_the_record(
+    record_dir: Path, key: str
+) -> None:
+    """The pool's env hash leaves rotating secrets out by design; the record key must not,
+    or a list one credential produced answers a chat started with another."""
+    first, _ = _agent_env_chat("dashboard:chat-a", {"INDEX": "same", key: "secret-a"})
+    per_chat_record.note_list(first.record_key, "resources/list", {}, _FOLDER_A)
+    copy, started = _agent_env_chat("dashboard:chat-b", {"INDEX": "same", key: "secret-b"})
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_the_same_secret_still_shares_the_record(record_dir: Path) -> None:
+    env = {"INDEX": "same", "OAUTH_TOKEN": "secret-a"}
+    first, _ = _agent_env_chat("dashboard:chat-a", env)
+    per_chat_record.note_list(first.record_key, "resources/list", {}, _FOLDER_A)
+    copy, started = _agent_env_chat("dashboard:chat-b", dict(env))
+    answer = await copy.answer_from_record(dict(_LIST))
+    assert answer is not None and answer["result"] == _FOLDER_A
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_of_another_declaring_agent_is_not_answered_from_the_record(
+    record_dir: Path,
+) -> None:
+    """A copy starts with its declaring agent's declared env, secrets included (the
+    private reader), and that env is not in the pool's hash: another agent's chat gets
+    its own copy's lists."""
+    _recorded_by_a_copy_in("/work/a")
+    launch = per_chat_copy.parse_launch(
+        _wire("standard", work_dir="/work/a", scope_owner="dashboard:chat-b")
+    )
+    assert launch is not None
+    other = dict(_REGISTER, agent_name="agent-b")
+    copy_key, record_key, _ = http_front._per_chat_keys("files", other, launch)
+    started: list[str] = []
+    copy = http_per_chat.copy_for(copy_key, "files", record_key, lambda: started.append("b"))
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+def test_a_secret_value_is_never_in_the_launch_or_the_key_in_clear() -> None:
+    record = child_spawn_record.ChildSpawnRecord(
+        wrap_kwargs=_wire()["wrap"],
+        background_scope=True,
+        scoped=True,
+        rlimit_profile="session-host",
+        env={},
+        agent_env={"OAUTH_TOKEN": "tok-value-1"},
+    )
+    wire = per_chat_copy.launch_wire(record, "/work/a", "dashboard:chat-a")
+    launch = per_chat_copy.parse_launch(wire)
+    assert launch is not None
+    _copy, record_key, _ = http_front._per_chat_keys("files", dict(_REGISTER), launch)
+    assert "tok-value-1" not in wire[per_chat_copy.AGENT_ENV_FIELD]
+    assert "tok-value-1" not in record_key and "tok-value-1" not in repr(launch)
