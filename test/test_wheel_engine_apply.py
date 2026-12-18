@@ -5,6 +5,7 @@ build's guards and verification, and the orchestration with the heavy steps stub
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from wheel_engine_helpers import (
 from kiro_crew.platform import wheel_engine, wheel_engine_platform
 from kiro_crew.platform.wheel_engine import ManagedVenvLayout, WheelUpdateError, promote
 from kiro_crew.platform_compat import IS_POSIX
+from kiro_crew.release_channel import distribution_name
 
 # The engine is POSIX-only by construction: cli.sh is a POSIX installer, and
 # running_from_managed_venv() answers False on Windows, so no production path
@@ -475,6 +477,102 @@ class TestApplyWheelUpdateOrchestration:
         assert repointed == [True], "the launcher handoff must be completed"
         assert calls == [], "recovery must NOT re-fetch, re-download, or rebuild"
         assert not (promoted / wheel_engine._SHADOW_SENTINEL).exists()
+
+    def _promoted_9_9_9(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, has_sdk: bool
+    ) -> tuple[ManagedVenvLayout, list[str]]:
+        """9.9.9 promoted by the unattended update, whose own metadata pins lark-oapi
+        for `feishu`, while the running tree, the legacy venv, carries `feishu`."""
+        layout, calls = self._wire(monkeypatch, tmp_path)
+        running = layout.legacy / "bin" / "python3"
+        running.write_text("", encoding="utf-8")
+        running.chmod(0o755)
+        promoted = layout.versioned_tree("9.9.9")
+        (promoted / "bin").mkdir(parents=True)
+        (promoted / "pyvenv.cfg").write_text("")
+        (promoted / "bin" / "python3").write_text("")
+        (promoted / "bin" / "python3").chmod(0o755)
+        site = promoted / "lib" / "python3.12" / "site-packages"
+        installed = {distribution_name(): ('lark-oapi<2,>=1.4; extra == "feishu"', "aiohttp>=3")}
+        if has_sdk:
+            installed["lark-oapi"] = ()
+        for name, requires in installed.items():
+            info = site / f"{name.replace('-', '_')}-9.9.9.dist-info"
+            info.mkdir(parents=True)
+            lines = "".join(f"Requires-Dist: {r}\n" for r in requires)
+            (info / "METADATA").write_text(
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: 9.9.9\n{lines}", encoding="utf-8"
+            )
+        os.symlink(str(promoted.resolve()), str(layout.stable_link))
+        monkeypatch.setattr(wheel_engine, "_carried_extras", lambda: ("feishu",))
+        return layout, calls
+
+    def _rebuild(
+        self, monkeypatch: pytest.MonkeyPatch, calls: list[str], error: str = ""
+    ) -> list[object]:
+        """A build that replaces the tree at its name, as the real one does, and
+        records the extras it is handed; *error* fails it after the venv exists."""
+        extras: list[object] = []
+
+        def build(wheel: Path, shadow: Path, *_args: object, **kwargs: object) -> None:
+            calls.append("build")
+            extras.append(kwargs.get("extras"))
+            shutil.rmtree(shadow)
+            (shadow / "bin").mkdir(parents=True)
+            (shadow / "pyvenv.cfg").write_text("")
+            (shadow / wheel_engine._SHADOW_SENTINEL).write_text("")
+            if error:
+                raise WheelUpdateError(error)
+
+        monkeypatch.setattr(wheel_engine, "build_shadow_venv", build)
+        return extras
+
+    @pytest.mark.parametrize("has_sdk", [False, True], ids=["sdk-missing", "sdk-present"])
+    def test_an_already_promoted_tree_lacking_a_carried_extra_is_built_again(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_sdk: bool
+    ) -> None:
+        """The unattended update promoted 9.9.9 before lark-oapi reached the running
+        tree, so the update builds 9.9.9 again with `feishu`. A promoted tree that has
+        the SDK only gets the launcher handoff."""
+        layout, calls = self._promoted_9_9_9(monkeypatch, tmp_path, has_sdk=has_sdk)
+        extras = self._rebuild(monkeypatch, calls)
+        promoted = layout.versioned_tree("9.9.9")
+
+        result = self._apply()
+
+        assert result == promoted
+        assert layout.stable_link.resolve(strict=True) == promoted.resolve()
+        assert calls == ([] if has_sdk else ["manifest", "download", "build", "verify"])
+        assert extras == ([] if has_sdk else [("feishu",)])
+
+    @pytest.mark.parametrize(
+        ("refused", "error"),
+        [
+            (True, "updates on this host follow the lts channel"),
+            (False, "pip install into the shadow venv exited 1"),
+        ],
+        ids=["refused", "pip"],
+    )
+    def test_a_failed_update_of_a_promoted_tree_leaves_the_running_tree_the_restart_target(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refused: bool, error: str
+    ) -> None:
+        """Installing 9.9.9 again fails, at the channel pin before anything is fetched or
+        in pip: a restart starts the running tree, not a 9.9.9 that lacks lark-oapi."""
+        layout, calls = self._promoted_9_9_9(monkeypatch, tmp_path, has_sdk=False)
+
+        def refuse(channel: str) -> None:
+            raise WheelUpdateError(error)
+
+        if refused:
+            monkeypatch.setattr(wheel_engine, "check_policy_channel", refuse)
+        else:
+            self._rebuild(monkeypatch, calls, error=error)
+
+        with pytest.raises(WheelUpdateError, match=error):
+            self._apply()
+
+        assert calls == ([] if refused else ["manifest", "download", "build"])
+        assert layout.stable_link.resolve(strict=True) == layout.legacy.resolve()
 
     def test_a_dangling_stable_link_is_rebuilt_not_reported_promoted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

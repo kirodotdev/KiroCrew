@@ -2533,7 +2533,17 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
    The shadow tree is installed with every optional extra the running tree has
    (each `kiro_crew.extras.REQUIREMENTS` entry whose distributions are all
    installed, as `<wheel>[extra,...]` in the one pip command); a carried extra
-   that cannot be installed fails the update. Once the tree is promoted,
+   that cannot be installed fails the update. An update that finds its release
+   already promoted (the unattended update built it earlier, before an extra
+   reached the running tree) and that tree lacking a package a carried extra
+   needs (`wheel_engine_extras.missing_from_tree`, read off that tree's own pins)
+   rebuilds that release like any update, with the carried extras in the one pip
+   command, after pointing the stable link back at the running tree before
+   anything else that update does, so a failed update leaves the running tree as
+   the restart target and
+   `wheel_apply.run_wheel_apply` drops the staged note (`update_restart_ready`
+   `staged`) once `wheel_apply.restart_reaches` is false for its version.
+   Once the tree is promoted,
    `release_apply._apply_wheel` names, as a `Note:` progress line and a log
    warning, every top-level distribution of the running tree the new one lacks
    (`kiro_crew.extras.uncarried_note`), with a `pip install` command for the
