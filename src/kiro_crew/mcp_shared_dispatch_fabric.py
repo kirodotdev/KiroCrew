@@ -44,9 +44,9 @@ FABRIC_HELD_ARGS_BYTES_MAX = 2 * mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES
 
 
 def _size(held: Any) -> int:
-    """Wire bytes as an int from 0 to a frame; a carried frame keeps a client's own value."""
+    """Wire bytes, an int from 0 to a frame and its header; a carried frame keeps a client's."""
     ok = type(held) is int and held >= 0
-    return min(held, mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES) if ok else 0
+    return min(held, mcp_shared_wire.MAX_CONTENT_LENGTH_BYTES + 1024) if ok else 0
 
 
 class _Counted:

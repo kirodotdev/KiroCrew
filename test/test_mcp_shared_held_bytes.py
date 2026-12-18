@@ -359,13 +359,14 @@ _SPELLED = [
     ("12", 0),
     (-(10**6), 0),
     (True, 0),
-    (10**30, MAX_CONTENT_LENGTH_BYTES),
+    (10**30, MAX_CONTENT_LENGTH_BYTES + 1024),
+    (MAX_CONTENT_LENGTH_BYTES + 28, MAX_CONTENT_LENGTH_BYTES + 28),  # a full body's own header
     (600, 600),
 ]
 
 
 @pytest.mark.parametrize(
-    ("spelled", "counted"), _SPELLED, ids=["str", "neg", "bool", "huge", "int"]
+    ("spelled", "counted"), _SPELLED, ids=["str", "neg", "bool", "huge", "full", "int"]
 )
 def test_a_size_the_client_spelled_counts_as_a_bounded_int(f, spelled, counted):
     """A frame the reader never sized (one carried from before the loop) keeps the
