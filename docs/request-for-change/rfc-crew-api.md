@@ -399,7 +399,7 @@ The rule has three parts:
 | Other tool types | 400 `unsupported_tool_type` |
 | `tool_choice` | `auto` or `none`; any other value is 400 |
 | `store` | Only `true`; `false` is 400. Conversations always live in the user's Kiro Crew |
-| `text.format` | `text` in phase 1; `json_schema` in phase 2, when the agent reports `structured_output`. A reply that does not match the schema fails the turn with `error.code` `structured_output_invalid` |
+| `text.format` | `text` in phase 1; `json_schema` in phase 2, when the agent reports `structured_output`. Proposed amendment, 2026-12-18, in place of a failed turn with `structured_output_invalid`: the gateway does not rely on the reply's text. It gives the turn's session one tool, `submit_result`, whose input schema is the request's schema, and the prompt tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, an app's turn included: it only hands the result to this turn, so it is the one exception to "every tool call waits for the owner", for that tool on that turn alone. The answer's `output_text` is the last matching arguments, as JSON, each string redacted as reply text is (a result whose redaction would change a property name or break the schema is answered as the tool's error); the reply's own text is not sent. A turn that ends without a result is asked once more; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output. A schema outside the subset the gateway checks (at most 5 levels and 100 properties, and at most 64 KiB of schema and description together, a proposed limit; `oneOf`, `anyOf`, `$ref` and other keywords it cannot check) is 400 `invalid_request` |
 | `reasoning.summary` | Phase 2, off by default. Summaries only, never the raw reasoning |
 | `prompt` | 400 `unsupported_parameter`. It points to a prompt template stored at OpenAI, which Kiro Crew cannot fetch |
 | `include`, `truncation`, `service_tier`, `user`, `parallel_tool_calls`, `max_tool_calls`, `top_logprobs`, and other OpenAI fields the server does not know | Accepted and ignored; listed in `crew.ignored_parameters` |
@@ -602,8 +602,9 @@ client turns the retry off or handles them itself:
 
 Two results are not HTTP errors:
 
-- `structured_output_invalid` is the reason on a turn's result. The request returns 200 and the
-  Response object has `status: failed`.
+- `output_schema_mismatch` is the reason on a turn's result (proposed amendment, 2026-12-18, in
+  place of `structured_output_invalid`): a `json_schema` turn that gave no result that matches its
+  schema. The request returns 200 and the Response object has `status: incomplete`.
 - A tool an app installed into the user's Kiro Crew can be removed, revoked by the app's site or
   paused. The MCP proxy then answers the tool call with a tool result that has `isError: true` and
   the same `type` and `code` pair: `tools_removed`, `tools_revoked_by_app`, `grant_paused` or
