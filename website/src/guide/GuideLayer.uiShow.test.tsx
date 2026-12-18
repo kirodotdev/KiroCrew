@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { useState, type ReactNode } from 'react'
 import { server } from '../../integration/mocks/server'
@@ -27,6 +27,7 @@ import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard
 import { GUIDE_PENDING_QUERY_KEY, type Guide, type GuideAction } from '../api/guide'
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
+import { i18next } from '../i18n/all'
 import { GuideProvider } from './GuideContext'
 import { loadGuideEngine } from './guideEngineLoader'
 import { dropSelection, reportSelection, useGuideGate, useGuidePredicate, useGuideSelection } from './guidePredicates'
@@ -135,16 +136,18 @@ function freezeClock() {
 const writes = (path: string) => calls.filter(c => c.path === path)
 
 /** A UI-location control (`data-ui-location`) with a real-looking box. */
-function LocTarget({ id, testId, onClick, rect = { top: 200, left: 40, width: 120, height: 28 } }: {
+function LocTarget({ id, testId, onClick, disabled, rect = { top: 200, left: 40, width: 120, height: 28 } }: {
   id: string
   testId?: string
   onClick?: () => void
+  disabled?: boolean
   rect?: { top: number; left: number; width: number; height: number }
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       data-testid={testId ?? `loc-${id}`} {...marks({ location: id }, (el) => {
         if (!el) return
         el.getBoundingClientRect = () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height, x: rect.left, y: rect.top, toJSON: () => ({}) }) as DOMRect
@@ -1054,6 +1057,105 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     } finally {
       for (const st of lasts) delete st.caution
     }
+  })
+
+  it('a tour stop with no note says only which place is highlighted, never "press it or Done"', async () => {
+    const bare = guide({ actions: [show('shell.focus-mode'), show('shell.notifications', BELL)] })
+    pending = [bare]
+    onWrite = () => claimed(bare)
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const label = i18nT('app.focus_mode')
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(L('step_tour_stop_here', { label })))
+    expect(screen.queryByText(L('step_ui_show_here', { label }))).toBeNull()
+    expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
+  })
+
+  it('reads the same in another language: the place by its translated name, the note, Next then Done', async () => {
+    const ZH_FOCUS = '这里可以隐藏聊天以外的一切。'
+    const ZH_BELL = '我做完的事会在这里告诉你。'
+    const zhTour = guide({ actions: [show('shell.focus-mode', ZH_FOCUS), show('shell.notifications', ZH_BELL)] })
+    await i18next.changeLanguage('zh-CN')
+    try {
+      pending = [zhTour]
+      let current = claimed(zhTour)
+      onWrite = (name) => {
+        if (name === 'progress') current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0, status: current.action_index >= 1 ? 'completed' : 'active' }
+        return current
+      }
+      renderGuide('/chat/slot-A', stops)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      expect((await screen.findByTestId('guide-step-text')).textContent).toBe(ZH_FOCUS)
+      const label = i18next.t('app.focus_mode')
+      expect(label).not.toBe('Focus mode')
+      expect(screen.getByText(label)).toBeTruthy()
+      expect(screen.queryByText(i18next.t('components.guideLayer.title_ui_show', { label }))).toBeNull()
+      expect(screen.queryByText(i18next.t('components.guideLayer.step_ui_show_here', { label }))).toBeNull()
+      expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.guideLayer.next'))
+      fireEvent.click(screen.getByTestId('guide-next'))
+      await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(ZH_BELL))
+      expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.meetCrewmatesFlow.done'))
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('a greyed tour stop says the control is disabled and keeps the note under it', async () => {
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', (
+      <>
+        <LocTarget id="shell.focus-mode" testId="focus" disabled rect={{ top: 20, left: 300, width: 28, height: 28 }} />
+        <LocTarget id="shell.notifications" testId="bell" rect={{ top: 20, left: 340, width: 28, height: 28 }} />
+      </>
+    ))
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    const label = i18nT('app.focus_mode')
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(L('step_target_disabled', { label })))
+    expect(screen.getByTestId('guide-step-note').textContent).toContain(FOCUS)
+  })
+
+  it('a Cancel pressed while a stop\'s report is in flight never opens the next stop\'s page', async () => {
+    // The next stop is on another page, so moving on would navigate.
+    const away = guide({ actions: [show('shell.focus-mode', FOCUS), show('apps.refresh-store', BELL)] })
+    pending = [away]
+    let current = claimed(away)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    onWrite = (name) => {
+      if (name === 'cancel') current = { ...current, revision: current.revision + 1, status: 'cancelled', owner_tab: null }
+      return current
+    }
+    server.use(http.post('/api/guide/progress', async ({ request }) => {
+      calls.push({ path: '/api/guide/progress', body: (await request.json()) as Record<string, unknown>, headers: request.headers })
+      await held
+      current = { ...current, revision: current.revision + 1, action_index: 1, step_index: 0 }
+      return HttpResponse.json({ guide: current })
+    }))
+    renderGuide('/chat/slot-A', stops)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    await screen.findByTestId('guide-step-text')
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1))
+    fireEvent.click(screen.getByText(L('cancel_guide')))
+    release()
+    await waitFor(() => expect(writes('/api/guide/cancel')).toHaveLength(1))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
+  })
+
+  it('a next stop on the page already open is entered in place, adding no history entry', async () => {
+    function KeyProbe() { return <div data-testid="loc-key">{useLocation().key}</div> }
+    pending = [tour()]
+    walk()
+    renderGuide('/chat/slot-A', <>{stops}<KeyProbe /></>)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect((await screen.findByTestId('guide-step-text')).textContent).toBe(FOCUS)
+    const key = screen.getByTestId('loc-key').textContent
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
+    expect(screen.getByTestId('loc-key').textContent).toBe(key)
+    expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
   })
 
   it('a one-stop guide keeps the one-off title and line, with the note under it', async () => {

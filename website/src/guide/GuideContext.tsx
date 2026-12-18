@@ -671,10 +671,29 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       // The human is back on the step's page: its action counts as entered.
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
       // A tour stop the person just finished (Next, or the place pressed)
-      // leads straight into the next stop: that press was the go-ahead.
+      // leads straight into the next stop: that press was the go-ahead. Not
+      // once they pressed Cancel while this report was in flight.
       if (outcome === 'observed' && next && next.status === 'active' && next.owner_tab === TAB_ID
-        && next.guide_id === g.guide_id && next.action_index > g.action_index && isGuideTour(v)) {
-        guardedLeave(() => enter(next))
+        && next.guide_id === g.guide_id && next.action_index > g.action_index && isGuideTour(v)
+        && !cancellingRef.current) {
+        const resolved = resolveGuideActions(next.actions, next.guide_id)
+        const action = resolved.ok ? resolved.actions[next.action_index] : null
+        const here = locationRef.current
+        const to = action ? action.enter.to({ pathname: here.pathname, search: here.search }) : null
+        if (to === `${here.pathname}${here.search}`) {
+          // Already on the stop's page: entered in place, with no navigation,
+          // so Back is not left with a copy of this page per stop.
+          setEntered(prev => new Set(prev).add(actionKey(next)))
+        } else {
+          guardedLeave(() => {
+            // Re-read at the go: a leave prompt may have held it while the
+            // person cancelled, or the guide moved on.
+            const now = viewRef.current?.guide
+            if (cancellingRef.current || !now || now.guide_id !== next.guide_id || now.action_index !== next.action_index
+              || now.status !== 'active' || now.owner_tab !== TAB_ID) return
+            enter(now)
+          })
+        }
       }
     }, (err) => {
       reportedRef.current.delete(key)

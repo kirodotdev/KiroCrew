@@ -4906,6 +4906,7 @@
       "step_target_disabled": "“{{label}}” vurgulandı, ancak şu anda soluk görünüyor: henüz yapabileceği bir şey yok. Kılavuzu kapatmak için Bitti'ye basın.",
       "step_ui_find_open": "Vurgulanan denetimi açın: “{{target}}” içindedir.",
       "step_ui_show_here": "“{{label}}” vurgulandı. Hazır olduğunuzda ona basın veya kılavuzu kapatmak için Bitti'ye basın.",
+      "step_tour_stop_here": "“{{label}}” vurgulandı.",
       "step_ui_show_here_in": "{{container}} için “{{label}}” vurgulandı. Hazır olduğunuzda ona basın ya da kılavuzu kapatmak için Bitti'ye basın.",
       "step_ui_show_open": "“{{target}}” öğesini göstermek için vurgulanan düğmeye basın.",
       "take_over": "Devral",

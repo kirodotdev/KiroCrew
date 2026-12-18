@@ -828,13 +828,14 @@ export function isFinalGuideStep(view: GuideView): boolean {
 /**
  * The offering agent's note for a tour's `ui.show` stop, shown in place of
  * the one-off "is highlighted, press it or Done" line, which reads wrong
- * beside Next. Null anywhere else, or when the stop has no note.
+ * beside Next. An empty string for a tour stop with no note (the card then
+ * says only which place is highlighted); null anywhere else.
  */
 export function tourStopNote(view: GuideView): string | null {
   if (!isGuideTour(view) || view.action?.id !== 'ui.show' || view.step?.complete.kind !== 'ack') return null
   if (view.guide.step_index !== view.action.steps.length - 1) return null
   const note = view.guide.actions[view.guide.action_index]?.note
-  return typeof note === 'string' && note.trim() ? note.trim() : null
+  return typeof note === 'string' ? note.trim() : ''
 }
 
 /**
@@ -961,6 +962,11 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   // being looked for, the status line below is the whole message.
   // A tour stop says only the agent's own line about the place.
   const tourNote = tourStopNote(view)
+  // Said as the step's line only while no other line takes that place (a
+  // wait, a confirm, a greyed control, a list of one, a fact blocker); then
+  // the note goes back under it as an aside, so it is never lost.
+  const otherLine = factBlocked || waiting || !!confirmKey || greyed || !!onlyItem
+  const tourLine = tourNote === null || otherLine ? null : tourNote || t('components.guideLayer.step_tour_stop_here', textVars)
   const claimsHighlight = !tourNote && (step.textKey === 'components.guideLayer.step_ui_show_here' || step.textKey === 'components.guideLayer.step_ui_show_here_in')
   return (
     <>
@@ -968,7 +974,7 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
         ? <FactBlocker step={step} verdict={verdict} />
         : looking && claimsHighlight ? null : (
           <p className="m-0" aria-live="polite" data-testid="guide-step-text">
-            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : tourNote ?? t(lineKey, textVars)}
+            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : tourLine ?? t(lineKey, textVars)}
           </p>
         )}
       {namedItem && (
@@ -992,7 +998,7 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
           so a one-step guide never stacks two "From" lines. A tour stop
           already says its note as the step's own line. */}
       {(() => {
-        if (tourNote) return null
+        if (tourLine !== null) return null
         const first = view.guide.action_index === 0 && view.guide.step_index === 0
         const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
         const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
