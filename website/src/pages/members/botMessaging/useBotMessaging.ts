@@ -12,16 +12,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
+import { useViewerIsNotOwner } from '../../../hooks/sharedCrew/useSharedCrew'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation, type ListenMode, type NewChannel } from './botMessagingApi'
 
-/** Whether bot messaging shows: its Feature Preview with MCP events on. */
+/** Whether bot messaging shows: its Feature Preview with MCP events on, and not
+ *  to a Shared Crew teammate, whom its routes refuse (`owner_only`). */
 export function useBotMessagingOn(): boolean {
   // It needs MCP events (`PREVIEW_REQUIRES`); a saved "on" without it stays hidden.
   const on = usePreviewFlag(PREVIEW_BOT_MESSAGING)
   const events = usePreviewFlag(PREVIEW_MCP_EVENTS)
-  return on && events
+  const { notOwner } = useViewerIsNotOwner()
+  return on && events && !notOwner
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────

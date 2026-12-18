@@ -8,6 +8,7 @@ import { render, screen, act, waitFor, cleanup, fireEvent, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
+import { api } from '../../../api/client'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { ChannelPane, NewChannelDialog } from './BotMessagingView'
@@ -406,6 +407,15 @@ describe('Bot messaging channel pane', () => {
     localStorage.removeItem(PREVIEW_MCP_EVENTS)
     renderIn(<Probe />)
     expect(open).toBeNull()
+  })
+
+  it('a Shared Crew teammate, whom the routes refuse, gets no bot messaging', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    act(() => { botMessagingView.openChannel('team') })
+    let open: string | null = 'unset'
+    function Probe() { open = useOpenChannel(); return null }
+    renderIn(<Probe />)
+    await waitFor(() => expect(open).toBeNull())
   })
 
   it('an Enter that commits an IME candidate does not send', async () => {
