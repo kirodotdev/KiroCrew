@@ -4,13 +4,9 @@
 // Exported for the test that holds `CredentialScan` equal to these patterns.
 export const CRED_PATTERNS: readonly RegExp[] = [
   /(?:AKIA|ASIA)[A-Z0-9]{16}/g,
-  // A quoted name's closing quote, JSON-escaped or not, may sit before the ':' or '='. A
-  // value opened by '"', "'" or an escaped '\"' ends at its close, escapes honoured, when
-  // a space, the end of the text, ',', '}' or ']' follows that close; any other value
-  // runs to the next space.
-  /(?:SecretAccessKey|aws_secret_access_key)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*(?:(?:"(?:[^\s"\\]|\\\S)*"|'(?:[^\s'\\]|\\\S)*'|\\"(?:\\\\(?:\\\S|[^\s\\"])|\\[^\s\\"]|[^\s\\"])*\\")(?=[\s,\]}]|$)|\S+)/gi,
-  /(?:SessionToken|aws_session_token)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*(?:(?:"(?:[^\s"\\]|\\\S)*"|'(?:[^\s'\\]|\\\S)*'|\\"(?:\\\\(?:\\\S|[^\s\\"])|\\[^\s\\"]|[^\s\\"])*\\")(?=[\s,\]}]|$)|\S+)/gi,
-  /(?:AccessKeyId|aws_access_key_id)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*(?:(?:"(?:[^\s"\\]|\\\S)*"|'(?:[^\s'\\]|\\\S)*'|\\"(?:\\\\(?:\\\S|[^\s\\"])|\\[^\s\\"]|[^\s\\"])*\\")(?=[\s,\]}]|$)|\S+)/gi,
+  /(?:SecretAccessKey|aws_secret_access_key)\s*[:=]\s*\S+/gi,
+  /(?:SessionToken|aws_session_token)\s*[:=]\s*\S+/gi,
+  /(?:AccessKeyId|aws_access_key_id)\s*[:=]\s*\S+/gi,
   /BEGIN\s(?:RSA|DSA|EC|OPENSSH)\sPRIVATE\sKEY/g,
   /xox[bpas]-[0-9a-zA-Z-]{10,}/g,
   // JWS (3 segments) and compact JWE (5 segments). Post-header segments use `*`,
@@ -128,10 +124,6 @@ function isSlackChar(c: number): boolean { return isUpper(c) || isLower(c) || is
 function isSegmentChar(c: number): boolean { return isSlackChar(c) || c === 95 }
 // `\S`. `trim` strips exactly the characters `\s` matches.
 function isNonSpace(c: number): boolean { return String.fromCharCode(c).trim() !== '' }
-// `["'`\u2018\u2019\u201C\u201D]`, the quote that may close a quoted key name.
-function isNameQuote(c: number): boolean {
-  return c === 34 || c === 39 || c === 96 || c === 0x2018 || c === 0x2019 || c === 0x201c || c === 0x201d
-}
 
 /** Whether a JWT's first segment base64url-decodes to a JSON object, as every JWS/JWE
  *  header does and a hostname label does not: the backend's `jwt_header` check. A
@@ -234,29 +226,12 @@ class CredentialScan {
     return end
   }
 
-  // `(?:SecretAccessKey|aws_secret_access_key)(?:\\*["'`\u2018\u2019\u201C\u201D])?\s*[:=]\s*`
-  // then a quoted value (`quotedEnd`) or `\S+`, with the `i` flag, and the same shape for
-  // the session token and the access key id.
-  // The optional quote closes a quoted name, so `"SecretAccessKey": "..."` in JSON and
-  // `\"SecretAccessKey\": \"...\"` in escaped JSON are read as assignments; the
-  // backslashes before it are taken only when a quote follows them. The backend's
-  // rule (`security/redaction_patterns.py`) takes only a plain `"` or `'` there.
-  //
-  // A value opened by `"` or `'` ends at its matching close, past any backslash escape,
-  // and one opened by an escaped `\"` ends at the matching `\"`, so in compact JSON the
-  // fields glued after it (`,"Expiration":...`) stay. That holds only when a space, the
-  // end of the text, `,`, `}` or `]` follows the close (`quotedEnd`). Otherwise, as for an
-  // unquoted value or one whose close has not arrived, the value runs to the next space:
-  // a shell word joins a quoted part to what follows it (`''<token>`, `'abc'\''def'`), and
-  // that rest is part of the secret.
+  // `(?:SecretAccessKey|aws_secret_access_key)\s*[:=]\s*\S+` with the `i` flag, and
+  // the same shape for the session token and the access key id.
   private keyAssignment(pos: number): number {
     const name = KEY_NAMES.find((n) => this.startsWithName(pos, n))
     if (name === undefined) return -1
-    let nameEnd = pos + name.length
-    let quote = nameEnd
-    while (this.text[quote] === '\\') quote++
-    if (isNameQuote(this.text.charCodeAt(quote))) nameEnd = quote + 1
-    const sep = this.skipSpace(nameEnd)
+    const sep = this.skipSpace(pos + name.length)
     if (this.text[sep] !== ':' && this.text[sep] !== '=') return -1
     const value = this.skipSpace(sep + 1)
     // The backend keeps an AWS key's label and writes its tag in place of the value. A
@@ -267,68 +242,10 @@ class CredentialScan {
     if (this.text.startsWith('[REDACTED: credential]', open)
       || this.text.startsWith('[REDACTED: encoded credential]', open)) return -1
     if (value >= this.valueFrom && value < this.valueRun) return -1
-    // A value that ends at its close is not recorded: a later value that starts inside it,
-    // at its closing quote say, can run past that close.
-    const quoted = this.quotedEnd(value)
-    if (quoted !== -1) return quoted
     const end = this.runEnd(value, isNonSpace)
     this.valueFrom = value
     this.valueRun = end
     return end > value ? end : -1
-  }
-
-  // `"(?:[^\s"\\]|\\\S)*"`, the same with `'`, or
-  // `\\"(?:\\\\(?:\\\S|[^\s\\"])|\\[^\s\\"]|[^\s\\"])*\\"`, each followed by
-  // `(?=[\s,\]}]|$)`: where a quoted value that starts at `value` ends, or -1. Inside an
-  // escaped `\"`, a `\\` is a backslash of the quoted text, which escapes the character
-  // after it, so `\\\"` is a quote inside the value and not its close.
-  private quotedEnd(value: number): number {
-    const t = this.text
-    const q = t.charCodeAt(value)
-    let i: number
-    if (q === 34 || q === 39) {
-      i = value + 1
-      for (;;) {
-        if (i >= t.length || !isNonSpace(t.charCodeAt(i))) return -1
-        const c = t.charCodeAt(i)
-        if (c === q) break
-        if (c === 92) {
-          if (i + 1 >= t.length || !isNonSpace(t.charCodeAt(i + 1))) return -1
-          i += 2
-        } else i++
-      }
-      i++
-    } else if (q === 92 && t.charCodeAt(value + 1) === 34) {
-      i = value + 2
-      for (;;) {
-        if (i >= t.length) return -1
-        const c = t.charCodeAt(i)
-        if (!isNonSpace(c) || c === 34) return -1
-        if (c !== 92) {
-          i++
-          continue
-        }
-        if (i + 1 >= t.length) return -1
-        const next = t.charCodeAt(i + 1)
-        if (next === 34) break
-        if (next !== 92) {
-          if (!isNonSpace(next)) return -1
-          i += 2
-          continue
-        }
-        if (i + 2 >= t.length) return -1
-        const escaped = t.charCodeAt(i + 2)
-        if (escaped === 92) {
-          if (i + 3 >= t.length || !isNonSpace(t.charCodeAt(i + 3))) return -1
-          i += 4
-        } else if (isNonSpace(escaped) && escaped !== 34) i += 3
-        else return -1
-      }
-      i += 2
-    } else return -1
-    if (i === t.length) return i
-    const after = t.charCodeAt(i)
-    return !isNonSpace(after) || after === 44 || after === 93 || after === 125 ? i : -1
   }
 
   // `BEGIN\s(?:RSA|DSA|EC|OPENSSH)\sPRIVATE\sKEY`

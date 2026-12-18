@@ -204,10 +204,13 @@ describe("a mate's chat", () => {
     localStorage.setItem('mc-chat-config', JSON.stringify({ collapseAllSteps: false }))
     const store = liveStore(
       { kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' },
-      [{ tool: 'gh issue list', tool_call_id: 'tc-1', output: 'no issues' }],
+      [{ tool: 'gh issue list', tool_call_id: 'tc-1' }],
     )
     const view = renderLive(store)
-    await view.findByTestId('crewmate-live-activity')
+    await view.findByText('Checking the triage queue')
+    // The call returns while the pane shows it: the done step keeps room for the reasoning.
+    act(() => { store.dispatch(sseToolResult({ slot: SLOT, output: 'no issues', tool_call_id: 'tc-1' })) })
+    expect(await view.findByTestId('crewmate-last-step')).toHaveClass('max-w-[45%]')
     expect(view.queryByTestId('crewmate-thought')).toBeNull()
     // The first words show as they arrive, and each chunk after them moves the line on.
     act(() => {
@@ -226,10 +229,14 @@ describe("a mate's chat", () => {
   it('with Show Thinking Inline off, the default, the line keeps the step and the count and shows no reasoning; turning it on shows the reasoning at once', async () => {
     const store = liveStore(
       { kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' },
-      [{ tool: 'gh issue list', tool_call_id: 'tc-1', output: 'no issues' }],
+      [{ tool: 'gh issue list', tool_call_id: 'tc-1' }],
     )
     const view = renderLive(store)
     const line = await view.findByTestId('crewmate-live-activity')
+    await view.findByText('Checking the triage queue')
+    // The call returns while the pane shows it: with no reasoning to make room for, the done step is not capped.
+    act(() => { store.dispatch(sseToolResult({ slot: SLOT, output: 'no issues', tool_call_id: 'tc-1' })) })
+    expect(await view.findByTestId('crewmate-last-step')).not.toHaveClass('max-w-[45%]')
     act(() => {
       store.dispatch(sseThinkingChunk({ slot: SLOT, content: 'Now I should check whether the label filter is too narrow' }))
     })

@@ -13,9 +13,9 @@
  *
  * It sits in the footer column, not in the transcript. That placement is the
  * point: a transcript row mounting and unmounting on every tool step hopped
- * the indicator up and down by a row each time. The caption's first row is
- * fixed-height and mounted for the WHOLE live turn, its text swapping in
- * place, so a step changing moves nothing. The bubble folds away (height, not
+ * the indicator up and down by a row each time. The caption is ONE fixed-height
+ * row, mounted for the WHOLE live turn, whose text swaps in place — so nothing
+ * under it moves while the crewmate works. The bubble folds away (height, not
  * unmount) while the reply's text is actively arriving — that streaming
  * bubble already carries the caret, and dots under it read as a second reply
  * coming — and while the caption says `stopping` or `compacting`, when no
@@ -36,9 +36,14 @@
  * from the live `thinking` rows this chat does not draw, and only where the
  * main chat shows reasoning inline: the host leaves `thought` empty otherwise).
  * After a tool step the step's own text stays where it was, marked done, and
- * the thinking line opens a second row under it, so the reader sees what the
- * crewmate last said it was doing and what it is thinking about now. That row
- * folds by height, like the bubble, and takes no room while it is empty.
+ * the thinking line follows it on the same row, so the reader sees what the
+ * crewmate last said it was doing and what it is thinking about now.
+ * `Thinking…` and the count never shrink. While Show Thinking Inline is on
+ * (`reasoning`), the done step keeps at most 45% of the row and never shrinks,
+ * so the reasoning has room and the step and `Thinking…` stay where they are
+ * when it arrives and while it streams; the reasoning takes the rest. With it
+ * off there is no text to make room for, so the step takes the room
+ * `Thinking…` and the count leave.
  */
 import { useTranslation } from 'react-i18next'
 import { motion, useReducedMotion } from 'framer-motion'
@@ -63,11 +68,10 @@ function ThinkingElapsed({ since }: { since: number }) {
   )
 }
 
-const rowClass = 'flex items-center h-5 min-w-0 w-full'
-
 export default function CrewmateLiveActivity({
   activity: live,
   thought = '',
+  reasoning = false,
   streamingText = false,
   streamTick = 0,
 }: {
@@ -75,6 +79,8 @@ export default function CrewmateLiveActivity({
   /** What the crewmate is thinking about now, one line (`thoughtLine`); '' when
    *  it has not reasoned since its last step. */
   thought?: string
+  /** Show Thinking Inline is on, so `thought` can carry reasoning text. */
+  reasoning?: boolean
   /** The newest row is the reply's text and the slot says it is streaming. */
   streamingText?: boolean
   /** Grows with each streamed chunk; stalling for `STREAM_IDLE_MS` means quiet. */
@@ -110,11 +116,12 @@ export default function CrewmateLiveActivity({
   )
   // Thinking… 12s · <newest paragraph>. The count and the thought change while
   // the line stands, so they are not announced (the live region says Thinking
-  // once, when it starts); the thought's full text is its tooltip.
+  // once, when it starts); the thought's full text is its tooltip. Only the
+  // thought gives way when the row is full: with none, the count never shrinks.
   const thinkingLine = activity.kind === 'thinking' && (
     <>
       {step}
-      <span aria-live="off" className="flex items-center min-w-0">
+      <span aria-live="off" className={`flex items-center ${thought ? 'min-w-0' : 'shrink-0'}`}>
         {thinkingSince !== null && <ThinkingElapsed since={thinkingSince} />}
         {thought && (
           <span className="ml-1 min-w-0 truncate leading-5" title={thought} data-testid="crewmate-thought">
@@ -125,25 +132,31 @@ export default function CrewmateLiveActivity({
     </>
   )
   // The step the crewmate last named, kept in its own place and marked done
-  // while it thinks about what came back, with the thinking line on a second
-  // row under it. Same key as when it was the live step, so it neither fades in
-  // again nor is announced again.
+  // while it thinks about what came back, with the thinking line after it on
+  // the same row. Same key as when it was the live step, so it neither fades in
+  // again nor is announced again. `preamble` is set only while the line says
+  // Thinking, so a done step always has the thinking line after it. While Show
+  // Thinking Inline is on (`reasoning`), whether or not a thought has arrived
+  // yet, the step keeps at most 45% of the row and never shrinks, so the
+  // reasoning has room and the step and `Thinking…` stay where they are when it
+  // arrives and while it streams. With it off there is no text to make room
+  // for, so the step takes the room `Thinking…` and the count leave. Its full
+  // text is its tooltip.
   // Dimmed through motion, not a class: the span keeps the inline opacity its
   // fade-in left, which would outrank an opacity utility.
+  const preambleText = preamble?.fullText ?? preamble?.text
   const lastStep = preamble && (
     <motion.span
-      key={preamble.fullText ?? preamble.text}
-      className="min-w-0 truncate leading-5"
+      key={preambleText}
+      className={`min-w-0 truncate leading-5${reasoning ? ' shrink-0 max-w-[45%]' : ''}`}
       animate={{ opacity: 0.7 }}
       transition={{ duration: reduce ? 0 : 0.25 }}
+      title={preambleText}
       data-testid="crewmate-last-step"
     >
-      <Check className="lucide-inline" aria-hidden="true" />{' '}{preamble.fullText ?? preamble.text}
+      <Check className="lucide-inline" aria-hidden="true" />{' '}{preambleText}
     </motion.span>
   )
-  // `preamble` is set only while the line says Thinking, so a done step on the
-  // first row always has a thinking line to put under it.
-  const secondRow = !!lastStep
   return (
     <div
       data-testid="crewmate-live-activity"
@@ -196,37 +209,20 @@ export default function CrewmateLiveActivity({
             </div>
           </div>
         </motion.div>
-        {/* Each row is pinned: `h-5` + `truncate` so a long label can never
-            add a line. The first row stays for the whole live turn. */}
+        {/* One line, pinned: `h-5` + `truncate` so a long label can never add a
+            second line and move anything below. */}
         {/* The live region is this STABLE wrapper, never the keyed span: a
             `role="status"` element replaced on every step is one some screen
             readers never announce. */}
         <div
-          className="flex flex-col min-w-0 w-full px-1 text-[13px] text-muted"
+          className="flex items-center h-5 min-w-0 w-full overflow-hidden px-1 text-[13px] text-muted"
           role="status"
           aria-live="polite"
-          title={(lastStep ? preamble?.fullText ?? preamble?.text : label) || undefined}
+          title={(lastStep ? preambleText : label) || undefined}
         >
-          <div className={rowClass}>
-            {lastStep || thinkingLine || step}
-          </div>
-          {/* The second row holds the thinking line only while a finished step
-              sits above it, and is folded to no height otherwise. It folds by
-              height, as the bubble does, so the caption slides, never jumps.
-              Only the line comes and goes; the pinned row that holds it stays
-              mounted, because the fold measures the `auto` height it closes
-              from after the commit that empties it, and with no row inside it
-              measures 0 and the caption drops a row in one frame. */}
-          <motion.div
-            data-testid="crewmate-thinking-row"
-            data-shown={secondRow ? 'true' : 'false'}
-            className="overflow-hidden"
-            initial={false}
-            animate={{ height: secondRow ? 'auto' : 0, opacity: secondRow ? 1 : 0 }}
-            transition={{ duration: reduce ? 0 : 0.2 }}
-          >
-            <div className={rowClass}>{secondRow && thinkingLine}</div>
-          </motion.div>
+          {lastStep}
+          {lastStep && <span className="shrink-0 mx-1" aria-hidden="true">·</span>}
+          {thinkingLine || step}
         </div>
       </motion.div>
     </div>

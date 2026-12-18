@@ -5033,9 +5033,9 @@ gets the reasoning as written. A reader who is not the owner gets each
 runs only while the setting is off. Once the setting is on, a stream that
 began while it was off stays on that redactor until the slot's `chat_done`. A
 URL stays as written and is never a link. After a tool step the caption keeps
-that step on its first row, marked done with a check, and opens a second row
-under it for the thinking line, so the reader sees what the Bot last said it
-was doing and what it is thinking about now. The count and the thought are not announced
+that step, marked done with a check, and the thinking line follows it on the
+same row, so the reader sees what the Bot last said it was doing and what it
+is thinking about now. The count and the thought are not announced
 (`aria-live="off"`): the live region announces each step once. The chat line, and only the chat line, HOLDS each reading
 (`components/chat/useHeldActivity.ts`): a tool call often returns in
 tens of milliseconds, so painting the raw reading made titles flash past a
@@ -5044,10 +5044,10 @@ line that mostly said "Thinking…". Every step stays at least 600ms
 when it appeared before another step replaces it: a preamble is five to ten
 words, read at about four words a second, and a longer hold makes a burst of
 calls lag further behind the Bot. The thinking after a step replaces nothing
-(the step stays above it), so it shows the moment the call returns and its
+(the step stays before it), so it shows the moment the call returns and its
 reasoning is never held back. When a hold ends the newest reading wins,
 except that a tool which started and finished inside a hold still gets its
-turn, as the step the thinking line sits under (the line names the newest
+turn, as the step the thinking line follows (the line names the newest
 step, never an older one); `stopping` and `compacting` — the user's own actions — swap at
 once; a pending swap is dropped when a newer reading arrives or the line
 unmounts. The hold is display timing only: the slot's status record and the
@@ -5059,13 +5059,10 @@ it, so `ChatPane` keys the indicator by slot and a rebind starts from that
 Bot's own reading, never from the previous one's held step. The caption
 has no spinner of its own — the dots above it carry the motion; a second
 spinner read as a second "working" sign. The indicator is a status, not a
-transcript row, for a reason that is part of the contract: the caption's
-first row is fixed-height (`h-5`, truncating), mounted for the WHOLE live
-turn and never blank, whose text changes — so a step changing moves nothing.
-The second row holds the thinking line only while a done step sits above it;
-otherwise it is folded to no height and empty, so it adds no room. It folds
-by height, as the typing bubble does, so the caption slides rather than
-jumps when it opens or closes. Transcript rows mounting and unmounting above the
+transcript row, for a reason that is part of the contract: the caption is one
+fixed-height row (`h-5`, truncating), mounted for the WHOLE live turn and
+never blank, whose text changes — so nothing moves while
+the Bot works. Transcript rows mounting and unmounting above the
 indicator hopped it by a row on every step, and the "hasn't said anything yet"
 hint stays hidden while the Bot is live for the same reason. The one step
 that never names itself in the chat line, even in flight, is the

@@ -1263,6 +1263,7 @@ export default function ChatPane({
                       // so the caption says it is working on it.
                       activity={crewmateLive ? liveActivity : AWAITING_REPLY_ACTIVITY}
                       thought={liveThought}
+                      reasoning={reasoningInline}
                       streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
                       streamTick={
                         messages[messages.length - 1]?.role === 'streaming'

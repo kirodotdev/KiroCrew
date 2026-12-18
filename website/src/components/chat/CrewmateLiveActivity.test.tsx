@@ -10,8 +10,12 @@ const THINKING: PillActivity = { kind: 'thinking', text: 'Thinking…' }
 const line = () => screen.getByTestId('crewmate-live-activity')
 const bubble = () => screen.getByTestId('crewmate-typing-bubble')
 const lastStep = () => screen.queryByTestId('crewmate-last-step')
-const thinkingRow = () => screen.getByTestId('crewmate-thinking-row')
+/** The caption: the live region, which is its one row. */
+const caption = () => line().querySelector<HTMLElement>('[role="status"]')!
 const elapsed = () => screen.queryByTestId('crewmate-thinking-elapsed')
+/** Whether each element comes after the one before it in the document. */
+const inOrder = (...els: (Element | null)[]) =>
+  els.every((el, i) => i === 0 || (!!el && !!els[i - 1] && !!(els[i - 1]!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)))
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
 
 describe('CrewmateLiveActivity holds each step so the line stays calm', () => {
@@ -21,12 +25,16 @@ describe('CrewmateLiveActivity holds each step so the line stays calm', () => {
   it('when its call returns, the step stays where it was, marked done, and the thinking line joins it at once', () => {
     const { rerender } = render(<CrewmateLiveActivity activity={tool('Read README.md')} />)
     expect(lastStep()).toBeNull()
+    const running = screen.getByText('Read README.md')
     rerender(<CrewmateLiveActivity activity={THINKING} />)
     advance(0)
     expect(line()).toHaveAttribute('data-activity', 'thinking')
+    // The same element: it neither fades in again nor is announced again.
+    expect(lastStep()).toBe(running)
     expect(lastStep()).toHaveTextContent('Read README.md')
     expect(lastStep()?.querySelector('svg')).not.toBeNull()
-    expect(thinkingRow()).toHaveTextContent('Thinking…')
+    expect(caption()).toContainElement(lastStep())
+    expect(caption()).toHaveTextContent('Thinking…')
   })
 
   it('no preamble flashes shorter than the hold: each tool title stays the full hold before the next one replaces it', () => {
@@ -127,26 +135,34 @@ describe('CrewmateLiveActivity says what the thinking is about and for how long'
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it('after a tool step, the step stays in place marked done and the thinking line under it counts and names the thought', () => {
+  it('after a tool step, the step stays in place marked done and the thinking line after it, on the same row, counts and names the thought', () => {
     const thought = 'I need to check whether the config names a second region'
     const { rerender } = render(<CrewmateLiveActivity activity={tool('Read README.md')} />)
     rerender(<CrewmateLiveActivity activity={THINKING} thought={thought} />)
     advance(0)
     expect(lastStep()).toHaveTextContent('Read README.md')
-    expect(thinkingRow()).toHaveTextContent('Thinking…')
-    expect(thinkingRow()).toHaveTextContent(thought)
+    expect(caption()).toHaveTextContent('Thinking…')
+    expect(caption()).toHaveTextContent(thought)
     advance(2000)
     expect(elapsed()).toHaveTextContent('2s')
     advance(3000)
     expect(elapsed()).toHaveTextContent('5s')
-    expect(screen.getByTestId('crewmate-thought')).toHaveAttribute('title', thought)
+    // ✓ Read README.md · Thinking… 5s · <thought>, all on the caption's one row.
+    const check = lastStep()?.querySelector('svg') ?? null
+    const word = screen.getByText('Thinking…')
+    const thoughtSpan = screen.getByTestId('crewmate-thought')
+    expect(lastStep()?.firstElementChild).toBe(check)
+    for (const el of [lastStep(), word, elapsed(), thoughtSpan]) expect(caption()).toContainElement(el as HTMLElement)
+    expect(inOrder(lastStep(), check, word, elapsed(), thoughtSpan)).toBe(true)
+    expect(thoughtSpan).toHaveAttribute('title', thought)
+    expect(lastStep()).toHaveAttribute('title', 'Read README.md')
   })
 
   it('"Thinking…" stands alone only until reasoning arrives; the thought then shows at once, inside the step\'s hold, and follows the stream', () => {
     const { rerender } = render(<CrewmateLiveActivity activity={tool('Read README.md')} />)
     rerender(<CrewmateLiveActivity activity={THINKING} />)
     advance(0)
-    expect(thinkingRow()).toHaveTextContent('Thinking…')
+    expect(caption()).toHaveTextContent('Thinking…')
     expect(screen.queryByTestId('crewmate-thought')).toBeNull()
     // No timer runs between these renders: the thought is never held back.
     rerender(<CrewmateLiveActivity activity={THINKING} thought="The README names" />)
@@ -160,7 +176,7 @@ describe('CrewmateLiveActivity says what the thinking is about and for how long'
     const { rerender } = render(<CrewmateLiveActivity activity={tool('Read README.md')} />)
     rerender(<CrewmateLiveActivity activity={THINKING} />)
     advance(HOLD_PREAMBLE_MS)
-    expect(thinkingRow()).toHaveTextContent('Thinking…')
+    expect(caption()).toHaveTextContent('Thinking…')
     expect(screen.queryByTestId('crewmate-thought')).toBeNull()
     expect(elapsed()).toHaveTextContent('2s')
   })
@@ -201,71 +217,95 @@ describe('CrewmateLiveActivity says what the thinking is about and for how long'
     expect(line()).toHaveTextContent('Step B')
   })
 
-  it('the next tool step takes the first row back and empties the thinking row; the count starts over next time', () => {
+  it('the next tool step takes the row back and the thinking line leaves it; the count starts over next time', () => {
     const { rerender } = render(<CrewmateLiveActivity activity={tool('Step A')} />)
     rerender(<CrewmateLiveActivity activity={THINKING} thought="Looking at what came back from step A" />)
     advance(HOLD_PREAMBLE_MS + 5000)
     rerender(<CrewmateLiveActivity activity={tool('Step B')} />)
     advance(HOLD_STEP_MS)
     expect(line()).toHaveAttribute('data-activity', 'tool')
-    expect(line()).toHaveTextContent('Step B')
+    expect(caption().textContent).toBe('Step B')
     expect(lastStep()).toBeNull()
-    expect(thinkingRow()).toHaveAttribute('data-shown', 'false')
-    expect(thinkingRow()).toHaveStyle({ height: '0px' })
-    expect(thinkingRow().textContent).toBe('')
+    expect(elapsed()).toBeNull()
+    expect(screen.queryByTestId('crewmate-thought')).toBeNull()
     rerender(<CrewmateLiveActivity activity={THINKING} />)
     advance(HOLD_PREAMBLE_MS)
     expect(lastStep()).toHaveTextContent('Step B')
     expect(elapsed()).toHaveTextContent('2s')
   })
 
-  it('shows no second row while there is nothing in it: folded to no height and empty, open only under a done step', () => {
+  it('keeps one caption row for the whole live turn: the same row holds a running step, the done step with its thinking line, and the reply\'s phase', () => {
     const { rerender } = render(<CrewmateLiveActivity activity={tool('Read README.md')} />)
-    // A running step: one row.
-    expect(thinkingRow()).toHaveAttribute('data-shown', 'false')
-    expect(thinkingRow().textContent).toBe('')
-    expect(thinkingRow()).toHaveStyle({ height: '0px' })
-    // Its call returned: the thinking line opens the second row under the done step.
-    rerender(<CrewmateLiveActivity activity={THINKING} />)
-    advance(0)
-    expect(thinkingRow()).toHaveAttribute('data-shown', 'true')
-    expect(thinkingRow()).toHaveTextContent('Thinking…')
-    // The reply starts: the step goes, and the second row folds away empty again.
+    const row = caption()
+    const oneRow = () => {
+      expect(caption()).toBe(row)
+      expect(line().querySelectorAll('.h-5')).toHaveLength(1)
+      expect(screen.queryByTestId('crewmate-thinking-row')).toBeNull()
+    }
+    // A running step.
+    oneRow()
+    expect(row.textContent).toBe('Read README.md')
+    // Its call returned: the thinking line joins the done step on the same row.
+    rerender(<CrewmateLiveActivity activity={THINKING} thought="The README names two config files" />)
+    advance(1000)
+    oneRow()
+    expect(row).toContainElement(lastStep())
+    expect(row).toContainElement(screen.getByTestId('crewmate-thought'))
+    // The reply starts: the step and the thinking line go, and the row stays.
     rerender(<CrewmateLiveActivity activity={{ kind: 'writing' }} />)
     advance(HOLD_PREAMBLE_MS)
     expect(line()).toHaveAttribute('data-activity', 'writing')
-    expect(thinkingRow()).toHaveAttribute('data-shown', 'false')
-    expect(thinkingRow()).toHaveStyle({ height: '0px' })
-    expect(thinkingRow().textContent).toBe('')
+    oneRow()
+    expect(row.textContent).toBe('Writing…')
   })
 
-  it('the second row closes from its own height: its pinned row stays mounted under the fold and only the line leaves it', () => {
-    const { rerender } = render(<CrewmateLiveActivity activity={tool('Step A')} />)
+  const longTitle = 'Read the deploy pipeline build log and the integration test report for this release'
+
+  it('pins the row at h-5 and truncates its texts: with Show Thinking Inline on, the done step keeps at most 45% before and after the thought arrives, and Thinking… and the count never shrink', () => {
+    const title = longTitle
+    const thought = 'The build log shows the integration tests passed, but the deploy step never started, so the pipeline is waiting'
+    const { rerender } = render(<CrewmateLiveActivity activity={tool(title)} reasoning />)
+    expect(caption()).toHaveClass('h-5', 'overflow-hidden')
+    expect(screen.getByText(title)).toHaveClass('min-w-0', 'truncate')
+    // The call returns: the count comes first, with no thought yet.
+    rerender(<CrewmateLiveActivity activity={THINKING} reasoning />)
+    advance(2000)
+    expect(lastStep()).toHaveClass('min-w-0', 'truncate', 'shrink-0', 'max-w-[45%]')
+    expect(elapsed()?.closest('[aria-live="off"]')).toHaveClass('shrink-0')
+    const share = lastStep()?.className
+    // Reasoning arrives: the step keeps the same share, so it and Thinking… stay put.
+    rerender(<CrewmateLiveActivity activity={THINKING} thought={thought} reasoning />)
+    expect(caption()).toHaveClass('h-5', 'overflow-hidden')
+    expect(lastStep()).toHaveClass('truncate', 'shrink-0', 'max-w-[45%]')
+    expect(lastStep()?.className).toBe(share)
+    expect(lastStep()).toHaveAttribute('title', title)
+    expect(screen.getByText('Thinking…')).toHaveClass('shrink-0')
+    expect(elapsed()).toHaveClass('shrink-0')
+    expect(screen.getByTestId('crewmate-thought')).toHaveClass('min-w-0', 'truncate')
+    expect(screen.getByTestId('crewmate-thought')).toHaveAttribute('title', thought)
+  })
+
+  it('with Show Thinking Inline off, the default, the done step is not capped: it takes the room Thinking… and the count leave', () => {
+    const { rerender } = render(<CrewmateLiveActivity activity={tool(longTitle)} />)
     rerender(<CrewmateLiveActivity activity={THINKING} />)
-    advance(0)
-    const row = thinkingRow().firstElementChild
-    expect(row).toHaveClass('h-5')
-    expect(row).toHaveTextContent('Thinking…')
-    // The next call takes the line. The fold measures the `auto` height it
-    // closes from after this commit, so the same row is still there to measure.
-    rerender(<CrewmateLiveActivity activity={tool('Step B')} />)
-    advance(HOLD_PREAMBLE_MS)
-    expect(line()).toHaveTextContent('Step B')
-    expect(thinkingRow()).toHaveAttribute('data-shown', 'false')
-    expect(thinkingRow().firstElementChild).toBe(row)
-    expect(row?.textContent).toBe('')
+    advance(2000)
+    expect(caption()).toHaveClass('h-5', 'overflow-hidden')
+    expect(lastStep()).toHaveClass('min-w-0', 'truncate')
+    expect(lastStep()).not.toHaveClass('shrink-0')
+    expect(lastStep()).not.toHaveClass('max-w-[45%]')
+    expect(lastStep()).toHaveAttribute('title', longTitle)
+    expect(screen.getByText('Thinking…')).toHaveClass('shrink-0')
+    expect(elapsed()?.closest('[aria-live="off"]')).toHaveClass('shrink-0')
   })
 
-  it('thinking that follows no tool step is the caption itself, on its first row', () => {
+  it('thinking that follows no tool step is the caption itself: Thinking…, the count and the thought on its one row', () => {
     render(<CrewmateLiveActivity activity={THINKING} thought="The user wants a shorter reply" />)
     advance(1000)
     expect(lastStep()).toBeNull()
-    expect(thinkingRow()).toHaveAttribute('data-shown', 'false')
-    expect(thinkingRow()).toHaveStyle({ height: '0px' })
-    expect(thinkingRow().textContent).toBe('')
-    expect(line()).toHaveTextContent('Thinking…')
-    expect(line()).toHaveTextContent('The user wants a shorter reply')
+    expect(caption()).toHaveTextContent('Thinking…')
+    expect(caption()).toHaveTextContent('The user wants a shorter reply')
     expect(elapsed()).toHaveTextContent('1s')
+    expect(inOrder(screen.getByText('Thinking…'), elapsed(), screen.getByTestId('crewmate-thought'))).toBe(true)
   })
 
   it('writing drops the step: the thinking after it has no step to sit under', () => {
@@ -287,6 +327,10 @@ describe('CrewmateLiveActivity says what the thinking is about and for how long'
     const quiet = elapsed()?.closest('[aria-live="off"]')
     expect(quiet).toBeTruthy()
     expect(quiet).toContainElement(screen.getByTestId('crewmate-thought'))
+    // The done step and Thinking… are in the live region and announced.
+    expect(caption()).toHaveAttribute('aria-live', 'polite')
+    expect(lastStep()?.closest('[aria-live="off"]')).toBeNull()
+    expect(screen.getByText('Thinking…').closest('[aria-live="off"]')).toBeNull()
   })
 })
 

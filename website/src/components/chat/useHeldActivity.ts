@@ -11,23 +11,23 @@
  *     or done, before another step replaces it, so no preamble is gone before
  *     it can be read;
  *   - the thinking after a tool step replaces nothing (the caption keeps the
- *     step above the thinking line, marked done), so it shows at once and the
+ *     step before the thinking line, marked done), so it shows at once and the
  *     reasoning it names is never held back;
  *   - every other step stays for at least `HOLD_STEP_MS`;
  *   - the latest reading wins when a hold ends, except that a tool which
  *     started and finished inside a hold still gets its turn, as the step the
- *     thinking line sits under (the line names the newest step, not an older
+ *     thinking line follows (the line names the newest step, not an older
  *     one);
  *   - `stopping` / `compacting` (the user's own actions) swap at once;
  *   - a pending swap is dropped when a newer reading arrives or the line
  *     unmounts (the effect's cleanup), so a stale step never lands later.
  *
- * It also keeps what the thinking line needs: the tool step it sits under
+ * It also keeps what the thinking line needs: the tool step it follows
  * (`preamble`) and when the slot started the thinking the line shows
  * (`thinkingSince`).
  *
  * shortcut: while a newer call waits out the older step's hold, the thinking
- * line under the older step can already show reasoning about the newer call's
+ * line after the older step can already show reasoning about the newer call's
  * result, for under `HOLD_PREAMBLE_MS`; pair a reasoning burst with its call
  * if that is ever reported as confusing.
  *
@@ -57,7 +57,7 @@ export const HOLD_PREAMBLE_MS = 2000
 export interface HeldActivity {
   /** The step the line shows. */
   shown: PillActivity
-  /** The tool step the thinking line sits under while the line shows
+  /** The tool step the thinking line follows while the line shows
    *  Thinking: the call the crewmate is thinking about. Otherwise null. */
   preamble: PillActivity | null
   /** When the slot entered the thinking phase the line shows (epoch ms), or

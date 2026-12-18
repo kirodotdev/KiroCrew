@@ -13,8 +13,10 @@
  *   burst    two calls that each return in 200 ms: the first step keeps the
  *            line for its full hold although the second starts at 400 ms
  *   no-step  reasoning before any step of the turn
- *   long     a long reasoning phase after a call: three paragraphs stream in
- *            over about 25 s, a word every 250 ms, with a pause between them
+ *   long     a call with a long title, then a long reasoning phase: three
+ *            paragraphs stream in over about 25 s, a word every 250 ms, with a
+ *            pause between them, so a long done step, Thinking… with its count
+ *            and a long thought share the caption's one row, truncated
  *
  * ?reasoning=off draws what Settings → Chat → Show Thinking Inline off (the
  * default) draws: the host then hands the caption no reasoning text.
@@ -73,7 +75,7 @@ const SCENES: Record<string, Beat[]> = {
   ],
   'no-step': [[0, thinking, TRACE]],
   long: [
-    [0, step('Read the deploy pipeline’s build log')],
+    [0, step('Read the deploy pipeline’s build log and the integration test report for this release')],
     [300, thinking],
     ...streamed(LONG[0], 1200, 250),
     ...streamed(LONG[1], 9000, 250).map(([at, a, text]): Beat => [at, a, longTrace(1) + text]),
@@ -92,7 +94,7 @@ function Turn() {
     }, at))
     return () => ids.forEach(clearTimeout)
   }, [beats])
-  return <CrewmateLiveActivity activity={activity} thought={reasoningShown ? thoughtLine(trace) : ''} />
+  return <CrewmateLiveActivity activity={activity} thought={reasoningShown ? thoughtLine(trace) : ''} reasoning={reasoningShown} />
 }
 
 initI18n()
