@@ -669,17 +669,42 @@ def test_a_decide_that_raises_keeps_its_reason_and_the_queue_goes_on(monkeypatch
         if len(gateway.created) == 1:
             raise RuntimeError("no engine")
 
-    async def raising(action: str, fields: dict) -> str:
+    async def raising(*_a, **_k) -> tuple[int, dict]:
         raise OSError("board volume failing")
 
     gateway.on_create = fails_first
-    writes.write = raising  # type: ignore[method-assign]
+    monkeypatch.setattr(batch_fabric, "_record_retrying", raising)
+    writes.write, writes.bind = batch_fabric._batch_writers(SimpleNamespace(), CONDUCTOR)
     batch.STARTS.failed.clear()
     try:
         _run_starts(gateway, writes, [first, second])
         assert gateway.created == [first, second]
-        assert batch.STARTS.failed[CONDUCTOR][first]
+        assert set(batch.STARTS.failed[CONDUCTOR]) == {first, second}
         assert batch.STARTS.queued(CONDUCTOR) == frozenset()
+    finally:
+        batch.STARTS.failed.clear()
+
+
+def test_a_writer_that_raises_ends_neither_restart_loop(monkeypatch) -> None:
+    spent, *ids = _items(3)
+    _stored_batch([spent, *ids])
+    log = wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / "starts.log"
+    log.write_text(f"{spent}\n" * wr.MAX_TRIES, encoding="utf-8")
+
+    async def raising(*_a, **_k) -> tuple[int, dict]:
+        raise OSError("board volume failing")
+
+    audits: list[str] = []
+    monkeypatch.setattr(batch_fabric, "_record_retrying", raising)
+    monkeypatch.setattr(routes, "_audit", lambda key, op, outcome, **_k: audits.append(outcome))
+    batch.STARTS.failed.clear()
+    try:
+        asyncio.run(
+            batch_fabric.retry_unbound_as(
+                SimpleNamespace(), CONDUCTOR, None, "restart", refused="x", max_starts=wr.MAX_TRIES
+            )
+        )
+        assert set(batch.STARTS.failed[CONDUCTOR]) == {spent, *ids} and audits == ["denied"]
     finally:
         batch.STARTS.failed.clear()
 

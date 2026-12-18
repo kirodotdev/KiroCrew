@@ -186,7 +186,12 @@ def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -
 
     async def _write(action: str, fields: dict[str, Any]) -> str:
         body = {"action": action, **fields}
-        status, payload = await _record_retrying(state, key, body, attested_caller=attested_caller)
+        try:
+            status, payload = await _record_retrying(
+                state, key, body, attested_caller=attested_caller
+            )
+        except Exception as exc:  # noqa: BLE001 - a failing board must not end the caller's loop
+            status, payload = 0, {"error": batch._say(exc)}
         if status == 200:
             if action == "bind":  # a bound item needs no kept reason
                 batch.STARTS.forget(key, str(fields.get("item_id")))
