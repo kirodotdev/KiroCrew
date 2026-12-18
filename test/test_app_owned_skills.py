@@ -246,6 +246,30 @@ def test_an_approval_never_replaces_a_live_body_changed_after_the_review(
     assert live.read_text("utf-8") == _body("weekly", "the app's change")
 
 
+def test_an_approved_skill_is_written_without_line_ending_translation(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows' by-name floor once wrote CRLF, so the app's hash no longer matched."""
+    from kiro_crew import skills as sk
+
+    monkeypatch.setattr(sk, "_DIR_FD_SUPPORTED", False)
+    opened: list[dict[str, Any]] = []
+    real_open = Path.open
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "SKILL.md" and args[:1] == ("x",):
+            opened.append(kwargs)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy)
+    store = store_mod.AppSkillStore(loader, APP)
+    created = store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    assert [o.get("newline") for o in opened] == [""]
+    entry = store.entry("weekly")
+    assert entry is not None and entry["liveHash"] == created["hash"]
+
+
 def test_turning_off_removes_context_and_needs_no_approval(loader: SkillsLoader) -> None:
     store = store_mod.AppSkillStore(loader, APP)
     store.create("weekly", _body("weekly"))
