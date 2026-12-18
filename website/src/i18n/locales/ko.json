@@ -20660,6 +20660,8 @@
         "off": "{{source}} · 꺼짐",
         "turn_on": "일정에서 켜기",
         "off_teammate": "{{source}} · 꺼짐 (Crew 소유자가 켤 때까지)",
+        "off_updated": "{{source}} · 꺼짐 · {{ago}} 업데이트됨",
+        "off_teammate_updated": "{{source}} · 꺼짐 (Crew 소유자가 켤 때까지) · {{ago}} 업데이트됨",
         "changed": "{{source}}은(는) 새로 고쳐지지 않습니다: 작성 후 스크립트 파일이 변경되었습니다.",
         "ask_restore": "{{source}}의 대시보드 새로 고침 스크립트가 디스크에서 변경되어 실행되지 않습니다. 페이지를 다시 적용해 복원하세요."
       }

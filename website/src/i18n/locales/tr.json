@@ -15981,6 +15981,8 @@
         "off": "{{source}} · kapalı",
         "turn_on": "Zamanlama'da aç",
         "off_teammate": "{{source}} · ekibin sahibi açana kadar kapalı",
+        "off_updated": "{{source}} · kapalı · {{ago}} güncellendi",
+        "off_teammate_updated": "{{source}} · ekibin sahibi açana kadar kapalı · {{ago}} güncellendi",
         "changed": "{{source}} yenilenmeyecek: betik dosyası yazıldıktan sonra değiştirildi.",
         "ask_restore": "{{source}} için Pano yenileme betiğim diskte değiştirildi, bu yüzden çalışmayacak. Geri getirmek için sayfayı yeniden uygula."
       }

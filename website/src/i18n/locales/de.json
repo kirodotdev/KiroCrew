@@ -21160,6 +21160,8 @@
         "off": "{{source}} · aus",
         "turn_on": "In Zeitplan einschalten",
         "off_teammate": "{{source}} · aus, bis der Besitzer der Crew es einschaltet",
+        "off_updated": "{{source}} · aus · aktualisiert {{ago}}",
+        "off_teammate_updated": "{{source}} · aus, bis der Besitzer der Crew es einschaltet · aktualisiert {{ago}}",
         "changed": "{{source}} wird nicht aktualisiert: Die Skriptdatei wurde nach dem Schreiben geändert.",
         "ask_restore": "Mein Dashboard-Aktualisierungsskript für {{source}} wurde auf der Festplatte geändert und läuft deshalb nicht. Wende die Seite erneut an, um es wiederherzustellen."
       }

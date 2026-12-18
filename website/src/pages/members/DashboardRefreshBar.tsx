@@ -17,8 +17,12 @@ const POLL_MS = 60_000
 
 function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: string, values?: Record<string, unknown>) => string): string {
   const name = source.label || source.type
-  if (source.off) return t(owner ? 'pages.membersPage.dashboardRefresh.off' : 'pages.membersPage.dashboardRefresh.off_teammate', { source: name })
   const at = source.at ? Date.parse(source.at) : NaN
+  if (source.off) {
+    // Off is when the data stops moving, so its age stays on the row.
+    if (Number.isFinite(at)) return t(owner ? 'pages.membersPage.dashboardRefresh.off_updated' : 'pages.membersPage.dashboardRefresh.off_teammate_updated', { source: name, ago: timeAgo(at / 1000) })
+    return t(owner ? 'pages.membersPage.dashboardRefresh.off' : 'pages.membersPage.dashboardRefresh.off_teammate', { source: name })
+  }
   if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
   return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })
 }
@@ -32,7 +36,13 @@ function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: str
  * A press and Schedule are the owner's, so a teammate (or a viewer not yet known
  * to be the owner) sees the ages with no button.
  */
-export default function DashboardRefreshBar({ slug, member }: { slug: string; member: string }) {
+export default function DashboardRefreshBar({ slug, member, onStage }: {
+  slug: string
+  member: string
+  /** Put a repair request into this Bot's own chat box, the chat that can save and
+   *  apply its page; without it the hand-off opens a fresh chat. */
+  onStage?: (text: string) => void
+}) {
   const { t } = useTranslation()
   const { owner } = useViewerIsNotOwner()
   const navigate = useNavigate()
@@ -127,6 +137,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           message={t('pages.membersPage.dashboardRefresh.changed', { source: source.label || source.type })}
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_restore', { source: source.label || source.type })}
+          onStage={onStage}
           testId="dashboard-refresh-script-changed"
         />
       ))}
@@ -138,6 +149,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           message={t('pages.membersPage.dashboardRefresh.script_failed', { source: source.label || source.type, error: source.last_error || '' })}
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_fix', { source: source.label || source.type, error: source.last_error || '' })}
+          onStage={onStage}
           testId="dashboard-refresh-script-failed"
         />
       ))}

@@ -5,7 +5,7 @@
  */
 import type React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
@@ -95,6 +95,18 @@ describe('DashboardRefreshBar', () => {
     fireEvent.click(await screen.findByTestId('dashboard-refresh-turn-on'))
     expect(guard).toHaveBeenCalled()
     expect(screen.getByTestId('dashboard-refresh-bar')).toBeInTheDocument() // still here
+  })
+
+  it('keeps the age of an off script and stages a repair in the Bot\'s own chat box', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('deploys', { off: true, at: '2026-01-01T00:00:00Z', failed_at: '2026-01-01T00:01:00Z', last_error: 'upstream 503' })],
+      wait_s: 0,
+    })
+    const staged: string[] = []
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" onStage={(text) => staged.push(text)} />)
+    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent(/^deploys · off · updated /)
+    fireEvent.click(within(screen.getByTestId('dashboard-refresh-script-failed')).getByRole('button'))
+    expect(staged).toEqual([expect.stringContaining('upstream 503')])
   })
 
   it('puts each notice on its own row, apart from the Refresh button', async () => {

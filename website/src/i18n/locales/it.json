@@ -21660,6 +21660,8 @@
         "off": "{{source}} · spento",
         "turn_on": "Attiva in Pianificazione",
         "off_teammate": "{{source}} · spento finché il proprietario della Crew non lo attiva",
+        "off_updated": "{{source}} · spento · aggiornato {{ago}}",
+        "off_teammate_updated": "{{source}} · spento finché il proprietario della Crew non lo attiva · aggiornato {{ago}}",
         "changed": "{{source}} non si aggiornerà: il suo file di script è stato modificato dopo la scrittura.",
         "ask_restore": "Il mio script di aggiornamento della dashboard per {{source}} è stato modificato sul disco, quindi non verrà eseguito. Applica di nuovo la pagina per ripristinarlo."
       }

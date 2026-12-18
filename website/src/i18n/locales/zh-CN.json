@@ -20660,6 +20660,8 @@
         "off": "{{source}} · 已关闭",
         "turn_on": "在“计划”中开启",
         "off_teammate": "{{source}} · 已关闭，等待 Crew 所有者开启",
+        "off_updated": "{{source}} · 已关闭 · 更新于{{ago}}",
+        "off_teammate_updated": "{{source}} · 已关闭，等待 Crew 所有者开启 · 更新于{{ago}}",
         "changed": "{{source}} 不会刷新：其脚本文件在写入后被修改。",
         "ask_restore": "我的 {{source}} 仪表板刷新脚本在磁盘上被修改，因此不会运行。请重新应用页面以恢复它。"
       }

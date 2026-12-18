@@ -62,7 +62,7 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
         <DashboardPreviewActions slug={slug} member={member} stagedMs={stagedMs} onDone={leave} />
       )}
       {!showPreview && outcome && <DashboardPreviewOutcomeNote outcome={outcome} name={name} />}
-      {!showPreview && <DashboardRefreshBar slug={slug} member={member} />}
+      {!showPreview && <DashboardRefreshBar slug={slug} member={member} onStage={onAct} />}
       <ErrorBoundary>
         {/* The same loading treatment the dashboard draws for its read and mint
             steps (CrewDashboardLoading): the chunk download is the first of the

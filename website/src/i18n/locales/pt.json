@@ -21660,6 +21660,8 @@
         "off": "{{source}} · desligado",
         "turn_on": "Ativar em Agendamento",
         "off_teammate": "{{source}} · desligado até o dono da Crew ativar",
+        "off_updated": "{{source}} · desligado · atualizado {{ago}}",
+        "off_teammate_updated": "{{source}} · desligado até o dono da Crew ativar · atualizado {{ago}}",
         "changed": "{{source}} não vai atualizar: o arquivo do script foi alterado depois de escrito.",
         "ask_restore": "Meu script de atualização do painel para {{source}} foi alterado no disco, então não vai rodar. Aplique a página de novo para restaurá-lo."
       }

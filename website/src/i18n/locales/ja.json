@@ -20660,6 +20660,8 @@
         "off": "{{source}} · オフ",
         "turn_on": "スケジュールでオンにする",
         "off_teammate": "{{source}} · オフ（Crew のオーナーがオンにするまで）",
+        "off_updated": "{{source}} · オフ · {{ago}}に更新",
+        "off_teammate_updated": "{{source}} · オフ（Crew のオーナーがオンにするまで） · {{ago}}に更新",
         "changed": "{{source}} は更新されません: 書き込み後にスクリプトファイルが変更されました。",
         "ask_restore": "{{source}} のダッシュボード更新スクリプトがディスク上で変更されたため実行されません。ページを再適用して元に戻してください。"
       }

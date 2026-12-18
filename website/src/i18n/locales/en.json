@@ -6934,6 +6934,8 @@
         "off": "{{source}} · off",
         "turn_on": "Turn on in Schedule",
         "off_teammate": "{{source}} · off until the Crew's owner turns it on",
+        "off_updated": "{{source}} · off · updated {{ago}}",
+        "off_teammate_updated": "{{source}} · off until the Crew's owner turns it on · updated {{ago}}",
         "changed": "{{source}} won't refresh: its script file was changed after it was written.",
         "ask_restore": "My Dashboard refresh script for {{source}} was changed on disk, so it won't run. Apply the page again to restore it."
       }
