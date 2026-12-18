@@ -581,9 +581,14 @@ def sum_credit_values(metering: object) -> float:
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                total = credits + parse_credit_value(entry.get("value"))
-                credits = total if math.isfinite(total) else credits
+                credits = add_credits(credits, parse_credit_value(entry.get("value")))
     return credits
+
+
+def add_credits(total: float, more: float) -> float:
+    """``total + more``, or *total* unchanged when the sum would pass float range."""
+    added = total + more
+    return added if math.isfinite(added) else total
 
 
 def parse_credit_value(value: object) -> float:

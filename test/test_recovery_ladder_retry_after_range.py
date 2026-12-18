@@ -37,8 +37,9 @@ _MSG = "MCP gateway at capacity for pool: full"
         {"code": -32001, "message": _MSG, "data": {"retry_after_secs": float("inf")}},
         '{"code":-32001,"message":"%s","data":{"retry_after_secs":Infinity}}' % _MSG,
         "class: capacity, retry_after_secs=" + "9" * 400,
+        "class: capacity, retry_after_secs=1e999",
     ],
-    ids=["bignum", "inf", "json-infinity", "plain-text"],
+    ids=["bignum", "inf", "json-infinity", "plain-text", "plain-text-exponent"],
 )
 def test_an_unusable_retry_hint_reaches_the_retry_prompt_as_no_hint(payload):
     # The prompt rounds the hint to whole seconds: an inf there raised after

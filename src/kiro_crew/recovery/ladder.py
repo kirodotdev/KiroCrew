@@ -207,7 +207,9 @@ _CAPACITY_CODE_RE = re.compile(r"(?<![\d.])-32001(?![\d.])")
 #: not say the gateway refused the call; the code beside this phrase does.
 _STUB_CAPACITY_MESSAGE_RE = re.compile(r"\bgateway at capacity\b", re.IGNORECASE)
 _CAPACITY_CLASS_RE = re.compile(r"""["']?class["']?\s*[:=]\s*["']?capacity\b""", re.IGNORECASE)
-_RETRY_AFTER_RE = re.compile(r"""retry_after_secs["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)""")
+_RETRY_AFTER_RE = re.compile(
+    r"""retry_after_secs["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"""
+)
 
 #: The gateway's own ``recoverable_infra`` markers. Closed set; each is the
 #: exact phrase the emitting site logs or serves, not a paraphrase.

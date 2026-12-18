@@ -29,6 +29,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import compaction_summary
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
+    add_credits,
     parse_codex_compaction_update,
     parse_native_compaction_update,
     parse_prompt_token_usage,
@@ -167,9 +168,12 @@ def _track_metadata(self: AcpClient, msg: JsonRpcMessage, *, between_turns: bool
     metering = params.get("meteringUsage")
     credits = sum_credit_values(metering)
     if between_turns:
-        self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
+        self._between_turn_credits = add_credits(
+            getattr(self, "_between_turn_credits", 0.0), credits
+        )
     else:
-        self.last_prompt_stats.credits += credits
+        stats = self.last_prompt_stats
+        stats.credits = add_credits(stats.credits, credits)
         # Per-call context readings and the metered call count, shared with the
         # AcpSessionHandle tracker so both transports report the same turn. A
         # between-turns frame belongs to no turn's window, like its credits.
