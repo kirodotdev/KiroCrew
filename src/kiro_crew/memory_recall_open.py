@@ -133,6 +133,7 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
                     return None
             text = f"{row[0]}: {memory_v2.visible_json(row[1])}"
             written_at = row[2]
+            shown = {"value_json": row[1]}
         else:
             # Only the Crew episode table records edits; the legacy table has no timestamp for them.
             stamp = "updated_at" if store._lineage == memory_schema.LINEAGE_CREW else "NULL"
@@ -144,6 +145,7 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
             if row is None:
                 return None
             kind, text, written_at = "episode", str(row[0]), row[1]
+            shown = {"text": row[0]}
         meta = db.execute(
             "SELECT source_ref FROM memory_record_meta WHERE record_id=?", (record_id,)
         ).fetchone()
@@ -152,8 +154,12 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
     if record_id in store._ineligible_ids([record_id]):
         return None
     changed = position is not None and written_at is not None and position.predates(written_at)
+    from kiro_crew.memory_verdicts import version
+
     return {
         "id": record_id,
+        # The version of the value read here, which the reference shows and memory_rate checks.
+        "version": version(shown),
         "kind": kind,
         "text": text,
         "quote": _quote(meta[0] if meta else None),

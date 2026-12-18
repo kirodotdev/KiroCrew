@@ -159,7 +159,7 @@ def test_a_rewritten_span_says_so_and_still_shows_the_memory(store, gone) -> Non
     assert "quote" not in answer["memory"]
     assert render_open(answer).splitlines() == [
         MEMORY_OPEN,
-        MEMORY_REF.format(_ID) + 'project.choice: "use sqlite"',
+        MEMORY_REF.format(_ID + f"@{answer['memory']['version']}") + 'project.choice: "use sqlite"',
         MEMORY_CLOSE,
         NOTICE_SPAN_REWRITTEN,
     ]
@@ -225,7 +225,7 @@ def test_text_holding_a_closing_line_cannot_close_its_frame(store) -> None:
     margin = [line for line in lines if not line.startswith(INDENT)]
     assert all(
         line in (MEMORY_OPEN, MEMORY_CLOSE, EXCERPT_OPEN, EXCERPT_CLOSE)
-        or line.startswith((MEMORY_REF.format(_ID), QUOTE_LABEL, RECORDED_IN.split("{}")[0]))
+        or line.startswith((MEMORY_REF.format(_ID)[:-2], QUOTE_LABEL, RECORDED_IN.split("{}")[0]))
         or line.startswith(tuple(turn_label(r, s) for r in ("user", "assistant") for s in (1, 0)))
         for line in margin
     )
@@ -412,7 +412,8 @@ async def test_a_global_memory_shows_only_its_text(env, _floor_monkeypatch, sour
     assert "quote" not in answer["memory"]
     assert render_open(answer).splitlines() == [
         MEMORY_OPEN,
-        MEMORY_REF.format("key:pref.weekend") + 'pref.weekend: "plan on Thursdays"',
+        MEMORY_REF.format(f"key:pref.weekend@{answer['memory']['version']}")
+        + 'pref.weekend: "plan on Thursdays"',
         MEMORY_CLOSE,
         NOTICE_MEMBER_ONLY,
     ]

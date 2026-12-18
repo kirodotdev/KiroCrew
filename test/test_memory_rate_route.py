@@ -420,6 +420,20 @@ def test_an_opened_memory_carries_the_hint_in_its_half(monkeypatch, shown):
     assert mv.RATE_HINT not in learn.memory_recall("memory_recall", {"mode": "open", "id": "x"})
 
 
+def test_an_opened_memory_shows_the_version_memory_rate_checks(store):
+    import re
+
+    from kiro_crew.memory_recall_open import find_record
+    from kiro_crew.memory_recall_open_render import render_open
+
+    record = find_record(store, "key:project.db", project_dir=None)
+    text = render_open({"memory": {k: v for k, v in record.items() if k != "position"}})
+    shown = re.search(r"\[memory:(key:project\.db@[0-9a-f]{4})\]", text)
+    assert shown, text
+    assert store.set_semantic("project.db", "postgres 16", 0.9, "user_explicit") is None
+    assert mv.rate(store, shown.group(1), "wrong") == {"outcome": mv.STALE}
+
+
 def test_open_takes_an_id_as_a_recall_line_prints_it(monkeypatch):
     from urllib.parse import parse_qs, urlsplit
 
