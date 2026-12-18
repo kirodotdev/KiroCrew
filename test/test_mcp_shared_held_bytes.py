@@ -323,3 +323,13 @@ def test_a_client_cannot_send_its_own_size(f):
     frame["params"]["arguments"][fab.WIRE_BYTES] = 0
     req = _read(f, frame)
     assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == _wire(frame) > 1000
+
+
+def test_a_content_length_frame_counts_header_and_body(f):
+    """The body of a Content-Length frame is read with ``read``, not ``readline``."""
+    body = json.dumps(_call(1, "t", "x" * (3 * MIB))).encode()
+    data = b"Content-Length: %d\r\n\r\n" % len(body) + body
+    stdin = types.SimpleNamespace(buffer=io.BytesIO(data))
+    req = mcp_shared_wire._read_message(stdin)
+    assert isinstance(req, dict)
+    assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == len(data)
