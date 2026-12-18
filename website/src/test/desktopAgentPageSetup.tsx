@@ -130,6 +130,7 @@ export type Bridge = {
 
 export let bridge: Bridge
 export let shortcut: () => void = () => {}
+export let summon: () => void = () => {}
 export let shellStop: () => void = () => {}
 export const calls: string[] = []
 /** The chat's answer to a send unless a test says otherwise: dispatched. */
@@ -142,7 +143,9 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
   bridge = {
     getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
+    openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
+    onSummon: vi.fn((cb: () => void) => { summon = cb; return () => {} }),
     reportState: vi.fn(answerReport),
     hidePanel: vi.fn(),
     getMicStatus: vi.fn(async () => mic),

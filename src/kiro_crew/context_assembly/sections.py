@@ -843,6 +843,12 @@ JOBS_RUNTIME_PROCESS_RULE = (
     "done. Work that must survive a gateway restart belongs outside Kiro Crew: give the "
     "user the command to start there."
 )
+# The same rule on native Windows, which refuses a ``command`` cron at create
+# (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.
+WINDOWS_RUNTIME_PROCESS_RULE = RUNTIME_PROCESS_RULE.replace(
+    "a one-shot `cron_add` `command` job's `timeout`",
+    "a one-shot `cron_add` `script` job's `timeout` (native Windows refuses `command` jobs)",
+)
 WAIT_UNTIL_PID_SENTENCE = (
     "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
     "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
@@ -868,3 +874,12 @@ def background_jobs_section(prompt: str) -> str:
 def names_background_jobs_rules(prompt: str) -> bool:
     """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
     return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt
+
+
+def windows_cron_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule naming a ``script`` job, for native Windows.
+
+    Replaced once where it appears word for word; a prompt without it (a custom agent,
+    an edited ``prompt.md``, a chat that took the background-jobs rule) is unchanged.
+    """
+    return prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)

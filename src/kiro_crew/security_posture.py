@@ -74,6 +74,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "pinned_memory.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
+        # The SEL's memo of short strings its full pass left unchanged: it calls the
+        # pass it is handed (`sel._redact_text_full`) and emits nothing; the SEL
+        # writer is the egress.
+        "sel_clean_text.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a
         # credential-shaped string. It returns no redacted text.
@@ -440,6 +444,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The refined call title a Crew subagent's card shows, redacted before
         # ``run_turn`` fires it through the same subagent output boundary.
         "subagent_manager/card_tool_titles.py",
+        # A finished call's input and result on the same card row, redacted before
+        # ``run_turn`` fires it through the same boundary and keeps it with the run.
+        "subagent_manager/card_tool_results.py",
         # The partial a limit stop keeps, redacted before ``run_turn`` reports it
         # through the same subagent output boundary.
         "subagent_manager/limit_bail.py",

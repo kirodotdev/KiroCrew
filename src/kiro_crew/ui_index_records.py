@@ -182,7 +182,7 @@ def _state_key(
                 n = (
                     len(_bigrams(t.core) & _bigrams(q.core))
                     if (t.cjk or q.cjk)
-                    else len(t.content & q.content)
+                    else len(frozenset(t.content) & frozenset(q.content))
                 )
                 overlap = max(overlap, n)
         if overlap > best[0]:

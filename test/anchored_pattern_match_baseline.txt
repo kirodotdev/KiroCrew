@@ -67,7 +67,6 @@
  3 dashboard/handlers/updates_check.py
  2 dashboard/handlers/updates_verdict.py
  1 dashboard/handlers/usage_spend.py
- 3 dashboard/handlers/webapp_preview.py
  1 dashboard/handlers/worktree.py
  1 dashboard/handlers_instances_peer.py
  1 dashboard/messaging_api/discord_settings.py
@@ -100,7 +99,6 @@
  1 knowledge/readers.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
- 1 member_memory_auth.py
  1 memory_kind_routing.py
  2 messaging/driver.py
  4 messaging/link.py

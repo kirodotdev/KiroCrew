@@ -21,6 +21,8 @@ const BACKEND_URL = "http://localhost:5476";
  * instead of holding the whole run.
  */
 const BOUNDED = Object.freeze({ timeout: 5_000 });
+// The app in front in the harness, the same at an ask's arrival and when it shows.
+const FRONT_APP = "ASN:0x0-0x1a2b3c:";
 
 /** A WebContents double: events, sends, the per-contents `ipc`, and a session. */
 function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
@@ -264,6 +266,8 @@ function harness({
   throws = [],
   micStatus = "not-determined",
   askAnswer = true,
+  openAskApp,
+  frontApp = async () => FRONT_APP,
 } = {}) {
   const handlers = new Map();
   const listeners = new Map();
@@ -276,6 +280,7 @@ function harness({
   const asks = [];
   let clock = 1_000_000;
   let trayRebuilds = 0;
+  let frontReads = 0;
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, token: "minted-token", probe: null };
@@ -286,7 +291,14 @@ function harness({
   const globalShortcut = fakeGlobalShortcut({ taken, throws });
   const reservations = createShortcutReservations({ platform: "darwin" });
   const store = fakeStore(storeValues);
-  const app = { on: (name, fn) => appListeners.push({ name, fn }) };
+  // Electron's `app`: the real-input watch listens on it. `dock` lists any
+  // activation-policy or Dock call, in order; the desktop agent makes none.
+  const dock = [];
+  const app = {
+    on: (name, fn) => appListeners.push({ name, fn }),
+    setActivationPolicy: (policy) => dock.push(["setActivationPolicy", policy]),
+    dock: { show: () => { dock.push(["dock.show"]); } },
+  };
   const inputWatch = watchRealInput({ app, now: () => clock });
   const created = (wc) => {
     allContents.push(wc);
@@ -301,6 +313,7 @@ function harness({
   }
   const agent = init({
     electron: {
+      app,
       ipcMain: {
         handle: (channel, fn) => handlers.set(channel, fn),
         on: (channel, fn) => listeners.set(channel, fn),
@@ -350,6 +363,11 @@ function harness({
     parseRecordedHotkey,
     reservations,
     refreshTrayMenu: () => { trayRebuilds += 1; },
+    openAskApp,
+    frontApp: () => {
+      frontReads += 1;
+      return frontApp();
+    },
     log: (line) => lines.push(line),
   });
 
@@ -373,6 +391,7 @@ function harness({
     gated,
     made,
     panel,
+    dock,
     screen,
     store,
     globalShortcut,
@@ -387,6 +406,7 @@ function harness({
     mints: () => mints,
     advance: (ms) => { clock += ms; },
     trayRebuilds: () => trayRebuilds,
+    frontReads: () => frontReads,
   };
 }
 
@@ -446,6 +466,7 @@ function loadPreload(options = {}) {
 module.exports = {
   BACKEND_URL,
   BOUNDED,
+  FRONT_APP,
   fakeWebContents,
   fakeBrowserWindowClass,
   fakeScreen,

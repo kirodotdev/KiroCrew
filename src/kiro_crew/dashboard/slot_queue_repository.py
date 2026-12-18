@@ -529,7 +529,11 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     Stripping the key restores the fail-closed baseline: the entry is re-checked
     against the constraints that hold NOW, the only set this process can vouch
     for. The rest of ``meta`` rides along, because it carries the sender's own
-    plumbing (``sendId``, attachments) that decides nothing about audience.
+    plumbing (``sendId``, attachments) that decides nothing about audience. One
+    key of it decides what answers the entry: ``drains_alone`` makes a turn on a
+    chat off Kiro Agent the workflow router's to answer, with a row and no prompt,
+    unless ``edit_rev`` says a person edited it (``kas_workflow_turn._router_sent``),
+    so a hand-added one can only make that reply a refusal row.
 
     Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries, the SAME count cap the
     persist path admits, and :data:`MAX_RESTORED_QUEUE_BYTES` of serialized
@@ -1269,6 +1273,9 @@ class SlotQueueRepository:
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
                 item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
+            # ``DRAINS_ALONE_META`` is kept, so the entry drains alone; the edit
+            # count below makes it the editor's message rather than the workflow
+            # router's (``kas_workflow_turn._router_sent``).
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

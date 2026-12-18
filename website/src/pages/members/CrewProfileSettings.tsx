@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent, type React
 import { createPortal } from 'react-dom'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { fmtList, fmtPercent, joinSentences } from '../../i18n/format'
+import { fmtList, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { Check, Cpu, Gauge, Layers, Loader2, Network, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
 import { api, type MemberRosterRow } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -434,10 +434,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     return undefined
   }
   // The limit the server applies: while Workers can conduct is on, 0 is its bound.
+  // Each number is a count in the reader's numerals, in the label only: the value
+  // saved stays the plain string. A stored value that is not a whole number reads
+  // as the record holds it.
   const workerCapLabel = (n: string) => (n !== NO_WORKER_LIMIT
-    ? n
+    ? (/^\d+$/.test(n) ? fmtNumber(Number(n)) : n)
     : conductsOn
-      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: CONDUCTING_WORKER_LIMIT })
+      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: fmtNumber(CONDUCTING_WORKER_LIMIT) })
       : t('pages.membersPage.profile_worker_cap_none'))
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)

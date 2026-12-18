@@ -65,7 +65,6 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY,
     overlay_project_scope,
 )
-from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
@@ -259,15 +258,14 @@ def _kas_worker_stub_names(
     The names of the entries :func:`_pooled_session_servers_and_ref_spec` just
     returned for this session, so KAS withholds from its projection exactly the
     servers ``session/new`` injects: one lookup answers both, and a crewmate edit
-    or an overlay refresh landing in between cannot make them differ. Handed in
-    for a crewmate worker session, and for the background helper, whose
-    projection withdraws every stub its spec does not mount. ``None`` for every
-    other host, agent, or a worker session with no key: the projection then asks
-    the overlay by agent name, as before.
+    or an overlay refresh landing in between cannot make them differ. A second
+    lookup can: the boot's first overlay rewrite landing between the two would
+    leave a chat that starts before the broker with its servers on neither side,
+    instead of running them per chat. Handed in for every KAS session. ``None``
+    for every other host, or a worker session with no key: the projection then
+    asks the overlay by agent name.
     """
-    if backend == ACP_BACKEND_KAS and (
-        (agent == MATE_WORKER_AGENT and session_key) or agent == Path(LITE_AGENT_FILENAME).stem
-    ):
+    if backend == ACP_BACKEND_KAS and (agent != MATE_WORKER_AGENT or session_key):
         return frozenset(
             str(entry["name"]) for entry in pooled if isinstance(entry, dict) and entry.get("name")
         )
@@ -505,6 +503,9 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     # ``getattr``: a bare runtime built with ``object.__new__`` for the
     # projection alone (the same shape ``_kas_custom_agents`` tolerates for
     # ``_work_dir``) has never handshaken and so has nothing to enforce.
+    # The one reader of ``_tool_search_wire``. A process deferring behind KAS's own
+    # loader (``kas_engine_loader``) sent ``enabled`` false, which KAS ignores, so
+    # this lets its session start; that is safe only while this stays the one reader.
     wire = getattr(self, "_tool_search_wire", {}).get("toolSearch")
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
@@ -636,7 +637,7 @@ async def _kas_custom_agents(
     is a double registration.
 
     *worker_stub_names* is :func:`_kas_worker_stub_names`' answer, handed down
-    only when it is one (a KAS crewmate worker), so every other host's call is
+    only when it is one (a KAS session), so every other host's call is
     unchanged. *session_cwd* is the session's own directory, for a host that reads
     workspace settings beside the session.
 

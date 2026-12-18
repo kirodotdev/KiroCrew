@@ -77,6 +77,7 @@ from kiro_crew.acp.harness.kas_version_floors import (
     kas_agent_prompt_issue,
     kas_client_origin_issue,
     kas_jobs_floor_met,
+    kiro_cli_update_step,
 )
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
@@ -553,7 +554,6 @@ class KasHarness(MembershipHarness):
         # ``--version`` spawn on the first call per binary, cached thereafter.
         kiro_cli_version = await asyncio.to_thread(installed_kiro_cli_version)
         warn_kas_vocabulary_drift(kiro_cli_version)
-        self.agent_prompt_notice = kas_agent_prompt_issue(kiro_cli_version)
         # Imported here: client_turn_control imports the harness package.
         from kiro_crew.acp.client_turn_control import untested_version_issue
 
@@ -563,15 +563,41 @@ class KasHarness(MembershipHarness):
         self.relay_engine_version = await asyncio.to_thread(
             _relay_engine_version_or_unknown, spawned_version
         )
+        # The three kiro-cli notices name the binary this relay spawns and read its
+        # version, so they cannot disagree, and their step updates that copy. Off the
+        # loop: the step reads the binary's real path.
         self.untested_version_notice = (
-            untested_version_issue(ACP_BACKEND_KIRO, ".".join(map(str, spawned_version)))
+            untested_version_issue(
+                ACP_BACKEND_KIRO,
+                ".".join(map(str, spawned_version)),
+                binary=kas_bin,
+                update_step=await asyncio.to_thread(
+                    partial(
+                        kiro_cli_update_step,
+                        kas_bin,
+                        ctx.environ,
+                        then="start a new chat",
+                    )
+                ),
+            )
             if spawned_version is not None
             else ""
         )
-        self.client_origin_notice = kas_client_origin_issue(spawned_version)
+        self.agent_prompt_notice = await asyncio.to_thread(
+            kas_agent_prompt_issue, spawned_version, kas_bin, ctx.environ
+        )
+        self.client_origin_notice = await asyncio.to_thread(
+            kas_client_origin_issue, spawned_version, kas_bin, ctx.environ
+        )
         self.jobs_floor_met = kas_jobs_floor_met(spawned_version)
+        # A known spawned version decides, the one the agent-prompt notice reads,
+        # so the notice is shown only when the prompt travels in the first message
+        # instead. A spawned binary whose version is not known (its PATH probe
+        # pending or failed) is judged by the pin, so a prompt the engine applies
+        # is not sent twice.
+        prompt_version = spawned_version if spawned_version is not None else kiro_cli_version
         self.agent_prompt_applied = (
-            kiro_cli_version is not None and kiro_cli_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
+            prompt_version is not None and prompt_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
         )
         self.session_head_sent = self.agent_prompt_applied
 
@@ -1242,6 +1268,12 @@ class KasHarness(MembershipHarness):
                     stubbed = worker_stub_names
                 withdrawn = withdrawn_worker_stubs(spec, stubbed, scope_muted=scope_muted)
             else:
+                # The names ``session/new`` carries, when the caller captured them:
+                # the boot's first overlay rewrite can land between its lookup and
+                # the one above, which would then withhold servers the session is
+                # never handed.
+                if worker_stub_names is not None:
+                    stubbed = worker_stub_names
                 # A server this spec declares muted (a checkout's switch-off,
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.

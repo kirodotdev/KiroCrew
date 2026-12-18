@@ -12,6 +12,7 @@ import { desktopAgentBridge, useDesktopAgentMicStatus, useDesktopAgentOffered, u
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { openScreenRecordingWatch, sawScreenRecordingTurnOn, watchScreenRecording } from '../settings/computerUseSetup'
 import { DesktopAgentShortcutRow } from './DesktopAgentShortcutRow'
+import { useAskAppOpen } from './DesktopAgentAskAppOpen'
 import PermissionsCard from './PermissionsCard'
 import { i18nT } from '../../i18n/t'
 
@@ -128,6 +129,7 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
   const offered = useDesktopAgentOffered()
   const { state, failed: stateFailed, refetch: refetchState } = useDesktopAgentState(offered)
   const screenRecordingRestart = useScreenRecordingRestart(props.permissions, props.configReadAt)
+  const askApp = useAskAppOpen()
   const [rereading, setRereading] = useState(false)
   const queryClient = useQueryClient()
   const speak = useMutation({
@@ -149,7 +151,8 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
     onSave({ desktop_agent_screenshots: value })
   }
   return (
-    <SettingsSection title={i18nT('desktopAgent.ask')}>
+    <SettingsSection title={i18nT('desktopAgent.ask')} action={askApp.button}>
+      {askApp.error}
       <SettingsCard>
         <div data-testid="desktop-agent-card">
           <Step

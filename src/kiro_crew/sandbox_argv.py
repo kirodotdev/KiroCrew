@@ -63,6 +63,7 @@ from kiro_crew.sandbox_seals import (
     _refuse_linked_models_leaf,
     _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
+    _warn_link_once,
 )
 from kiro_crew.sandbox_staging import (
     _materialize_declared_mask_dirs,
@@ -711,11 +712,11 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     def hook_folder_sealable(link: str, folder: str) -> bool:
         if replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open):
             return True
-        logger.warning(
+        _warn_link_once(
             "hooks folder link %s reaches %s, a folder that holds a hooks folder or the "
             "crew data home, or a shared system folder; nothing in it is sealed",
-            safe_terminal_line(link),
-            safe_terminal_line(folder),
+            link,
+            folder,
         )
         return False
 
