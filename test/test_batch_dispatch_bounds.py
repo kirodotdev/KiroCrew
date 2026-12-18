@@ -39,10 +39,11 @@ def _never_built(monkeypatch):
 
 
 def test_a_seed_that_would_multiply_past_the_call_bound_is_refused_whole_unbuilt(monkeypatch):
-    """Ten thousand placeholders and full-length values in every item: the whole call
-    is refused, before anything is rendered (the stand-in renders nothing)."""
+    """24 placeholders and full-length values in every item: each seed fits its own cap
+    (48,000 characters), the call does not, so it is refused before anything is
+    rendered (the stand-in renders nothing)."""
     _never_built(monkeypatch)
-    body = _body([{"x": "a" * V}] * batch.MAX_BATCH_ITEMS, seed="{{x}}" * 10_000)
+    body = _body([{"x": "a" * V}] * batch.MAX_BATCH_ITEMS, seed="{{x}}" * 24)
     with pytest.raises(batch.BatchError, match=f"at most {batch.MAX_BATCH_CHARS} characters"):
         batch.plan(body)
 
@@ -172,3 +173,64 @@ def test_a_session_title_that_is_not_text_is_refused_whole(monkeypatch, title):
     _never_built(monkeypatch)
     with pytest.raises(batch.BatchError, match="session_title must be a string"):
         batch.plan(_body([{"x": "1"}], session_title=title))
+
+
+def test_a_row_over_its_own_field_cap_counts_nothing_toward_the_call_bound(monkeypatch):
+    """Two rows fill the bound exactly; a third over its seed cap would pass it by
+    size alone, so it is its own error and the two that fit are planned."""
+    seed = "{{s}}" * 100
+    fits = {"s": "a" * 20}
+    one = batch.plan(_body([fits], seed=seed))[1][0]
+    size = sum(len(str(v)) for v in one.values()) - len(str(one["acceptance"])) + 18
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 2 * size)
+    _template, specs = batch.plan(_body([fits, {"s": "b" * V}, fits], seed=seed))
+    assert specs[1] == f"item 1: seed would be over {MAX_SEND_MESSAGE_CHARS} characters"
+    assert isinstance(specs[0], dict) and isinstance(specs[2], dict)
+
+
+@pytest.mark.parametrize("brief", ["", "   ", "\n\t "])
+def test_a_seed_that_renders_blank_is_its_own_error_before_anything_is_created(brief):
+    _template, specs = batch.plan(_body([{"brief": "do it"}, {"brief": brief}], seed="{{brief}}"))
+    assert isinstance(specs[0], dict)
+    assert specs[1] == "item 1: seed is empty after its values are filled in"
+
+
+def _planned(specs):
+    return [isinstance(s, dict) for s in specs]
+
+
+@pytest.mark.parametrize(
+    "seed, good, good_count, bad, bad_count",
+    [
+        ("{{s}}" * 24, {"s": "a"}, 300, {"s": "a" * (V + 1)}, 700),
+        ("{{s}}" * 10_000, {"s": "a"}, 400, {"s": True}, 300),
+        ("{{s}}" * 24, {"s": "a" * 1000}, 300, {"s": "a" * 1000, "x": [1]}, 400),
+    ],
+    ids=["a value over its cap", "a bool", "a list under an unused key"],
+)
+def test_a_row_the_item_check_refuses_never_counts_toward_the_call_bound(
+    seed, good, good_count, bad, bad_count
+):
+    _template, specs = batch.plan(_body([good] * good_count + [bad] * bad_count, seed=seed))
+    assert _planned(specs) == [True] * good_count + [False] * bad_count
+
+
+def test_the_rows_counted_toward_the_bound_are_the_rows_not_refused(monkeypatch):
+    rows = [
+        {"s": "a" * 5},
+        {"s": "bb"},
+        {"s": "x" * (V + 1)},  # a value over its cap
+        {"s": True},  # a bool
+        {"s": "a", "k": [1]},  # a bad value under an unused key
+        "not an object",
+        {},  # no value for the seed
+        {"s": "   "},  # a seed that renders blank
+    ]
+    body = _body(rows, seed="{{s}}")
+    accepted = 2 * 19 + 5 + 2  # title 1 + acceptance 18 + the value, for the two good rows
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", accepted)
+    _template, specs = batch.plan(body)
+    assert _planned(specs) == [True, True] + [False] * 6
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", accepted - 1)
+    with pytest.raises(batch.BatchError, match="characters rendered per call"):
+        batch.plan(body)
