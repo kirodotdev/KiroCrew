@@ -11,6 +11,8 @@ import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from kiro_crew import model_registry
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
 from kiro_crew.dashboard.cache_rewrite import (
     CACHE_LIKELY,
     CACHE_REWRITE,
@@ -250,6 +252,8 @@ def _attach_turn_stats(
     cache_likely: bool = False,
     first_event_ms: int = 0,
     first_visible_ms: int = 0,
+    reasoning_effort: str | None = None,
+    model_source: object = None,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -296,7 +300,18 @@ def _attach_turn_stats(
     that probably did (see ``dashboard/cache_rewrite.py``).
     """
     stats = turn_stats_meta(
-        elapsed_ms, credits, cost_usd, model, cache_rewrite=cache_rewrite, cache_likely=cache_likely
+        elapsed_ms,
+        credits,
+        cost_usd,
+        model,
+        cache_rewrite=cache_rewrite,
+        cache_likely=cache_likely,
+        # The provider, not slot._acp_client: that is the inner AcpClient,
+        # whose harness reads as unknown, so the pair-id rewrite would skip.
+        model_source=(
+            model_source if model_source is not None else getattr(slot, "_acp_client", None)
+        ),
+        reasoning_effort=reasoning_effort,
     )
     if stats is None:
         return False
@@ -667,6 +682,13 @@ def _cache_estimate_on() -> bool:
 
     cfg = live.snapshot()
     return cfg is not None and cfg.dashboard.turn_cache_estimate is True
+def _read_reported_effort(source: object) -> str:
+    """Read the harness report; an unavailable reading stays unknown."""
+    try:
+        value = getattr(source, "reported_effort", None)
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
 
 
 def turn_stats_meta(
@@ -677,6 +699,8 @@ def turn_stats_meta(
     *,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
+    model_source: object = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any] | None:
     """The ``meta.turn_stats`` value the footer renders, or None for nothing to show.
 
@@ -697,10 +721,23 @@ def turn_stats_meta(
         stats["credits"] = round(credits, 4)
     if math.isfinite(cost_usd) and cost_usd > 0:
         stats["cost_usd"] = round(cost_usd, 6)
+    from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
+
+    effort = _read_reported_effort(model_source) if reasoning_effort is None else reasoning_effort
+    accepted = cap_effort_capability_levels([effort], source="turn footer")
+    effort = accepted[0] if accepted else ""
     if model:
         safe_model = _redact_acp_string(model)
         if len(safe_model) <= _MAX_MODEL_ID_LEN:
-            stats["model"] = safe_model
+            if (
+                harness_of(model_source) in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+                and safe_model.strip().lower() != "auto"
+            ):
+                base, suffix = model_registry.split_effort_suffix(safe_model)
+                if suffix or not safe_model.endswith("]"):
+                    safe_model = f"{base}[{effort}]" if effort else base
+            if len(safe_model) <= _MAX_MODEL_ID_LEN:
+                stats["model"] = safe_model
     if cache_rewrite:
         stats["cache"] = CACHE_REWRITE
     elif cache_likely:
@@ -750,6 +787,10 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     session_key = turn.session_key
     slot = turn.slot
     state = turn.state
+    # Snapshot the harness-reported effort before the first await below:
+    # once the turn is done, a picker change can land during those awaits
+    # and must not relabel this completed reply.
+    turn._turn_reasoning_effort = _read_reported_effort(client)
     # Latch the terminal reason the INSTANT the completion arrives,
     # before any cancellable await in this arm runs. The full
     # assignment (with the slot mirror and the tool-stall/timeout
