@@ -1166,14 +1166,16 @@ async def resume_after_start(state: Any) -> None:
 ORPHAN_GRACE_SECS = 60.0
 ORPHAN_SUMMARY = (
     "The worker's session was not open after the Kiro Crew gateway restarted, so "
-    "nothing can resume its turn. Dispatch this item again."
+    "nothing can resume its turn. The item stays bound (retry_unbound does not start a "
+    "bound item): close this item and dispatch a new one."
 )
 
 
 #: The summary for a worker whose session is open but never got its seed.
 UNSEEDED_SUMMARY = (
     "The worker's session was open after the Kiro Crew gateway restarted, but its "
-    "seed was never delivered, so it has nothing to do. Dispatch this item again."
+    "seed was never delivered, so it has nothing to do. Send it the seed (session_send), "
+    "or close this item and dispatch a new one (retry_unbound does not start a bound item)."
 )
 #: Rows that open a turn: a session holding none was never seeded.
 _TURN_ROLES = frozenset({"user", "nudge", "inject"})

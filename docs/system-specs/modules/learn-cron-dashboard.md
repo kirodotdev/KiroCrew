@@ -704,8 +704,12 @@ land is a miss (below): it is tried again, and the bell rings from the
   not `blocked`, no `reason`) still names a worker with no live session while its
   conductor's session is live, twice 60 s apart, and
   files a `blocked` report on each ("The worker's session was not open after the
-  Kiro Crew gateway restarted, so nothing can resume its turn. Dispatch this item
-  again."), so such an item never stays open with no status and no reason.
+  Kiro Crew gateway restarted, so nothing can resume its turn. The item stays bound
+  (retry_unbound does not start a bound item): close this item and dispatch a new
+  one."; for a session open but never seeded, `UNSEEDED_SUMMARY` names sending it the
+  seed with `session_send` instead), so such an item never stays open with no status
+  and no reason. A bound item is never bound again (`already_bound`) and the conductor
+  has no unbind action, so these are the only steps that move it.
   Last, `work_dispatch_batch.restart_unstarted` starts again every stored batch item
   that is open with no worker and no start queued (the `retry_unbound` rule, one
   function for both), for each conductor whose session has a slot here and a board of
@@ -740,8 +744,9 @@ land is a miss (below): it is tried again, and the bell rings from the
   user-level spec (a KAS session folder's hooks). The spec read's governance inputs
   (`governance_session_key`, `governance_app`) only name the spec keys nothing
   carries (`spec_hooks.crew_fired_spec_hooks`), never a hook. The cost: with any
-  enabled PreToolUse hook the gateway starts nothing after a restart, the conductor
-  is woken and dispatches again, and the hook runs then. A plain install carries
+  enabled PreToolUse hook the gateway starts nothing after a restart; each unstarted
+  item gets the `decide` above, which does not wake the conductor: it reads it at its
+  next turn's board read, and its own `retry_unbound` runs the hook then. A plain install carries
   none (its built-in specs have one `postToolUse` hook). A parent's limits (`spec_parent_limits`) are not read: every
   spec-limit row passes a call with an MCP server behind it, so none can refuse
   `work_dispatch`. Not checked: whether the conductor's agent spec still mounts

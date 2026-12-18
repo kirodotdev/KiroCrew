@@ -342,3 +342,16 @@ def test_the_restart_pass_uses_the_configured_start_limit(monkeypatch) -> None:
     assert gateway.created == []
     ((action, fields),) = writes.writes
     assert action == "decide" and "was started 2 times" in fields["decision"]
+
+
+def test_a_bound_item_left_without_its_seed_names_the_steps_that_work() -> None:
+    """A bound item is never rebound (``already_bound``) and ``retry_unbound`` skips
+    it, so "dispatch it again" is no step; the texts name the ones that are."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    for text in (wr.UNSEEDED_SUMMARY, wr.ORPHAN_SUMMARY):
+        assert "Dispatch this item again" not in text
+        assert "close this item and dispatch a new one" in text
+        assert "retry_unbound does not start a bound item" in text
+    assert "session_send" in wr.UNSEEDED_SUMMARY  # its session is open: send it the seed
+    assert "session_send" not in wr.ORPHAN_SUMMARY  # no session to send to
