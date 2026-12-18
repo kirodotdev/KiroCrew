@@ -933,7 +933,8 @@ class _VirtualSession:
         finally:
             if future.done() and not future.cancelled():
                 future.exception()
-            self.waiters.pop(key, None)
+            if self.waiters.get(key) is future:  # a same-id call after it keeps its own
+                del self.waiters[key]
 
     async def send(self, msg: dict[str, Any]) -> None:
         await self._write(msg)

@@ -68,3 +68,21 @@ async def test_close_fails_every_waiter():
     for call in calls:
         with pytest.raises(ConnectionError):
             await asyncio.wait_for(call, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_same_id_call_in_the_answer_step_keeps_its_own_waiter():
+    """The window: ``_pump`` hands A its answer and frees the id; B (same id) runs before A
+    resumes and registers its own waiter. A's ``finally`` must leave B's waiter alone."""
+    session, reader, written = _session()
+    first = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)  # A's waiter is stored
+    _answer(reader, 7, "A")  # the pump's next step answers A
+    second = asyncio.ensure_future(session.request(_call(7)))  # B's first step runs after it
+    assert (await asyncio.wait_for(first, timeout=5))["result"] == {"tag": "A"}
+    assert len(written) == 2  # B was let in once A's waiter left
+    assert http_front._id_key(7) in session.waiters  # B still waits for its own answer
+    _answer(reader, 7, "B")
+    assert (await asyncio.wait_for(second, timeout=5))["result"] == {"tag": "B"}
+    assert session.waiters == {} and session.events.empty()
+    session.close()
