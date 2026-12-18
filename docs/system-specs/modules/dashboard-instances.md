@@ -93,10 +93,12 @@ kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
 Only the applied version runs. After `dashboard_apply` (a package or a template),
 `dashboard_rollback` and the person's Keep of a previewed page,
 `dashboard/page_refresh.sync` writes each entry of the version in
-force to `crons/dashboard-refresh/<slug>/<type>_<sha256>.py` (named by its source's hash, so an
+force to `crons/dashboard-refresh/<slug>/<sha256>.py` (named by its source's hash, so an
 unchanged script keeps its file and job across versions), keeps one script cron
 per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
-running every `every_min` minutes, and removes every other job and file of that Bot.
+running every `every_min` minutes, and removes every other job and file of that Bot. A
+job's `script` spec spells the data home `~/.kiro/crew/crons/...`, so it stays under
+the cron store's 200-character cap however long the data home's path is.
 A template page or a released package has no list, so it leaves no job. Jobs are
 matched by their key and script: their stored `member_id` is the cron store's
 resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
@@ -120,10 +122,9 @@ private `0600` copy of them from a private folder that is also the run's import 
 a module planted beside the live file is never imported. A missing file reads as
 `changed` too, and a press that starts nothing beside such a notice adds no second
 error. A run of a retired job is stopped
-(`end_removed_runs`). Files no entry names are deleted last, compared without case so a
-case-insensitive disk keeps a file a job runs under another spelling, and a sync that
+(`end_removed_runs`). Files no entry names are deleted last, and a sync that
 fails part-way leaves each remaining job its file. Only names this module writes
-(`<type>_<sha256>.py`) are ever deleted, so a helper kept in the folder stays, and every
+(`<sha256>.py`) are ever deleted, so a helper kept in the folder stays, and every
 write, listing and delete goes through the folder pinned from the data home down with no
 link on the way (`platform_compat.pinned_directory`, from the data home's real path, since the owner may
 make the data home itself a link): `crons/` is writable by agents and
@@ -141,7 +142,8 @@ jobs of a Bot that is gone (its binding file absent; a binding that does not res
 right now keeps its jobs, and a pinned page that cannot be read changes no job), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
-The jobs run on their schedule, on each Heartbeat (`run_page_refresh`), and when the
+The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
+model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
 person presses the Dashboard tab's Refresh button (`POST
 /api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
 `GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the

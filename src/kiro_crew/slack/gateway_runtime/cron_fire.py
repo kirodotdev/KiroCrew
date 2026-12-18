@@ -165,7 +165,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 return None
             if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
-                # no one. Its owner hears it from the notice.
+                # no one. Its owner hears it from the notice. A Heartbeat's page
+                # refresh needs no model and no sign-in, so it still runs.
+                if not is_stale_wake:
+                    await goal_reminder.refresh_without_wake(self.dashboard_state, job)
                 return None
             if is_stale_wake:
                 outcome = await stale_wake.fire(self.dashboard_state, self.cron_svc)

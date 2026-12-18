@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -156,8 +155,9 @@ def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch,
     (job,) = store.jobs
     assert job.managed_by == page_refresh.managed_key("ada-bot", "ci")
     assert job.schedule.every_secs == 600
-    path = job.script.rsplit(":", 1)[0]
-    assert Path(path).name.startswith("ci_") and open(path).read() == _SRC
+    assert job.script.startswith("~/.kiro/crew/crons/dashboard-refresh/ada-bot/")
+    path = page_refresh._spec_file(job.script)
+    assert path.name == page_refresh.script_path("ada-bot", _SRC).name and path.read_text() == _SRC
     # A restart (or a second apply of the same version) changes nothing.
     assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
         "kept": 1,
@@ -191,7 +191,7 @@ def test_a_new_version_keeps_an_unchanged_script_and_replaces_a_changed_one(
     (job,) = store.jobs
     assert job.schedule.every_secs == 1800
     left = list((tmp_path / "crons" / "dashboard-refresh" / "ada-bot").iterdir())
-    assert [p.name for p in left] == [Path(job.script.rsplit(":", 1)[0]).name]
+    assert [p.name for p in left] == [page_refresh._spec_file(job.script).name]
     assert left[0].read_text() == _SRC + "# v5\n"
 
 
@@ -233,7 +233,7 @@ def test_cleanup_keeps_a_file_a_job_runs_under_another_spelling(monkeypatch, tmp
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    old = Path(store.jobs[0].script.rsplit(":", 1)[0])
+    old = page_refresh._spec_file(store.jobs[0].script)
     # A case-insensitive disk: the ``CI_…`` file "already exists" as ``ci_…``.
     _applied(monkeypatch, tmp_path, 4, [{"type": "CI", "every_min": 10, "script": _SRC}])
     monkeypatch.setattr(page_refresh, "_write_scripts", lambda *_a: None)
@@ -378,7 +378,7 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
     (job,) = store.jobs
     job.enabled = True  # the owner's yes, to these bytes
     assert page_refresh.tamper_reason(job) is None
-    path = Path(job.script.rsplit(":", 1)[0])
+    path = page_refresh._spec_file(job.script)
     path.write_text(_SRC + "import os\n")  # edited in place, name unchanged
     # Every run passes the fire-time gate: a scheduled run, a Heartbeat, a press.
     monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
@@ -467,6 +467,16 @@ def test_a_data_home_that_is_itself_a_link_still_gets_its_scripts(monkeypatch, t
     )
     store = _Store()
     assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))["added"] == 1
-    assert [p.name[:3] for p in (real / "crons" / "dashboard-refresh" / "ada-bot").iterdir()] == [
-        "ci_"
+    assert [p.name for p in (real / "crons" / "dashboard-refresh" / "ada-bot").iterdir()] == [
+        page_refresh.script_path("ada-bot", _SRC).name
     ]
+
+
+def test_a_jobs_spec_fits_the_cron_stores_cap_whatever_the_home(monkeypatch, tmp_path) -> None:
+    deep = tmp_path / ("very-long-folder-name-" * 8)
+    monkeypatch.setattr(
+        page_refresh, "scripts_dir", lambda slug: deep / "crons" / "dashboard-refresh" / slug
+    )
+    spec = page_refresh.script_spec("b" * 64, _SRC)
+    assert len(spec) <= 200 and len(str(deep)) > 200
+    assert page_refresh._spec_file(spec) == page_refresh.script_path("b" * 64, _SRC)

@@ -792,14 +792,10 @@ async def _load_thread(state: Any, slot_key: str) -> str:
     return ""
 
 
-async def fire(state: Any, job: Any) -> str:
-    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
-    from kiro_crew.dashboard.mate_welcome import (
-        dispatch_hidden_turn,
-        hidden_turn_language,
-        with_language,
-    )
-
+async def _check_in_target(state: Any, job: Any) -> Any:
+    """``(cadence, slug, member, binding, goals)`` for a check-in that should run now,
+    else its one-line skip outcome: not a check-in, no Bot thread, its switch off or
+    no goal, or the Bot paused."""
     cadence = cadence_of(job)
     if cadence is None:
         return "skipped: not a goal check-in"
@@ -823,13 +819,44 @@ async def fire(state: Any, job: Any) -> str:
         return "skipped: goal record unreadable"
     if not rec["schedules"].get(cadence) or not member_goals.has_goal(rec):
         return "skipped: switch off or no goal"
-    slot_key = binding.get("slot_key", "")
     from kiro_crew import bot_pause, crew_pause
 
     await crew_pause.ensure_loaded()
-    if crew_pause.root_paused(slot_key):
+    if crew_pause.root_paused(binding.get("slot_key", "")):
         # Recorded as the run's result; nothing is owed, so Resume runs nothing.
         return bot_pause.PAUSED_SKIP
+    return cadence, slug, member, binding, rec
+
+
+async def refresh_without_wake(state: Any, job: Any) -> None:
+    """A Heartbeat's no-model step alone: the page's refresh scripts, when the model
+    wake itself cannot run (the host waits for a sign-in). TOTAL."""
+    try:
+        target = await _check_in_target(state, job)
+        if isinstance(target, str) or target[0] != member_goals.CADENCE_HEARTBEAT:
+            return
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), target[1], target[2])
+    except Exception:
+        logger.warning("heartbeat refresh for %s failed", getattr(job, "id", "?"), exc_info=True)
+
+
+async def fire(state: Any, job: Any) -> str:
+    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
+    from kiro_crew.dashboard.mate_welcome import (
+        dispatch_hidden_turn,
+        hidden_turn_language,
+        with_language,
+    )
+
+    target = await _check_in_target(state, job)
+    if isinstance(target, str):
+        return target
+    cadence, slug, member, binding, rec = target
+    slot_key = binding.get("slot_key", "")
+    from kiro_crew import bot_pause, crew_pause
+
     if cadence == member_goals.CADENCE_HEARTBEAT:
         # The page's refresh scripts run first and need no model turn, so the page is
         # current even when the Bot is busy or the wake below ends quietly.

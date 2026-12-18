@@ -127,7 +127,7 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
         ):
             row["failed_at"] = failure.get("at")
             row["last_error"] = failure.get("error")
-        path = page_refresh.script_path(slug, entry["type"], str(entry.get("script") or ""))
+        path = page_refresh.script_path(slug, str(entry.get("script") or ""))
         out.append(
             {
                 # Bot text, scrubbed like the label (refused at save when it needs it).

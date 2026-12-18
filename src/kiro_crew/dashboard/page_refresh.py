@@ -10,7 +10,7 @@ The scripts live in the page's package (its ``refresh`` list,
 ``artifact_store.dashboard_refresh``), so they are versioned with the page.
 :func:`sync` makes the cron store match the APPLIED version: each entry's source is
 written to its own file, named by the hash of its source
-(``crons/dashboard-refresh/<slug>/<type>_<sha256>.py``), and one job per entry
+(``crons/dashboard-refresh/<slug>/<sha256>.py``), and one job per entry
 runs that file every ``every_min`` minutes. A new or changed script is
 added OFF and runs only once the owner turns it on (the Schedule page): a Bot-written
 script runs on the gateway host, so a person approves it, as ``cron_add`` asks. The
@@ -117,15 +117,39 @@ def scripts_dir(slug: str) -> Path:
     return config_dir() / "crons" / SCRIPTS_DIR / slug
 
 
-def script_path(slug: str, type_name: str, script: str) -> Path:
-    """The file a ``type_name`` entry with source *script* is written to.
+def script_path(slug: str, script: str) -> Path:
+    """The file an entry with source *script* is written to: ``<sha256>.py``.
 
-    Named by the source's own hash, not the page version: a new page version that
-    keeps a script unchanged keeps its file, so its job (with its id, run history and
-    any pause) is kept too, and a changed script gets a new file.
+    Named by the source's own hash, not the page version or the type: a new page
+    version that keeps a script unchanged keeps its file, so its job (with its id, run
+    history and any pause) is kept too, and a changed script gets a new file. Two
+    entries with one source share one file, whose bytes they both hash to.
     """
     digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
-    return scripts_dir(slug) / f"{type_name}_{digest}.py"
+    return scripts_dir(slug) / f"{digest}.py"
+
+
+#: The data home as a job's script spec spells it (``cron_script_paths._data_home_spec``).
+_HOME_SPELLING: Final[str] = "~/.kiro/crew/crons"
+
+
+def script_spec(slug: str, script: str) -> str:
+    """The job's ``script`` spec for an entry with source *script*.
+
+    Spelled from the data home's documented name, not its absolute path, so it fits
+    the cron store's 200-character cap however long the data home's path is (the
+    longest slug, a 64-hex digest and the name stay under 180).
+    """
+    name = script_path(slug, script).name
+    return f"{_HOME_SPELLING}/{SCRIPTS_DIR}/{slug}/{name}:refresh"
+
+
+def _spec_file(spec: str) -> Path:
+    """The file a job's script spec names, with the data home's spelling resolved."""
+    module = spec.rsplit(":", 1)[0]
+    if module.startswith(_HOME_SPELLING + "/"):
+        return scripts_dir("_").parent.parent / module[len(_HOME_SPELLING) + 1 :]
+    return Path(module)
 
 
 def script_intact(spec: str) -> bool:
@@ -139,7 +163,7 @@ def script_intact(spec: str) -> bool:
     from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
     from kiro_crew.hooks import safe_read_file_bytes_nolink
 
-    path = Path(spec.rsplit(":", 1)[0])
+    path = _spec_file(spec)
     want = path.stem.rpartition("_")[2]
     try:
         # The guarded reader: no link at the name, a regular file, bounded, and the
@@ -196,9 +220,9 @@ def tamper_reason(job: Any) -> str | None:
     return None if script_intact(str(getattr(job, "script", ""))) else TAMPERED_ERROR
 
 
-#: The name of a file this module writes: ``<type>_<sha256>.py``. Only such names are
+#: The name of a file this module writes: ``<sha256>.py``. Only such names are
 #: ever deleted, so a helper someone keeps in the folder stays.
-_SCRIPT_NAME = re.compile(r"[A-Za-z0-9_]+_[0-9a-f]{64}\.py")
+_SCRIPT_NAME = re.compile(r"[0-9a-f]{64}\.py")
 
 
 @contextlib.contextmanager
@@ -247,10 +271,9 @@ def _write_into(pin: Any, name: str, body: bytes) -> None:
 
 
 def _drop(pin: Any, keep: set[str]) -> None:
-    """Delete the script files in *pin* whose names *keep* does not hold, compared
-    without case: on a case-insensitive disk ``ci_…`` and ``CI_…`` are one file."""
+    """Delete the script files in *pin* whose names *keep* does not hold."""
     for name in pin.names():
-        if _SCRIPT_NAME.fullmatch(name) and name.casefold() not in keep:
+        if _SCRIPT_NAME.fullmatch(name) and name not in keep:
             pin.unlink(name)
 
 
@@ -326,7 +349,7 @@ def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
         return
     with _pinned_scripts_dir(slug, create=True) as pin:
         for entry in entries:
-            path = script_path(slug, entry["type"], entry["script"])
+            path = script_path(slug, entry["script"])
             if not script_intact(f"{path}:refresh"):
                 # Bytes, so no newline translation changes what the name hashes.
                 _write_into(pin, path.name, entry["script"].encode("utf-8"))
@@ -334,7 +357,7 @@ def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
 
 def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
     """Delete the script files no entry names, once their jobs are gone. Blocking IO."""
-    keep = {script_path(slug, e["type"], e["script"]).name.casefold() for e in entries}
+    keep = {script_path(slug, e["script"]).name for e in entries}
     with _pinned_scripts_dir(slug) as pin:
         if pin is not None:
             _drop(pin, keep)
@@ -399,7 +422,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     await asyncio.to_thread(_write_scripts, slug, entries)
     wanted = {
         e["type"]: (
-            f"{script_path(slug, e['type'], e['script'])}:refresh",
+            script_spec(slug, e["script"]),
             int(e["every_min"]) * 60,
         )
         for e in entries

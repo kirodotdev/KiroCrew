@@ -900,3 +900,26 @@ def test_a_wake_while_the_bot_is_paused_skips_and_owes_nothing(
     crew_pause.resume(slot.key)
     assert crew_pause.record(slot.key) is None and sent == []
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+
+
+def test_a_heartbeat_waiting_for_sign_in_still_runs_the_page_refresh(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import goal_reminder, page_refresh
+
+    ran: list[tuple[str, str]] = []
+
+    async def target(_state, _job):
+        return goal_reminder.member_goals.CADENCE_HEARTBEAT, "ada-bot", "ada", {}, {}
+
+    async def refresh(_crons, slug, member):
+        ran.append((slug, member))
+        return 1
+
+    monkeypatch.setattr(goal_reminder, "_check_in_target", target)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", refresh)
+    asyncio.run(
+        goal_reminder.refresh_without_wake(SimpleNamespace(crons=None), SimpleNamespace(id="hb"))
+    )
+    assert ran == [("ada-bot", "ada")]
