@@ -358,7 +358,7 @@ async def test_one_batch_call_creates_every_item_and_a_failed_start_is_written_o
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock(return_value={"started": True}))
     monkeypatch.setattr(sc, "close_target", AsyncMock())
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     body = {
         "title": "work {{n}}",
         "acceptance": {"kind": "file", "path": "/w/{{n}}.md"},
@@ -403,7 +403,7 @@ async def test_a_batch_hands_its_skills_to_every_items_create(monkeypatch):
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock(return_value={"started": True}))
     monkeypatch.setattr(sc, "close_target", AsyncMock())
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     body = {
         "title": "work {{n}}",
         "acceptance": {"kind": "file", "path": "/w/{{n}}.md"},
@@ -1081,7 +1081,7 @@ async def test_a_batch_bind_passes_the_requests_caller_attestation(monkeypatch):
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock(return_value={"started": True}))
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     monkeypatch.setattr(conductor_patrol, "attested_caller_slot", AsyncMock(return_value="thr-1"))
     monkeypatch.setattr(conductor_patrol, "ensure_patrol", _ensure)
     body = {
@@ -1346,11 +1346,12 @@ async def test_a_refused_result_is_fenced_by_the_bar_it_was_refused_on(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_a_batch_whose_acceptance_is_too_deep_to_read_is_refused_whole():
+async def test_a_batch_whose_acceptance_is_too_deep_to_read_is_refused_whole(monkeypatch):
     """Two thousand levels parse, but no walk of the template reaches the bottom: the call
     is refused as a whole, before any item or stored spec."""
     status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "fleet", "round": 1})
     assert status == 200
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     acceptance: Any = "{{n}}"
     for _ in range(2000):
         acceptance = {"k": acceptance}
@@ -1372,10 +1373,11 @@ async def test_a_batch_whose_acceptance_is_too_deep_to_read_is_refused_whole():
 
 
 @pytest.mark.asyncio
-async def test_a_batch_whose_session_title_is_not_text_is_refused_whole():
+async def test_a_batch_whose_session_title_is_not_text_is_refused_whole(monkeypatch):
     """Only the acceptance may nest; a nested session title is refused by name."""
     status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "fleet", "round": 1})
     assert status == 200
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     nested: Any = "{{n}}"
     for _ in range(2000):
         nested = {"k": nested}

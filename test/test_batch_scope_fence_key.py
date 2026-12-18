@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -87,25 +88,25 @@ def _conductor(tmp_path, monkeypatch, name: str, *, member: bool):
     return state, sk
 
 
-def _request(state, sk: str, path: str) -> web.Request:
+def _request(state, sk: str, path: str, *, attested: bool = True) -> web.Request:
     app = web.Application()
     app["state"] = state
     req = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": sk})
     req["internal_auth"] = True
-    req["peer_verified"] = True  # what ``token_auth`` sets for an attested peer
+    if attested:
+        req["peer_verified"] = True  # what ``token_auth`` sets for an attested peer
     req.json = AsyncMock(return_value={"retry_unbound": True})  # type: ignore[method-assign]
     return req
 
 
-def _route(state, sk: str) -> tuple[int, str]:
-    resp = asyncio.run(
-        routes.api_work_dispatch_batch(_request(state, sk, "/api/work-ledger/dispatch"))
-    )
+def _route(state, sk: str, *, attested: bool = True) -> tuple[int, str]:
+    req = _request(state, sk, "/api/work-ledger/dispatch", attested=attested)
+    resp = asyncio.run(routes.api_work_dispatch_batch(req))
     return resp.status, str(json.loads(resp.text).get("code") or "")
 
 
-def _session_control(state, sk: str) -> tuple[int, str]:
-    req = _request(state, sk, "/api/session-control/create")
+def _session_control(state, sk: str, *, attested: bool = True) -> tuple[int, str]:
+    req = _request(state, sk, "/api/session-control/create", attested=attested)
     refusal = asyncio.run(sc_handler._private_caller_refusal(req))
     if refusal is None:
         return 200, ""
@@ -145,15 +146,17 @@ def test_an_owner_chat_passes_unfenced(tmp_path, monkeypatch, fences) -> None:
 def test_an_unreadable_record_refuses(tmp_path, monkeypatch, fences) -> None:
     state, sk = _conductor(tmp_path, monkeypatch, "chat-own", member=False)
     _switches(monkeypatch, member_dispatch=True)
-    real = sc.read_session_execution
+    real = execution.read_session_execution
 
     def unreadable(key: str, **kw):
         if key == sk:
             raise execution._unavailable("torn record")
         return real(key, **kw)
 
+    monkeypatch.setattr(execution, "read_session_execution", unreadable)
     monkeypatch.setattr(sc, "read_session_execution", unreadable)
-    assert _route(state, sk) == (403, "member_identity_unavailable")
+    assert _session_control(state, sk) == (409, "member_identity_unavailable")
+    assert _route(state, sk) == (409, "member_identity_unavailable")
     asyncio.run(batch.restart_unstarted(state))
     assert fences == []
 
@@ -169,9 +172,9 @@ def test_a_caller_whose_two_keys_are_one_reads_that_record(tmp_path, monkeypatch
     owner = execution.resolve_member_execution(cfg, "writer", validate_memory_files=False)
     execution.bind_session_execution(sk, owner)
     _switches(monkeypatch, member_dispatch=False)
-    assert batch.scope_fence(sk) == (None, "member_scope_denied")
+    assert batch.scope_fence(sk, None) == (None, "member_scope_denied")
     _switches(monkeypatch, member_dispatch=True)
-    assert batch.scope_fence(sk) == (True, "")
+    assert batch.scope_fence(sk, None) == (True, "")
 
 
 def test_with_the_switch_off_the_batch_route_is_not_served(tmp_path, monkeypatch) -> None:
@@ -179,3 +182,54 @@ def test_with_the_switch_off_the_batch_route_is_not_served(tmp_path, monkeypatch
     monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
     with pytest.raises(web.HTTPNotFound):
         _route(state, sk)
+
+
+@pytest.mark.parametrize("member", [False, True])
+def test_an_unattested_caller_is_refused_like_session_control(
+    tmp_path, monkeypatch, fences, member
+) -> None:
+    state, sk = _conductor(tmp_path, monkeypatch, "chat-x", member=member)
+    _switches(monkeypatch, member_dispatch=True)
+    refused = (409, "member_identity_unavailable")
+    assert _session_control(state, sk, attested=False) == refused
+    assert _route(state, sk, attested=False) == refused
+    assert fences == []
+
+
+def _cron_conductor(tmp_path, monkeypatch, sk: str):
+    """A cron session *sk* with a board, no transcript record, and its job's captured
+    execution on a crew member's private store in the scheduler's registry."""
+    state = _state(tmp_path, monkeypatch)
+    state.conversation_log = ConversationLog()
+    cfg = KiroCrewConfig.load()
+    cfg.agents["writer"] = KiroCrewAgentConfig()
+    memory_stores.provision_member_memory(cfg, "writer")
+    cfg.save()
+    owner = execution.resolve_member_execution(cfg, "writer", validate_memory_files=False)
+    job = SimpleNamespace(id="job1", execution_context=owner.to_record())
+    state.crons = SimpleNamespace(_jobs=[job])
+    state.get_or_create_slot("cron-slot", linked_session_key=sk)
+    key = session_ledger.ledger_key(sk)
+    wl.ensure_conductor(key, goal="g")
+    batch.store_specs(wl.conductor_dir(key), "b_scope", {}, {})
+    return state
+
+
+@pytest.mark.parametrize("sk", ["cron:job1", "cron:job1:run1"])
+def test_a_cron_caller_is_read_from_the_scheduler_record(tmp_path, monkeypatch, fences, sk) -> None:
+    state = _cron_conductor(tmp_path, monkeypatch, sk)
+    _switches(monkeypatch, member_dispatch=False)
+    monkeypatch.setattr(routes, "_recognize_session", AsyncMock(return_value=None))
+    assert execution.read_session_execution(sk) is None
+    assert _session_control(state, sk) == (403, "member_scope_denied")
+    assert _route(state, sk) == (403, "member_scope_denied")
+    asyncio.run(batch.restart_unstarted(state))
+    assert fences == []
+
+
+def test_a_cron_caller_whose_job_is_gone_is_refused(tmp_path, monkeypatch, fences) -> None:
+    state = _cron_conductor(tmp_path, monkeypatch, "cron:job1")
+    state.crons = SimpleNamespace(_jobs=[])
+    _switches(monkeypatch, member_dispatch=True)
+    asyncio.run(batch.restart_unstarted(state))
+    assert fences == []

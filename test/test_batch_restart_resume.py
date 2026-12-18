@@ -232,7 +232,7 @@ def _admit(monkeypatch, writes: _Writes) -> None:
 
     monkeypatch.setattr(batch, "_session_refusal", admitted)
     monkeypatch.setattr(batch, "_tool_gate_refusal", passes)
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     monkeypatch.setattr(
         batch_fabric,
         "_batch_writers",

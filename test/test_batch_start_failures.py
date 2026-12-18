@@ -219,7 +219,7 @@ def test_a_restart_the_fence_refuses_says_so_on_the_item(monkeypatch) -> None:
     (item,) = _items(1)
     _stored_batch([item])
     _admit(monkeypatch, writes)
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, "member_scope_denied"))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, "member_scope_denied"))
     monkeypatch.setattr(routes, "_audit", lambda *a, **k: None)
     asyncio.run(batch.restart_unstarted(_live(CONDUCTOR)))
     assert gateway.created == []
@@ -246,7 +246,7 @@ def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[A
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     spawned: list[Any] = []
     monkeypatch.setattr(batch, "spawn", lambda coro: (spawned.append(coro), coro.close()))
     monkeypatch.setattr(batch, "_sleep", lambda secs: asyncio.sleep(0))

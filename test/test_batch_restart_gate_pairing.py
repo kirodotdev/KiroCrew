@@ -88,7 +88,7 @@ def started(monkeypatch) -> list[str]:
         return ""
 
     monkeypatch.setattr(batch_fabric, "retry_unbound_as", record)
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     # The tool gate's own pairing is test_batch_restart_tool_gate.py.
     monkeypatch.setattr(batch, "_tool_gate_refusal", passes)
     return keys
@@ -194,7 +194,7 @@ def test_a_plain_dashboard_conductor_is_admitted_and_started(
 def test_a_fence_refusal_starts_nothing(tmp_path, monkeypatch, started) -> None:
     state = _state(tmp_path, monkeypatch)
     _with_batch(state.get_or_create_slot("chat-lead"))
-    monkeypatch.setattr(batch, "scope_fence", lambda key: (None, "member_scope_denied"))
+    monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, "member_scope_denied"))
     asyncio.run(batch.restart_unstarted(state))
     assert started == []
 
