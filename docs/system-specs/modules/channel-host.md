@@ -246,10 +246,12 @@ longer its parent.
   `owner` that the gateway never posted, and any owner post queued across a
   restart, reads as untrusted. The lead goes only to a
   message whose sender is the person `owner` (`sender_kind`), no Bot record takes
-  the slug `owner` (`bot_messaging.bots_of`), and the `[` of anything in a
+  the slug `owner` (`bot_messaging.bots_of`; a Bot's id is its member id, up to
+  80 characters, `settings.valid_bot_id`), and the `[` of anything in a
   sender's text that reads as `[Channel message` (glued to a character, with
-  spaces, zero-width or punctuation inside) is rewritten to `(`, after the text
-  is NFKC-folded with format characters removed; every line after a sender's
+  spaces, zero-width or punctuation inside) is rewritten to `(`, found in an
+  NFKC-folded copy with format characters removed (`_unheadered`) while the text
+  itself is delivered as written, CJK punctuation and all; every line after a sender's
   first is indented (`bot_messaging._sender_text`), so no sender's text ever
   starts a line of the turn and no sender can forge a header. Every sender's text,
   the owner's included, is scrubbed (`redact_exfiltration_urls_then_credentials`,

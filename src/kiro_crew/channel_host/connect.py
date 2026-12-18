@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import sys
 
-from kiro_crew.channel_host.settings import valid_name
+from kiro_crew.channel_host.settings import valid_bot_id, valid_name
 
 
 def connect(server: str, bot: str, builtin: bool = False) -> int:
@@ -29,7 +29,7 @@ def connect(server: str, bot: str, builtin: bool = False) -> int:
     from kiro_crew.channel_host.host import runtime_file
     from kiro_crew.config.paths import config_dir
 
-    if not valid_name(server) or not valid_name(bot):
+    if not valid_name(server) or not valid_bot_id(bot):
         print("channel connect: --server and --bot must be plain names", file=sys.stderr)
         return 2
     root = config_dir() / STATE_DIRNAME

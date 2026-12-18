@@ -38,7 +38,7 @@ from typing import Any
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.deliver import event_text as _event_text
 from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_name
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_bot_id
 
 logger = logging.getLogger(__name__)
 
@@ -138,19 +138,37 @@ def _sender_text(text: str) -> str:
 
     Scrubbed whoever sent it (credentials, exfiltration URLs): a Bot can post with
     its own key past the facade's scrub, and a stored sender name proves nothing.
-    Then the structure, not one spelling: the text is folded to its compatibility
-    form with format characters (zero-width and the like) taken out, the ``[`` of
-    anything that reads as ``[Channel message`` is rewritten, and every line after
-    the first is indented, so a sender's text never starts a line of the turn.
+    Then the structure, not one spelling: the ``[`` of anything that reads as
+    ``[Channel message`` once folded (:func:`_unheadered`) is rewritten, and every
+    line after the first is indented, so a sender's text never starts a line of
+    the turn. The rest of the text is delivered as written.
     """
     from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
 
     text = redact_exfiltration_urls_then_credentials(text)
-    folded = "".join(
-        ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf"
-    )
-    lines = _LINE_BREAK.split(_UNHEADER.sub("(", folded))
+    lines = _LINE_BREAK.split(_unheadered(text))
     return "\n".join([lines[0], *("    " + line for line in lines[1:])])
+
+
+def _unheadered(text: str) -> str:
+    """*text* as sent, but with the opening bracket of each header lookalike made ``(``.
+
+    The lookalike is found in a folded copy (compatibility form, format characters
+    such as zero-width ones taken out), so a full-width or hidden spelling is
+    caught; only that one bracket of the original changes, so the rest of the
+    message (CJK punctuation, circled numerals) reaches the Bot as written.
+    """
+    folded: list[str] = []
+    origin: list[int] = []
+    for i, ch in enumerate(text):
+        for f in unicodedata.normalize("NFKC", ch):
+            if unicodedata.category(f) != "Cf":
+                folded.append(f)
+                origin.append(i)
+    out = list(text)
+    for m in _UNHEADER.finditer("".join(folded)):
+        out[origin[m.start()]] = "("
+    return "".join(out)
 
 
 #: How much of a message the server's event carries
@@ -202,7 +220,7 @@ def bots_of(cfg: Any) -> dict[str, str]:
         except Exception:  # noqa: BLE001 - a Bot with no usable slug is left out
             continue
         # ``owner`` is the owner's own id here: a Bot under it would post as the owner.
-        if valid_name(slug) and slug != OWNER:
+        if valid_bot_id(slug) and slug != OWNER:
             out[slug] = name
     return out
 
