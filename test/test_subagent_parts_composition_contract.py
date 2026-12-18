@@ -445,7 +445,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_container_cgroup_available_gb",
             "function",
-            "(*, measured_only: 'bool' = False) -> 'float'",
+            "(*, measured_only: 'bool' = False, excluding: 'Path | None' = None) -> 'float'",
         ),
         ("_agents_slice_available_gb", "function", "() -> 'float'"),
         ("_auto_ceiling", "function", "(cfg: 'KiroCrewConfig') -> 'int'"),
