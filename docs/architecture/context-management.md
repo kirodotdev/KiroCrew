@@ -759,7 +759,7 @@ spawn tools cannot drift:
 
 | Flag | Drops | Advertised rule |
 |---|---|---|
-| `include_memory` | preferences, activity index, semantic, provenance — and, for a V2 member, its briefing layer and manual anchors (§5) | false when the task is fully specified by the text you wrote |
+| `include_memory` | preferences, activity index, semantic, provenance — and, for a V2 member, its manual anchors (§5); no child gets the member's briefing, with or without this flag | false when the task is fully specified by the text you wrote |
 | `include_lessons` | learned corrections, user profile | false only when the child purely reads and reports |
 | `include_project` | `[PROJECT]`, `[DOCUMENTATION]`, steering | false when the work is outside the active project tree |
 
