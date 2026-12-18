@@ -66,10 +66,14 @@ export function emitNotificationClick(target: NotificationClickTarget): void {
 export function bannerClickPath(
   { slot, url }: NotificationClickTarget,
   safeLink: (url: string | undefined) => string | null,
+  slotPage: (slot: string) => string | null = () => null,
 ): string | null {
   const link = safeLink(url)
   if (link && link !== '/') return link
-  return slot ? `/chat?sid=${encodeURIComponent(slot)}` : null
+  if (!slot) return null
+  // A session the chat page does not render (a Bot's DM thread) opens on its own
+  // page, where its sidebar row opens it (`opensElsewhereOf`).
+  return slotPage(slot) ?? `/chat?sid=${encodeURIComponent(slot)}`
 }
 
 /**

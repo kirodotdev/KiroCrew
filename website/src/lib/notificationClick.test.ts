@@ -9,6 +9,8 @@ import {
 } from './notificationClick'
 import { safeInternalUrl } from '../components/notifications/notifMeta'
 import { chatDeepLinkSlot } from '../utils/navIntent'
+import { opensElsewhereOf } from '../pages/chat-sidebar/rows'
+import type { Slot } from '../pages/chat-sidebar/types'
 
 describe('parseNotificationClickMessage', () => {
   it('reads the worker message', () => {
@@ -84,6 +86,14 @@ describe('bannerClickPath', () => {
     const path = bannerClickPath({ slot: 'cron-ab12cd34', url: '/' }, safeInternalUrl)
     expect(path).toBe('/chat?sid=cron-ab12cd34')
     expect(chatDeepLinkSlot(path as string)).toBe('cron-ab12cd34')
+  })
+
+  it("opens a Bot's DM thread on its Members page, as its sidebar row does, not on the chat page", () => {
+    const thread = { key: 'member-m1', mode: 'member', agent: 'm1' } as Slot
+    const slotPage = (sid: string) => (sid === thread.key ? opensElsewhereOf(thread) : null)
+    expect(bannerClickPath({ slot: 'member-m1', url: '/' }, safeInternalUrl, slotPage)).toBe('/members?member=m1')
+    // A session the chat page renders keeps its chat address.
+    expect(bannerClickPath({ slot: 'chat-1-2' }, safeInternalUrl, slotPage)).toBe('/chat?sid=chat-1-2')
   })
 
   it('escapes the slot in the address', () => {

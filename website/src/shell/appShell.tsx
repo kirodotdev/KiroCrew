@@ -102,6 +102,7 @@ import { isDesktopAgentWindowPath, isFramedWindowPath } from '../lib/framedWindo
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
 import { slotRowByKey } from '../store/slotIndex'
+import { opensElsewhereOf } from '../pages/chat-sidebar/rows'
 
 /** Mobile nav drawer travel: its 220px width + the 8px mx-2 inset + border. */
 /** Mobile nav drawer width. Shared with its travel below so the two cannot drift
@@ -1081,10 +1082,13 @@ export function useAppShell() {
   useEffect(() => {
     if (isPopout || isEmbed) return
     return setNotificationClickHandler((target) => {
-      const path = bannerClickPath(target, safeInternalUrl)
+      const path = bannerClickPath(target, safeInternalUrl, (sid) => {
+        const row = slotRowByKey(appStore.getState().dashboard.slots, sid)
+        return row ? opensElsewhereOf(row) : null
+      })
       if (path) openInAppPath(path)
     })
-  }, [isPopout, isEmbed, openInAppPath])
+  }, [isPopout, isEmbed, openInAppPath, appStore])
   // A mouse's Back/Forward buttons on macOS: raw presses and the shell's relayed swipe.
   useNativeHistoryStep(isMobile)
   useFullScreenExitHint()
