@@ -755,7 +755,9 @@ describe('InstancesViewport pane ready lease', () => {
   const PANE = 'http://127.0.0.1:7778'
   // Stand in for the pane's window: record what the parent posts to it, and post
   // as it. The stub has no readable location, so the frame reads as cross-origin.
-  const mountReadyPane = () => {
+  // `lease` is whether the pane announces lease support, as a current pane does;
+  // its first ping is answered and the recorded posts cleared.
+  const mountReadyPane = async ({ lease = true } = {}) => {
     mockConnectedCd1()
     vi.useFakeTimers()
     const store = createTestStore({
@@ -777,11 +779,18 @@ describe('InstancesViewport pane ready lease', () => {
     const load = () => act(async () => { fireEvent.load(frame) })
     const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
     const isReady = () => !!store.getState().instances.ready['cd-1']
+    await act(async () => {
+      const ev = new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, ...(lease ? { lease: 1 } : {}) }, origin: PANE })
+      Object.defineProperty(ev, 'source', { value: win })
+      window.dispatchEvent(ev)
+    })
+    if (lease) await alive(lastNonce())
+    win.postMessage.mockClear()
     return { store, frame, pings, lastNonce, alive, load, advance, isReady }
   }
 
   it('a ready pane whose new document never answers loses ready and shows Retry', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     await p.load()
     expect(p.pings()).toHaveLength(1)
     await p.advance(14_999)
@@ -796,7 +805,7 @@ describe('InstancesViewport pane ready lease', () => {
   })
 
   it('keeps ready only for the current document: a previous load\'s nonce does not renew', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     await p.load()
     const first = p.lastNonce()
     expect(first).toEqual(expect.any(String))
@@ -816,7 +825,7 @@ describe('InstancesViewport pane ready lease', () => {
   })
 
   it('ignores an alive reply from a window that is not the pane', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     await p.load()
     await act(async () => {
       const ev = new MessageEvent('message', { data: { type: 'mc-embedded-alive', v: 1, nonce: p.lastNonce() }, origin: PANE })
@@ -828,7 +837,7 @@ describe('InstancesViewport pane ready lease', () => {
   })
 
   it('revokes after two missed timer checks, not one, and a late reply restores ready', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     await p.load()
     await p.alive(p.lastNonce())
     const before = p.pings().length
@@ -863,7 +872,7 @@ describe('InstancesViewport pane ready lease', () => {
   })
 
   it('re-mints once per lease loss, and not again until the pane answers', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     await p.load()
     await p.advance(15_000)
     expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
@@ -879,7 +888,7 @@ describe('InstancesViewport pane ready lease', () => {
   })
 
   it('an alive reply cannot revive a pane given up on after its re-mint budget ran out', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     const post = (data: unknown) => act(async () => {
       window.dispatchEvent(new MessageEvent('message', { data, origin: PANE }))
     })
@@ -901,8 +910,35 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
 
+  it('a pane on an older version that never announced the lease keeps its one-shot ready', async () => {
+    const p = await mountReadyPane({ lease: false })
+    await p.load()
+    await p.advance(60_000)
+    expect(p.isReady()).toBe(true)
+    expect(p.pings()).toHaveLength(0)
+    expect(api.refreshInstanceToken).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Pane failed to load|Loading pane/i)).toBeNull()
+  })
+
+  it('a late answer from the document being replaced restores ready but not the re-mint budget', async () => {
+    const p = await mountReadyPane()
+    await p.load()
+    const replaced = p.lastNonce()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    // The old document answers late: ready again, budget still spent.
+    await p.alive(replaced)
+    expect(p.isReady()).toBe(true)
+    // The replacement load never answers.
+    await p.load()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+  })
+
   it('a healthy hidden warm pane keeps ready', async () => {
-    const p = mountReadyPane()
+    const p = await mountReadyPane()
     await act(async () => { p.store.dispatch(setActiveId(null)) })
     await p.load()
     await p.alive(p.lastNonce())

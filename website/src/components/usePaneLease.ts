@@ -30,8 +30,14 @@
  *    `timedOut` verdict, so a later revocation starts a fresh watchdog instead
  *    of showing the old panel at once.
  *  - A revocation of a ready pane re-mints it once. The next automatic re-mint
- *    waits for a valid reply or a Retry, so a false miss cannot become a
- *    remount loop.
+ *    waits for a Retry, or for a reply from a document loaded after the
+ *    revocation: a late reply from the document being replaced restores
+ *    readiness but not the budget, so a false miss cannot become a remount loop.
+ *  - Only a pane that announced `lease: 1` in `mc-embedded-ready` is pinged or
+ *    held to a deadline. A Remote Crew on an older version never answers, so it
+ *    keeps the one-shot readiness it always had. The proof is kept for later
+ *    loads of the same warm pane, so a dead replacement document, which
+ *    announces nothing, is still caught.
  */
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
@@ -47,11 +53,16 @@ interface Lease {
   nonces: Set<string>
   timer: number | undefined
   misses: number
+  /** The pane announced lease support (see the file comment). */
+  capable: boolean
+  /** Revoked since the current load: its replies must not reopen the re-mint budget. */
+  replacing: boolean
 }
 
 export interface PaneLease {
-  /** Tell the pane its readiness was recorded, so it stops re-announcing. */
-  ack(id: string): void
+  /** Tell the pane its readiness was recorded, so it stops re-announcing,
+   *  and start its lease when it announced support. */
+  ready(id: string, lease: boolean): void
   /** The pane's iframe fired `load`: start a new lease generation. */
   loaded(id: string, el: HTMLIFrameElement): void
   /** Ask the pane to prove it is alive; revoke after repeated misses. */
@@ -95,7 +106,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, misses: 0 }
+        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false }
         leasesRef.current.set(id, l)
       }
       return l
@@ -106,7 +117,8 @@ export function usePaneLease(opts: {
       l.nonces.add(nonce)
       return true
     }
-    const revoke = (id: string, after: 'load' | 'check') => {
+    const revoke = (id: string, l: Lease, after: 'load' | 'check') => {
+      l.replacing = true
       const wasReady = !!store.getState().instances.ready?.[id]
       paneLog('lease-lost', { id, after, wasReady })
       if (!wasReady) return
@@ -119,32 +131,39 @@ export function usePaneLease(opts: {
       if (l.timer !== undefined) window.clearTimeout(l.timer)
       l.timer = undefined
     }
+    const check = (id: string) => {
+      const l = leaseOf(id)
+      if (!l.capable) return
+      // A pending deadline (the load's, or a check's) already covers this ping.
+      if (!ping(id, l) || l.timer !== undefined) return
+      l.timer = window.setTimeout(() => {
+        l.timer = undefined
+        l.misses += 1
+        if (l.misses < CHECK_MISSES_TO_REVOKE) return
+        l.misses = 0
+        revoke(id, l, 'check')
+      }, CHECK_DEADLINE_MS)
+    }
     return {
-      ack: id => { post(id, { type: 'mc-embedded-ack', v: 1 }) },
+      ready: (id, capable) => {
+        post(id, { type: 'mc-embedded-ack', v: 1 })
+        if (capable) leaseOf(id).capable = true
+        check(id)
+      },
       loaded: (id, el) => {
         if (frameDocumentState(el) === 'about:blank') return
         const l = leaseOf(id)
         stopTimer(l)
         l.nonces = new Set()
         l.misses = 0
-        if (!ping(id, l)) return
+        l.replacing = false
+        if (!l.capable || !ping(id, l)) return
         l.timer = window.setTimeout(() => {
           l.timer = undefined
-          revoke(id, 'load')
+          revoke(id, l, 'load')
         }, LOAD_DEADLINE_MS)
       },
-      check: id => {
-        const l = leaseOf(id)
-        // A pending deadline (the load's, or a check's) already covers this ping.
-        if (!ping(id, l) || l.timer !== undefined) return
-        l.timer = window.setTimeout(() => {
-          l.timer = undefined
-          l.misses += 1
-          if (l.misses < CHECK_MISSES_TO_REVOKE) return
-          l.misses = 0
-          revoke(id, 'check')
-        }, CHECK_DEADLINE_MS)
-      },
+      check,
       accept: (id, data, source) => {
         if (data.type !== 'mc-embedded-alive') return false
         const l = leasesRef.current.get(id)
@@ -153,7 +172,7 @@ export function usePaneLease(opts: {
         stopTimer(l)
         l.nonces.clear()
         l.misses = 0
-        remintedRef.current.delete(id)
+        if (!l.replacing) remintedRef.current.delete(id)
         if (!store.getState().instances.ready?.[id]) {
           dispatch(setPaneReady(id))
           paneLog('lease-renewed', { id })

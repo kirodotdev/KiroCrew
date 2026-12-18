@@ -34,6 +34,7 @@ import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
+import { installPaneLeaseAnswer } from './lib/paneLeaseAnswer'
 import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
 import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
@@ -336,6 +337,7 @@ function announceBoot(stage: string): void {
   }
 }
 announceBoot('entry')
+if (isEmbeddedPane()) installPaneLeaseAnswer()
 // Tells the shell's boot-module reload in index.html that this entry and its
 // whole static import graph ran, so a module-script error it saw belongs to
 // something the app does not need, and reloading would only repeat the load.

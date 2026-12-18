@@ -944,8 +944,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // Distinct ack so the pane can stop re-announcing. Sent only here (after
         // readiness is recorded), never from the broadcast, so a late announce
         // can't revive readiness once this pane has been given up on.
-        paneLease.ack(id)
-        paneLease.check(id)
+        paneLease.ready(id, data.lease === 1)
       } else if (data.type === 'mc-drag-gaps') {
         // The embedded pane relays the control-free spans of its header so the
         // host can re-add `-webkit-app-region: drag` there (the blanket marks

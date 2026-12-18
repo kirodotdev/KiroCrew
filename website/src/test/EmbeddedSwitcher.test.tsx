@@ -403,8 +403,9 @@ describe('EmbeddedHostBridge (option B relay)', () => {
     const store = createTestStore()
     renderWithProviders(<EmbeddedHostBridge />, { store })
 
-    // Announces readiness so the parent (re)sends the model.
-    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'mc-embedded-ready' }), '*')
+    // Announces readiness so the parent (re)sends the model, and that it answers
+    // lease pings, so the parent holds it to the lease.
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'mc-embedded-ready', lease: 1 }), '*')
 
     // A message from the parent updates the store + applies the traffic-light inset.
     act(() => {
@@ -796,33 +797,6 @@ describe('EmbeddedHostBridge (option B relay)', () => {
       // Advance well past the whole schedule — no further announcements fire.
       act(() => { vi.advanceTimersByTime(60_000) })
       expect(readyCount()).toBe(3)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('answers the parent lease ping synchronously with the same nonce, long after the ack', () => {
-    // The parent keeps `ready` only while the pane answers (usePaneLease). The
-    // answer must not wait for a frame: a hidden warm pane may get none.
-    vi.useFakeTimers()
-    try {
-      const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
-      renderWithProviders(<EmbeddedHostBridge />, { store: createTestStore() })
-      const fromParent = (data: unknown, source: unknown = window.parent) => window.dispatchEvent(
-        new MessageEvent('message', { source: source as MessageEventSource, origin: HUB, data }))
-      fromParent({ type: 'mc-embedded-ack', v: 1 })
-      act(() => { vi.advanceTimersByTime(60_000) })
-      post.mockClear()
-
-      fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 'n-7' })
-      expect(post).toHaveBeenCalledTimes(1)
-      expect(post).toHaveBeenCalledWith({ type: 'mc-embedded-alive', v: 1, nonce: 'n-7' }, HUB)
-
-      // Only the direct parent is answered, and only a well-formed nonce.
-      post.mockClear()
-      fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 'n-8' }, null)
-      fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 7 })
-      expect(post).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }

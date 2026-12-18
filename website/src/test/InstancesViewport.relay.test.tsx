@@ -131,7 +131,7 @@ describe('InstancesViewport pane relay consumer', () => {
     const lastPing = () => paneWindow.postMessage.mock.calls.filter(c => c[0]?.type === 'mc-embedded-ping').at(-1)
     vi.useFakeTimers()
     try {
-      await fromPane({ type: 'mc-embedded-ready', v: 1 })
+      await fromPane({ type: 'mc-embedded-ready', v: 1, lease: 1 })
       expect(store.getState().instances.ready['cd-1']).toBe(true)
       await act(async () => { fireEvent.load(frame) })
       expect(lastPing()?.[1]).toBe('*')

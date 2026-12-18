@@ -187,7 +187,8 @@ export default function EmbeddedHostBridge() {
     const announceReady = () => {
       try {
         // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1 }, '*')
+        // `lease: 1`: this document answers `mc-embedded-ping` (lib/paneLeaseAnswer.ts).
+        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1 }, '*')
       } catch {
         /* no parent / cross-origin restriction — a later retry covers it */
       }
@@ -196,18 +197,6 @@ export default function EmbeddedHostBridge() {
     const onMessage = (e: MessageEvent) => {
       // Only trust our direct parent — origin is validated on the parent side.
       if (e.source !== window.parent) return
-      // The parent's lease check (components/usePaneLease.ts): answer at once,
-      // for as long as this document lives, so the parent can tell a live pane
-      // from a dead or replaced document. Synchronous on purpose: a hidden pane
-      // may get no animation frames, and the answer proves the script runs, not
-      // that the pane paints.
-      const msg = e.data as { type?: unknown; nonce?: unknown }
-      if (msg?.type === 'mc-embedded-ping') {
-        if (typeof msg.nonce === 'string' && msg.nonce.length <= 64) {
-          window.parent.postMessage({ type: 'mc-embedded-alive', v: 1, nonce: msg.nonce }, e.origin)
-        }
-        return
-      }
       // The distinct readiness ack: the parent has recorded our readiness, so
       // stop re-announcing. This is the ONLY signal that cancels the retries.
       if ((e.data as { type?: unknown })?.type === 'mc-embedded-ack') {
