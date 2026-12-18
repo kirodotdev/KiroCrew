@@ -19942,8 +19942,6 @@
       "unassigned": "未割当"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "この Bot のチャットがすべてのツールを信頼している間、Slack のメッセージは届きません。届くようにするには、設定で {{trust}} をオフにしてください。",
-      "bot_channels_open_settings": "設定を開く",
       "bot_channels_create_app": "{{channel}} アプリを作成",
       "bot_channels_create_app_body": "この Bot の {{channel}} アプリがまだありませんか？必要な設定が入った状態で作成し、ワークスペースにインストールしてから、下に 2 つのトークンをコピーしてください。",
       "bot_channels_title": "チャンネル",

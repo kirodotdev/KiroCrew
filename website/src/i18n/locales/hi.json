@@ -20416,8 +20416,6 @@
       "unassigned": "किसी को नहीं सौंपा"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "जब तक इस Bot की चैट सभी टूल पर भरोसा करती है, Slack मैसेज इस तक नहीं पहुँचेंगे। उन्हें आने देने के लिए सेटिंग्स में {{trust}} बंद करो।",
-      "bot_channels_open_settings": "सेटिंग्स खोलो",
       "bot_channels_create_app": "{{channel}} ऐप बनाओ",
       "bot_channels_create_app_body": "इस Bot के लिए अभी {{channel}} ऐप नहीं है? ज़रूरी सेटिंग पहले से भरी हुई एक ऐप बनाओ, उसे अपने वर्कस्पेस में इंस्टॉल करो, फिर नीचे उसके दो टोकन कॉपी करो।",
       "bot_channels_title": "चैनल",

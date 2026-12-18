@@ -1526,7 +1526,11 @@ async def test_each_event_asks_the_ceiling_before_it_wakes_the_bot(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+    async def wake(
+        get_state: Any, key: str, text: str, admit: Any = None, *, hold_under_grants: bool
+    ) -> bool:
+        # An event's wake still waits while the chat is under YOLO or trusts all tools.
+        assert hold_under_grants is True
         st = get_state()
         slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
         if admit is not None and slot is not None and not admit(slot):
@@ -1587,7 +1591,7 @@ async def test_an_agent_switch_replaces_the_shim_and_holds_events_meanwhile(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None, **_kw: Any) -> bool:
         st = get_state()
         slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
         if admit is not None and slot is not None and not admit(slot):
@@ -1675,7 +1679,7 @@ async def test_any_binding_change_holds_events(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None, **_kw: Any) -> bool:
         st = get_state()
         slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
         if admit is not None and slot is not None and not admit(slot):
@@ -1827,7 +1831,7 @@ async def test_a_shim_replaced_on_the_same_stream_resumes_its_page(
     woke: list[str] = []
     busy = {"on": False}
 
-    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None, **_kw: Any) -> bool:
         if busy["on"]:
             return False
         woke.append(text)
@@ -1861,7 +1865,7 @@ async def test_a_shim_launched_under_a_stale_binding_starts_no_turn(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None, **_kw: Any) -> bool:
         st = get_state()
         slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
         if admit is not None and slot is not None and not admit(slot):
@@ -1919,7 +1923,7 @@ async def test_a_binding_change_during_the_ceiling_check_holds_the_event(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None, **_kw: Any) -> bool:
         st = get_state()
         slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
         if admit is not None and slot is not None and not admit(slot):

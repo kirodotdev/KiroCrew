@@ -20416,8 +20416,6 @@
       "unassigned": "Nicht zugewiesen"
     },
     "membersPage": {
-      "bot_channels_trust_holds": "Slack-Nachrichten erreichen diesen Bot nicht, solange sein Chat allen Tools vertraut. Schalte {{trust}} in den Einstellungen aus, damit sie ankommen.",
-      "bot_channels_open_settings": "Einstellungen öffnen",
       "bot_channels_create_app": "{{channel}}-App erstellen",
       "bot_channels_create_app_body": "Noch keine {{channel}}-App für diesen Bot? Erstelle eine mit den nötigen Einstellungen, schon ausgefüllt, installiere sie in deinem Workspace und kopiere dann unten ihre zwei Tokens.",
       "bot_channels_title": "Kanäle",
