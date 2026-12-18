@@ -196,17 +196,26 @@ _KEY_ATTR: Final = "_memory_verdict_key"
 
 
 def ensure_key(store: Any) -> None:
-    """Give *store* its version key if it has none. Blocking; one write, once."""
-    if getattr(store, _KEY_ATTR, None) is not None:
+    """Give *store* its version key if it has none. Blocking.
+
+    Reads first, so a store that has its key writes nothing. The one write rolls
+    back on any failure (a busy or read-only store), so the shared connection is
+    never left inside a transaction; the store then shows ids without a version.
+    """
+    if key(store) is not None:
         return
     with store._db_lock:
         db = store.db
-        db.execute(_KEY_SQL)
-        db.execute(
-            "INSERT OR IGNORE INTO memory_verdict_key (id, key) VALUES (1, ?)",
-            (secrets.token_bytes(32),),
-        )
-        db.commit()
+        try:
+            db.execute(_KEY_SQL)
+            db.execute(
+                "INSERT OR IGNORE INTO memory_verdict_key (id, key) VALUES (1, ?)",
+                (secrets.token_bytes(32),),
+            )
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
         key(store, db)
 
 

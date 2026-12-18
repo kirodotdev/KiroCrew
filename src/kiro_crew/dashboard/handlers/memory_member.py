@@ -482,8 +482,6 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
-    if not memory_route.replaces:
-        await _ensure_version_key(state, name)
     if mode != "auto":
         if memory_route.replaces or memory_route.augments:
             # A mode reads Crew's store only, so it answers where that store is all
@@ -497,6 +495,7 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             )
         # Read off the request: a malformed filter parses to no filter at all.
         filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
+        await _ensure_version_key(state, name)
         if mode == "open":
             if filtered:
                 return _filters_refused()
@@ -536,6 +535,7 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 body, ensure_ascii=False, context_cap=_RECALL_CONTEXT_CAP
             ),
         )
+    await _ensure_version_key(state, name)
     enter_work_phase("store_open")
     try:
         vector_unavailable = False

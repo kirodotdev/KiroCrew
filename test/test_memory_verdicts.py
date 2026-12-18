@@ -285,6 +285,43 @@ def test_the_version_is_keyed_and_carries_no_bits_of_the_value(v2, tmp_path):
     assert secret.hex() not in json.dumps(result)
 
 
+def test_a_failed_key_write_leaves_no_transaction_open(tmp_path, monkeypatch):
+    store = _open_v2(tmp_path / "member-dave" / "memory.db")
+    try:
+        real = store.db
+
+        class Refusing:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def execute(self, sql, *args):
+                if sql.startswith("INSERT OR IGNORE INTO memory_verdict_key"):
+                    # The write starts, as a lock lost part way would leave it.
+                    real.execute(sql, *args)
+                    raise sqlite3.OperationalError("database is locked")
+                return real.execute(sql, *args)
+
+        monkeypatch.setattr(type(store), "db", property(lambda _self: Refusing()))
+        with pytest.raises(sqlite3.OperationalError):
+            mv.ensure_key(store)
+        assert not real.in_transaction
+        assert mv.key(store) is None
+    finally:
+        monkeypatch.undo()
+        store.close()
+
+
+def test_a_store_with_its_key_writes_nothing_more(v2):
+    statements: list[str] = []
+    v2.db.set_trace_callback(statements.append)
+    try:
+        delattr(v2, mv._KEY_ATTR)
+        mv.ensure_key(v2)
+    finally:
+        v2.db.set_trace_callback(None)
+    assert not any(s.lstrip().upper().startswith(("INSERT", "CREATE")) for s in statements)
+
+
 def test_recall_shows_the_version_of_the_row_it_returns(v2):
     result = v2.recall("project db postgres", cap=3000)
     facts = result["retrieval"]["facts"]
