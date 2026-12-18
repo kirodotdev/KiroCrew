@@ -5663,6 +5663,13 @@ read, or finds an install an update broke (the first op repairs it), and becomes
 a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
 
+The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
+job, which native Windows refuses at create
+(`mcp_cron_vet._command_cron_platform_refusal`). On native Windows
+`agent_spec._render_contract` swaps that rule for
+`sections.WINDOWS_RUNTIME_PROCESS_RULE`, which names a `script` job; every other
+platform keeps it word for word.
+
 ### Foreign-agent import onboarding state
 
 `DashboardConfig.import_onboarded` is a separate workspace-persistent gate from
