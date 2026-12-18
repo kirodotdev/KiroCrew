@@ -143,6 +143,16 @@ The dashboard is available in Turkish under Settings > General, and Turkish is a
 
 **Desktop app.** A maximized main window reopens maximized, the system folder picker starts in the current folder, and the pet stays on screen at any dashboard zoom.
 
+## [0.16.1] - 2026-12-18
+
+Hotfix for 0.16.0.
+
+### Fixed
+
+- **MCP OAuth on KAS**: With kiro-cli 3.10 or later, remote MCP servers that use OAuth could not sign in on the KAS engine. They now sign in, and sign-ins saved before the update still work. (#55019)
+- **Git panel**: The Git panel now refuses a repository whose submodule declares its own content filter. It already refused a filter declared in the top-level repository. (#54946)
+- **Browser**: If the gateway cannot resolve a host name, the browser tool's `http_get` no longer connects to loopback, unspecified, IPv4 link-local or cloud metadata addresses. (#55165)
+
 ## [0.16.0] - 2026-12-10
 
 In Kiro Crew 0.16.0, Do not disturb silences sounds and banners for as long as you choose, and on newer KAS engines Approve for me lets KAS approve routine actions. You can also search one chat folder, sign in to Kiro with a work account, see why an MCP server failed, and open the memory graph at once.
