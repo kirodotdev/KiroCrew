@@ -65,19 +65,21 @@ def _pre_tool_hook_note(stdout: str) -> str:
     return redact_via_context(note).strip()
 
 
-#: The note a hook gets when its stdout was clipped at the stream cap mid-note: the
-#: JSON no longer decodes, and the model and the feed are told so instead of nothing.
+#: The note a hook gets when its stdout was clipped mid-note, by the 64 KiB stream cap
+#: or by its spec's ``max_output_size``: the clipped JSON does not decode, so the model
+#: and the feed are told the note was cut. It names no size, since either limit cuts.
 _CUT_HOOK_NOTE = (
-    "This hook left a note, but its output passed the 64 KiB hook output limit and"
+    "This hook left a note, but its output passed this hook's output limit and"
     " was cut, so the note could not be read."
 )
 
 
 def _pre_tool_hook_note_cut(stdout: str) -> bool:
-    """Whether *stdout* is a note in Claude Code's shape that the stream cap clipped.
+    """Whether *stdout* is a note in Claude Code's shape that an output limit clipped.
 
-    ``run_script_hook`` ends a clipped stream with ``_HOOK_TRUNCATION_MARKER``; a clipped
-    note no longer decodes, so ``_pre_tool_hook_note`` gives "" for it.
+    ``run_script_hook`` ends stdout clipped by the stream cap or by ``max_output_size``
+    with ``_HOOK_TRUNCATION_MARKER``; a clipped note does not decode, so
+    ``_pre_tool_hook_note`` gives "" for it.
     """
     from kiro_crew.hooks import _HOOK_TRUNCATION_MARKER
 
@@ -163,6 +165,11 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
             sent = await _steer_repeat_loop_notice(turn.client, text)
             feed = "PreToolUse hook note " + (
                 "submitted to the model" if sent else "could not be sent to the model"
+            )
+        cut = sum(1 for _, note in notes if note == _CUT_HOOK_NOTE)
+        if sent and cut:
+            feed += (
+                f" ({cut} cut by the hook output limit: only a notice that it was cut" " was sent)"
             )
         if sent and trimmed:
             feed += (
