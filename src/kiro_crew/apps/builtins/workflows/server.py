@@ -107,7 +107,7 @@ def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:
     now = str(body.get("now") or _DEFAULT_NOW)
     args = body.get("args") if isinstance(body.get("args"), dict) else {}
     budget_total = body.get("budget_total")
-    if not isinstance(budget_total, int):
+    if isinstance(budget_total, bool) or not isinstance(budget_total, int):
         budget_total = None
 
     runner = runner or WorkflowRunner(agent_fn=_stub_agent)
