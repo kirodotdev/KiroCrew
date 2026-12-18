@@ -2204,7 +2204,8 @@ refused `403 skills_permission_required` without the grant. Refusals carry
 `{code, error}`: `invalid_slug`, `invalid_json`, `content_required`,
 `content_not_encodable`, `base_hash_required`, `enabled_required` (400);
 `app_skill_not_found` (404); `app_skill_exists`, `hash_mismatch`,
-`app_skill_not_live`, `namespace_unavailable`, `app_skill_has_nested` (the owner keeps
+`app_skill_not_live`, `namespace_unavailable`, `app_skill_slug_taken` (the owner keeps a
+skill at that slug), `app_skill_has_nested` (the owner keeps
 skills of their own inside the folder; nothing is removed) (409); `content_too_large` (413);
 `frontmatter_required`, `unsupported_frontmatter_key`, `skill_name_mismatch`,
 `description_required`, `content_not_markdown`, `skill_content_has_credentials` (422); `app_skill_limit`
@@ -2226,7 +2227,11 @@ holds at most 100 skills with a live or pending body.
 **Layout and approval.** Under `<skills>/<app>/user/`: `<slug>/SKILL.md` is the live
 body; `.disabled/<slug>.md` the approved body while the app has turned it off;
 `.pending/<slug>.md` and `.json` the candidate and its record; `.dismissed/<slug>.json`
-the dismissed candidate's hash. Discovery skips dot directories, so only live, turned-on
+the dismissed candidate's hash; `.owned/<slug>.json` the marker an approval writes when
+it makes `<slug>/` live, and the only thing that makes a live folder the app's (a folder
+there without it is the owner's: the app never lists, changes, turns off, deletes or
+backs it up, and an approval of a candidate of that slug is refused `live_exists`).
+Discovery skips dot directories, so only live, turned-on
 bodies are in the catalog. A create or a changed body is staged; until approval an
 update leaves the approved body live, and an update back to it drops the candidate.
 Turning off needs no approval (it only removes context). The candidates join the owner's
@@ -2255,11 +2260,12 @@ loader's own pinned `create_skill` / `update_skill` / `delete_skill`.
 app agent's `skill://…/skills/<app>/*/SKILL.md` mapping covers it (fnmatch's `*`
 crosses `/`), and `_hidden_by_app` withholds it while the app is disabled, as its
 packaged skills. `_deregister_skills` keeps `user/` (a real directory). An uninstall,
-once committed, moves `<app>/user/` to `<skills>/.app-skill-backups/<app>-<UTC stamp>/`
+once committed, moves the app's own skills under `<app>/user/` to
+`<skills>/.app-skill-backups/<app>-<UTC stamp>/`
 (`manager_uninstall._back_up_own_skills`), best-effort and logged with one SEL row. Only
-a folder the store wrote moves (it holds a `.pending`, `.disabled` or `.dismissed`
-folder, since every app write stages a candidate first); a person's own skill at that
-path stays.
+a folder the store wrote is touched (it holds a state folder, since every app write
+stages a candidate first), and only its state folders and the live folders `.owned`
+marks move; a person's own skill at that path or beside the app's stays.
 
 Not in this level: an owner's per-app "trust" that auto-approves, and a
 `skills.changed` event to the app (the app reads `GET` instead).

@@ -18,6 +18,10 @@ Layout, all under ``<skills>/<app>/user/``:
   approved yet and its record (``kind``, ``created_at``).
 * ``.dismissed/<slug>.json``: the hash of the candidate the owner dismissed, so the
   app can show that it was dismissed. Cleared by the app's next write.
+* ``.owned/<slug>.json``: written when an approval makes ``<slug>/`` live, and the
+  only thing that makes a live folder the app's. A folder at that path with no
+  marker is a skill the owner keeps, and the app can neither read, change, turn off,
+  delete nor back it up.
 
 The packaged ``<skills>/<app>/<skill>`` links ``bridges_skills`` makes are never
 touched, and a packaged skill named ``user`` is refused at validation for an app that
@@ -70,6 +74,9 @@ USER_DIR = "user"
 _PENDING_DIR = ".pending"
 _DISABLED_DIR = ".disabled"
 _DISMISSED_DIR = ".dismissed"
+_OWNED_DIR = ".owned"
+#: Every state folder under ``user/``. A dot folder, so skill discovery never walks it.
+_STATE_DIRS = (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR, _OWNED_DIR)
 
 #: A slug: lowercase letters, digits and inner hyphens, at most 64 characters.
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
@@ -434,7 +441,7 @@ class AppSkillStore:
         """Refuse an ``<app>``, ``user`` or state folder that is a link or not a directory."""
         _refuse_unless_dir_or_absent(self.app_dir)
         _refuse_unless_dir_or_absent(self.ns)
-        for sub in (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR):
+        for sub in _STATE_DIRS:
             _refuse_unless_dir_or_absent(self.ns / sub)
 
     def _write(self, sub: str, name: str, text: str) -> None:
@@ -444,9 +451,23 @@ class AppSkillStore:
         _make_dir(self.ns)
         _write_file(self.ns / sub, name, text)
 
+    def _owns(self, slug: str) -> bool:
+        """Whether ``<slug>/`` was made live by an approval of this app's candidate."""
+        return _read_file(self.ns / _OWNED_DIR / f"{slug}.json", _MAX_RECORD_BYTES) is not None
+
+    def _foreign(self, slug: str) -> bool:
+        """Whether something the app did not make holds ``<slug>`` in the namespace."""
+        return os.path.lexists(self.ns / slug) and not self._owns(slug)
+
+    def _mark_owned(self, slug: str) -> None:
+        self._write(_OWNED_DIR, f"{slug}.json", json.dumps({"approved_at": _now_iso()}))
+
+    def _unmark_owned(self, slug: str) -> None:
+        _remove_file(self.ns / _OWNED_DIR / f"{slug}.json")
+
     def _live(self, slug: str) -> _Live | None:
         skill_dir = self.ns / slug
-        if _is_real_dir(skill_dir):
+        if _is_real_dir(skill_dir) and self._owns(slug):
             text = _read_file(skill_dir / "SKILL.md", MAX_CONTENT_BYTES)
             if text is not None:
                 return _Live(text, True, _modified_iso(skill_dir / "SKILL.md"))
@@ -472,7 +493,7 @@ class AppSkillStore:
         """Every slug with a live, turned-off, pending or dismissed entry."""
         found: set[str] = set()
         for name in _list_names(self.ns):
-            if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / name):
+            if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / name) and self._owns(name):
                 found.add(name)
         for sub, suffix in (
             (_DISABLED_DIR, ".md"),
@@ -572,6 +593,10 @@ class AppSkillStore:
             raise AppSkillError(
                 "app_skill_exists", 409, "a skill with this slug exists; update it instead"
             )
+        if self._foreign(slug):
+            raise AppSkillError(
+                "app_skill_slug_taken", 409, "the owner keeps a skill of this name; pick another"
+            )
         if self._held_count() >= MAX_SKILLS_PER_APP:
             raise AppSkillError(
                 "app_skill_limit", 429, f"an app may hold at most {MAX_SKILLS_PER_APP} skills"
@@ -619,7 +644,15 @@ class AppSkillStore:
             name = self.live_name(slug)
             disabled = self.ns / _DISABLED_DIR
             if enabled:
+                if self._foreign(slug):
+                    raise AppSkillError(
+                        "app_skill_slug_taken",
+                        409,
+                        "the owner keeps a skill of this name; it was left untouched",
+                    )
+                self._mark_owned(slug)
                 if not self.loader.create_skill(name, live.content):
+                    self._unmark_owned(slug)
                     raise AppSkillError(
                         "namespace_unavailable", 409, "the skill could not be turned on"
                     )
@@ -631,6 +664,7 @@ class AppSkillStore:
                     raise AppSkillError(
                         "namespace_unavailable", 409, "the skill could not be turned off"
                     )
+                self._unmark_owned(slug)
             invalidate_catalogs(self.root)
         return self.entry(slug) or {}
 
@@ -653,6 +687,8 @@ class AppSkillStore:
                     409,
                     "the owner keeps other skills inside this skill's folder",
                 ) from None
+        if live is not None and live.enabled and removed:
+            self._unmark_owned(slug)
         removed = _remove_file(self.ns / _DISABLED_DIR / f"{slug}.md") or removed
         if self._drop_pending(slug):
             removed = True
@@ -756,9 +792,14 @@ class AppSkillStore:
             raise PendingApprovalRefused("invalid_candidate") from None
         name = self.live_name(slug)
         live = self._live(slug)
+        if live is None and self._foreign(slug):
+            # The owner keeps a skill of this name: the app's candidate never replaces it.
+            raise PendingApprovalRefused("live_exists")
         try:
             if live is None:
+                self._mark_owned(slug)
                 if not self.loader.create_skill(name, text):
+                    self._unmark_owned(slug)
                     raise PendingApprovalRefused("promotion_failed")
             elif live.enabled:
                 if not self.loader.update_skill(name, text):
@@ -915,12 +956,14 @@ def list_all_pending(loader: SkillsLoader) -> list[dict[str, Any]]:
 def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> Path | None:
     """Move *app_name*'s own skills out of the catalog into *backups_root*, on uninstall.
 
-    These are the person's own words, so they are kept: the whole ``user`` folder is
-    moved to ``<backups_root>/<app>-<UTC stamp>/``. Returns where it went, or ``None``
-    when there was nothing to move. A ``user`` entry that is a link is unlinked, never
+    These are the person's own words, so they are kept: the state folders and every
+    live folder an approval marked as the app's (``.owned``) move to
+    ``<backups_root>/<app>-<UTC stamp>/``. Returns where they went, or ``None`` when
+    there was nothing to move. A ``user`` entry that is a link is unlinked, never
     followed. A ``user`` folder the store never wrote (no state folder in it: every
     app write stages a candidate first) is a skill of the person's that only shares
-    the path, and stays. Raises ``OSError`` when the move fails.
+    the path, and stays, as does any skill of theirs beside the app's. Raises
+    ``OSError`` when a move fails.
     """
     if not _app_name_ok(app_name):
         return None
@@ -932,13 +975,23 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         return None
     if not _is_real_dir(ns):
         return None
-    if not any(_is_real_dir(ns / sub) for sub in (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR)):
+    if not any(_is_real_dir(ns / sub) for sub in _STATE_DIRS):
         return None
     waiting = [
         entry[:-3]
         for entry in _list_names(ns / _PENDING_DIR)
         if entry.endswith(".md") and SLUG_RE.fullmatch(entry[:-3])
     ]
+    # Only what the store made moves: its state folders and the live folders an
+    # approval marked as the app's. A skill the owner keeps beside them stays.
+    owned = [
+        name
+        for name in _list_names(ns)
+        if SLUG_RE.fullmatch(name)
+        and _is_real_dir(ns / name)
+        and _read_file(ns / _OWNED_DIR / f"{name}.json", _MAX_RECORD_BYTES) is not None
+    ]
+    moving = owned + [sub for sub in _STATE_DIRS if os.path.lexists(ns / sub)]
     stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backups_root.mkdir(parents=True, exist_ok=True)
     if not _is_real_dir(backups_root):
@@ -948,13 +1001,19 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
     while os.path.lexists(dest):
         suffix += 1
         dest = backups_root / f"{app_name}-{stamp}-{suffix}"
-    shutil.move(str(ns), str(dest))
+    os.mkdir(dest, 0o700)
+    for name in moving:
+        if platform_compat.is_link_or_junction(ns / name):
+            platform_compat.unlink_link_or_junction(ns / name)
+            continue
+        shutil.move(str(ns / name), str(dest / name))
     # Uninstall deregistration keeps a ``<app>`` folder that still held ``user/``;
-    # drop it now when nothing else is in it.
-    try:
-        os.rmdir(skills_root / app_name)
-    except OSError:
-        pass
+    # drop both now when nothing else is in them.
+    for folder in (ns, skills_root / app_name):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
     invalidate_catalogs(skills_root)
     # The candidates left the owner's queue with the folder: retire their notices.
     for slug in waiting:

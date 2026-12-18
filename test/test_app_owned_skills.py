@@ -372,6 +372,58 @@ def test_a_state_file_that_is_a_link_or_too_large_reads_as_absent(
     assert store._pending("weekly") is None
 
 
+def _owners_skill(loader: SkillsLoader, slug: str) -> Path:
+    """A skill the owner keeps at ``<app>/user/<slug>``, written by hand, not by the app."""
+    folder = loader._dir / APP / "user" / slug
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(_body(slug, "the owner's own"), "utf-8")
+    return folder / "SKILL.md"
+
+
+def test_a_skill_the_owner_keeps_in_the_namespace_is_never_the_apps(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    mine = _owners_skill(loader, "mine")
+    assert [e["slug"] for e in store.list()] == ["weekly"]
+    assert store.entry("mine") is None
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.create("mine", _body("mine"))
+    assert (err.value.code, err.value.status) == ("app_skill_slug_taken", 409)
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.set_enabled("mine", False)
+    assert err.value.code == "app_skill_not_live"
+    assert store.delete("mine") is False
+    assert mine.read_text("utf-8") == _body("mine", "the owner's own")
+
+
+def test_an_approval_never_replaces_a_skill_the_owner_made_at_the_same_path(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    detail = store.pending_detail("weekly")
+    assert detail is not None
+    mine = _owners_skill(loader, "weekly")
+    with pytest.raises(PendingApprovalRefused) as err:
+        store.approve("weekly", detail["content_sha256"])
+    assert err.value.reason == "live_exists"
+    assert mine.read_text("utf-8") == _body("weekly", "the owner's own")
+
+
+def test_an_uninstall_moves_only_the_apps_skills(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    mine = _owners_skill(loader, "mine")
+    dest = store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
+    assert dest is not None and (dest / "weekly" / "SKILL.md").is_file()
+    assert not (dest / "mine").exists()
+    assert mine.read_text("utf-8") == _body("mine", "the owner's own")
+    assert not (loader._dir / APP / "user" / "weekly").exists()
+
+
 def test_the_app_agents_skill_glob_matches_its_own_skills(loader: SkillsLoader) -> None:
     from kiro_crew.skill_runtime.catalog import _matches_any
 
