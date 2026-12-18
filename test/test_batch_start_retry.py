@@ -354,7 +354,7 @@ def _retry_reply(monkeypatch, key: str = CONDUCTOR, retried: Any = None) -> dict
     monkeypatch.setattr(batch, "scope_fence", lambda k: (None, ""))
     monkeypatch.setattr(fabric, "retry_unbound_as", queue)
     wl.ensure_conductor(key, goal="drive the fleet")
-    request = SimpleNamespace(app={"state": SimpleNamespace()})
+    request = SimpleNamespace(app={"state": SimpleNamespace()}, headers={})
     return json.loads(asyncio.run(fabric.api_work_dispatch_batch(request)).text)
 
 

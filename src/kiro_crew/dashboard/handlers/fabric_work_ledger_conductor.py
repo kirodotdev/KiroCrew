@@ -374,7 +374,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "work_dispatch never opens a work ledger; record your goal first "
             "(work_ledger_record action=goal)",
         )
-    fence, denied = await asyncio.to_thread(batch.scope_fence, key)
+    # The history key ``_caller_key`` authenticated, not the ledger fold *key*.
+    caller = request.headers.get("X-Session-Key", "")
+    fence, denied = await asyncio.to_thread(batch.scope_fence, caller)
     if denied:
         return routes._refuse_403(denied, "this session's memory scope may not open sessions")
 

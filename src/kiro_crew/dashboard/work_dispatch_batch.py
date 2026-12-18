@@ -431,6 +431,9 @@ def queued_item_ids(key: str) -> frozenset[str]:
 def scope_fence(key: str) -> tuple[bool | None, str]:
     """The session-control scope gate for *key*, as the HTTP route applies it. BLOCKING.
 
+    *key* is the caller's history key, the spelling its execution record is stored
+    under; the ledger fold of it can name no record and so read as an owner.
+
     ``(fence, "")``: ``None`` for an owner / Global caller (fenced inline as on the
     route), ``True`` for a crew member admitted to a member-open surface. ``(None,
     code)`` for a caller the route would refuse.
@@ -892,7 +895,7 @@ async def restart_unstarted(state: Any) -> int:
                 continue
             fence, why = None, await _session_refusal(state, sk)
             if not why:
-                fence, why = await asyncio.to_thread(scope_fence, key)
+                fence, why = await asyncio.to_thread(scope_fence, sk)
             if not why:
                 why = await _restart_gate_refusal(state, slot, sk)
             if why:
