@@ -543,3 +543,16 @@ async def test_the_recheck_runs_only_while_a_turn_is_parked():
         budget.release(f"w-{i}")  # the parked turn's turn comes: it leaves the line
     await finished(task, "task")
     assert handle.cancelled() and budget._recheck_handle is None
+
+
+def test_a_chat_turns_account_is_read_off_its_session_keys_provider() -> None:
+    """Providers are keyed by the effective session key, never the bare slot key."""
+    from kiro_crew.dashboard import chat_recovery_fabric
+
+    providers = {"dashboard:chat-1": SimpleNamespace(spawn_identity="acct-a")}
+    turn = SimpleNamespace(
+        slot=SimpleNamespace(key="chat-1"),
+        session_key="dashboard:chat-1",
+        state=SimpleNamespace(sessions=SimpleNamespace(get_provider=providers.get)),
+    )
+    assert chat_recovery_fabric.turn_account(turn) == "acct-a"

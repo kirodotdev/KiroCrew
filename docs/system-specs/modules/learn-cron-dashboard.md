@@ -689,7 +689,9 @@ chat, below), and so does a remotely dispatched worker,
 whose item is on a `hub:` mailbox board: its conductor holds no slot here. A failed start
 of such a worker is the one the recovery takes (`retries_start`, which silences its
 bell): its setup-failure report cannot land on the `hub:` board, since no session here
-holds that board's crew log, so the bell rings instead. A worker bound to an item on
+holds that board's crew log, so the bell rings instead. The bell rings the same way for
+a failed start whose item is closed, `done` or holds a `reason`: no item takes its
+report. A worker bound to an item on
 this gateway's own board is resumed only while its conductor's session has a slot in this gateway (`_conductor_live`: an archived
 conductor revived counts, a closed one does not, and a nested conductor is live to
 its own workers whatever its parent is). A worker of a gone conductor is filed once,
