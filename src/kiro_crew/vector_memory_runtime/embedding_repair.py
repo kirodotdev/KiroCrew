@@ -10,11 +10,12 @@ space generation under the store lock before it publishes.
 
 from __future__ import annotations
 
-import json
 import logging
 import struct
 from typing import TYPE_CHECKING, Callable, cast
 
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
+from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
 from kiro_crew.vector_memory_runtime import lessons as _lessons
@@ -567,6 +568,17 @@ def backfill_missing_embeddings(
         if norm > 0:
             arr = arr / norm
         blob = arr.tobytes()
+        # As write_episodic(): a vector the readers' rule reads as none stays NULL, so the
+        # row stays a candidate instead of reading as embedded for good. DEBUG, not
+        # WARNING: a text that always embeds this way is visited again on every lap.
+        if unit_vector(blob, store._embedding_dim) is None:
+            logger.debug(
+                "Backfill embed for %s has a non-finite value or is all zeros — leaving NULL",
+                row["id"],
+            )
+            if progress is not None:
+                progress(embedded, total)
+            continue
         with store._vector_commit(vec) as current:
             if should_stop is not None and should_stop():
                 break
@@ -655,15 +667,15 @@ def backfill_lesson_embeddings(
     if progress is not None:
         progress(0, total)
     for row in rows:
-        try:
-            # Canonical embedding input: the mapping's rule field (matching
-            # write_lesson, which embeds the bare rule), the stored text for
-            # a legacy string row. Embedding a mapping row's str() would
-            # vectorize its Python repr.
-            text = _lessons._lesson_embed_text(json.loads(row["value_json"]))
-        except (ValueError, TypeError):
+        # Canonical embedding input: the mapping's rule field (matching
+        # write_lesson, which embeds the bare rule), the stored text for
+        # a legacy string row. Embedding a mapping row's str() would
+        # vectorize its Python repr.
+        decoded = decode_lesson_value(row["value_json"])
+        if decoded is UNREADABLE:
             logger.debug("Skipping lesson %s with unparseable value", row["key"])
             continue
+        text = _lessons._lesson_embed_text(decoded)
         if not text:
             logger.debug("Skipping lesson %s with no renderable text", row["key"])
             continue
@@ -681,6 +693,11 @@ def backfill_lesson_embeddings(
         # Stored un-normalized to match write_lesson(): _cosine_sim()
         # normalizes both operands itself.
         blob = struct.pack(f"{len(vec)}f", *vec)
+        # A vector the readers read as none stays NULL so the row stays pending. DEBUG,
+        # not WARNING: a text that always embeds this way is visited on every lap.
+        if unit_vector(blob, len(vec)) is None:
+            logger.debug("Lesson backfill for %s is unusable — leaving NULL", row["key"])
+            continue
         with store._vector_commit(vec) as current:
             if should_stop is not None and should_stop():
                 break
@@ -767,6 +784,11 @@ def backfill_semantic_kv_embeddings(
                 progress(embedded, total)
             continue
         blob = struct.pack(f"{len(vec)}f", *vec)
+        if unit_vector(blob, len(vec)) is None:
+            logger.debug("Semantic backfill for %s is unusable — leaving NULL", row["key"])
+            if progress is not None:
+                progress(embedded, total)
+            continue
         with store._vector_commit(vec) as current:
             if should_stop is not None and should_stop():
                 break

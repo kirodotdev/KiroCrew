@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
+import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, GitPullRequest, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
@@ -42,6 +42,7 @@ import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import type { DeclaredAgentTool } from './agentTools'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
+import { knownHarnessRequirements } from './harnessRequirements'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../../utils/previewFlags'
 
@@ -93,6 +94,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browser?: string[]
   /** The `permissions.kiroOperations` names: the Kiro operations the gateway calls for it as you. */
   kiroOperations?: string[]
+  /** The `permissions.harnessRequirements` names: the guarantees its runs may require. Install approves none. */
+  harnessRequirements?: string[]
   /** The `permissions.browserRecipes`: the fixed clicks Crew makes on its agent's browser tab. Install approves none. */
   browserRecipes?: unknown[]
   /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
@@ -119,6 +122,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   slack?: boolean
   /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names. */
   pods?: boolean
+  /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
+  pullRequests?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -545,6 +550,15 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
+ * The `pods` and `api` entries this dialog lists for *permissions*, as an install it
+ * precedes sends them back (`grantsConsent`). The gateway counts a built-in's
+ * owner-held entry approved only where the row's dialog lists it and this names it.
+ */
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown } | undefined): Record<string, string[]> {
+  return { pods: permissions?.pods === true ? ['pinnedCheckouts'] : [], api: hostApiPaths(name, permissions?.api) }
+}
+
+/**
  * Whether a listed host path names the chat endpoints (`/api/chat` or a path below
  * it, plain or `=` exact), so the box can say in plain words what that reach is.
  */
@@ -726,6 +740,7 @@ export default function TrustAppModal({
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
   const browserVerbs = knownBrowserVerbs(app?.browser)
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : []
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
@@ -1018,6 +1033,21 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
             </div>
           )}
+          {/* `permissions.harnessRequirements`: the install screen line (RFC app-run tool enforcement, section 3). Installing approves none of it; the app's page does. */}
+          {harnessRequirements.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-harness-requirements">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Wrench size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.harness_requirements_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {harnessRequirements.map(req => (
+                  <code key={req} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{req}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.harness_requirements_note')}</p>
+            </div>
+          )}
           {/* `permissions.githubCli`: every gh command the gateway will run for the app, as written. The app gets only the redacted output. */}
           {githubCli.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-github-cli">
@@ -1189,6 +1219,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pods_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: reads of a pull request and its checks under the owner's sign-in. */}
+          {app.pullRequests && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pull-requests">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <GitPullRequest size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.pull_requests_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pull_requests_desc')}
               </p>
             </div>
           )}

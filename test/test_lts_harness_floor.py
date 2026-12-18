@@ -104,6 +104,15 @@ class TestLtsSelectableSet:
         abg.narrow_selectable_backends()
         assert acp_backends.selectable_backends() == frozenset({KAS})
 
+    def test_strands_and_its_provider_list_stay_off(self, lts, monkeypatch):
+        # rfc-strands-user-providers.md "LTS stays off": user providers ride the
+        # Strands harness, which the LTS baseline never offers.
+        strands = acp_backends.ACP_BACKEND_STRANDS
+        _registered(monkeypatch, KIRO, KAS, CLAUDE, strands)
+        _install(_policy())
+        abg.narrow_selectable_backends()
+        assert strands not in acp_backends.selectable_backends()
+
     def test_policy_allowing_kiro_adds_it(self, lts, monkeypatch):
         _registered(monkeypatch, KIRO, KAS, CLAUDE)
         _install(_policy({"mode": "allow", "allow": ["kiro"]}))

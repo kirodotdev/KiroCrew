@@ -723,7 +723,7 @@ handover_drain | _report_lost_queued_prompts | function
 handover_drain | _teardown_drain_basis | function
 handover_drain | _persist_handover_tail | async function
 slot_summary | api_chat_slot_summary | async function
-slot_summary | _generate_state | function
+slot_summary | _generate_state | async function
 slot_summary | api_chat_slot_summary_generate | async function
 """
 
@@ -1544,7 +1544,7 @@ _SYNC_IO_PLANTS = {"time": "time.sleep(1)", "os": 'os.system("true")'}
 _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
-_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding"})
+_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding", "slot_nest_parent"})
 
 
 def _sync_io_gate() -> types.ModuleType:

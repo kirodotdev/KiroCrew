@@ -456,3 +456,51 @@ describe('fork-point marker', () => {
     expect(hook.result.current.renderMessage).not.toBe(before)
   })
 })
+
+describe('Mark as unread on a reply row (#52805)', () => {
+  const first = msg('assistant', 'answer', 'r2', { mid: 'm-first' })
+  const second = msg('assistant', 'same tick', 'r2', { mid: 'm-second' })
+
+  function mount(over: Partial<Props> = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const initial = props({ messages: [first, second], messagesRef: { current: [first, second] }, toggleUnreadReply: vi.fn(), ...over })
+    const hook = renderHook((p: Props) => useTranscriptRendering(p), { wrapper, initialProps: initial })
+    const row = (i: number, m: ChatMessage) => findByType(hook.result.current.renderMessage(i, m), AssistantMessage)!
+    return { hook, initial, row }
+  }
+
+  it('hands a finished reply a toggle that names that reply, and keeps it across page re-renders', () => {
+    const { hook, initial, row } = mount()
+    const before = row(1, second).props.onToggleUnread as () => void
+    const latest = vi.fn()
+    hook.rerender({ ...initial, toggleUnreadReply: latest })
+    const after = row(1, second).props.onToggleUnread as () => void
+    expect(after).toBe(before)
+    after()
+    expect(latest.mock.calls).toEqual([['r2', 'm-second']])
+    expect(initial.toggleUnreadReply).not.toHaveBeenCalled()
+  })
+
+  it('marks the one reply the mark names, by mid when two replies share a tick', () => {
+    const { row } = mount({ markedReply: { ts: 'r2', mid: 'm-second' } })
+    expect(row(0, first).props.markedUnread).toBe(false)
+    expect(row(1, second).props.markedUnread).toBe(true)
+  })
+
+  it('marks by ts when the mark carries no mid', () => {
+    const { row } = mount({ markedReply: { ts: 'r2' } })
+    expect(row(0, first).props.markedUnread).toBe(true)
+  })
+
+  it('offers no toggle on a streaming reply, a reply with no ts, a peer-served chat, or a page that passes none', () => {
+    const streaming = msg('streaming', 'partial', 'r4')
+    expect(mount().row(2, streaming).props.onToggleUnread).toBeUndefined()
+    const noTs = { role: 'assistant', content: 'no stored time', cls: '' } as unknown as ChatMessage
+    expect(mount().row(2, noTs).props.onToggleUnread).toBeUndefined()
+    expect(mount({ activeSlotRemoteBound: true }).row(0, first).props.onToggleUnread).toBeUndefined()
+    expect(mount({ toggleUnreadReply: undefined }).row(0, first).props.onToggleUnread).toBeUndefined()
+    // The control for the four cases above: the same row is offered it otherwise.
+    expect(mount().row(0, first).props.onToggleUnread).toBeTypeOf('function')
+  })
+})

@@ -57,6 +57,7 @@ from kiro_crew.pinned_fs import (
     open_in_pinned_parent,
     supports_pinned_walk,
 )
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
@@ -456,7 +457,7 @@ def startup_state(
 
 def _read_raw_manifest(name: str) -> dict[str, Any]:
     try:
-        raw = json.loads((app_dir(name) / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        raw = loads_user_json((app_dir(name) / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}

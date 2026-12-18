@@ -93,7 +93,7 @@ def test_the_refusal_names_the_cause_what_is_missing_and_the_yum_command() -> No
     text = build_deps.refusal(
         [build_deps.MISSING_COMPILER, "zlib.h", "jpeglib.h"], glibc=_OLD, which=_tools("yum")
     )
-    assert "pillow 12.3.0" in text and "glibc 2.26" in text and "2.27" in text
+    assert "pillow 13.0.0" in text and "glibc 2.26" in text and "2.27" in text
     assert "a C compiler (gcc), zlib.h, jpeglib.h" in text
     assert "sudo yum install -y gcc zlib-devel libjpeg-turbo-devel" in text
 

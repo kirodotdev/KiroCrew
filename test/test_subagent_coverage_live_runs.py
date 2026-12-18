@@ -69,7 +69,9 @@ class TestShouldUseSessionSharing:
             assert mgr._should_use_session_sharing(info) is True
             # The plan owns the pin, and a parent with no capability record refuses it.
             assert (
-                mgr._sharing_plan(_info(parent_session_key="dash:1", agent="a", **pin)).shared
+                mgr._sharing_plan(
+                    _info(parent_session_key="dash:1", agent="a", **pin), cfg=cfg
+                ).shared
                 is False
             )
 

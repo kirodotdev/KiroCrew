@@ -462,6 +462,22 @@ async def test_the_writes_sit_behind_the_csrf_barrier() -> None:
     assert lp.endorsed_bytes("config.json") == _doc(a=1)
 
 
+@pytest.mark.parametrize("verb", ["apply", "discard"])
+async def test_a_body_not_declared_json_is_refused_and_resolves_nothing(verb: str) -> None:
+    path = _seal("config.json", _doc(a=1), _doc(a=2))
+    body = json.dumps({"signature": lp.disk_signature(path.read_bytes())})
+    async with TestClient(TestServer(_app(_State()))) as client:
+        resp = await client.post(
+            f"/api/security/config-pending/config.json/{verb}",
+            data=body,
+            headers={"Content-Type": "text/plain"},
+        )
+        assert resp.status == 415
+        assert (await resp.json())["code"] == "unsupported_media_type"
+    assert path.read_bytes() == _doc(a=2)
+    assert lp.endorsed_bytes("config.json") == _doc(a=1)
+
+
 async def test_no_agent_or_mcp_tool_names_these_routes() -> None:
     """The routes and the handler are referenced only by the dashboard's own wiring."""
     src = Path(config_pending.__file__).resolve().parents[2]
@@ -863,6 +879,40 @@ async def test_a_large_held_slack_edit_still_rings_a_bounded_note() -> None:
     assert '"slack.shared_access.user_ids"' in note["body"]
 
 
+_SLACK_ROW = {"change": "added", "path": ["slack", "shared_access", "user_ids"], "after": ["U1"]}
+_OTHER_ROW = {"change": "changed", "path": ["agent", "model"], "before": "a", "after": "b"}
+
+
+@pytest.mark.parametrize(
+    ("leaf", "rows", "title"),
+    [
+        (lp.LEAF_CONFIG, [], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_CONFIG, [_OTHER_ROW], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_CONFIG_LOCAL, [_OTHER_ROW], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_DENIED_COMMANDS, [], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_COMPUTER_USE, [], "Your config was changed outside Kiro Crew"),
+        # A slack-looking row in a leaf that holds no Slack settings keeps the plain note.
+        (lp.LEAF_DENIED_COMMANDS, [_SLACK_ROW], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_CONFIG, [_SLACK_ROW], "A Slack settings edit is held for review"),
+        (
+            lp.LEAF_CONFIG_LOCAL,
+            [_SLACK_ROW, _OTHER_ROW],
+            "A Slack settings edit is held for review",
+        ),
+    ],
+)
+def test_every_note_names_the_cli_and_the_raising_machines_settings(
+    leaf: str, rows: list[dict], title: str
+) -> None:
+    """A hub's relayed crew window refuses the review routes, so no branch says "here"."""
+    got_title, body = config_pending._note_text({"leaf": leaf, "changes": rows})
+    assert got_title == title
+    assert body.startswith(f"{leaf} was edited outside Kiro Crew")
+    assert body.endswith("in Settings > Security on that machine's own dashboard.")
+    assert "`kirocrew config pending` in a terminal on the machine that raised this note" in body
+    assert "or here" not in body and "pending apply" not in body
+
+
 def test_a_listed_value_cannot_close_the_code_block() -> None:
     fenced = config_pending._fenced(['added "slack.x": "````[link](http://x)"'])
     fence = fenced.splitlines()[0]
@@ -1135,3 +1185,21 @@ async def test_the_listed_first_keys_are_the_keys_the_settings_card_words() -> N
     assert lp._SECURITY_KEYS["config.local.json"] == lp._SECURITY_KEYS["config.json"]
     # The per-tool "Always allow" grants widen what runs exactly as auto_approve_tools does.
     assert "hooks.auto_approve_tool_identities" in lp._SECURITY_KEYS["config.json"]
+
+
+async def test_a_hand_edit_of_the_private_desktop_switch_is_listed_first_and_refused() -> None:
+    """The switch is a security key, so the review lists it; Apply refuses it, like the PUT."""
+    from kiro_crew.dashboard.handlers.computer_use import ERR_VIRTUAL_DESKTOP_READ_ONLY
+
+    endorsed = _doc(enabled=True, virtual_desktop=False)
+    disk = _doc(
+        enabled=True,
+        virtual_desktop=True,
+        **{f"note_{n:03d}": n for n in range(lp._MAX_CHANGES + 5)},
+    )
+    path = _seal("computer_use.json", endorsed, disk)
+    [entry] = lp.pending_changes()
+    assert entry["changes"][0]["path"] == ["virtual_desktop"]
+    assert entry["changes"][0]["after"] is True
+    assert path.read_bytes() == disk
+    await _assert_refused("computer_use.json", endorsed, disk, ERR_VIRTUAL_DESKTOP_READ_ONLY)

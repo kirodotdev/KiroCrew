@@ -33,8 +33,8 @@ live session runs the Bot's old level. A change of the Bot's model to Auto queue
 it whether or not the chat holds a model of its own, whatever the Default Model is:
 with the Default Model on Auto as well, the turn has no model to compare the live
 session's start with. A change of the Bot's model queues it for a chat with no
-model of its own whose live session started on Auto as well: that session recorded
-no start model for the turn to compare. None of these is queued when the same
+model of its own whose live session started on Auto as well; that chat's next turn
+would queue the same reset. None of these is queued when the same
 save's harness reload has respawned the chat on the saved values
 (:func:`follow_reload`).
 """
@@ -129,8 +129,8 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot._deferred_model_switch_key = ""
             cleared = True
         elif "model" in fields:
-            # A session that started on Auto recorded no start model, so the next
-            # turn has none to compare with the model the chat inherits now.
+            # A session that started on Auto recorded no start model; the next
+            # turn's stamp check restarts it as well.
             restart = state.sessions.allocation_requested_model(session_key) == ""
         if "model" in fields and not normalize_agent_model(agent.model):
             # With the Default Model on Auto too, the next turn has no inherited

@@ -6,8 +6,9 @@ The shared session start, frame reader, model switch and readiness path stay unc
 move a requested-``auto`` session out of an approving mode before a live model switch
 (any other session is switched in the mode it is in, as on main), restore a start-drain
 report before the first prompt, stop a settled session that reports a mode it may not
-hold before its reader can dispatch an agent-started turn, and restore asking mode before
-a prompt.
+hold before its reader can dispatch an agent-started turn, restore asking mode before
+a prompt, and start again in the ``--settings`` flag when Claude Code refuses settings
+over stdin.
 
 Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -16,9 +17,10 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_confirmed_mode``, ``_claude_mode_restore_due``,
 ``_claude_mode_settling``, ``_claude_mode_watched``, ``_claude_move_stop_process``,
 ``_claude_move_stop_task``, ``_claude_policy_deny_due``, ``_claude_policy_stop_is_policy``,
-``_claude_policy_stop_process``, ``_claude_start_response``.
+``_claude_policy_stop_process``, ``_claude_reported_mode``,
+``_claude_start_response``, ``_fork_request``, ``_resume_session_id``.
 
-Instance fields read: ``_buffer``.
+Instance fields read: ``_buffer``, ``_session_id``.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_start as _client_start
 from kiro_crew.acp import client_transport as _client_transport
 from kiro_crew.acp.client_timeouts import _DRAIN_DURATION, _DRAIN_IDLE_EXIT, _READ_TIMEOUT
+from kiro_crew.acp.harness import claude as claude_mod
+from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import JsonRpcMessage
 
 if TYPE_CHECKING:
@@ -138,7 +142,11 @@ async def _read_message(
     *,
     check_cancel: bool = True,
 ) -> JsonRpcMessage | None:
-    """Read one frame, following its mode report only when it first leaves stdout."""
+    """Read one frame, handling its mode report only when it first leaves stdout.
+
+    A session that follows its requested mode follows the report; any other session
+    only records it in ``_claude_reported_mode`` for the unasked-call audit.
+    """
     replayed = bool(self._buffer)
     msg = await _client_transport._read_message(self, timeout=timeout, check_cancel=check_cancel)
     if msg is not None and not replayed and self._follows_requested_mode:
@@ -148,6 +156,10 @@ async def _read_message(
             # of a mode the session may not hold. Shield the stop because its process
             # teardown cancels the idle reader that may be awaiting it.
             await asyncio.shield(stop)
+    elif msg is not None and not replayed:
+        reported = _client_claude_mode._reported_mode(msg, getattr(self, "_session_id", None))
+        if reported is not None:
+            self._claude_reported_mode = reported
     return msg
 
 
@@ -182,5 +194,100 @@ async def ensure_ready(self: ClaudeAcpClient) -> None:
             break
         await asyncio.wait((stop,))
     async with _ended_on_requested_mode_cancel(self, cleanup_any_failure=True):
-        await _client_start.ensure_ready(self)
+        # A stdin refusal is recorded inside the start (``_initialize_session``), so
+        # its own second attempt names the flag. This loop starts again only when
+        # that second attempt was the refused one, or for the project-rules decline;
+        # each answers True at most once.
+        while True:
+            try:
+                await _client_start.ensure_ready(self)
+                break
+            except AcpError as exc:
+                if not (
+                    _start_again_with_settings_in_flag(self, exc)
+                    or _start_again_with_project_rules_loaded(self, exc)
+                ):
+                    raise
     await self._restore_claude_asking_mode_if_due()
+
+
+async def _initialize_session(self: ClaudeAcpClient, *, new_session_only: bool = False) -> None:
+    """``client_start._initialize_session``, which records a stdin settings refusal.
+
+    claude-agent-acp starts Claude Code for ``session/load`` as for ``session/new``
+    (both reach its ``createSession``), so a refused load falls through to a
+    ``session/new`` that is refused the same way and raised here. Recorded on this
+    session at once (:func:`_start_again_with_settings_in_flag`), so the start's own
+    second attempt, on a fresh process, already names the flag. The resume id and the fork request
+    the attempt consumed are put back, so that attempt loads the chat's session
+    instead of creating a new one; so they are when the refusal is one the
+    project-rules retry in ``ensure_ready`` answers
+    (``_project_rules_retry_due``). Any other failure keeps them consumed. A
+    *new_session_only* start consumes neither, so the two values stay as they were.
+    """
+    resume_sid, fork_request = self._resume_session_id, self._fork_request
+    try:
+        await _client_start._initialize_session(self, new_session_only=new_session_only)
+    except AcpError as exc:
+        if _start_again_with_settings_in_flag(self, exc) or _project_rules_retry_due(self, exc):
+            self._resume_session_id, self._fork_request = resume_sid, fork_request
+        raise
+
+
+def _start_again_with_settings_in_flag(client: ClaudeAcpClient, exc: AcpError) -> bool:
+    """Whether a start that sent its settings over stdin and was refused for it starts
+    again with them in ``--settings``; if so, this session takes the flag from now on
+    (``_claude_settings_in_flag``).
+
+    A launcher that adds its own ``--settings``, or a Claude Code older than 2.1.328,
+    refuses the stdin delivery (``claude_mod.is_stdin_settings_refusal``); both take
+    the flag, as every adapter release had it. Only this session switches: every
+    other session tries stdin itself, so no refusal outlives the session that met it.
+    Judged on what this start sent (``_claude_sent_settings_over_stdin``); the next
+    start names the flag, so a second refusal is not retried here.
+    """
+    if not (
+        getattr(client, "_claude_sent_settings_over_stdin", False)
+        and claude_mod.is_stdin_settings_refusal(exc)
+    ):
+        return False
+    if not client._claude_settings_in_flag:
+        client._claude_settings_in_flag = True
+        logger.info(
+            "Claude Code refused this session's settings over stdin (a launcher that adds "
+            "its own --settings, or a Claude Code older than 2.1.328); the session starts "
+            "again with them in the --settings flag"
+        )
+    return True
+
+
+def _project_rules_retry_due(client: ClaudeAcpClient, exc: AcpError) -> bool:
+    """Whether *exc* is the refusal :func:`_start_again_with_project_rules_loaded`
+    answers with one more start; reads only, so an attempt can ask it first."""
+    return (
+        not client._claude_stdin_settings_refused
+        and client._claude_rules_past_budget
+        and claude_mod.is_stdin_settings_refusal(exc)
+    )
+
+
+def _start_again_with_project_rules_loaded(client: ClaudeAcpClient, exc: AcpError) -> bool:
+    """Whether a start Claude Code refused for stdin settings gets one more try.
+
+    claude-agent-acp sends settings past the argv budget over stdin, and Claude Code
+    refuses that beside a launcher's own ``--settings``, or when it is older than
+    2.1.328 (``claude_mod.is_stdin_settings_refusal``). When the project's rules
+    alone put the exclusion past the budget, the next start declines it
+    (``_exclude_foreign_local_settings``): the folder's files load as they are and
+    the settings fit the command line. Any other failure, or a second refusal, is
+    raised as it is.
+    """
+    if not _project_rules_retry_due(client, exc):
+        return False
+    client._claude_stdin_settings_refused = True
+    logger.warning(
+        "Claude Code refused the settings sent over stdin (a launcher's own --settings, "
+        "or a Claude Code older than 2.1.328); starting again with the folder's .claude "
+        "settings files loaded as they are"
+    )
+    return True

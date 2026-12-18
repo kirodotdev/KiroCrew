@@ -31,11 +31,11 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { useState } from 'react'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
-// `directFilePicker = (isMobile || isTouchDevice()) && collapsible` decides WHICH host the collapse
-// row hangs off: the "+" drop-up on a pointer device, the overflow drop-up on
-// touch. Both are exercised here, so the pointer class is a per-test flag rather
-// than a fixed mock -- the touch layout having no host at all is the defect review
-// caught, and a file that could only render one class could not have caught it.
+// The collapse row hangs off the "+" drop-up on every device. Both
+// pointer classes are exercised here, so the pointer class is a per-test flag
+// rather than a fixed mock -- a touch layout with no host for the row is the
+// defect review once caught, and a file that could only render one class could
+// not catch it.
 const flags = vi.hoisted(() => ({ touch: false }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => flags.touch }))
 vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => flags.touch }))
@@ -52,17 +52,7 @@ const COLLAPSED_KEY = 'mc-composer-collapsed'
 const base = { value: '', onChange: vi.fn(), onSend: vi.fn(), onUploadFiles: vi.fn(), collapsible: true }
 
 const openPlusMenu = () => fireEvent.click(screen.getByTitle('Add files & options'))
-// The overflow is the repo's Radix DropdownMenu, which opens on KEYBOARD activation
-// in jsdom -- its mouse open is PointerEvent-driven and jsdom does not deliver that.
-// Same path `ChatHeaderMenu.slack.test.tsx` documents for the same wrapper.
-const openOverflow = () => fireEvent.keyDown(
-  screen.getByTestId('composer-more-trigger'), { key: 'Enter' },
-)
 const collapse = () => { openPlusMenu(); fireEvent.click(screen.getByTestId('composer-collapse-row')) }
-// The Sketch ROW inside the overflow menu (the dedicated pencil is reached by
-// its title, "Sketch"). The row carries no title; its accessible name is its
-// visible label followed by the one-line description.
-const sketchRow = () => screen.getByRole('menuitem', { name: /^Sketch\b/ })
 const composer = () => screen.queryByLabelText('Message input')
 
 /** Owns `value` the way ChatPage does, so an unmount of ChatInput cannot be what
@@ -272,16 +262,14 @@ describe('composer collapse', () => {
     expect(screen.getByRole('button', { name: /^Sketch\b/ })).toBeInTheDocument()
   })
 
-  it('is reachable on touch, where the plus menu does not exist', () => {
-    // The blocking finding. Moving the control off the capped action row into the
-    // "+" menu satisfied max-two-buttons-per-row and simultaneously deleted the
-    // action at 390px, because `directFilePicker` replaces that menu with a bare
-    // file-input label. narrow-viewport-required names this exactly: "if a control
-    // is the only host of an action, removing it on a phone removes the action."
+  it('is reachable on touch from the "+" menu', () => {
+    // narrow-viewport-required: "if a control is the only host of an action,
+    // removing it on a phone removes the action." On touch the row hosts the
+    // collapse in "+", the same menu as on a pointer device.
     flags.touch = true
     renderWithProviders(<ChatInput {...base} />)
-    expect(screen.queryByTitle('Add files & options')).not.toBeInTheDocument()
-    openOverflow()
+    expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
+    openPlusMenu()
     fireEvent.click(screen.getByTestId('composer-collapse-row'))
     // The BAR is the assertion, not the textarea's absence: the gate animates its
     // exit and that animation does not complete under the test DOM, so a
@@ -291,24 +279,18 @@ describe('composer collapse', () => {
     expect(screen.getByTestId('composer-collapsed-bar')).toBeInTheDocument()
   })
 
-  it('keeps the touch row at two controls by hosting Sketch in the same overflow', async () => {
-    // The other half of the same rule: three peer actions (attach + sketch +
-    // collapse) do not fit a row capped at two, and the cap's own remedy is an
-    // overflow whose trigger "counts as ONE regardless of how many items it
-    // holds". So Sketch moves one tap deeper rather than losing its place -- if it
-    // vanished, this fix would have traded one unreachable action for another.
+  it('keeps the touch row at one menu by hosting Sketch and the collapse in "+"', async () => {
+    // max-two-buttons-per-row: attach + sketch + collapse do not fit the row,
+    // so Sketch and the collapse are rows in "+", one tap deep. Clicked, not
+    // merely present: a row that renders its label and does nothing would read
+    // as "Sketch is still reachable" to a presence-only assertion.
     flags.touch = true
     renderWithProviders(<ChatInput {...base} />)
     expect(screen.queryByRole('button', { name: /^Sketch\b/ })).not.toBeInTheDocument()
-    openOverflow()
+    expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
+    openPlusMenu()
     expect(screen.getByTestId('composer-collapse-row')).toBeInTheDocument()
-    // Clicked, not merely present: a row that renders its label and does nothing
-    // would read as "Sketch is still reachable" to any presence-only assertion,
-    // and a mutation that broke exactly that survived until this clicked it.
-    // The open is deferred one macrotask past the menu's close commit (see the
-    // component: two focus traps otherwise fight), so the wait is the production
-    // behaviour rather than a test workaround.
-    fireEvent.click(sketchRow())
+    fireEvent.click(screen.getByRole('button', { name: /^Sketch\b/ }))
     await waitFor(() => expect(screen.getByTestId('sketch-dialog')).toBeInTheDocument())
   })
 
@@ -317,10 +299,7 @@ describe('composer collapse', () => {
    *
    * Each upload is a chip of its own above the composer, with its own cancel,
    * so the bottom icon row neither grows nor swaps a member while one runs:
-   * "+" (or the bare file label on a collapsible touch host) stays itself and
-   * stays usable. Both pointer classes are asserted, because the row has a
-   * different third member in each (Sketch on a plain surface, the overflow
-   * trigger on the collapsible one) and only one of them is visible per layout.
+   * "+" stays itself and stays usable. Both pointer classes are asserted.
    */
   describe('upload in flight', () => {
     /** Every action control the bottom icon row's left group renders, by name.
@@ -347,9 +326,7 @@ describe('composer collapse', () => {
       const props = { ...base, collapsible, uploadSlot: slot }
 
       it('keeps the attach control on touch and the row the same size', () => {
-        // Touch keeps the bare file label only on a collapsible host; every
-        // other host keeps the "+" menu on touch as well.
-        const attach = collapsible ? 'Attach files' : 'Add files & options'
+        const attach = 'Add files & options'
         flags.touch = true
         const { container, unmount } = renderWithProviders(<ChatInput {...props} />)
         const idle = rowControls(container)
@@ -387,35 +364,28 @@ describe('composer collapse', () => {
     })
   })
 
-  it('keeps the upload guard on Sketch after it moved into the overflow', () => {
-    // The blocking review finding. The pencil this replaced carried
-    // `disabled={uploading}`; moving Sketch into the overflow dropped it, and
+  it('keeps the upload guard on Sketch in the "+" menu on touch', () => {
     // Sketch attaches through the same handler as an upload while the in-flight
-    // flag is one shared boolean -- so the guard has to move with the control.
+    // flag is one shared boolean, so the row waits for the upload.
     flags.touch = true
     renderWithProviders(<ChatInput {...base} uploading />)
-    openOverflow()
-    const item = sketchRow()
-    expect(item).toHaveAttribute('data-disabled')
-    expect(item.querySelector('.lucide-inline')).toHaveClass('group-data-[disabled]:opacity-40')
-    expect(item.querySelector('.text-text')).toHaveClass('group-data-[disabled]:opacity-40')
-    // ... and the collapse stays reachable, because disabling the whole trigger
-    // mid-upload would take the collapse away with it.
+    openPlusMenu()
+    expect(screen.getByRole('button', { name: /^Sketch\b/ })).toBeDisabled()
+    // ... and the collapse stays reachable, because "+" stays usable mid-upload.
     expect(screen.getByTestId('composer-collapse-row')).toBeInTheDocument()
-    expect(screen.getByTestId('composer-more-trigger')).not.toBeDisabled()
+    expect(screen.getByTitle('Add files & options')).toBeEnabled()
   })
 
   it('puts Sketch in the "+" menu on touch for a surface that did not opt in', async () => {
     // The Crewmates DM, a split pane and the side chat mount the same component
-    // without the flag. They gain no overflow, and on touch "+" opens its menu
-    // rather than the bare file label, so Sketch is a row in it instead of a
-    // second pencil button on the row.
+    // without the flag. They gain no overflow, and Sketch is a row in "+"
+    // instead of a second pencil button on the row.
     flags.touch = true
     renderWithProviders(<ChatInput {...base} collapsible={false} />)
     expect(screen.queryByRole('button', { name: /^Sketch\b/ })).not.toBeInTheDocument()
     expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
     openPlusMenu()
-    expect(screen.getByText('Upload file')).toBeInTheDocument()
+    expect(screen.getByText('Photo or file')).toBeInTheDocument()
     expect(screen.queryByTestId('composer-collapse-row')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Sketch\b/ }))
     await waitFor(() => expect(screen.getByTestId('sketch-dialog')).toBeInTheDocument())

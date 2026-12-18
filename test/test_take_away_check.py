@@ -229,6 +229,15 @@ class TestCli:
         lines = [x for x in r.stdout.splitlines() if x.startswith("::error::")]
         assert len(lines) == 1 and "Reader: <path>:<symbol>" in lines[0]
 
+    def test_a_crlf_diff_file_is_still_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The bytes a Windows checkout or a text-mode write gives the diff file.
+        f = tmp_path / "pr.diff"
+        f.write_bytes(_fixture("pr13273.diff").replace("\n", "\r\n").encode("utf-8"))
+        monkeypatch.setenv("PR_BODY", _fixture("pr13273_body.md"))
+        assert mod.main(["take_away_check.py", str(f)]) == 1, capsys.readouterr().out
+
     def test_body_is_data_not_code(self, tmp_path: Path) -> None:
         body = _body('$(touch pwned) `touch pwned` "; import os; os.system("touch pwned")')
         r = self._run(tmp_path, _diff("src/kiro_crew/a.py", ["x = 1"]), body)
@@ -267,6 +276,9 @@ class TestWiring:
         repo = tmp_path / "repo"
         (repo / ".github" / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, repo / ".github" / "scripts" / "take_away_check.py")
+        # The script reads patch headers through scripts/git_names.py, by path.
+        (repo / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts" / "git_names.py", repo / "scripts" / "git_names.py")
         api = repo / "src" / "kiro_crew" / "api.py"
         api.parent.mkdir(parents=True)
         api.write_text("def load():\n    return 1\n", encoding="utf-8")

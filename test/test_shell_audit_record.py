@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,13 +22,14 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.spec_hooks import _OBJECT_EVENT_TO_HOOK_EVENT
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook
+from kiro_crew.shell_audit_log import previous_windows_audit_hook_command
 from kiro_crew.shell_audit_record import (
     _bundled_audit_entries,
     append_shell_audit_record,
     bundled_audit_hook_ids,
     shell_audit_record_path,
 )
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _STAMP = rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 posix_only = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="the POSIX hook command")
@@ -132,6 +134,23 @@ def test_only_the_shipped_entry_in_its_own_slot_is_the_bundled_hook() -> None:
     assert bundled_audit_hook_ids("a", [{"command": entry["command"]}], events) == set()
     changed = {**entry, "matcher": "*"}
     assert bundled_audit_hook_ids("a", {"postToolUse": [changed]}, events) == set()
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+def test_the_previous_windows_hook_form_is_the_bundled_hook_on_windows_only(
+    monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    _bundled_audit_entries()  # import its owners before the platform is overridden
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    _bundled_audit_entries.cache_clear()
+    try:
+        _key, _index, entry = _bundled_entry()
+        previous = {**entry, "command": previous_windows_audit_hook_command(sys.executable)}
+        ids = bundled_audit_hook_ids("a", {"postToolUse": [previous]}, _OBJECT_EVENT_TO_HOOK_EVENT)
+    finally:
+        _bundled_audit_entries.cache_clear()
+    assert previous != entry
+    assert ids == ({f"spec:a:{HOOK_EVENT_POST_TOOL_USE}:0"} if windows else set())
 
 
 def test_the_crew_fired_hooks_mark_only_the_shipped_slot(monkeypatch) -> None:
@@ -241,6 +260,50 @@ async def test_stalled_appends_leave_the_hook_hop_pool_free(tmp_path, monkeypatc
         assert await asyncio.wait_for(probe, FALLBACK_TIMEOUT_SECS) == "ran"
     finally:
         release.set()
+
+
+@pytest.mark.asyncio
+async def test_appends_past_the_queue_bound_are_skipped_not_held(monkeypatch) -> None:
+    import asyncio
+    import threading
+
+    from kiro_crew import hook_fire_timing, shell_audit_record
+    from kiro_crew.hooks import run_script_hook
+
+    # A pool of this test's own: one worker and room for one queued append. Not
+    # raising keeps a tree without the bound reaching the assertions below.
+    monkeypatch.setattr(hook_fire_timing, "_MAX_AUDIT_APPEND_WORKERS", 1)
+    monkeypatch.setattr(hook_fire_timing, "_MAX_AUDIT_APPENDS_WAITING", 1, raising=False)
+    monkeypatch.setattr(hook_fire_timing, "_audit_pool", None)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _stuck(*_a, **_k):
+        started.set()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(shell_audit_record, "append_shell_audit_record", _stuck)
+    _key, _index, entry = _bundled_entry()
+    running, queued, *past = [_spec_hook(entry["command"], bundled=True) for _ in range(4)]
+    running.timeout = int(FALLBACK_TIMEOUT_SECS)
+    for hook in (queued, *past):
+        hook.timeout = 1  # flake-ok: the bound under test; the stuck worker never takes these
+    first = asyncio.ensure_future(run_script_hook(running, "", {"x": 1}))
+    try:
+        await async_wait_until(started.is_set, timeout=FALLBACK_TIMEOUT_SECS)
+        assert (await run_script_hook(queued, "", {"x": 1})).error == "Timed out after 1s"
+        results = [await run_script_hook(hook, "", {"x": 1}) for hook in past]
+        held = hook_fire_timing.hook_audit_executor()._work_queue.qsize()
+    finally:
+        release.set()
+        await asyncio.wait_for(first, FALLBACK_TIMEOUT_SECS)
+        if hook_fire_timing._audit_pool is not None:
+            hook_fire_timing._audit_pool.shutdown(wait=True)
+    error = "skipped the audit.log append: earlier appends are still waiting"
+    assert [(r.exit_code, r.error) for r in results] == [(1, error)] * len(past)
+    assert [(h.last_status, h.run_count) for h in past] == [("error", 1)] * len(past)
+    # The timed-out append still waits for the worker; the skipped ones never joined it.
+    assert held == 1
 
 
 def test_a_stuck_append_cannot_hold_up_the_gateways_exit() -> None:

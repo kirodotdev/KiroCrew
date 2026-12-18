@@ -43,6 +43,7 @@ finding, an unreachable ceiling that is silent is a wrong number.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -474,7 +475,8 @@ def ingest_instance(
                 # first and let the drop be counted below.
                 first_seen = text in text_to_turn
                 embedding = embed_fn(text)
-                if embedding is None:
+                # A NaN, an infinity or only zeros is stored as a NULL embedding too.
+                if embedding is None or not (all(map(math.isfinite, embedding)) and any(embedding)):
                     # Empty and whitespace-only text was already skipped above, so a
                     # None here is an INFERENCE failure, not a benign empty input.
                     # Storing the row anyway leaves a NULL vector that search_episodic
@@ -486,7 +488,8 @@ def ingest_instance(
                     # makes that trade at startup, so a mid-run failure has to make it
                     # too, or the guarantee covers only the first fragment.
                     raise IngestError(
-                        "the embedder returned no vector for a non-empty fragment "
+                        "the embedder returned no vector (or one with a NaN, an infinity "
+                        "or only zeros) for a non-empty fragment "
                         f"after readiness was confirmed ({report.attempted} fragments "
                         "in). Continuing would store a NULL embedding, which is "
                         "reachable only by keyword match, and report the result as "

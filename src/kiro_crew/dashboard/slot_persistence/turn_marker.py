@@ -108,6 +108,7 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
+    "channelOrigin",
     "turnActor",
     "appLabel",
     "author",
@@ -118,6 +119,7 @@ _LOCAL_TURN_PROMPT_TRUE_MARKS = (
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
+    "channelOrigin",
 )
 #: Marks kept as a non-empty string, bounded like the identity fields.
 _LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
@@ -130,7 +132,9 @@ _LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
 #: this gateway produced. An out-of-bounds copy is dropped whole, never
 #: truncated: the restore re-appends it as the user's own transcript row, and a
 #: shortened row would misstate what they sent. A dropped copy leaves the
-#: generation alone to flag the turn.
+#: generation alone to flag the turn. The writers of the metadata line also drop
+#: a copy past ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES``, the room the line's
+#: bounded readers and the pins leave it, so an opener over about 48 KB is not kept on disk.
 _LOCAL_TURN_PROMPT_MAX_ATTACHMENTS = ATTACHMENT_LIST_MAX_ITEMS
 _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS = ATTACHMENT_PATH_MAX_LEN
 _LOCAL_TURN_PROMPT_MAX_BYTES = 128 * 1024 + 2 * ATTACHMENT_LIST_MAX_ITEMS * (

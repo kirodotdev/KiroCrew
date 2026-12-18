@@ -45,6 +45,18 @@ const MAX_CACHE = 500
  */
 const MISSING_TTL_MS = 10_000
 
+/**
+ * How many times a mounted consumer holding `missing` asks again on its own.
+ *
+ * The TTL alone does nothing for a chip already on screen: it is read only when
+ * a consumer resolves. So a consumer that got `missing` re-resolves once the
+ * verdict has expired, after 10 s, then 20, 40, 80, 160 and 320 s (about 10.5
+ * minutes in all), and then stops.
+ * shortcut: a file written later than that stays inert until the chat is
+ * reopened; replace with an invalidation on the turn's file changes if needed.
+ */
+const MAX_MISSING_RECHECKS = 6
+
 function cachedKind(path: string): PathKind | undefined {
   const hit = kindCache.get(path)
   if (!hit) return undefined
@@ -185,17 +197,29 @@ export function usePathKind(path: string | null): PathKind | undefined {
     () => ({ path, kind: path ? cachedKind(path) : undefined }),
   )
 
+  // Re-checks done for the current path; a new path starts again at 0.
+  const [recheck, setRecheck] = useState<{ path: string | null; n: number }>({ path, n: 0 })
+  const n = recheck.path === path ? recheck.n : 0
+
   useEffect(() => {
     if (!path) { setEntry({ path, kind: undefined }); return }
-    const resolved = resolveKind(path)
-    if (typeof resolved === 'string') { setEntry({ path, kind: resolved }); return }
     let live = true
-    resolved.then(k => { if (live) setEntry({ path, kind: k }) })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const settle = (k: PathKind) => {
+      setEntry({ path, kind: k })
+      // Wait past the verdict's TTL so the next resolve probes again.
+      if (k === 'missing' && n < MAX_MISSING_RECHECKS) {
+        timer = setTimeout(() => { if (live) setRecheck({ path, n: n + 1 }) }, MISSING_TTL_MS * 2 ** n + 1)
+      }
+    }
+    const resolved = resolveKind(path)
+    if (typeof resolved === 'string') settle(resolved)
+    else resolved.then(k => { if (live) settle(k) })
     // No AbortController: the in-flight promise is shared by every chip for
     // this path, so aborting on one unmount would cancel the others' probe.
     // The `live` flag drops the result for this consumer only.
-    return () => { live = false }
-  }, [path])
+    return () => { live = false; clearTimeout(timer) }
+  }, [path, n])
 
   // State measured for a PREVIOUS path is not an answer about this one. The cache
   // is consulted synchronously so an already-known path stays instant.

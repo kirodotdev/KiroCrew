@@ -2,6 +2,10 @@
 
 Moved verbatim from the computer-use `SKILL.md` core.
 
+The `Effect:` line comes after the action's own line and its notes and before
+`Refreshed state:`. A line naming a window the action opened, or the dialog holding
+its window, comes after the Effect line.
+
 | Line | What to do |
 |---|---|
 | `Effect: confirmed (read back from the element).` | The element holds what you wrote, or a scroll moved its scroll position. Move on. |

@@ -676,6 +676,10 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/members/{slug}/goals/long-term"),
         ("PUT", "/api/members/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/goals/schedules"),
+        # The Goals tab's Crew API Owner twins (`dashboard/crew_api_owner_goals.py`);
+        # the hook reads each as its /api template (`OWNER_TWIN_ROUTE_ALIASES`).
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"),
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/rules"),
         ("POST", "/api/members/{slug}/import-files"),
         ("DELETE", "/api/members/{slug}/import-files"),
@@ -715,6 +719,13 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
+#: The Crew API Owner twin of each hooked /api route, as registered. The change-card
+#: hook reads a twin's request as its /api template (``change_cards.route_key``), so
+#: an owner's save through either route writes the same memory line.
+OWNER_TWIN_ROUTE_ALIASES: dict[str, str] = {
+    "/v1/crew/owner/bots/{slug}/goals/long-term": "/api/members/{slug}/goals/long-term",
+    "/v1/crew/owner/bots/{slug}/goals/key-results": "/api/members/{slug}/goals/key-results",
+}
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
 #: through it; it is sidebar organization, not a setting, so it writes no
 #: memory line. The rules PUT and the import-files routes are hooked so a
@@ -727,6 +738,9 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: page's bulk edit routes are hooked so a ``crewmate.memory`` card can be applied
 #: through them; an ordinary edit from the Memory page writes no memory line.
 MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
+    # An Owner twin is read as its /api route (``OWNER_TWIN_ROUTE_ALIASES``), which is
+    # the memory route; the twin's own template never reaches the memory line.
+    *(("PUT", twin) for twin in OWNER_TWIN_ROUTE_ALIASES),
     # A launch line is code, never described in Global memory; the card itself
     # is the record.
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
@@ -849,6 +863,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_bool,
         _clean_cron,
         _clean_str,
+        _connectable_slugs,
         _fail,
         _goal_text,
         _import_parts,
@@ -935,6 +950,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         MAX_PER_CREATOR_MAX,
         MAX_PER_CREATOR_MIN,
         MEMBER_APPROVAL_MODES,
+        TASK_KINDS,
         effective_pin_scope,
         normalize_agent_model,
     )

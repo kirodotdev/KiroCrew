@@ -214,18 +214,21 @@ async def _answer_permission_request(
     # every approval below, the gate's own auto-approve included.
     tool_result = None
     if context_builder:
+        from kiro_crew.hooks import approver_present
         from kiro_crew.wrapper_chain import effective_agent
 
-        tool_result = await run_in_tool_gate_pool(
-            context_builder.hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=_agent or "",
-            # The agent that serves the thread, so a bound grant's launch is checked.
-            served_agent=effective_agent(client),
-            **hook_gate_kwargs(event),
-        )
+        # Every request here can reach the Slack approval prompt below.
+        with approver_present():
+            tool_result = await run_in_tool_gate_pool(
+                context_builder.hooks.on_tool_call,
+                event.title,
+                on_queue_timeout=hook_gate_busy,
+                session_key=session_key,
+                agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
+                **hook_gate_kwargs(event),
+            )
     _deny_reason: str | None = None
     _deny_error = "hook_deny"
     _deny_meta: dict[str, str] | None = None
@@ -352,7 +355,9 @@ async def _answer_permission_request(
         )
         return False
 
-    if approval_mode == APPROVAL_AUTO and not _held:
+    # ``auto``, Trust and YOLO answer a plan handoff alone (``held_past_trust``).
+    _trust_held = person_ask.held_past_trust(_held)
+    if approval_mode == APPROVAL_AUTO and not _trust_held:
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -391,7 +396,7 @@ async def _answer_permission_request(
         ) and thread_trust.sender_trusted(turn.sessions, session_key, turn.user_id, event)
     else:
         _session_trusted = is_session_trusted(session_key)
-    if not _held and (_yolo_now or _session_trusted):
+    if not _trust_held and (_yolo_now or _session_trusted):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -422,6 +427,8 @@ async def _answer_permission_request(
         )
         return False
 
+    # Read before the approval starts, so nothing between it and the post can raise.
+    _notice = await person_ask.soft_card_line(_held, event)
     logger.info("Permission request: tool=%s req_id=%s", event.title, event.request_id)
     task.await_approval()
     # The stream-prep Slack calls below run BEFORE _request_approval
@@ -444,6 +451,7 @@ async def _answer_permission_request(
         session_key,
         is_dm=channel.startswith("D"),
         requester=turn.user_id,
+        notice=_notice,
     )
     task.resume()
     sel().log_tool_invocation(
@@ -574,13 +582,14 @@ async def _request_approval(
     session_key: str = "",
     is_dm: bool = True,
     requester: str = "",
+    notice: str = "",
 ) -> str:
     """Post approval buttons, wait for click, return 'approved' or 'rejected'.
 
     *requester* is the Slack user whose turn asked, the one person besides the owner
-    whose click may answer the prompt.
+    whose click may answer the prompt. *notice* is the card's high-risk line.
     """
-    blocks = _build_approval_blocks(event, is_dm=is_dm)
+    blocks = _build_approval_blocks(event, is_dm=is_dm, notice=notice)
     # If posting the approval prompt fails, the ACP permission request would
     # otherwise be left unanswered — the subprocess blocks forever and every
     # later turn wedges behind it. Reject the tool before re-raising so the
@@ -885,8 +894,9 @@ async def handle_interaction(
                     if not pending.future.done():
                         pending.future.set_result(_OUTCOME_REJECTED)
                     return _ACTION_REJECT
-                elif not trust_permitted():
-                    # A ``permission_mode`` deny of ``trust``: approve this one tool.
+                elif not trust_permitted() or getattr(pending, "one_time", False):
+                    # A ``permission_mode`` deny of ``trust``, or a start held for a
+                    # backend guard: approve this one call only.
                     action_id = _ACTION_APPROVE
                 elif is_shared_listed(user_id):
                     # A shared user's press covers their own turns in this thread,

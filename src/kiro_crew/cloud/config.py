@@ -56,12 +56,6 @@ def tag_is_wellformed(tag: str) -> bool:
     return bool(tag) and bool(_TAG_RE.match(tag))
 
 
-#: A digest-pinned image reference, the only form ``cloud/fargate/taskdef.py``
-#: accepts. Checked here so a hand-edited ``cloud.json`` naming a movable tag is
-#: treated as no Fargate configuration at all, rather than becoming a refusal at
-#: the first launch -- which is where the operator has least context for it.
-
-
 #: Upper bounds on how much this reader will retain from one ``fargate`` block. The
 #: file is not writable through the agent file-edit tool and is mounted read-only in
 #: the sandbox, but a same-UID process outside a sandbox can still write it, so the
@@ -480,15 +474,14 @@ _INT_FIELD_NAMES = _int_field_names()
 def _names_model_credential(secrets: tuple[tuple[str, str], ...]) -> bool:
     """True when a secret IS the crew's model credential, per the ENGINE's own check.
 
-    Calls ``identity.secret_env_name`` instead of re-deriving what it accepts. Three
-    rounds of review found the same defect while this was a local approximation: a
-    tail-only test admitted a bare ``KIRO_API_KEY`` and a wrong-prefix
-    ``junk/KIRO_API_KEY``, then a truthiness test on the crew segment admitted seven
-    more spellings. Each one registered the lane so every launch through it refused --
-    the offered-and-refusing state this module exists to prevent, reached from inside
-    the check written to prevent it. Delegating makes the two agree by CONSTRUCTION, so
-    no spelling can pass here and fail there, and no drift pin is needed because there
-    is no second copy to drift.
+    Calls the engine's own ``taskdef.secret_destinations_for`` (which names each
+    destination through ``identity.secret_env_name``) and ``identity.sole_binding``
+    instead of re-deriving what they accept. A local approximation admits spellings the
+    engine refuses -- a tail-only test admits a bare ``KIRO_API_KEY`` and a wrong-prefix
+    ``junk/KIRO_API_KEY`` -- and each one registers the lane so every launch through it
+    refuses, the offered-and-refusing state this module exists to prevent. Delegating
+    makes the two agree by CONSTRUCTION, so no spelling can pass here and fail there,
+    and no drift pin is needed because there is no second copy to drift.
 
     Imported at module scope and effectively free: ``identity`` imports only the standard
     library, and importing this module runs ``cloud/__init__.py`` -- which loads the AWS

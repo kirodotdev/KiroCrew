@@ -376,7 +376,11 @@ def test_a_chat_with_no_project_reads_the_provider_working_directory(monkeypatch
     chat_steering._plan_for_provider(live, _ChatSlot("main"), "main", None, (), "acp", False)
     assert seen["args"][2] == "/w"
     assert seen["args"][6] == ("/w/guide.md",)
-    assert seen["kwargs"] == {"binding_project": None, "loads_project_memory": False}
+    assert seen["kwargs"] == {
+        "binding_project": None,
+        "loads_project_memory": False,
+        "local_memory_held": None,
+    }
 
 
 def test_a_tree_file_the_folder_cap_cuts_says_so():

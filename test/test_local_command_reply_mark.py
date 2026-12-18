@@ -24,9 +24,7 @@ from kiro_crew.messaging.commands import compact_unsupported_reply
 KEY = "dashboard:local-command"
 REQUEST = "migrate the billing tables to the new schema"
 STOP = json.dumps({"kind": "stop_event", "id": "stop-1", "state": "stopped", "outcome": "soft"})
-EMPTY_PROMPTS = (
-    "No prompts found. Create prompts in `~/.kiro/prompts/` (or `~/.kiro/crew/prompts/`)."
-)
+EMPTY_PROMPTS = "No prompts found. Create prompts in `~/.kiro/prompts/`."
 
 
 def _reply(slot) -> dict:

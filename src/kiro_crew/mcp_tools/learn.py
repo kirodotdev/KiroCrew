@@ -43,6 +43,13 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     if args.get("mode") == "open":
         return _memory_open(args)
     query = args.get("query")
+    if args.get("mode") == "exact" and not (isinstance(query, str) and query.strip()):
+        query = args.get("id")
+        if not isinstance(query, str) or not query.strip():
+            return "Error: exact needs an id, in query or id"
+        if len(query) > 512:
+            return "Error: exact id must contain 1–512 characters"
+        query = query.strip()
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         return "Error: query must contain 1–2000 characters"
     session, refusal = mcp_core.require_strict_session_key(
@@ -182,6 +189,8 @@ def learn_add(name: str, args: dict[str, Any]) -> str:
         trigger_value = parsed.to_value()
     d = mcp_core._post("/api/lessons", payload)
     reply = _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+    if d.get("scope_unmatched") is True:
+        reply += _SCOPE_UNMATCHED_NOTE
     if trigger_value is None or not (
         isinstance(d, dict) and d.get("ok", True) and not d.get("error")
     ):
@@ -208,6 +217,16 @@ def _trigger_set_note(repo_scope: str) -> str:
         )
     return "Trigger set: it is checked at matching tool calls."
 
+
+# The save still stands: a lesson meant for another repository is a legitimate one.
+_SCOPE_UNMATCHED_NOTE = (
+    "\n\nWARNING -- this repo_scope matches nothing from this session's project, so the "
+    "lesson does not load here. A repo_scope must be a path inside the repository, "
+    "looked up from the project folder and each folder above it up to the repository "
+    "root; the repository's own folder name is not a path inside it. Unless the "
+    "lesson is meant for another repository, learn_remove it and add it again with a "
+    "path inside this one, and tell the user."
+)
 
 _AUTO_PIN_NOTES = {
     "pinned": " Pinned to this chat: a person taught it here, so it is sent again after "
@@ -870,6 +889,10 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         return f"Error: {d['error']}"
     if d.get("ok") is not True:
         reason = str(d.get("reason") or "")
+        if op == "remember_and_pin" and reason == "restricted_session":
+            # The route refuses the save with the code a temporary chat gets for every
+            # op, but an incognito chat still pins and unpins existing memories.
+            return "Nothing saved or pinned: this chat's session mode saves no new memories."
         text = _PIN_REFUSALS.get(reason, f"Refused: {reason or 'unknown reason'}")
         return text.format(
             detail=str(d.get("detail") or "refused"),
@@ -1023,8 +1046,11 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
             # context; a pin is sent whole to this chat only, so a longer
             # directive is saved as a fact and pinned instead of refused.
             body = {"op": "remember_and_pin", "kind": "fact", "content": content}
-            answer = _pin_answer(op, mcp_core._post("/api/pinned-memory", body, session_key=sk))
-            if answer.startswith("Pinned"):
+            d = mcp_core._post("/api/pinned-memory", body, session_key=sk)
+            answer = _pin_answer(op, d)
+            # A refusal's text can also begin "Pinned memory ...", and nothing was
+            # saved then, so the route's own answer must say it took the save.
+            if answer.startswith("Pinned") and isinstance(d, dict) and d.get("ok") is True:
                 return (
                     f"Saved as a fact, because it is longer than the {rule_max} "
                     f"characters a lesson holds. {answer}"

@@ -16,6 +16,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import client_antigravity as _client_antigravity
 from kiro_crew.acp import client_copilot as _client_copilot
@@ -341,6 +342,9 @@ class AcpClient:
         # The servers of an array withheld whole because the worker's settings lag its
         # spec, recorded as failed by ``_begin_session_report``. Cleared with the array.
         self._mcp_lag_dropped: tuple[PrunedServer, ...] = ()
+        # The servers whose gateway stub a pi worker's start lacked, recorded as failed
+        # by ``_begin_session_report``: the next start looks the stub up again.
+        self._mcp_stub_lost: tuple[PrunedServer, ...] = ()
         # Tool ids the projection asks the harness itself to deny
         # (``SessionProjection.harness_deny_rules``), seeded by the opencode routing.
         self._session_harness_deny_rules: tuple[str, ...] = ()
@@ -383,6 +387,12 @@ class AcpClient:
         # Every server name that handoff carried (the member mounts AND the pooled
         # stubs), which is what a pi MCP tool title is spelled after.
         self._pi_mcp_server_names: tuple[str, ...] = ()
+        # ``(server, reason code)`` for each server that handoff left out while the
+        # wire array still names it, recorded by ``_begin_session_report``.
+        self._pi_mcp_refused: tuple[tuple[str, str], ...] = ()
+        # The ``(server, tool)`` pairs switched off for this session, read with the
+        # array: the pi handoff hides each one (``pi_mcp_handoff_payload``).
+        self._pi_switched_off_tools: frozenset[tuple[str, str]] = frozenset()
         # Set by the MiMo Code launch once its routing is read back: a shell call
         # that completes without Crew having been asked about it stops the harness,
         # because that harness's own loopback listener can switch it to auto-allow
@@ -722,7 +732,8 @@ class AcpClient:
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         self._jsonl_pos: int = 0  # track read position in session JSONL for tool results
         self._stderr_task: asyncio.Task | None = None  # type: ignore[type-arg]
-        self._last_activity: float = time.monotonic()
+        # On platform_compat.awake_now(), the clock of every idle window that reads it.
+        self._last_activity: float = platform_compat.awake_now()
         # Set when a request write stalls (``_write_request_bounded``): the child
         # stopped reading stdin and may still read a buffered frame. The client
         # then reads as neither responsive nor mid-turn, and the next
@@ -842,6 +853,8 @@ class AcpClient:
         # tool_call_id — the RESULT event carries no title. See
         # _maybe_fire_post_tool_hooks.
         self._observed_tool_calls: dict[str, tuple[str, str]] = {}
+        # And the ``tool_input`` each one's PreToolUse fire got, for its PostToolUse.
+        self._observed_tool_inputs: dict[str, dict | None] = {}
         # This turn's tool-call ids whose SEL record is settled: the call asked the
         # host (its consumer writes the record) or the unasked-call audit wrote it.
         # See _maybe_audit_unasked_tool_call.
@@ -1041,6 +1054,12 @@ class AcpClient:
         """Whether this session's harness loads the project's own memory files: not
         known here, so False (the claude client overrides it)."""
         return False
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        """Whether the session's envelope left the held ``local`` source out: not
+        recorded here, so ``None`` (the claude client overrides it)."""
+        return None
 
     # What a backend whose session contract lives in a client class of its own
     # (``client_claude``, ``client_goose``, ``client_opencode``) adds to a session. Each
@@ -1593,6 +1612,9 @@ class AcpClient:
     # (turn request id, text) for each steer that arrived while a tool call of
     # the running turn was open, oldest first, until it is sent.
     _steers_held: list[tuple[int, str]]
+    # Monotonic stamp of when ``_steers_held`` last went from empty to holding one
+    # steer; read only for the seconds the steer log lines report.
+    _steers_held_since: float = 0.0
     # The task sending the held steers, or None: the read loop starts it when
     # the turn's last open tool call ends.
     _held_steer_task: asyncio.Task[None] | None = None

@@ -825,6 +825,24 @@ function Invoke-SilentReinstall {
 # 1. Nothing running.
 Invoke-SilentReinstall "Re-install with nothing running" @()
 
+# An update that stopped after the previous version's uninstaller removed the
+# registration leaves the app's executable without the bundled Python and
+# nothing registered. Running the installer again must repair that root in
+# place, not install a second copy one folder below it.
+foreach ($registration in @(Find-InstallerRegistrations $expectedDisplayName)) {
+  $appKey = Join-Path $registration.InstallRoot $registration.Entry.PSChildName
+  Remove-Item -LiteralPath $appKey -Recurse -Force
+  Remove-Item -LiteralPath $registration.Entry.PSPath -Recurse -Force
+}
+$hadBundledPython = Test-Path -LiteralPath $pathBudgetPython -PathType Leaf
+if ($hadBundledPython) {
+  Remove-Item -LiteralPath $pathBudgetPython -Force
+}
+Invoke-SilentReinstall "Re-install over an install with no registration left" @()
+if ($hadBundledPython -and -not (Test-Path -LiteralPath $pathBudgetPython -PathType Leaf)) {
+  throw "Re-install over an install with no registration left did not restore $pathBudgetPython."
+}
+
 # An installed file too deep for the previous version's uninstaller to move. It
 # moves each file to $PLUGINSDIR\old-install\<path below the install root>,
 # $PLUGINSDIR being $TEMP\nsXXXX.tmp, and a move target past 259 characters

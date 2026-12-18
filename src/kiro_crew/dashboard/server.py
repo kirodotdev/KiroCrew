@@ -156,6 +156,7 @@ from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller  # noqa
 from kiro_crew.dashboard.kiro_relay.ingress import (  # noqa: F401
     RELAY_INGRESS_APP_KEY,
     RelayIngress,
+    install_relay_ingress,
     relay_ingress_middleware,
 )
 from kiro_crew.dashboard.listener_guard import (  # noqa: F401
@@ -441,6 +442,7 @@ from kiro_crew.dashboard.server_runtime.tunnel import (  # noqa: F401
 )
 from kiro_crew.dashboard.server_runtime.workflow_startup import (  # noqa: F401
     _initialize_workflow_service,
+    _install_kas_workflow_hooks,
     _kick_workflow_initialization,
     _register_workflow_lifecycle,
 )
@@ -468,7 +470,7 @@ from kiro_crew.executors import static_asset_executor  # noqa: F401
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import ScriptHookStore, set_global_hook_store
 from kiro_crew.instances import run_marker  # noqa: F401
-from kiro_crew.instances.registry import InstancesRegistry  # noqa: F401
+from kiro_crew.instances.registry import InstanceDisabledError, InstancesRegistry  # noqa: F401
 from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager, TunnelState  # noqa: F401
 from kiro_crew.lesson_events import set_lessons_changed_hook  # noqa: F401
 from kiro_crew.mate_config_migration import migrate_existing_crewmates
@@ -714,7 +716,12 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 _TIME_WAIT_BUDGET_SECS = 240
 
 
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1", "0.0.0.0": "::1"}
+SECONDARY_LOOPBACK_FOR = {
+    "127.0.0.1": "::1",
+    "::1": "127.0.0.1",
+    "0.0.0.0": "::1",
+    "::": "127.0.0.1",
+}
 
 #: Hostnames that name a SET of loopback listeners rather than one, so reaching
 #: them can land on either family. The client side keeps the same list
@@ -1203,12 +1210,7 @@ async def start_dashboard(
         # which ignores that local switch with the rest of the tunnel control. Either
         # way the ingress middleware hands every request that is not a verified
         # handover on to the client-sent relay-header strip.
-        from kiro_crew.edition_locks import relay_selected
-
-        app[RELAY_INGRESS_APP_KEY] = RelayIngress(
-            enabled=relay_selected(_cfg),
-            handle_email_domains=_cfg.tunnel.relay_handle_email_domains,
-        )
+        install_relay_ingress(app, _cfg)
         app["allowed_origins"] = build_allowed_origins(
             port,
             local_only,
@@ -1338,10 +1340,10 @@ async def start_dashboard(
         # ``_register_instances_hooks`` for why ordering matters.
         _register_instances_hooks(app, state, _dashboard_sock.getsockname()[1])
         _register_browser_harness_lifecycle(app, state)
-        # The computer-use driver child stops with the gateway and before a restart.
-        from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+        # Computer Use's driver child and private desktop stop with the gateway.
+        from kiro_crew.computer_use import lifecycle_hooks as _cu_lifecycle_hooks
 
-        _cu_driver_lifecycle.register(app)
+        _cu_lifecycle_hooks.register(app)
         _register_connections_warm_lifecycle(app, state)
         _register_workflow_lifecycle(app, state)
         _register_crewmate_prune_gate(app, state)
@@ -1690,6 +1692,10 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
+        # A background job that ran under the grant that just ended stops too.
+        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
+
+        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

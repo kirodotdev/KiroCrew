@@ -1470,8 +1470,8 @@ export function AboutPanel() {
                 : undefined}
             />
           )}
-          {/* The one notice of an overnight install that did not come in: it is
-              not tried overnight again, so the person learns why here. */}
+          {/* The one notice of an overnight install that did not come in, so the
+              person learns why here; the next night tries it again. */}
           {overnightFailed && (
             <ErrorNotice
               variant="inline"

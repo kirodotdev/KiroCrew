@@ -122,9 +122,14 @@ BROADCAST_VIA = "session_broadcast"
 
 @dataclass
 class _DeliveryProgress:
-    """Delivery-call-owned facts that survive cancellation into the caller."""
+    """Delivery-call-owned facts that survive cancellation into the caller.
 
-    steer_await_entered: bool = False
+    *handover_await_entered* is set right before the await that hands the text to
+    the target (the steer, or the plain peer delivery that may drain its queue).
+    Past it, a cancellation cannot tell whether the text already ran.
+    """
+
+    handover_await_entered: bool = False
 
 
 # Shielded steer deliveries whose awaiting frame was cancelled before they
@@ -532,7 +537,7 @@ async def send_to_target(
                 author=relay_author,
             )
 
-        delivery_progress.steer_await_entered = True
+        delivery_progress.handover_await_entered = True
 
         # Shielded, because THIS await is what `broadcast_to_targets` cancels when a
         # target overruns `BROADCAST_TARGET_ALLOWANCE_SECS`, and
@@ -958,22 +963,32 @@ async def send_to_target(
         # below does not have: a turn that gave up waiting for a permit would leave
         # the slot's queue stranded behind it. The composer's own queued path does
         # the same (`server.py` passes `_run_chat` directly).
-        # No suspension inside: the non-steer peer arm is the synchronous
-        # queue-or-run call, so no cancellation can enter this await.
+        # The peer arm can suspend: queued behind waiting entries, it drains the
+        # target's queue under the slot lock, so a cancellation can enter here.
+        # The drain may start this very text, and then no queued copy is left to
+        # show it, so a cancellation past this point is UNKNOWN, never "safe to
+        # re-send".
+        delivery_progress.handover_await_entered = True
         started = (
-            await session_deliver.deliver(
-                state,
-                slot,
-                prompt,
-                session_deliver.peer(steer=False, sender=caller_session_key),
-                # Only the QUEUE arm keeps it (the run arm has no entry): a
-                # delivery that waits is the one a later drain can drop, and this
-                # stamp is what lets that drop be reported back to us instead of
-                # ending at the target's own transcript. The marker is what
-                # `session_queue` reads as "yours"; no steer requeue writes it.
-                queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
-                relay_meta=relay_meta,
-                author=relay_author,
+            await _await_authorized_delivery(
+                session_deliver.deliver(
+                    state,
+                    slot,
+                    prompt,
+                    session_deliver.peer(steer=False, sender=caller_session_key),
+                    # Only the QUEUE arm keeps it (the run arm has no entry): a
+                    # delivery that waits is the one a later drain can drop, and
+                    # this stamp is what lets that drop be reported back to us
+                    # instead of ending at the target's own transcript. The marker
+                    # is what `session_queue` reads as "yours"; no steer requeue
+                    # writes it.
+                    queue_meta={
+                        **send_origin_meta(state, caller_key),
+                        SESSION_SEND_QUEUED_META: True,
+                    },
+                    relay_meta=relay_meta,
+                    author=relay_author,
+                )
             )
             == session_deliver.DELIVERED_TURN
         )
@@ -1068,7 +1083,7 @@ def _timeout_delivery_observation(
         isinstance(entry, dict) and entry.get("content") == prompt for entry in slot._queue
     ):
         return _TIMEOUT_RETAINED
-    if delivery_progress.steer_await_entered:
+    if delivery_progress.handover_await_entered:
         return _TIMEOUT_UNKNOWN
     return _TIMEOUT_NOT_HANDED_OVER
 
@@ -1192,8 +1207,9 @@ async def broadcast_to_targets(
     that never answers is one target that starves every target behind it, and the
     urgent mode is the one that suspends on an RPC with no ceiling under it. On
     expiry that delivery is cancelled, reported as a ``delivery_timeout`` row, and
-    the loop continues. The delivery records ONE marker: that it entered the steer
-    await. Cancellation before that marker is provably before hand-over, so
+    the loop continues. The delivery records ONE marker: that it entered the
+    hand-over await (the steer, or the plain send that may drain the target's
+    queue). Cancellation before that marker is provably before hand-over, so
     re-sending is safe. Cancellation once it is set is ambiguous -- inside the
     await or after it returned are indistinguishable here, and a second marker for
     the return would not separate them, because it could only be set once this one
@@ -1395,7 +1411,7 @@ async def broadcast_to_targets(
             # the call. After cancellation, retained text still proves it may run,
             # but empty target containers prove nothing: consumption and a send that
             # never started both empty them. The progress marker distinguishes a
-            # pre-authorization cancellation from the ambiguous steer await and every
+            # pre-authorization cancellation from the ambiguous hand-over await and every
             # post-return await. If the object disappeared or was replaced, the
             # outcome is unknown regardless.
             #
@@ -1444,7 +1460,7 @@ async def broadcast_to_targets(
                     error = (
                         f"this target did not finish its delivery within "
                         f"{BROADCAST_TARGET_ALLOWANCE_SECS:.3g}s, so the broadcast "
-                        "stopped waiting and moved on; cancellation reached the steer "
+                        "stopped waiting and moved on; cancellation reached the hand-over "
                         "await or a later await, so whether the message has run is "
                         "UNKNOWN. Re-sending could execute it twice"
                     )

@@ -12,10 +12,24 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import threading
 
 import pytest
 
 from kiro_crew import platform_compat
+
+
+@pytest.fixture
+def keep_interpreter_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the reset a process does before an ``exec`` a no-op for this test.
+
+    A test that runs ``fallback_exec`` or a launcher's ``main`` in the pytest process with
+    ``os.execvpe`` patched would otherwise really set SIGPIPE and SIGXFSZ to their defaults
+    in the worker, which then dies of a write to a closed pipe.
+    """
+    from kiro_crew import inherited_signal_ignores
+
+    monkeypatch.setattr(inherited_signal_ignores, "default_interpreter_ignores", lambda: None)
 
 
 def make_escaping_link(inside: pathlib.Path, outside: pathlib.Path) -> str:
@@ -537,3 +551,39 @@ def rss_runtimes_read_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
         return judge(state, key, pid, *args, **kwargs)
 
     monkeypatch.setattr(session_cleanup, "judge_rss_reading", _judge_grown)
+
+
+@pytest.fixture
+def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Resolve sensitive-path candidates and anchors here, not in the ``mc-pathres`` children.
+
+    The gate itself still runs: every candidate and anchor is resolved with a real
+    ``realpath`` and matched against the real targets, so a credential path is still
+    refused. Only the child pool leaves the picture. A loaded host can keep every
+    child leased past the budget, and the gate then refuses fail-closed, so a test of
+    an endpoint's own branches would otherwise answer with that refusal instead.
+    The resolution runs on its own thread named under ``mc-pathres``, the bounded pool
+    the off-loop guards admit, and never on the caller's thread. A test marked
+    ``real_path_resolver`` keeps the pool.
+    """
+    if request.node.get_closest_marker("real_path_resolver") is not None:
+        return
+    from kiro_crew.security import paths_resolver
+
+    def _resolve_in_process(worker, expanded, _timeout):
+        outcome: dict[str, object] = {}
+
+        def _run() -> None:
+            try:
+                outcome["value"] = worker(expanded)
+            except BaseException as exc:  # noqa: BLE001 -- re-raised on the caller's thread
+                outcome["error"] = exc
+
+        resolver = threading.Thread(target=_run, name="mc-pathres-in-process")
+        resolver.start()
+        resolver.join()
+        if "error" in outcome:
+            raise outcome["error"]  # type: ignore[misc]
+        return outcome["value"]
+
+    monkeypatch.setattr(paths_resolver, "_resolve_on_calling_thread", _resolve_in_process)

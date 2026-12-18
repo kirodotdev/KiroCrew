@@ -18,7 +18,7 @@ from collections.abc import Iterable
 
 from aiohttp import web
 
-from kiro_crew.dashboard.origin import is_proxied_request
+from kiro_crew.dashboard.origin import is_entry_request, is_proxied_request
 from kiro_crew.sel import sel as _sel_fn
 
 logger = logging.getLogger("kiro_crew.dashboard.token_auth")
@@ -250,6 +250,14 @@ LOCAL_AUTH_AUTHORIZE_PATH = "/oauth/authorize"
 LOCAL_AUTH_TOKEN_PATH = "/oauth/token"
 LOCAL_AUTH_REVOKE_PATH = "/oauth/revoke"
 
+#: An app on another machine trades an entry grant's client id and secret for an access
+#: token here (``crew_api_entry_grants``). It holds no credential yet, so a POST on the
+#: entry port that sends no ``Authorization`` header skips the token gate
+#: (:func:`_exact_method_bypass`); on the gateway's own port it is a Crew API route that
+#: needs a credential like any other. The handler answers only a request that arrived on the entry port, and
+#: gives a token only for a secret the owner was shown when they made the grant.
+ENTRY_TOKEN_PATH = "/v1/crew/token"
+
 #: A pod's own gateway asks this host for an access token, and whether one it was
 #: lent is refused (``dashboard.handlers.pod_host_sign_in``). POST only, and only
 #: while the ``pod_host_sign_in`` preview is on in the live configuration
@@ -262,7 +270,50 @@ POD_HOST_SIGN_IN_PATHS = frozenset(
     {"/api/pods/host-sign-in/token", "/api/pods/host-sign-in/refused"}
 )
 
+#: The embed page (``crew_api_embed``): the frame an app shows, its files, the trade of
+#: the owner's one-time code for the embed credential, and the read of one approval
+#: with that credential. A frame in another site's page carries no dashboard cookie, so
+#: each handler judges its own caller: only a direct local request, a POST only from
+#: the gateway's own origin, the read only with an embed credential. The confirm window
+#: (``/embed/confirm``) is a static page the frame hands the credential to. The sign-in
+#: window (``GET /embed/sign-in``) is a static page too: its script asks for a code at
+#: ``POST /embed/sign-in``, which stays behind this gate, since only the host owner
+#: signs it in.
+EMBED_OPEN_METHODS: dict[str, frozenset[str]] = {
+    "/embed": frozenset({"GET"}),
+    "/embed/embed.js": frozenset({"GET"}),
+    "/embed/sign-in": frozenset({"GET"}),
+    "/embed/sign-in.js": frozenset({"GET"}),
+    "/embed/confirm": frozenset({"GET"}),
+    "/embed/confirm.js": frozenset({"GET"}),
+    "/embed/embed.css": frozenset({"GET"}),
+    "/embed/approval": frozenset({"GET"}),
+    "/embed/session": frozenset({"POST"}),
+}
+
+#: ``POST /v1/crew/approvals/{approval_id}/decision`` takes only the embed credential
+#: (``crew_api_embed_decision``). A request that carries one and no other credential
+#: skips the token gate and the handler verifies it; any other meets the gate.
+_EMBED_DECISION_RE = re.compile(r"/v1/crew/approvals/[^/]+/decision")
+#: The credential travels in this header only. No cookie carries it: a cookie of a
+#: loopback host is sent to every port of that host, an app's own server included.
+EMBED_CREDENTIAL_HEADER = "X-Crew-Embed-Credential"
+
+
+def is_embed_decision_request(path: str, request: "web.Request") -> bool:
+    """Whether *request* is the embed page's answer: a POST to the decision route that
+    carries an embed credential and no bearer or internal secret."""
+    return (
+        request.method == "POST"
+        and _EMBED_DECISION_RE.fullmatch(path) is not None
+        and "Authorization" not in request.headers
+        and "X-Internal-Secret" not in request.headers
+        and bool(request.headers.get(EMBED_CREDENTIAL_HEADER))
+    )
+
+
 _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
+    **EMBED_OPEN_METHODS,
     AGENT_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
     LOCAL_AUTH_METADATA_PATH: frozenset({"GET"}),
     LOCAL_AUTH_AUTHORIZE_PATH: frozenset({"GET"}),
@@ -276,15 +327,27 @@ _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
 }
 
 
-def _exact_method_bypass(path: str, method: str) -> bool:
+def _exact_method_bypass(path: str, method: str, request: "web.Request | None" = None) -> bool:
     """Whether *path* + *method* skips token auth by an exact, method-scoped grant.
 
-    :data:`_BYPASS_EXACT_METHODS` grants unconditionally. The connector socket's
+    :data:`_BYPASS_EXACT_METHODS` grants unconditionally. ``POST`` to
+    :data:`ENTRY_TOKEN_PATH` is granted only to a *request* that arrived on the entry port
+    and sends no ``Authorization`` header: anywhere else, or with a credential, it meets
+    the token gate like any Crew API route. The connector socket's
     GET is granted only while its preview is on in the live configuration; off,
     or before a configuration is loaded, it meets the token gate like any path.
     """
     if method in _BYPASS_EXACT_METHODS.get(path, frozenset()):
         return True
+    if request is not None and is_embed_decision_request(path, request):
+        return True
+    if path == ENTRY_TOKEN_PATH:
+        return (
+            method == "POST"
+            and request is not None
+            and is_entry_request(request)
+            and "Authorization" not in request.headers
+        )
     if path in POD_HOST_SIGN_IN_PATHS and method == "POST":
         from kiro_crew.pod_host_sign_in import live_preview_on as pod_host_sign_in_on
 

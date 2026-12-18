@@ -18,14 +18,16 @@ describe('RestartButton', () => {
   })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
-  it('asks first, saying what stays and what stops, and does nothing when declined', async () => {
+  it('asks first, saying what stays, what finishes first and what does not wait, and does nothing when declined', async () => {
     // The reassurance has to land at the moment of the click, not only in a
     // hover title: a reader who reads "Restart" as breaking something never
     // presses it, and a saved template change never reaches a running chat.
     render(<RestartButton />)
     fireEvent.click(screen.getByRole('button'))
     const dialog = await screen.findByRole('dialog', { name: /apply & restart/i })
-    expect(dialog).toHaveTextContent(/Your chats and their history stay; a reply in progress stops/)
+    // The reset waits for a turn in progress (reset_sessions defers busy sessions),
+    // so the confirm must not say a running reply stops.
+    expect(dialog).toHaveTextContent(/Chats and their history stay; a running reply or scheduled run finishes first\. Agents in a channel restart at once, and in-flight shared MCP calls fail\./)
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })) })
     expect(restartSessions).not.toHaveBeenCalled()
   })

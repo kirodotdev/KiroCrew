@@ -491,7 +491,10 @@ def non_default_settings() -> list[dict[str, Any]]:
 
     pairs: dict[str, tuple[Any, Any]] = {}
     _flatten_like(
-        _jsonable(KiroCrewConfig().to_dict()), _jsonable(KiroCrewConfig.load().to_dict()), "", pairs
+        _jsonable(KiroCrewConfig().to_dict()),
+        _jsonable(KiroCrewConfig.load().to_dict(live=True)),
+        "",
+        pairs,
     )
     registry = _registry_by_config_key()
     rows = []

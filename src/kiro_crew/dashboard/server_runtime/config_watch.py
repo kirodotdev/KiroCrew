@@ -305,11 +305,11 @@ def _register_config_watch(
         if change.touched(*sandbox_posture_keys):
             state.push_refresh("config")
 
-    def _push_channels_switch(change: ConfigChange) -> None:
-        # Channels' sidebar row, its Search Everywhere result and its Settings row
-        # read the shared config query, so a switch set from the CLI, $EDITOR or
-        # another dashboard reaches every open one only through a refresh frame.
-        if change.touched("dashboard.channels_enabled"):
+    def _push_sidebar_switches(change: ConfigChange) -> None:
+        # The Channels, Schedule and Bots sidebar rows and search results (and Channels'
+        # Settings row) read the shared config query, so a switch set from the CLI,
+        # $EDITOR or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_switch_keys):
             state.push_refresh("config")
 
     def _push_dashboard_language(change: ConfigChange) -> None:
@@ -336,6 +336,12 @@ def _register_config_watch(
             state.push_refresh("config")
 
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+
+    sidebar_switch_keys = (
+        "dashboard.channels_enabled",
+        "dashboard.schedule_enabled",
+        "dashboard.bots_enabled",
+    )
 
     sidebar_view_keys = (
         "dashboard.folder_sort",
@@ -389,6 +395,12 @@ def _register_config_watch(
         # ``kirocrewConfig`` query, which only a refresh frame invalidates.
         if change.touched("apps"):
             state.push_refresh("config")
+
+    def _push_workspaces(change: ConfigChange) -> None:
+        # Every Bot's Workspace list and Settings' Workspaces card read queries that
+        # never go stale on their own, so a workspace made in another dashboard or
+        # window, or by the CLI, is offered there only after a refresh frame.
+        state.push_refresh("config")
 
     def _push_catalog_config(change: ConfigChange) -> None:
         # The agent catalog lists the crewmates and reads these keys, and no writer
@@ -550,6 +562,9 @@ def _register_config_watch(
         ),
         live.subscribe("apps", callback=_push_app_settings, name="apps"),
         live.subscribe(
+            "workspaces", "default_workspace", callback=_push_workspaces, name="workspaces"
+        ),
+        live.subscribe(
             "agents",
             "agent.acp_backend",
             "agent.member_acp_backend",
@@ -571,9 +586,9 @@ def _register_config_watch(
             name="dashboard.command_bar_enabled",
         ),
         live.subscribe(
-            "dashboard.channels_enabled",
-            callback=_push_channels_switch,
-            name="dashboard.channels_enabled",
+            *sidebar_switch_keys,
+            callback=_push_sidebar_switches,
+            name="dashboard.sidebar_switches",
         ),
         live.subscribe(
             "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"

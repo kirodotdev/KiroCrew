@@ -92,6 +92,39 @@ def _read_knowledge_config() -> dict:
     return knowledge_cfg if isinstance(knowledge_cfg, dict) else {}
 
 
+async def ranked_results(request: web.Request, query: str, limit: int) -> list[dict]:
+    """The knowledge library's ranked rows for *query*, remote sources interleaved.
+
+    Each row is ``HybridRetriever.search``'s, unredacted: the caller redacts what it
+    sends. ``search_for_context`` and ``POST /v1/crew/knowledge/search`` both search
+    through here.
+    """
+    store = _store(request)
+    embedder = request.app.get("knowledge_embedder")
+    available = embedder is not None and await embedder.is_available_async()
+    embed_fn, embed_sig = vector_leg(embedder if available else None)
+    retriever = HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
+    # HybridRetriever.search runs on an mc-embed worker thread; KnowledgeStore
+    # hands each thread its own sqlite connection, so all sqlite
+    # access is thread-safe here. mc-embed bulkhead: the query embed occupies
+    # the shared model.
+    results = await run_in_embed_pool(retriever.search, query, limit=limit)
+
+    # Remote bedrock_kb sources are queried live under a hard timeout and
+    # fail OPEN (empty on any failure), then interleaved by rank inside the
+    # shared helper. to_thread keeps the boto round trips off the event
+    # loop; the bound lives inside the helper. The deferred import ALSO runs
+    # inside the thread: importing boto3 on first use takes long enough to
+    # stall every gateway task if it ran on the loop.
+    def _augment_in_thread():
+        from kiro_crew.knowledge.connectors import bedrock_kb
+
+        return bedrock_kb.augment_with_remote(store, query, limit, results)
+
+    results = await asyncio.to_thread(_augment_in_thread)
+    return results
+
+
 async def search_for_context(request: web.Request) -> web.Response:
     """GET /api/knowledge/search-for-context?q=...&limit=N
 
@@ -103,7 +136,6 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
     if owner_denied is not None:
         return owner_denied
-    store = _store(request)
     q = request.query.get("q", "").strip()
     if not q:
         return web.json_response({"error": "q parameter required"}, status=400)
@@ -123,28 +155,7 @@ async def search_for_context(request: web.Request) -> web.Response:
     except ValueError:
         limit = top_n
 
-    embedder = request.app.get("knowledge_embedder")
-    available = bool(embedder) and await embedder.is_available_async()
-    embed_fn, embed_sig = vector_leg(embedder if available else None)
-    retriever = HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
-    # HybridRetriever.search runs on an mc-embed worker thread; KnowledgeStore
-    # hands each thread its own sqlite connection, so all sqlite
-    # access is thread-safe here. mc-embed bulkhead: the query embed occupies
-    # the shared model.
-    results = await run_in_embed_pool(retriever.search, q, limit=limit)
-
-    # Remote bedrock_kb sources are queried live under a hard timeout and
-    # fail OPEN (empty on any failure), then interleaved by rank inside the
-    # shared helper. to_thread keeps the boto round trips off the event
-    # loop; the bound lives inside the helper. The deferred import ALSO runs
-    # inside the thread: importing boto3 on first use takes long enough to
-    # stall every gateway task if it ran on the loop.
-    def _augment_in_thread():
-        from kiro_crew.knowledge.connectors import bedrock_kb
-
-        return bedrock_kb.augment_with_remote(store, q, limit, results)
-
-    results = await asyncio.to_thread(_augment_in_thread)
+    results = await ranked_results(request, q, limit)
 
     cards = []
     total_tokens = 0

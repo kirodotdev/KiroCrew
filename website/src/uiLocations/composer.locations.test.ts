@@ -31,9 +31,6 @@ const AUTO_NUDGE = src('../components/AutoNudgePopover.tsx')
 const AWS_PROFILE = src('../components/ProjectAwsProfile.tsx')
 
 const OPEN: Req = { kind: 'condition', id: 'session_open' }
-const DESKTOP: Req = { kind: 'viewport', value: 'desktop' }
-const MOBILE: Req = { kind: 'viewport', value: 'mobile' }
-const MOUSE: Req = { kind: 'condition', id: 'mouse_input' }
 /** A collapsed message box unmounts every control here, so each names the way back. */
 const EXPANDED: Req = { kind: 'shown_by', location: 'composer.expand', when: 'composer_collapsed' }
 
@@ -46,7 +43,7 @@ type Expect = {
 }
 const menuItem = (labelKey: string, en: string, zh: string, aliasKeys?: string[], extra: Req[] = []): Expect => ({
   kind: 'menu-item', labelKey, aliasKeys, source: ATTACH, en, zh,
-  parents: ['page.chat', 'composer.add-menu'], entry: 'menu', requires: [DESKTOP, MOUSE, OPEN, EXPANDED, ...extra],
+  parents: ['page.chat', 'composer.add-menu'], entry: 'menu', requires: [OPEN, EXPANDED, ...extra],
 })
 
 const EXPECTED: Record<string, Expect> = {
@@ -67,21 +64,16 @@ const EXPECTED: Record<string, Expect> = {
   },
   'composer.add-menu': {
     kind: 'button', labelKey: 'components.chatInput.add_files_options', source: ATTACH,
-    // Where files are attached on a desktop with a mouse.
+    // Where files are attached, on every device.
     aliasKeys: ['components.chatInput.attach_files'],
     en: 'Add files & options', zh: '添加文件与选项',
-    parents: ['page.chat'], entry: 'toolbar', requires: [DESKTOP, MOUSE, OPEN, EXPANDED],
+    parents: ['page.chat'], entry: 'toolbar', requires: [OPEN, EXPANDED],
   },
-  'composer.attach-files': {
-    kind: 'button', labelKey: 'components.chatInput.attach_files', source: ATTACH, en: 'Attach files', zh: '附加文件',
-    parents: ['page.chat'], entry: 'toolbar', requires: [MOBILE, OPEN, EXPANDED],
-    // A desktop-width touch device gets the direct picker instead of "+".
-    more: [[DESKTOP, { kind: 'condition', id: 'touch_input' }, OPEN, EXPANDED]],
-  },
-  'composer.add-menu.upload': menuItem('components.chatInput.upload_file', 'Upload file', '上传文件'),
+  'composer.add-menu.upload': menuItem('components.chatInput.upload_file', 'Upload file', '上传文件', ['components.chatInput.upload_photo_or_file']),
   'composer.add-menu.screenshot': menuItem(
     'components.chatInput.screenshot', 'Screenshot', '截图', undefined,
-    [{ kind: 'condition', id: 'screen_capture_available' }],
+    // attach.tsx leaves the Screenshot tile out on a phone or a touch device.
+    [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'mouse_input' }, { kind: 'condition', id: 'screen_capture_available' }],
   ),
   'composer.add-menu.sketch': menuItem('components.chatInput.sketch', 'Sketch', '草图'),
   // The rows say what they do ("Reference a file", "Use a skill", "Slash

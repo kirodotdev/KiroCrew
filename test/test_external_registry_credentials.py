@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -115,7 +116,7 @@ class TestInstallPathCredentialPosture:
             captured["mode"] = mode
             return argv, None
 
-        class _FakeProc:
+        class _FakeProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -169,7 +170,7 @@ class TestInstallPathCredentialPosture:
             captured["mode"] = mode
             return argv, None
 
-        class _FakeProc:
+        class _FakeProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -483,7 +484,7 @@ class TestSameRepoCredentialCarveOut:
             captured["mode"] = mode
             return argv, None
 
-        class _FakeProc:
+        class _FakeProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -618,7 +619,7 @@ class TestSameRepoCredentialCarveOut:
 _SSH_REGISTRY_URL = "git@code.example.com:team/apps-index.git"
 
 
-class _SshFakeProc:
+class _SshFakeProc(CommunicatedProc):
     def __init__(self, returncode: int, stderr: bytes = b"") -> None:
         # Above every pid_max, so a cleanup signal reaches no live process.
         self.pid = 99_999_999_999

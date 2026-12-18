@@ -57,6 +57,22 @@ class TestNothingToDoTool:
         assert "nothing_to_do" in control.HANDLERS
         assert any(t["name"] == "nothing_to_do" for t in control.schemas())
 
+    def test_the_tool_text_names_who_reads_the_note_and_its_language(self):
+        """The dashboard shows the note in the chat's steps pane and a linked thread
+        may post it, so the text the agent receives names those readers and asks
+        for the reply language."""
+        from kiro_crew import mcp_core
+
+        tool = next(t for t in mcp_core._list_tools() if t["name"] == "nothing_to_do")
+        text = tool["description"]
+        assert "The user can see the optional note in the chat's steps pane" in text
+        assert "not as a chat reply" in text
+        assert "a linked thread may post it" in text
+        assert "Write it in your reply language" in text
+        assert "not a message to them" not in text
+        note = tool["inputSchema"]["properties"]["note"]["description"]
+        assert "transcript step only" not in note
+
     def test_returns_a_decodable_marker_with_the_note(self):
         out = control.nothing_to_do("nothing_to_do", {"note": "patrol: no new activity"})
         assert session_directive.decode(out, "nothing_to_do") == {"note": "patrol: no new activity"}

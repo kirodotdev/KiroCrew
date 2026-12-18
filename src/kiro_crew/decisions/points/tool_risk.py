@@ -7,10 +7,10 @@ while a call the policy refuses is still refused with ``safe`` on it. That is th
 whole contract, and it is the reason this point may run at all -- an oracle answer
 is an observation, and an observation must never become a gate.
 
-Two things the contract does NOT claim, because neither is true. It is not free of
-TIMING: the caller awaits this point in the ``tool_call`` branch, which the harness
-sends BEFORE it asks for permission, so a sampled call's approval is answered up to
-the wait budget later than it otherwise would be. And a badge is not a verdict on
+It costs the call no TIMING either: the caller runs this point in a task it starts
+after appending the call's row, so the turn reads the call's permission request
+without waiting for the answer, and the badge is stamped on that row when the
+answer lands. What the contract does NOT claim is that a badge is a verdict on
 whether the call ran -- a host gate, a ``PreToolUse`` hook or a batch cascade can
 refuse a call that already carries one, and the SEL tool-invocation audit is where
 that outcome is recorded. What is unchanged is the decision itself: same inputs,
@@ -98,6 +98,7 @@ from typing import Any
 from kiro_crew import decisions as core
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import as_text
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
 from kiro_crew.platform.tool_paths import is_workspace_edit_call
 
@@ -203,9 +204,9 @@ MAX_MESSAGE_CHARS = 2000
 MAX_CALLS_PER_TURN = 20
 
 #: Scheduling slack on top of the provider budget, and the floor and ceiling the
-#: wait is clamped into. The ceiling is the real protection: this budget is spent
-#: on the turn's critical path, so a hand-edited ``timeout_ms`` must not hold a
-#: tool card there. Held equal to the values ``skills.select`` waits by
+#: wait is clamped into. The ceiling is the real protection: a turn's end waits
+#: for its calls' badges before the turn is saved, so a hand-edited ``timeout_ms``
+#: must not hold that end. Held equal to the values ``skills.select`` waits by
 #: (``test_decisions_tool_risk.py``) so every point in this package waits in one
 #: shape rather than each inventing its own.
 WAIT_MARGIN_SECS = 0.5
@@ -387,8 +388,8 @@ async def risk_record(
     the log cannot become two descriptions of one call -- the same rule
     ``skills.select`` publishes its outcome by.
 
-    Never raises. This runs on the turn path of a call that is already approved,
-    so it may cost an observation and must never cost the call.
+    Never raises. It annotates a call that is already approved, so it may cost
+    an observation and must never cost the call.
     """
     try:
         if calls_this_turn > MAX_CALLS_PER_TURN:
@@ -497,7 +498,7 @@ async def _record_outcome(
 
     OFF THE LOOP, and that is not optional here. ``skills.select`` appends
     synchronously because it runs on the executor thread that assembles the
-    prompt; this point is an ``async def`` awaited by ``_run_chat``, so a
+    prompt; this point is an ``async def`` awaited on the event loop, so a
     synchronous append would put a lock wait and a filesystem write on the
     gateway's event loop -- the failure ``no-blocking-call-on-event-loop`` exists
     for. The bound on top is the shape ``gate._write`` already uses for the same
@@ -519,7 +520,7 @@ async def _record_outcome(
         },
     )
     try:
-        written = await asyncio.wait_for(asyncio.to_thread(_log.append, row), LOG_BUDGET_SECS)
+        written = await asyncio.wait_for(off_loop(_log.append, row), LOG_BUDGET_SECS)
     except asyncio.TimeoutError:
         # The worker thread is NOT cancellable, so the append may still land
         # afterwards -- acceptable for a write that cannot corrupt a line, and the
@@ -542,10 +543,10 @@ async def _record_turn_cap(*, session_key: str | None, calls: int) -> None:
     event loop, because the keystone is a file.
     """
     try:
-        enabled = await asyncio.to_thread(core.is_enabled, POINT, session_key=session_key)
+        enabled = await off_loop(core.is_enabled, POINT, session_key=session_key)
         if not enabled:
             return
-        await asyncio.to_thread(
+        await off_loop(
             _log.append,
             _log.build_row(
                 point=POINT,

@@ -16,6 +16,12 @@ export interface CronJob {
    *  time, so any consumer attributing a job to a crew must read this first. */
   agent_sequence?: string[]
   strict_schedule?: boolean
+  /** Sent only by an edition with a host sign-in: whether a run waits while it has expired. */
+  wait_for_host_sign_in?: boolean
+  /** Sent only by such an edition: the last run was held for the sign-in, so it never reads as failed. */
+  host_sign_in_held?: boolean
+  /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
+  host_sign_in_waiting?: boolean
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean
@@ -81,6 +87,11 @@ export interface CronJob {
    * command changed after the request refuses with `code_changed`. */
   secret_env_pending?: Record<string, string> | null
   secret_env_pending_ts?: number | null
+  /** Deny rules the owner allowed for this job alone: `rule` is what Remove sends,
+   *  `label` its plain name. Null for anyone but the owner; absent on an older gateway. */
+  deny_rule_allows?: { rule: string; label: string }[] | null
+  /** The version of the job the owner sees; an allow sends it back (owner view only). */
+  deny_rule_work?: string | null
   folder_id?: string
   /** Sidebar chat folder this job's `cron-{id}` tab is filed into, or ""/absent
    *  for a job that is not filed. A `new_chat_per_run` job files each run's new

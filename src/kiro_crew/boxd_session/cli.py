@@ -26,13 +26,13 @@ through a shell.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import re
 import shutil
 from typing import Any, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.session_environment import SessionEnvironmentUnavailable
 
 #: Names this gateway mints: ``kc-`` plus 16 hex digits.
@@ -91,9 +91,7 @@ class BoxdCLI:
         try:
             out, err = await asyncio.wait_for(process.communicate(), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await platform_compat.kill_and_reap(process)
             if isinstance(exc, asyncio.TimeoutError):
                 raise BoxdError("the boxd CLI did not finish in time") from exc
             raise

@@ -109,6 +109,7 @@ EXEMPT = {
     "vector_memory_member.py::seed_item_if_absent": "storage primitive",
     "vector_memory_runtime/bulk_ingest.py::import_memory": "explicit user-initiated import",
     "vector_memory_runtime/bulk_ingest.py::migrate_from_markdown": "explicit one-shot migration",
+    "vector_memory_runtime/bulk_ingest.py::write_once": "explicit one-shot migration",
     "vector_memory_runtime/bulk_ingest.py::promote_episodic_patterns": "explicit dashboard action",
     # A one-shot, user-initiated import (merge-only, never tombstones).
     "onboarding_import.py::_write_instruction": "user-initiated one-shot import",
@@ -120,6 +121,7 @@ EXEMPT = {
     "eval/bench/member_v2.py::_insert": "bench harness, isolated workspace",
     "eval/bench/member_v2.py::_edge_report": "bench harness, isolated workspace",
     "eval/bench/lesson_recall.py::_write_rules": "bench harness, isolated workspace",
+    "eval/bench/lesson_budget.py::_write": "bench harness, isolated workspace",
     # Auto-improvement's member test seeds each role's private memory store under its
     # own tmp path (never the live store) to prove an assignment reads only its own.
     "apps/builtins/auto_improvement/tests/test_auto_improvement_members.py"

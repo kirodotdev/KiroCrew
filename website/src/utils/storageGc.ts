@@ -41,6 +41,11 @@ const SESSION_PREFIXES = [
   'mc-webpreview-pending:',
   'mc-webpreview-applied:',
   'mc-busy-send-mode:',
+  // The "Where you left off" row's per-chat leave time and dismissed summary.
+  // Writers: `LEFT_AT_KEY_PREFIX` / `DISMISSED_KEY_PREFIX` in
+  // `pages/chat/whereYouLeftOff.ts`.
+  'mc-left-off-at:',
+  'mc-left-off-dismissed:',
   // No live writer: the one-time Dashboard hint card wrote this flag before the
   // dock became persistent. Kept so a browser that already carries the keys
   // still has them collected.

@@ -9,7 +9,8 @@ Pinned:
   pull request into another branch than main, the
   `ci-full-run` and `main-red-fix` labels, a docs-only, frontend-only or leaf
   run, a verdict not uploaded, missing, unreadable or `full`, a diff adding a
-  module under `src/`, and a verdict that skips nothing.
+  module under `src/`, a verdict that skips nothing, and a selected file whose
+  name the targets file cannot carry.
 * ONE LIST -- a selected run's shards run the verdict's tiers minus its skipped
   files, of those the checkout has, with the digest scripts/ci_file_shards.py
   checks, coverage off.
@@ -18,6 +19,7 @@ Pinned:
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +189,75 @@ def test_each_shard_lists_the_files_whose_digest_the_step_published(
     assert ci_file_shards.targets_digest(listed) == enforce.decide(ENV, path, checkout).digest
     assert enforce.main(["list", str(tmp_path / "absent.json")], {}, checkout) == 1
     assert capsys.readouterr().out == ""
+
+
+# A selected file whose name `read_targets` would cut (`str.splitlines`) or change
+# (its strip, or reading it as a path) cannot travel one per line.
+UNLISTABLE = (
+    "test/test_new\nline.py",
+    "test/test_carriage\rreturn.py",
+    "test/test_crlf\r\nname.py",
+    "test/test_vt\x0bname.py",
+    "test/test_ff\x0cname.py",
+    "test/test_fs\x1cname.py",
+    "test/test_nel\x85name.py",
+    "test/test_ls\u2028name.py",
+    "test/test_ps\u2029name.py",
+    "test/test_changed.py\n",
+    " test/test_lead.py",
+    "test//test_double.py",
+    "./test/test_dot.py",
+    "test/./test_dot.py",
+)
+# Names that stay one line reach pytest as they are.
+LISTABLE = (
+    "test/ lead/test_space.py",
+    "test/test_sp ace.py",
+    'test/test_say"hi".py',
+    "test/test_café.py",
+    "test/test_tab\tname.py",
+)
+
+
+def _with_tier_file(tmp_path: Path, checkout: Path, name: str) -> Path:
+    (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+    (checkout / name).write_text("", encoding="utf-8")
+    tiers = {**VERDICT["tiers"], "A": [*VERDICT["tiers"]["A"], name]}
+    return _write(tmp_path, {**VERDICT, "tiers": tiers})
+
+
+# Windows refuses a control character or a double quote in a file name, and selection
+# runs only on Linux.
+windows_names = pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")
+
+
+@windows_names
+@pytest.mark.parametrize("name", UNLISTABLE, ids=ascii)
+def test_a_selected_name_one_line_cannot_carry_keeps_todays_scope(
+    tmp_path: Path, checkout: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    path = _with_tier_file(tmp_path, checkout, name)
+    decision = enforce.decide(ENV, path, checkout)
+    assert not decision.selected
+    assert "a selected test file's name cannot be listed" in decision.summary
+    assert decision.files == () and decision.digest == ""
+    assert enforce.main(["list", str(path)], {}, checkout) == 1
+    assert capsys.readouterr().out == ""
+
+
+@windows_names
+@pytest.mark.parametrize("name", LISTABLE, ids=ascii)
+def test_every_listed_name_reaches_the_shard_as_it_is(
+    tmp_path: Path, checkout: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    path = _with_tier_file(tmp_path, checkout, name)
+    decision = enforce.decide(ENV, path, checkout)
+    assert decision.selected and name in decision.files
+    assert enforce.main(["list", str(path)], {}, checkout) == 0
+    targets = tmp_path / "targets.txt"
+    targets.write_text(capsys.readouterr().out, encoding="utf-8")
+    read = ci_file_shards.read_targets(targets, checkout)
+    assert read == tuple(checkout / file for file in decision.files)
 
 
 # -- the workflow wiring ----------------------------------------------------

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config.paths import (
     _WORKSPACE_DIR_NAME,
@@ -334,12 +335,14 @@ def overlay_entry(*key_path: str) -> tuple[bool, object]:
     """
     try:
         path = config_local_path()
-        # Read as the load reads it, with no is_file() check first: a deleted
-        # overlay whose endorsed copy is in force still pins. FileNotFoundError
-        # (an OSError) means neither exists.
+        # Read as the load reads it, through its sharing-window retry and with no
+        # is_file() check first: a deleted overlay whose endorsed copy is in force
+        # still pins. FileNotFoundError (an OSError) means neither exists.
         # ValueError covers JSONDecodeError AND the UnicodeDecodeError a file
         # saved in a non-UTF-8 code page raises.
-        node: object = json.loads(read_endorsed_config_text(path))
+        node: object = json.loads(
+            retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+        )
     except (OSError, ValueError):
         return False, None
     for key in key_path[:-1]:
@@ -362,9 +365,11 @@ def denied_commands_path() -> Path:
     This is a KEYSTONE trust-root file (on ``security._SENSITIVE_HOME_DIRS``):
     it holds ``{enabled_ids, disable_all, disabled_ids, user_added}``, which
     built-in deny rules the owner turned on (each ships off) and their own rules.
-    It lives OUTSIDE the agent-readable ``config.json`` precisely so an
-    auto-approved/YOLO agent shell cannot write it (via any shell trick) and
-    turn off its own deny ceiling. Only the operator
+    It lives OUTSIDE the agent-readable ``config.json``; the file tools refuse it,
+    the OS sandbox mounts it read-only at spawn, and where the Linux seal lapses at
+    the gateway's next save of it, ``loosening_provenance`` serves the endorsed copy,
+    so an auto-approved/YOLO agent shell the sandbox confines cannot turn off its own
+    deny ceiling. Only the operator
     edits it out-of-band — through the dashboard ``/api/security/…`` endpoints,
     which do not route through the agent tool gate. Respects ``KIROCREW_HOME``.
     """

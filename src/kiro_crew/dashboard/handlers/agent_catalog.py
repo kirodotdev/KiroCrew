@@ -37,7 +37,7 @@ from kiro_crew.config.loader import (
     reset_dangling_default_agent,
 )
 from kiro_crew.config.sections import KiroCrewAgentConfig
-from kiro_crew.dashboard.chat_folders_paths import _resolve_project_dir
+from kiro_crew.dashboard.chat_folders_paths import _resolve_project_dir, _share_as_drive
 from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.handlers._shared import _read_session_key, requesting_slot_project
 from kiro_crew.dashboard.handlers.agents import (
@@ -369,7 +369,7 @@ def _named_project_scope(named_project: str) -> Path | None:
     outbound SMB probe, so the folder validator only ever sees the screened,
     already local, canonical path.
     """
-    screened = hooks.validate_file_path(named_project)
+    screened = hooks.validate_file_path(_share_as_drive(named_project))
     resolved = ""
     if not screened:
         # The screen fences sensitive paths itself, so this is where

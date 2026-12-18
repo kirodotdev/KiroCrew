@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from config_loader_helpers import _load_from_dict
 from llm_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _config_dir_tracks_patched_home,
     _real_client_without_io,
@@ -81,6 +82,17 @@ class TestNoChoice:
         )
         with patch.object(llm_pool_mod, "_knowledge_spec_model", return_value="chat-model"):
             assert extraction_backend.worker_model(None) == "chat-model"
+
+
+@pytest.mark.parametrize(
+    "stored, pick",
+    [(" kas ", KAS), ("   ", None), (KAS, KAS), ("", None), (None, None), (7, None)],
+    ids=["padded", "blank", "kas", "empty", "absent", "non-string"],
+)
+def test_the_pool_reads_the_key_as_the_config_view_loads_it(stored, pick):
+    doc = _config(None, stored)
+    view = _load_from_dict(doc).knowledge.extraction_backend
+    assert (view or None) == extraction_backend.stored_pick(doc, KEY) == pick
 
 
 class TestAPick:

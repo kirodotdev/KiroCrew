@@ -1,7 +1,7 @@
 import type { PlanLimits } from '../api/planLimits'
 import type { ChatSlot } from '../types'
 
-// KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
+// Kiro Crew is KiroACP-only — ACP is the sole provider. This is a
 // single-member union so the adapter interface below still type-checks for its
 // many consumers.
 export type ProviderId = 'acp'
@@ -186,6 +186,14 @@ export interface ModelInfo {
    * states no list, or on another harness.
    */
   hiddenByAccount?: boolean
+  /**
+   * `false` when the wake judge's model pin (`decisions.nudge_wake.llm_model`)
+   * refuses this id at save, as `judge_pinnable: false` on the `GET /api/models`
+   * row states it: the gateway asks the pin's own Settings rule, so the grammar
+   * lives there and nowhere here. The Decisions card's judge picker leaves such a
+   * model out; every other picker lists it. Absent on every other row.
+   */
+  judgePinnable?: boolean
 }
 
 export interface PermissionMode {

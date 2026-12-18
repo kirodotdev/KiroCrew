@@ -160,6 +160,23 @@ async def test_an_unchanged_world_is_answered_without_a_read(world: _World) -> N
 
 
 @pytest.mark.asyncio
+async def test_every_worker_row_carries_its_creation_time(world: _World) -> None:
+    world.tree.born.update({"w1": 300, "c1": 100, "c2": 200})
+    out = await world.read()
+    # A live and a closed worker alike, from the session tree's creation records.
+    assert {key: row["created_at"] for key, row in out.items()} == {"w1": 300, "c1": 100, "c2": 200}
+
+
+@pytest.mark.asyncio
+async def test_a_worker_with_no_creation_record_is_sent_created_at_zero(world: _World) -> None:
+    world.tree.born.update({"c1": 100})
+    out = await world.read()
+    assert out["c1"]["created_at"] == 100
+    assert out["w1"]["created_at"] == 0
+    assert out["c2"]["created_at"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_tree_change_reads_only_the_new_closed_worker(world: _World) -> None:
     await world.read()
     world.reset_counts()

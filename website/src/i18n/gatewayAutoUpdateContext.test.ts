@@ -52,11 +52,10 @@ describe('gateway auto-update desktop context note', () => {
       const value = lookup(JSON.parse(readFileSync(path.join(LOCALES_DIR, f), 'utf-8')))
       return typeof value === 'string'
     })
-    // en.manual.json plus the eleven translated catalogs and the pseudolocale.
-    expect(carriers.sort()).toEqual([
-      'bn.json', 'de.json', 'en-XA.json', 'en.manual.json', 'es.json', 'fr.json', 'hi.json',
-      'it.json', 'ja.json', 'ko.json', 'pt.json', 'ru.json', 'zh-CN.json',
-    ])
+    // Every catalog but en.json carries it: the English source is en.manual.json.
+    expect(carriers.length).toBeGreaterThan(1)
+    expect(carriers).toContain('en.manual.json')
+    expect([...carriers].sort()).toEqual(files.filter(f => f !== 'en.json').sort())
     for (const file of carriers) {
       const value = lookup(JSON.parse(readFileSync(path.join(LOCALES_DIR, file), 'utf-8'))) as string
       expect(value, file).toContain('{{productName}}')

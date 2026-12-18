@@ -868,6 +868,21 @@ describe('a dictation that stops on its own is announced', () => {
     expect(kinds).toEqual(['dictation'])
   })
 
+  it('through the caller instead of the sound when the caller announces it', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onStopped = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal: vi.fn(), onStopped }))
+    await act(async () => { hook.result.current.start() })
+    await waitFor(() => expect(lastNode()).toBeTruthy())
+    const ws = lastSocket()
+    await act(async () => {
+      ws.becomeReady()
+      ws.onmessage?.({ data: JSON.stringify({ type: 'error', code: 'stt_model_missing' }) })
+    })
+    expect(kinds).toEqual([])
+    expect(onStopped).toHaveBeenCalledTimes(1)
+  })
+
   it('on a connection that drops while capturing', async () => {
     await startRecording()
     const ws = lastSocket()

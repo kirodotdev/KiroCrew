@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         is_read_only_bash,
         logger,
         name_grant,
+        reads_unfamiliar_share,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
@@ -207,15 +208,23 @@ def _interactive_approval(
         # (``mate_held_rules``): marked by the unattended gate, or found here for
         # the parent session (a sub-agent of the Bot's worker). No shortcut below
         # approves it; only the person's prompt at the end can.
-        from kiro_crew import mate_held_rules
+        from kiro_crew import mate_held_rules, person_ask
+        from kiro_crew.subagent_backend_guards import BackendGuardHold
 
-        _held_call = mate_held_rules.call_is_held() or bool(
-            await asyncio.to_thread(mate_held_rules.held_for, event, session_key=parent_session_key)
-        )
-        # A call only a person may approve (``person_ask``): only
-        # the person's prompt may answer it, as for a held Bot limit.
-        from kiro_crew import person_ask
-
+        # The limits it is held under, without a plan approval's own phrase: the
+        # request itself names a plan below (``_person_term``), where every rule
+        # still holds it and an approval mode answers it alone. When only guard
+        # holds are marked, the Bot's own are read too, so the audit row below
+        # can tell the two apart.
+        _held_limits = person_ask.held_past_trust(mate_held_rules.current_held())
+        if all(isinstance(limit, BackendGuardHold) for limit in _held_limits):
+            _held_limits += await asyncio.to_thread(
+                mate_held_rules.held_for, event, session_key=parent_session_key
+            )
+        _held_call = bool(_held_limits)
+        # A call only a person may approve (``person_ask``: an LTS organisation's
+        # ``ask`` on a KAS web call, the AWS access tool, a Kiro Agent plan handoff):
+        # only the person's prompt may answer it, as for a held Bot limit.
         # A cloud command that cannot be undone asks too, but not under YOLO and not
         # for a background source (cron, task runner, app, loop) or a sub-agent whose
         # parent is not a dashboard chat, which run it as before and leave an audit
@@ -230,24 +239,38 @@ def _interactive_approval(
 
         _unattended = is_background or (source == "subagent" and not person_drives(_root_key))
         _soft = not (_unattended or safety_override().is_active() or self._approval_mode == "yolo")
-        _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
+        _person_term = await person_ask.needs_person(event, soft_confirm=_soft)
         if _unattended:
             from kiro_crew.security import soft_confirm as _soft_confirm
 
             await _soft_confirm.audit_unattended(
                 event, session_key=parent_session_key, agent=source, surface=source or "background"
             )
+        # A plan handoff alone is held from every rule (a source's auto-approve,
+        # ``reads``) and answered by every approval mode (an app turn's ``auto``,
+        # ``--approval yolo``, the YOLO override, the parent chat's Trust), and its
+        # waiting card is not person-only, so a Trust or YOLO switch answers it
+        # (``person_ask.held_past_trust``).
+        _plan_only = _person_term == person_ask.PLAN_TERM and not _held_call
         # Passed only when set, so every other request is made exactly as before.
         _person_only: dict[str, Any] = (
             {
                 "person_only": True,
-                **person_ask.aws_card_mark(_web_ask),
-                **await person_ask.soft_card_mark(_web_ask, event),
+                **person_ask.aws_card_mark(_person_term),
+                **await person_ask.soft_card_mark(_person_term, event),
             }
-            if _web_ask
+            if _person_term and _person_term != person_ask.PLAN_TERM
             else {}
         )
-        _held_call = _held_call or bool(_web_ask)
+        from kiro_crew.subagent_backend_guards import guard_hold_in
+
+        # A start held for a backend guard: a bulk Trust or YOLO change is not a
+        # person's answer to it, and its card offers a one-time answer only.
+        _guard_held = guard_hold_in(mate_held_rules.current_held()) is not None
+        if _guard_held:
+            _person_only.setdefault("person_only", True)
+        _held_call = _held_call or bool(_person_term)
+        _trust_grant_eligible = _child_grant_eligible and (_plan_only or not _held_call)
         if _held_call:
             _child_grant_eligible = False
         # A tool request's id is the backend's JSON-RPC id, counted per connection,
@@ -329,10 +352,10 @@ def _interactive_approval(
             return _by_host(True)
 
         # A source that follows the gateway's ``auto`` approval mode (an app
-        # turn on its own agent), as a channel turn does. A held call (it set
-        # ``_child_grant_eligible`` False above) or a low-fidelity child request
-        # falls through to the prompt below.
-        if _child_grant_eligible and _mode_auto_permitted():
+        # turn on its own agent), as a channel turn does. A held call other than a
+        # plan handoff alone, or a low-fidelity child request, falls through to the
+        # prompt below.
+        if _trust_grant_eligible and _mode_auto_permitted():
             try:
                 sel().log_api_access(
                     caller="config:approval_mode=auto",
@@ -350,7 +373,11 @@ def _interactive_approval(
         # 'yolo' is an UNCONDITIONAL grant (consumes no event data) so a
         # verified-identity child qualifies; 'reads' classifies the
         # agent-authored TITLE, so it requires the composite fidelity.
-        if self._approval_mode in ("yolo", "reads") and _child_grant_eligible:
+        # 'yolo' answers a plan handoff alone; 'reads' does not
+        # (``_child_grant_eligible`` is False for any held call).
+        if (self._approval_mode == "yolo" and _trust_grant_eligible) or (
+            self._approval_mode == "reads" and _child_grant_eligible
+        ):
             # A shell command is a 'reads' grant only when the read-only
             # classifier accepts its own text and it runs no git, whatever its
             # title says: the title is agent-authored, and git reads
@@ -361,10 +388,18 @@ def _interactive_approval(
                 getattr(event, "is_shell", False)
                 and (not is_read_only_bash(_shell_command) or command_invokes_git(_shell_command))
             )
+            # Nor is a Windows read of a share the tool gate asks for.
+            _reads_share = await asyncio.to_thread(
+                reads_unfamiliar_share,
+                _shell_command if getattr(event, "is_shell", False) else None,
+                getattr(event, "raw_tool_params", None),
+                project_dir=getattr(event, "session_cwd", "") or "",
+            )
             approve = self._approval_mode == "yolo" or (
                 self._approval_mode == "reads"
                 and not _child_lf
                 and not _reads_git
+                and not _reads_share
                 and _is_read_only_tool(event.title or "")
             )
             if approve and self._approval_mode == "reads":
@@ -416,7 +451,7 @@ def _interactive_approval(
                 return _by_host(True)
 
         # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
-        if safety_override().is_active() and _child_grant_eligible:
+        if safety_override().is_active() and _trust_grant_eligible:
             return _by_host(True)
 
         if self.dashboard_state:
@@ -452,16 +487,19 @@ def _interactive_approval(
                 # A Crew Mode card trust ("Trust this worker") is a slot trust
                 # here like any other (``_slot_is_trusted``): it covers the
                 # worker's spawn_run and its subagents' tools.
-                if _ps_trusted and _held_call:
-                    # Slot IS trusted; a limit the Bot's move could not apply
-                    # is what blocks the auto-approve, so the audit names it.
+                if _ps_trusted and _held_call and not _trust_grant_eligible:
+                    # Slot IS trusted; a limit the Bot's move could not apply, or
+                    # a backend guard hold, blocks the auto-approve, so the audit
+                    # names which.
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
-                        operation=f"{source}.{person_ask.held_audit_reason(_web_ask)}",
+                        operation=(
+                            f"{source}.{person_ask.held_audit_reason(_person_term, _held_limits)}"
+                        ),
                         outcome="not_auto_approved",
                         resources=_safe_title,
                     )
-                elif _ps_trusted and not _child_grant_eligible:
+                elif _ps_trusted and not _trust_grant_eligible:
                     # Slot IS trusted; the fidelity gate is what blocks
                     # the auto-approve. A distinct audit reason — an
                     # auditor reading "not_trusted" for a trusted slot
@@ -591,7 +629,13 @@ def _interactive_approval(
                     _PendingApproval,
                 )
 
-                blocks = _build_approval_blocks(event, is_dm=is_dm, source=source)
+                # A start held for a backend guard: no Trust button.
+                blocks = _build_approval_blocks(
+                    event,
+                    is_dm=is_dm and not _guard_held,
+                    source=source,
+                    notice=person_ask.soft_card_text(_person_only),
+                )
                 if requester_md:
                     blocks.append(
                         {"type": "context", "elements": [{"type": "mrkdwn", "text": requester_md}]}
@@ -612,6 +656,7 @@ def _interactive_approval(
                     provider=None,  # type: ignore[arg-type]
                     request_id=request_id,
                     session_key=parent_session_key,
+                    one_time=_guard_held,
                 )
                 key = f"{channel}:{approval_ts}"
                 _pending_approvals[key] = pending
@@ -628,6 +673,7 @@ def _interactive_approval(
                             tool_purpose=event.tool_purpose,
                             slot=prompt_slot,
                             is_background=is_background,
+                            requester=requester,
                             **_person_only,
                         )
                     )
@@ -722,6 +768,7 @@ def _interactive_approval(
                 tool_purpose=event.tool_purpose,
                 slot=prompt_slot,
                 is_background=is_background,
+                requester=requester,
                 **_person_only,
                 on_host_decision=(
                     None
@@ -731,8 +778,9 @@ def _interactive_approval(
             )
         if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)
-            # shortcuts may speak for an agent-authored request, or for a
-            # call a held Bot limit covers: fail closed.
+            # shortcuts may speak for an agent-authored request, for a call a
+            # held Bot limit covers, or for one only a person may answer
+            # (``person_ask``): fail closed.
             return _by_host(False)
         return _by_host(True)  # no UI → auto-approve
 
@@ -814,7 +862,7 @@ async def _heartbeat_approval(
             _audit("denied", reason=person_ask.audit_reason(_person_term))
         except Exception:
             logger.warning(
-                "SEL audit failed on heartbeat web-ask deny path — tool was still rejected",
+                "SEL audit failed on heartbeat person-hold deny path — tool was still rejected",
                 exc_info=True,
             )
         return False

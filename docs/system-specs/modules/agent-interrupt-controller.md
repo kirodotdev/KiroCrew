@@ -107,9 +107,15 @@ If persistence fails, the watch remains active and wakes include the persistence
 warning. Coalescing then delivers the current window rather than retaining an
 unrememberable delay. This is load-bearing because a new cron process otherwise
 loads an empty window on each tick and the withheld signal never reaches its
-fire condition. See `irq.save_state`, `irq.run`,
-`test_unwritable_state_delivers_instead_of_swallowing_the_window`, and
-`test_a_partial_fire_defers_to_the_unwritable_state_fallback`.
+fire condition. An `IMMEDIATE` whose dedupe mark cannot be saved is fresh again,
+and first, on every later tick, so its wake also carries every other fresh
+`IMMEDIATE` and what the `WAKE` path delivers on that tick; delivered alone, it
+would hide them for as long as it lasts. Like any coalesced wake, that wake
+spells out at most eight briefs and counts the rest. See `irq.save_state`, `irq.run`,
+`test_unwritable_state_delivers_instead_of_swallowing_the_window`,
+`test_a_partial_fire_defers_to_the_unwritable_state_fallback`,
+`test_a_second_immediate_is_delivered_while_the_first_cannot_be_masked`, and
+`test_a_wake_is_delivered_while_an_immediate_cannot_be_masked`.
 
 A tick that ends with no window open and the state unchanged from what `load_state`
 read does not write: `run` skips the rewrite (`persist_if_changed`), so a quiet tick of

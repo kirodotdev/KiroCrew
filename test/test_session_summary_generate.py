@@ -404,7 +404,7 @@ class TestGating:
         @contextlib.contextmanager
         def _timeout_on_publish(self, stems):
             calls["n"] += 1
-            if calls["n"] == 2:
+            if calls["n"] == 3:
                 raise HistoryLockTimeout("publication lock held")
             with real_locked_stems(self, stems):
                 yield
@@ -416,8 +416,12 @@ class TestGating:
             stored = await chat_summary.generate_session_summary(state, slot, cfg=_cfg())
 
         assert stored is False
-        assert calls["n"] == 2
-        assert "the transcript was busy during summarisation" in caplog.text
+        assert calls["n"] == 3
+        assert any(
+            "the transcript was busy during summarisation" in record.getMessage()
+            for record in caplog.records
+            if record.name == chat_summary.__name__
+        )
         assert log.get_cached_intent_summary(state.hkey) is None
         assert not log._intent_summary_cache_path(state.hkey).exists()
 

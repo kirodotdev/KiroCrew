@@ -37,6 +37,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import resolve_sqlite3
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.memory_index.contract import (
@@ -125,6 +126,10 @@ class _Generation:
         #: The last vector search and the docs it named (see :func:`_nearest`).
         #: Every write goes through _put or _drop, which clear it.
         self.nearest: tuple[tuple[bytes, int, bool], _Nearest] | None = None
+        #: Every doc with a vector, by its ``n``: its identity and filters, read from
+        #: ``docs`` by the first vector search (see :func:`_vector_docs`) instead of
+        #: once per search. _put and _drop keep it, as they keep the vectors.
+        self.vector_docs: dict[int, tuple[Ident, dict]] | None = None
         if read_only:
             assert path is not None
             from kiro_crew.sqlite_uri import read_only_uri
@@ -246,16 +251,14 @@ def _nearest(gen: _Generation, vector: bytes, count: int, exact: bool) -> _Neare
         keys = [int(n) for n in found.keys]
         distances = [float(d) for d in found.distances]
     docs: dict[int, tuple[Ident, dict]] = {}
-    for start in range(0, len(keys), 500):
-        chunk = keys[start : start + 500]
-        marks = ", ".join("?" for _ in chunk)
-        for row in gen.db.execute(
-            f"SELECT n, rel, ident, filters FROM docs WHERE n IN ({marks})", chunk
-        ):
-            ident = (row["rel"], row["ident"])
-            if gen.overlay is not None and ident in gen.overlay:
-                continue  # written since the saved vectors: the overlay answers for it
-            docs[int(row["n"])] = (ident, json.loads(row["filters"]))
+    known = _vector_docs(gen)
+    for n in keys:
+        hit = known.get(n)
+        if hit is None:
+            continue
+        if gen.overlay is not None and hit[0] in gen.overlay:
+            continue  # written since the saved vectors: the overlay answers for it
+        docs[n] = hit
     if gen.overlay:
         # Every overlay vector is compared (the overlay holds the few docs written
         # since the save), under keys no saved doc has.
@@ -279,6 +282,29 @@ def _nearest(gen: _Generation, vector: bytes, count: int, exact: bool) -> _Neare
     return result
 
 
+def _vector_docs(gen: _Generation) -> dict[int, tuple[Ident, dict]]:
+    """*gen*'s docs that have a vector, read once (:attr:`_Generation.vector_docs`).
+
+    A read-only generation's ``docs`` are the saved ones; what changed since is in
+    its overlay, which :func:`_nearest` still checks on every search.
+    """
+    if gen.vector_docs is None:
+        # Docs share a handful of distinct filters and two relation names: one object
+        # each keeps the map at a few hundred bytes a doc. Nothing changes them.
+        filters: dict[str, dict] = {}
+        rels: dict[str, str] = {}
+        kept: dict[int, tuple[Ident, dict]] = {}
+        for n, rel, ident, raw in gen.db.execute(
+            "SELECT n, rel, ident, filters FROM docs WHERE has_vector"
+        ):
+            decoded = filters.get(raw)
+            if decoded is None:
+                decoded = filters[raw] = json.loads(raw)
+            kept[int(n)] = ((rels.setdefault(rel, rel), ident), decoded)
+        gen.vector_docs = kept
+    return gen.vector_docs
+
+
 def _drop(gen: _Generation, ident: Ident) -> None:
     gen.nearest = None
     if gen.overlay is not None:
@@ -294,6 +320,8 @@ def _drop(gen: _Generation, ident: Ident) -> None:
         (row["n"], row["terms"]),
     )
     gen.db.execute("DELETE FROM docs WHERE n = ?", (row["n"],))
+    if gen.vector_docs is not None:
+        gen.vector_docs.pop(int(row["n"]), None)
     if row["has_vector"] and row["n"] in gen.vectors:
         gen.vectors.remove(row["n"])
 
@@ -303,21 +331,18 @@ def _put(gen: _Generation, doc: IndexDoc) -> None:
     if gen.overlay is not None:
         gen.overlay[doc.ident] = doc
         return
+    filters = json.dumps(dict(doc.filters), sort_keys=True)
     cursor = gen.db.execute(
         "INSERT INTO docs (rel, ident, kind, terms, filters, has_vector) VALUES (?, ?, ?, ?, ?, ?)",
-        (
-            doc.ident[0],
-            doc.ident[1],
-            doc.kind,
-            doc.terms,
-            json.dumps(dict(doc.filters), sort_keys=True),
-            int(doc.vector is not None),
-        ),
+        (doc.ident[0], doc.ident[1], doc.kind, doc.terms, filters, int(doc.vector is not None)),
     )
     n = int(cursor.lastrowid or 0)
     gen.db.execute("INSERT INTO words_terms (rowid, terms) VALUES (?, ?)", (n, doc.terms))
     if doc.vector is not None:
         gen.vectors.add(n, np.frombuffer(doc.vector, dtype=np.float32))
+        if gen.vector_docs is not None:
+            # The same decode a search after a restart reads back from ``docs``.
+            gen.vector_docs[n] = ((doc.ident[0], doc.ident[1]), json.loads(filters))
 
 
 def _build_generation(
@@ -329,7 +354,7 @@ def _build_generation(
     if root is not None:
         name = f"gen-{uuid.uuid4().hex}"
         path = root / name
-        path.mkdir(mode=0o700)
+        platform_compat.make_owner_only_dir(path, parents=False, exist_ok=False)
     gen = _Generation(path, space)
     try:
         for count, doc in enumerate(source, 1):
@@ -496,7 +521,7 @@ class LocalIndex:
             name = ""
         if not name:
             name = f"gen-{uuid.uuid4().hex}"
-            (self._root / name).mkdir(mode=0o700)
+            platform_compat.make_owner_only_dir(self._root / name, parents=False, exist_ok=False)
             self._point_at(name)
         try:
             return _Generation(self._root / name, self._space)
@@ -505,7 +530,7 @@ class LocalIndex:
                 "memory index generation %s is unreadable; starting empty", name, exc_info=True
             )
             fresh = f"gen-{uuid.uuid4().hex}"
-            (self._root / fresh).mkdir(mode=0o700)
+            platform_compat.make_owner_only_dir(self._root / fresh, parents=False, exist_ok=False)
             self._point_at(fresh)
             return _Generation(self._root / fresh, self._space)
 

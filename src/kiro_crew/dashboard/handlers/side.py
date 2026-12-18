@@ -39,6 +39,7 @@ from kiro_crew.config.loader import (
     refresh_materialized_agents,
     resolve_agent_bindings,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
@@ -893,10 +894,12 @@ async def _run_side_turn(
             # Same vocabulary as the composer footer
             # (``pages.chat.sideChat.context_only_tools_unavailable`` on a
             # read-only harness, ``…_backend`` elsewhere): the strings describe one
-            # boundary and must not drift.
+            # boundary and must not drift. The read-only reply also gives the
+            # reason, as the boundary prompt asks the model to.
             response_text = (
                 (
-                    "Side Chat is read-only: lookups work here, but changes don't. "
+                    "Side Chat is read-only: lookups work here, but changes don't, "
+                    "because Side Chat has no approval prompt. "
                     "Use the main chat to take action."
                 )
                 if tools_available
@@ -1297,7 +1300,13 @@ async def api_side_turn(request: web.Request) -> web.Response:
             {"error": "question must not be empty"},
             status=400,
         )
-    if len(question.encode("utf-8")) > _MAX_QUESTION_BYTES:
+    encoded = _utf8_or_none(question)
+    if encoded is None:
+        return web.json_response(
+            {"error": "question is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > _MAX_QUESTION_BYTES:
         return web.json_response(
             {"error": f"question too long (max {_MAX_QUESTION_BYTES} bytes)"},
             status=400,

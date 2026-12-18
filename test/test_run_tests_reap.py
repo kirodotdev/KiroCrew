@@ -131,3 +131,61 @@ async def test_run_tests_timeout_returns_and_reaps(monkeypatch, tmp_path) -> Non
 
     assert success is False
     assert "timed out" in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX-only")
+async def test_reap_process_group_kills_member_that_ignores_sigterm(monkeypatch) -> None:
+    """A group member that ignores SIGTERM is SIGKILLed after the leader has exited."""
+    monkeypatch.setattr(task_executor, "_TEST_KILL_GRACE", 0.5)
+    # The leader `sh` dies on SIGTERM; the inner shell ignores it, prints its pid
+    # once the trap is set (the barrier), then execs into `sleep`, which keeps the
+    # ignored disposition and the stdout pipe.
+    proc = await asyncio.create_subprocess_exec(
+        "sh",
+        "-c",
+        "sh -c 'trap \"\" TERM; echo $$; exec sleep 300' & wait",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
+    )
+    child_pid: int | None = None
+    child_start_id: str | None = None
+    child_reaped = False
+    try:
+        assert proc.stdout is not None
+        line = await await_until(
+            asyncio.ensure_future(proc.stdout.readline()), timeout=5
+        )  # flake-ok: timeout bounds subprocess startup assertion; process must write PID line within the test window
+        child_pid = int(line.decode().strip())
+        child_start_id = platform_compat.get_process_start_id(child_pid)
+
+        await task_executor._reap_process_group(proc)
+
+        assert proc.returncode is not None
+        await async_wait_until(
+            lambda: not platform_compat.pid_exists(child_pid),
+            describe=lambda: "group member that ignores SIGTERM survived reaping",
+        )
+        child_reaped = True
+    finally:
+        # Same teardown as the test above: never leave a live `sleep 300` behind,
+        # and signal the child by pid only while its identity still matches. The
+        # leader is signalled only while it is unreaped, so its pid is still its own.
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+        if (
+            child_pid is not None
+            and not child_reaped
+            and child_start_id is not None
+            and platform_compat.get_process_start_id(child_pid) == child_start_id
+        ):
+            with contextlib.suppress(ProcessLookupError, OSError):
+                platform_compat.kill_pid(child_pid, platform_compat.SIGKILL)
+        if proc.returncode is None:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(  # flake-ok: bounded teardown in finally; SIGKILL is unblockable, ceiling prevents a wedged wait from masking the real failure
+                    proc.wait(), timeout=10
+                )
+        task_executor._close_proc_pipes(proc)

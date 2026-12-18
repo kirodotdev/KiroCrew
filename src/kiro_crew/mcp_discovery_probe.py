@@ -532,6 +532,10 @@ async def probe_server(
         return await _probe_on_private_loop(server, client_info)
 
     server.status = "probing"
+    # ``list_servers`` hands in the row with the cached result's error, so a
+    # probe that succeeds would otherwise answer ``ok`` beside an earlier
+    # failure's text. Every failing path below writes its own error.
+    server.error = ""
     # The PATH the spawn will actually search, bound before the try so the
     # FileNotFoundError handler can name the searched directories regardless of
     # how far the attempt got.
@@ -621,13 +625,20 @@ async def probe_server(
         # ``saved_command_casing`` heals; a PATH-resolved one gets the casing
         # repair, since a PATHEXT-synthesized ``.EXE`` reaching an
         # ``argv[0]``-dispatching shim would fail (or pass) the probe for a
-        # reason the session does not share.
+        # reason the session does not share. On Windows the session's launchers
+        # start an absolute command's PATHEXT match (CreateProcess adds no
+        # extension to a path), so the probe starts it too.
         if (
             os.path.isabs(_command)
             and await asyncio.to_thread(os.path.isfile, _command)
             and await asyncio.to_thread(os.access, _command, os.X_OK)
         ):
-            resolved = saved_command_casing(_command)
+            started = _command
+            if platform_compat.IS_WINDOWS:
+                from kiro_crew.kas_env_shim import windows_child_command
+
+                started = await asyncio.to_thread(windows_child_command, _command, env) or _command
+            resolved = saved_command_casing(started)
         else:
             resolved = resolved_command_casing(shutil.which(_command, path=effective_path))
         if not resolved:

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +23,15 @@ from kiro_crew.acp.session_frame_queue import (
     drop_superseded_if_parked,
     set_parked,
 )
-from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, METHOD_SESSION_UPDATE, JsonRpcMessage
+from kiro_crew.acp.types import (
+    METHOD_KAS_MCP_STATUS,
+    METHOD_KAS_TOOLS_CHANGED,
+    METHOD_SESSION_UPDATE,
+    JsonRpcMessage,
+)
+
+_KAS = Path(__file__).parent / "fixtures" / "acp_frames" / "kas"
+_KAS_CAPTURES = sorted(_KAS.glob("tools-allowlist-*-live.jsonl"))
 
 
 def _status(*servers: dict, session_id: str = "s1") -> JsonRpcMessage:
@@ -51,6 +61,13 @@ def _options(current: str, session_id: str = "s1") -> JsonRpcMessage:
                 "configOptions": [{"id": "model", "type": "select", "currentValue": current}],
             },
         },
+    )
+
+
+def _tools(*servers: str, session_id: str = "s1") -> JsonRpcMessage:
+    tags = [{"source": "mcp", "tag": f"@{s}/{s}_{i}"} for s in servers for i in range(3)]
+    return JsonRpcMessage(
+        method=METHOD_KAS_TOOLS_CHANGED, params={"sessionId": session_id, "tags": tags}
     )
 
 
@@ -245,3 +262,31 @@ def test_the_sign_in_tracker_ends_where_it_ends_reading_every_frame(tracked):
     assert len(kept) < len(frames)
     assert "remote" in every._mcp_sign_in_completed, "the frames exercise no sign-in"
     assert _tracker_state(coalesced) == _tracker_state(every)
+
+
+def test_each_live_kas_status_and_tools_pair_re_sent_keeps_one_pair():
+    """The engine's own frames: each capture's last status and the tools snapshot after it."""
+    assert _KAS_CAPTURES, "the glob found no capture, so nothing would be checked"
+    for capture in _KAS_CAPTURES:
+        wire = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()[1:]]
+        at = max(i for i, msg in enumerate(wire) if msg.get("method") == METHOD_KAS_MCP_STATUS)
+        assert wire[at + 1]["method"] == METHOD_KAS_TOOLS_CHANGED, capture.name
+        pair = [JsonRpcMessage.from_dict(frame) for frame in wire[at : at + 2]]
+        assert len(_drain(_queue_and_put([copy.deepcopy(m) for _ in range(50) for m in pair]))) == 2
+
+
+def test_a_status_drops_across_a_tools_snapshot_and_a_changed_one_replaces_it():
+    status, snapshots = _status(_server("core"), _server("web")), [_tools("core"), _tools("web")]
+    frames = [copy.deepcopy(m) for i in range(100) for m in (status, snapshots[i % 2])]
+    assert _drain(_queue_and_put(frames)) == frames[-2:]
+
+
+def test_a_tools_frame_the_queue_cannot_compare_is_kept_and_stops_the_search():
+    unlisted = _tools("core")
+    unlisted.params["tags"] = None
+    for frames in (
+        [_tools("core"), _chunk(), _tools("core")],
+        [_status(_server("core")), unlisted, _status(_server("core"))],
+        [_tools("core", session_id="s2"), _tools("core")],
+    ):
+        assert _drain(_queue_and_put(frames)) == frames

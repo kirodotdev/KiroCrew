@@ -111,9 +111,19 @@ Attributable means a congestion failure: a start or turn that timed out, a
 stall, a backend that never initialised (`controller.ATTRIBUTABLE_MARKERS`).
 Permission denials, invalid parameters, context-length errors, deny-rule
 refusals, turn limits and cancellations are `non_congestion` and never feed the
-controller (`classify_run_outcome`). Completions are inferred each tick by
-diffing `SubagentManager._agents` (`done` transitions), so the run loop needs no
-hook. `record_start` (from `acp/runtime_start.py`) and `record_provider_throttle`
+controller (`classify_run_outcome`). A person's Stop and a parent's end are
+cancellations too: a stop leaves `error` unset, so the record's `outcome`
+(`stopped`) names it, and a stop wins over any error text the run had. A Stop
+that joins a deadline reap already under way leaves the reap's failure in place
+(`stop_is_neutral`). Completions are inferred each tick by diffing
+`SubagentManager._agents` (`done` transitions), so the run loop needs no hook.
+Only a transition an enabled tick reads counts: building the controller, or
+turning `agent.adaptive_concurrency` back on, seeds that diff from the table as
+it stands, and the turn-on reads the runner lane and each run's activity afresh
+as a first reading does, so a run that ended before then is not read as a
+completion or timeout. A tick the setting turned off while it waited reads
+nothing.
+`record_start` (from `acp/runtime_start.py`) and `record_provider_throttle`
 (from the subagent run loop and chat-turn recovery) have production callers;
 `note_gate_outcome`, `record_completion` and the `on_provider_throttle` listener
 are seams with no in-tree caller, so `gate_failures` comes from the daemon
@@ -577,7 +587,10 @@ since evicted that session, in which case the restore takes a live reading and
 the two renders can differ -- and `schemas()`
 runs on the gateway's own discovery cycle as well as in a tool server. In the
 gateway that read is the live cap (a disabled controller reports the user's max,
-which is then the cap in force; a cap of 0, which the controller no longer
+which is then the cap in force; its `state()` reads that max from
+`SubagentManager.user_max_concurrent` on every call, because no tick refreshes
+the policy's ceiling while the switch is off, so a live `agent.max_subagents`
+edit shows at once; a cap of 0, which the controller no longer
 produces, reads as unknown). Where it is empty the configured ceiling is printed
 and labelled as one -- "N (configured ceiling)" in the prompt, "Your configured
 sub-agent ceiling is N; the cap actually in force may be lower" in the tool

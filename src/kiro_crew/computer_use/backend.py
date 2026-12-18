@@ -32,6 +32,7 @@ import logging
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
@@ -40,7 +41,6 @@ from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
     DRIVER_AUTO,
-    DRIVER_NATIVE,
     DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
@@ -89,8 +89,9 @@ logger = logging.getLogger(__name__)
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
 MACOS_UPSTREAM_REASON = (
-    "the open-source driver is not offered on macOS yet; set the computer-use "
-    "driver to auto or native to use the built-in macOS driver"
+    "the open-source driver is not offered on macOS and will be removed in a coming "
+    "release; set the computer-use driver to auto or native to use the built-in macOS "
+    "driver"
 )
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
@@ -138,6 +139,12 @@ class ComputerUseBackend(abc.ABC):
       must re-walk at it, or index N can name a node the model was never shown.
       ``None`` means the caller has no cached budget and the driver picks its own.
     """
+
+    #: True on a platform where a capture can be the first one that raises the
+    #: system's screen-capture question. The live stream then waits until a model
+    #: capture in this gateway run returned an image (``consent_pending``), so the
+    #: stream is never the first capture that asks it.
+    live_capture_needs_consent: bool = False
 
     @property
     @abc.abstractmethod
@@ -212,7 +219,8 @@ class ComputerUseBackend(abc.ABC):
         Returns ``ok=True`` with the resolved :class:`AppRef` once a window exists,
         and ``ok=True`` WITHOUT one when the process started but showed nothing
         within the timeout — the process really did start, so reporting failure would
-        invite the model to launch a second copy.
+        invite the model to launch a second copy. An app that already has a window is
+        not launched: the result is :func:`running_refusal`'s, carrying that window.
         """
 
     @abc.abstractmethod
@@ -315,20 +323,63 @@ class ComputerUseBackend(abc.ABC):
     def close(self) -> None:
         """Release resources. Safe to call repeatedly."""
 
+    def live_frame(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        """One frame of the owner's live stream: a fresh walk of *app*'s window, then a capture.
+
+        The walk comes first, at *req*'s budget, and the backend refuses before it
+        encodes when the walk holds a secure element, was truncated or depth-truncated,
+        or names an unknown window: the same check as the model's capture. A success
+        carries that walk's :class:`Snapshot` with the JPEG in ``image_jpeg``, encoded
+        at ``req.image_max_px`` and ``req.image_quality`` and never spooled. A refusal's
+        ``text`` is one of ``live_source``'s reason codes, never prose: the result never
+        reaches the model, and the service reads any other text as
+        ``window_unavailable``. Called by the live hub's own thread only. It must never
+        raise and never move the pointer.
+
+        The default refuses with ``unsupported``, so a backend that does not stream
+        (the upstream driver, a remote executor, the Linux drivers) refuses by
+        inheritance and the stream ends for it.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only the stream asks.
+        from kiro_crew.computer_use.live_source import REASON_UNSUPPORTED
+
+        return DriverResult(ok=False, text=REASON_UNSUPPORTED)
+
+    def live_thread_done(self) -> None:
+        """The live hub's thread is ending: free what :meth:`live_frame` built on it.
+
+        Called once, on that thread, as it ends. It must never raise. The default holds
+        nothing; the Windows driver frees the thread's UI Automation client.
+        """
+        return None
+
     def session_refusal(self) -> "str | None":
         """Why no call can run in this process's desktop session, or ``None``.
 
-        The dispatch chokepoint asks it of every backend, for every tool but
-        ``computer_end_turn``, right after the keystone enable and before the app is
-        resolved, so a refusal here comes before any window list, tree walk, capture
-        or input. It must never raise. A non-``None`` answer is the whole refusal,
-        returned to the model as final prose, so it names no desktop content. The
-        default is no refusal. The native Windows and macOS drivers answer it; the
-        native Linux driver and the upstream driver keep the default and refuse a
-        session they cannot drive inside each of their own calls, before they list a
-        window.
+        A read: it never starts or changes anything, so a caller that only observes,
+        such as the live view, may ask it. It must never raise. A non-``None`` answer
+        is the whole refusal, returned to the model as final prose, so it names no
+        desktop content. The default is no refusal. The native Windows and macOS
+        drivers answer it, and so does the native Linux driver while the keystone asks
+        for the private desktop. Otherwise the native Linux driver and the upstream
+        driver refuse a session they cannot drive inside each of their own calls, before
+        they list a window; ``service.session_refusal`` adds the private desktop's offer
+        before either.
         """
         return None
+
+    def session_refusal_for_call(self) -> "str | None":
+        """:meth:`session_refusal` for the tool call about to run; it may start a desktop.
+
+        Only the dispatch chokepoint asks it, of every backend, for every tool but
+        ``computer_end_turn``, right after the keystone enable and before the app is
+        resolved, so a refusal here comes before any window list, tree walk, capture
+        or input. It must never raise. The default is :meth:`session_refusal`; the
+        native Linux driver starts the private desktop here while the keystone asks for
+        it, and tells the first call after a stop that it stopped.
+        """
+        return self.session_refusal()
 
     def frontmost(self, app: AppRef) -> "bool | None":
         """Whether *app* is the app the user's keystrokes go to, or ``None`` when unknown.
@@ -360,6 +411,21 @@ class ComputerUseBackend(abc.ABC):
     #: interleave events on the same cursor (``service._pointer_lane``). Set by the
     #: native macOS and Windows drivers.
     serializes_real_pointer: bool = False
+
+    #: True when every element verb's own lookup compares ``render.fingerprint`` of the
+    #: record it finds at the index with the addressed one before it acts, and on a
+    #: mismatch or a missing index performs nothing and returns
+    #: ``lookup_drift.refused`` (the native macOS and Windows drivers). The service
+    #: then skips its drift walk. The default keeps that walk, so a backend that makes no such check
+    #: is still checked.
+    lookup_checks_drift: bool = False
+
+    #: True when two walks of a window that did not change give each row the same
+    #: index, role, subrole and depth: the walk reads the window the snapshot names and
+    #: numbers rows in containment order (the native macOS and Windows drivers). With
+    #: ``computer_use.refresh_diff`` on, an action's refresh may then list only the rows
+    #: that changed (``refresh_diff``). The default always sends the whole tree.
+    diffs_refresh: bool = False
 
     #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
     #: resolves a left single or double click at a point to the indexed control of one
@@ -418,6 +484,31 @@ class ComputerUseBackend(abc.ABC):
         ``floors.ERR_WINDOW_FRAME_UNKNOWN``. Must never raise.
         """
         return None
+
+    def app_windows(self, app: AppRef) -> DriverResult:
+        """*app*'s top-level windows on screen, front to back, as ``apps``.
+
+        Read before and after every mutating action by ``window_change``, which says
+        when the action closed the window it acted on or opened another one. Whose
+        windows they are is the platform's answer: on Windows the same program's, never
+        the same pid's, and on macOS the pid's. Each entry carries its ``window_id`` and
+        title, and the window acted on is listed while it is on screen. ``ok=False`` is
+        "unknown" and reports nothing. Must never raise. The default answers unknown, so
+        a backend that does not list its windows keeps its replies as they are.
+        """
+        return DriverResult(ok=False)
+
+    def blocking_window(self, app: AppRef) -> DriverResult:
+        """The dialog holding *app*'s input while *app*'s own window is disabled, as ``app``.
+
+        A modal dialog of the app (Save As, a message box) disables the window it belongs
+        to until it closes, so a click on that window is refused.
+        ``window_change.blocker`` names it on ``computer_get_state`` and after an action;
+        it is never read or acted on through *app*. ``ok=True`` with no ``app`` is "nothing
+        holds it"; ``ok=False`` is unknown. Must never raise. The default answers unknown,
+        so a backend that cannot tell keeps its replies as they are.
+        """
+        return DriverResult(ok=False)
 
     def verify_anchor(self, app: AppRef) -> "str | None":
         """Whether *app* may satisfy a non-empty ``allowed_apps`` it matched by name.
@@ -478,9 +569,7 @@ class UnsupportedBackend(ComputerUseBackend):
 
     def probe_permissions(self) -> PermissionProbe:
         return PermissionProbe(
-            accessibility=PERMISSION_UNSUPPORTED,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
+            accessibility=PERMISSION_UNSUPPORTED, screen_recording=PERMISSION_UNSUPPORTED
         )
 
     def _refuse(self) -> DriverResult:
@@ -628,6 +717,50 @@ def await_launched_window(
         time.sleep(interval)
 
 
+#: Ends the already-running refusal when no read of that window follows it.
+READ_RUNNING = "Call {tool} to read it"
+
+
+@dataclass(frozen=True)
+class RunningResult(DriverResult):
+    """A launch not made because the app already has a window on screen.
+
+    ``running`` is that window, as the launch's own window lookup found it, and
+    ``fact`` is ``text`` without :data:`READ_RUNNING`, for the reply that reads the
+    window itself (``tools``). A subclass rather than fields on ``DriverResult``, as
+    ``lookup_drift.DriftResult`` is, so the shared result type stays as it is.
+    """
+
+    running: AppRef | None = None
+    fact: str = ""
+
+
+def running_refusal(name: str, running: AppRef) -> RunningResult:
+    """The refusal for a launch of *name* while *running* is already on screen."""
+    fact = ERR_LAUNCH_ALREADY_RUNNING.format(app=name, title=running.window_title)
+    return RunningResult(
+        ok=False,
+        text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
+        running=running,
+        fact=fact,
+    )
+
+
+class AlreadyRunning(ComputerUseError):
+    """Raised by ``service.launch_app`` for a :class:`RunningResult`.
+
+    ``str()`` is the plain refusal. ``budget`` is ``None``: no snapshot of the window
+    was refused, so a read of it takes the configured budgets.
+    """
+
+    budget: "SnapshotRequest | None" = None
+
+    def __init__(self, text: str, *, fact: str, running: AppRef) -> None:
+        super().__init__(text)
+        self.fact = fact
+        self.running = running
+
+
 def run_launch(
     query: str,
     *,
@@ -738,13 +871,9 @@ def run_launch(
     if existing is not None:
         # Refused rather than re-launched: a second copy of an editor is a second
         # unsaved document, and the model's actual goal — a window to drive — is
-        # already met, so the useful reply names the window and points at the reader.
-        return DriverResult(
-            ok=False,
-            text=ERR_LAUNCH_ALREADY_RUNNING.format(
-                app=name, title=existing.window_title, tool=TOOL_GET_STATE
-            ),
-        )
+        # already met, so the reply names the window and carries it, for the
+        # dispatcher to read.
+        return running_refusal(name, existing)
     if running_unread is not None:
         refusal = running_unread(who)
         if refusal:
@@ -1017,7 +1146,7 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
             logger.warning("Windows computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_WINDOWS, WINDOWS_REASON)
     if platform_compat.IS_LINUX:
-        if choice != DRIVER_NATIVE:
+        if choice == DRIVER_UPSTREAM:
             return _upstream_backend(PLATFORM_LINUX)
         try:
             # Deferred + circular: linux_driver subclasses ComputerUseBackend.

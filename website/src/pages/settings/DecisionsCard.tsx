@@ -251,10 +251,18 @@ export function DecisionsCard() {
   const modelRoute = readModelRoute(configQ.data)
   // The judge point's own two values, read on the same terms as the tier map above.
   const nudgeWake = readNudgeWake(configQ.data)
-  // INHERIT first, then every advertised id. `auto` is dropped because the empty
-  // option already means inherit and two words for it would read as two behaviours.
-  // A pinned id the backend no longer advertises is kept so a reader can switch off it.
-  const judgeModelOptions = ['', ...modelsQ.data.map(m => m.name).filter(m => m !== 'auto')]
+  // INHERIT first, then every advertised id the judge pin's save takes: the backend
+  // marks the others `judgePinnable: false`, ids the decision gate would scrub. Only a
+  // live answer lists them: the list this browser saved, shown before the first answer
+  // and after a failed one, may come from a build that did not mark it. `auto` is
+  // dropped because the empty option already means inherit and two words for it would
+  // read as two behaviours. A stored pin the list leaves out is kept so a reader can
+  // switch off it.
+  const judgeRows = modelsQ.isSuccess && !modelsQ.isDegraded ? modelsQ.data : []
+  const judgeModelOptions = [
+    '',
+    ...judgeRows.filter(m => m.name !== 'auto' && m.judgePinnable !== false).map(m => m.name),
+  ]
   if (nudgeWake.llmModel && !judgeModelOptions.includes(nudgeWake.llmModel)) {
     judgeModelOptions.splice(1, 0, nudgeWake.llmModel)
   }

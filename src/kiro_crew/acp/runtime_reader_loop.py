@@ -31,7 +31,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
-from kiro_crew.acp import kas_agent_config_error
+from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
@@ -47,13 +47,14 @@ from kiro_crew.acp.runtime_frame_accounting import (
 )
 from kiro_crew.acp.runtime_host_requests import _UNREGISTERED_REJECT_REASON
 from kiro_crew.acp.runtime_wire import answer_read_hooks
-from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked
+from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked, is_resent_state
 from kiro_crew.acp.session_handle import (
     AcpFrameTooLarge,
     AcpModeNotFound,
     AcpRuntimeDead,
     AcpRuntimeError,
 )
+from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA
 from kiro_crew.acp.transport_framing import (
     _STDOUT_BUFFER_LIMIT,
@@ -70,8 +71,6 @@ from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.kas_workflows.asks import user_input_no_answer
-from kiro_crew.kas_workflows.router_answers import log_id as kas_log_id
 from kiro_crew.metrics.events import CHILD_PERMISSION_ROUTED, emit_counter
 
 if TYPE_CHECKING:
@@ -417,6 +416,9 @@ async def _answer_unread_user_input(runtime: AcpRuntime, request_id: int | str) 
     Off the reader loop, like ``_answer_ownerless_request``: a stalled stdin drain
     must not block stdout demux. A dead runtime has nobody left to answer.
     """
+    # Here, not at module top: only a workflow sink's step question reaches this.
+    from kiro_crew.kas_workflows.asks import user_input_no_answer
+
     try:
         await runtime.send_response(request_id, user_input_no_answer(person=False))
     except AcpRuntimeDead:
@@ -891,11 +893,22 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 elif queue is not None:
                     if msg.is_method(METHOD_AGENT_SWITCHED):
                         self._note_switched_model(session_id, msg.params)
-                    self._session_activity_at[session_id] = time.monotonic()
+                    if not is_resent_state(msg):
+                        # The engine re-sends that state to idle sessions too, so
+                        # it must not keep one off the idle sweep.
+                        self._session_activity_at[session_id] = time.monotonic()
                     # An idle session holds every frame until its next turn:
                     # its catalogs share one copy with the frames before it,
                     # and a parked queue keeps one of each re-sent state.
                     self._repeated_payloads.share(msg)
+                    if isinstance(queue, KasJobsFrameQueue):
+                        # A background job's state is recorded here, before any
+                        # reader: a between-turns frame reaches no turn (the
+                        # pre-turn drain discards it), and the record must not
+                        # depend on one (``kas_background_jobs.observe_frame``).
+                        kas_background_jobs.observe_frame(
+                            session_id, msg, kas_background_jobs.runtime_tag(self)
+                        )
                     drop_superseded_if_parked(queue, msg)
                     await queue.put(msg)
                 elif (
@@ -998,7 +1011,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             # as yes. Recorded first, as a child's declined
                             # question is (``_decline_child_question``).
                             # Its id in the safe shape every step row uses.
-                            _row = dataclasses.replace(msg, id=kas_log_id(msg.id))
+                            from kiro_crew.kas_workflows import router_answers
+
+                            _row = dataclasses.replace(msg, id=router_answers.log_id(msg.id))
                             _audit_child_question_declined(
                                 self, _row, "", session_id, "workflow_sink_error"
                             )

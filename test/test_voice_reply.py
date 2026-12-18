@@ -13,6 +13,7 @@ import asyncio
 import base64
 import os
 import re
+import subprocess
 import threading
 from unittest.mock import AsyncMock, patch
 
@@ -52,6 +53,9 @@ from kiro_crew.voice_reply import (
     synthesis_settings,
     text_to_ssml,
 )
+
+# SynthesizeSpeech refuses a request text over 6,000 characters, tags included.
+_POLLY_MAX_REQUEST_CHARS = 6000
 
 
 class TestStripMarkdown:
@@ -308,6 +312,35 @@ class TestTextToSsml:
             assert body.endswith(last_word)
             assert len(body) <= MAX_CHARS
 
+    @pytest.mark.parametrize("engine", ["generative", "neural", "standard"])
+    def test_a_list_heavy_reply_fits_one_polly_request(self, engine) -> None:
+        # Each line break adds a 21-character tag, so 2,900 characters of short
+        # lines grow past the request limit unless the text is cut further.
+        reply = "Test results:\n\n" + "\n".join(f"- test_{i:03d}: passed" for i in range(200))
+        result = text_to_ssml(reply, engine=engine)
+        assert len(result) <= _POLLY_MAX_REQUEST_CHARS
+        assert result.startswith("<speak>") and result.endswith("</speak>")
+        assert "Test results:" in result
+
+    def test_the_polly_cut_keeps_as_many_sentences_as_fit(self) -> None:
+        reply = "\n".join(f"Item {i} is done." for i in range(400))
+        result = text_to_ssml(reply, engine="generative")
+        assert len(result) <= _POLLY_MAX_REQUEST_CHARS
+        assert result.startswith('<speak><prosody rate="100%">Item 0 is done.')
+        assert result.endswith(" is done.</prosody></speak>")
+        one_more_line = '<break time="300ms"/>\nItem 400 is done.'
+        assert len(result) > _POLLY_MAX_REQUEST_CHARS - len(one_more_line)
+
+    def test_a_reply_that_fits_is_unchanged(self) -> None:
+        reply = "The build passed and every check is green. " * 60
+        expected = f'<speak><prosody rate="100%">{reply.strip()}</prosody></speak>'
+        assert text_to_ssml(reply) == expected
+
+    def test_a_long_reply_of_one_line_is_cut_at_max_chars(self) -> None:
+        head = ("word. " * 1000)[:MAX_CHARS]
+        expected = f"<speak>{head[: head.rfind('.') + 1]}</speak>"
+        assert text_to_ssml("word. " * 1000, engine="neural") == expected
+
     def test_adds_paragraph_breaks(self) -> None:
         result = text_to_ssml("para one\n\npara two")
         assert 'break time="600ms"' in result
@@ -448,11 +481,78 @@ class TestResolveSystemTts:
         # and throws in pwsh 7, so resolving anything else would report a
         # provider as available that fails on every call.
         ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        with patch("kiro_crew.voice_reply.IS_MACOS", False), patch(
-            "kiro_crew.voice_reply.IS_WINDOWS", True
-        ), patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe:
+        with (
+            patch("kiro_crew.voice_reply.IS_MACOS", False),
+            patch("kiro_crew.voice_reply.IS_WINDOWS", True),
+            patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe,
+            patch("kiro_crew.powershell_language_mode.full_language", return_value=True) as mode,
+        ):
             assert resolve_system_tts() == (SYSTEM_ENGINE_SAPI, ps)
         probe.assert_called_once_with("powershell")
+        mode.assert_called_once_with(ps)
+
+    @pytest.mark.parametrize(
+        ("answer", "engine"),
+        [
+            (subprocess.CompletedProcess([], 0, b"FullLanguage\r\n", b""), True),
+            (subprocess.CompletedProcess([], 0, b"ConstrainedLanguage\r\n", b""), False),
+            (subprocess.CompletedProcess([], 1, b"", b"refused"), True),
+            (subprocess.TimeoutExpired("powershell", 15), True),
+        ],
+        ids=["full", "constrained", "probe-exit-1", "probe-timeout"],
+    )
+    def test_windows_language_mode_decides_sapi(self, monkeypatch, answer, engine) -> None:
+        """Constrained Language Mode refuses Add-Type, so SAPI there is no engine.
+
+        Only a mode the probe printed takes the engine away; a probe that fails
+        to answer leaves it reported. Either answer is read once per process.
+        """
+        ps = r"C:\language-mode-probe\powershell.exe"
+        calls: list[list[str]] = []
+
+        def run(argv, **_kwargs):
+            calls.append(argv)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr("kiro_crew.voice_reply.IS_MACOS", False)
+        monkeypatch.setattr("kiro_crew.voice_reply.IS_WINDOWS", True)
+        monkeypatch.setattr("kiro_crew.voice_reply.trusted_system_bin", lambda _name: ps)
+        assert resolve_system_tts() == ((SYSTEM_ENGINE_SAPI, ps) if engine else None)
+        assert resolve_system_tts() == ((SYSTEM_ENGINE_SAPI, ps) if engine else None)
+        assert calls == [
+            [
+                ps,
+                "-NoProfile",
+                "-NonInteractive",
+                "-NoLogo",
+                "-Command",
+                "$ExecutionContext.SessionState.LanguageMode",
+            ]
+        ]
+
+    def test_the_language_mode_probe_gets_no_module_path_from_the_gateway(
+        self, monkeypatch
+    ) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        the probe's Windows PowerShell 5.1 builds its own instead."""
+        from kiro_crew import powershell_language_mode
+
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_PROBE_KEPT", "kept")
+        envs: list[dict[str, str]] = []
+
+        def run(argv, **kwargs):
+            envs.append(kwargs["env"])
+            return subprocess.CompletedProcess(argv, 0, b"FullLanguage\r\n", b"")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert powershell_language_mode.full_language(r"C:\module-path-probe\powershell.exe")
+        assert len(envs) == 1
+        assert [key for key in envs[0] if key.upper() == "PSMODULEPATH"] == []
+        assert envs[0]["KC_PROBE_KEPT"] == "kept"
 
     def test_linux_prefers_espeak_ng_then_espeak(self) -> None:
         calls: list[str] = []
@@ -807,6 +907,31 @@ class TestListSystemVoices:
             ("Amélie", "Amélie"),
             ("A日本", "A日本"),
         ]
+
+    @pytest.mark.asyncio
+    async def test_the_sapi_listing_gets_no_module_path_from_the_gateway(self, monkeypatch) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        the listing's Windows PowerShell 5.1 builds its own instead."""
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_PROBE_KEPT", "kept")
+        envs: list[dict[str, str]] = []
+
+        async def fake_exec(*_cmd, **kw):
+            envs.append(kw["env"])
+            return _mock_subprocess(stdout=b"Zira|en-US\r\n")
+
+        with (
+            patch(
+                "kiro_crew.voice_reply.resolve_system_tts",
+                return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        ):
+            assert [v["id"] for v in await list_system_voices()] == ["Zira"]
+
+        assert len(envs) == 1
+        assert [key for key in envs[0] if key.upper() == "PSMODULEPATH"] == []
+        assert envs[0]["KC_PROBE_KEPT"] == "kept"
 
 
 # ── resolve_polly_cli() ─────────────────────────────────────────

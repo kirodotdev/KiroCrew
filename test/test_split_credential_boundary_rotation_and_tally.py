@@ -244,7 +244,7 @@ class TestDiscordRotatesWithoutHandingOverAKey(
     def test_every_standalone_send_grades_records_or_says_why_not(self) -> None:
         """A new send is a new seam, and silence is not one of its options."""
         tree = _discord_renderer_tree()
-        sends = {"send_message", "send_message_with_files"}
+        sends = {"send_message", "send_message_with_files", "send_message_result"}
         answered = {"_stream_live", "_seal_current", "_land_sealed", "_flush_thinking"}
         stack: list[tuple[ast.AST, str]] = [(tree, "")]
         senders: set[str] = set()

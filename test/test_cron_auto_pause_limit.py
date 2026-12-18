@@ -229,11 +229,12 @@ class TestNeverPauseBackoff:
         assert is_due(job, nxt)
 
     def test_cron_display_with_an_out_of_range_backoff_end_has_no_next_run(self) -> None:
-        # A millisecond last_run_ts puts the backoff end past the year datetime can hold.
+        # A last run at 23:40 on the last day datetime can hold puts the backoff end
+        # past it. (A millisecond last_run_ts lies ahead of now, so it counts no
+        # backoff: see test_cron_clock_step_back.)
         job = self._quarter_hourly_failing()
-        now = job.last_run_ts + 60
-        job.last_run_ts *= 1000
-        assert compute_next_run_ts(job, now) is None
+        job.last_run_ts = datetime(9999, 12, 31, 23, 40, tzinfo=timezone.utc).timestamp()
+        assert compute_next_run_ts(job, job.last_run_ts + 60) is None
 
     def test_cron_display_without_backoff_stays_strictly_future(self) -> None:
         job = self._quarter_hourly_failing()

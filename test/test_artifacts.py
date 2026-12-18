@@ -599,7 +599,7 @@ class TestSecurity:
     def test_snapshot_version_routes_through_read_gate(
         self, store: ArtifactStore, monkeypatch
     ) -> None:
-        # _snapshot_version() reads through self._read_text(), not src.read_text()
+        # _snapshot_version() reads through self._read_bytes(), not src.read_bytes()
         # directly, so the sensitive-path gate always applies. The helper hands
         # the gate the realpath it already computed through
         # canonical_path_refusal; that is the name to patch, since the
@@ -615,7 +615,7 @@ class TestSecurity:
         store.update("x", content="v2", snapshot=True)
 
         # Now make the gate return True for current.html only.
-        # _snapshot_version reads from current.html via self._read_text() now;
+        # _snapshot_version reads from current.html via self._read_bytes();
         # that read must surface ArtifactError.
         original = art_mod.canonical_path_refusal
 
@@ -1135,6 +1135,54 @@ class TestLiveDirtyAndSnapshotAnytime:
         # New version captures the external file content.
         v2 = store.get("tracked", version=2)
         assert v2.content == "externally edited"
+
+    def test_live_dirty_false_for_a_linked_crlf_file_across_snapshots(
+        self, store: ArtifactStore, tmp_path: Path
+    ) -> None:
+        # The live read keeps the file's \r, so the version it is compared
+        # with must keep it too.
+        f = tmp_path / "notes.md"
+        f.write_bytes(b"# Notes\r\n\r\nfirst\r\n")
+        store.create(
+            name="linked",
+            content=f.read_bytes().decode("utf-8"),
+            kind="markdown",
+            source_path=str(f),
+            slug="linked",
+        )
+        adir = store._artifact_dir("linked")
+        assert store.get("linked").live_dirty is False
+        for version in (2, 3, 4):
+            store.update("linked", snapshot=True)
+            loaded = store.get("linked")
+            assert (loaded.version, loaded.live_dirty) == (version, False)
+            vfile = adir / "versions" / f"v{version}.html"
+            assert vfile.read_bytes() == (adir / "current.html").read_bytes()
+        # An edit to the file still shows.
+        f.write_bytes(b"# Notes\r\n\r\nsecond\r\n")
+        assert store.get("linked").live_dirty is True
+
+    def test_live_dirty_false_for_a_linked_lf_file_whose_version_a_windows_store_wrote(
+        self, store: ArtifactStore, tmp_path: Path
+    ) -> None:
+        # A restored snapshot keeps a version's bytes, so one a Windows store
+        # wrote holds each "\n" as "\r\n" on every machine.
+        f = tmp_path / "notes.md"
+        f.write_bytes(b"# Notes\n\nfirst\n")
+        store.create(
+            name="linked",
+            content=f.read_bytes().decode("utf-8"),
+            kind="markdown",
+            source_path=str(f),
+            slug="linked",
+        )
+        vfile = store._artifact_dir("linked") / "versions" / "v1.html"
+        assert vfile.exists()
+        vfile.write_bytes(b"# Notes\r\n\r\nfirst\r\n")
+        assert store.get("linked").live_dirty is False
+        # An edit to the file still shows.
+        f.write_bytes(b"# Notes\n\nsecond\n")
+        assert store.get("linked").live_dirty is True
 
     def test_snapshot_without_content_emits_edited_event(self, store: ArtifactStore) -> None:
         store.create(name="x", content="v1", slug="x")

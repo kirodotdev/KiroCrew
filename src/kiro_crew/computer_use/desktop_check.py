@@ -1,7 +1,7 @@
 """The built-in driver's desktop check: one permitted window's tree and one measured capture.
 
-The owner's Run check on the built-in Linux driver (the setup ``verify`` action)
-runs :func:`run`, and setup records its outcome in :mod:`check_record`. It goes
+The owner's Run check on the built-in Linux and macOS drivers (the setup ``verify``
+action) runs :func:`run`, and setup records its outcome in :mod:`check_record`. It goes
 through the backend seam only, so it reads the desktop the way an agent's call does:
 
 1. It lists the apps with a window and takes the first :data:`MAX_CHECK_WINDOWS`
@@ -22,7 +22,10 @@ through the backend seam only, so it reads the desktop the way an agent's call d
    not read every app, so a readable window the check never reached is not hidden.
 3. It only measures the capture: the encoded size, and the driver's own blank-frame
    gate, which drops a frame with no distinct pixels before it is encoded. The
-   image is never stored or returned, and nothing here writes a file.
+   image is never stored or returned, and nothing here writes a file. A driver
+   whose snapshot spools its frame (macOS) passes a *measure* callable instead:
+   the window is read with no capture asked for, and the callable captures and
+   encodes it in memory only, after the floors ran on the tree.
 
 A session that claims no capture route (the built-in Linux driver on Wayland) asks
 for none (``capture=False``): the check reads the tree alone and passes on it, so a
@@ -38,7 +41,8 @@ pass the egress redaction before a detail repeats them.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -50,6 +54,7 @@ from kiro_crew.computer_use.types import (
     OMITTED_MINIMIZED,
     OMITTED_NO_CAPTURE_ROUTE,
     OMITTED_OBSCURED,
+    OMITTED_WINDOW_CHANGED,
     AppRef,
     PolicyConfig,
     Snapshot,
@@ -58,6 +63,8 @@ from kiro_crew.computer_use.types import (
 
 if TYPE_CHECKING:
     from kiro_crew.computer_use.backend import ComputerUseBackend
+
+logger = logging.getLogger(__name__)
 
 #: One walk at the default tree budget, with the capture at its smallest size.
 CHECK_REQUEST = SnapshotRequest(want_image=True, image_max_px=MIN_SCREENSHOT_MAX_PX)
@@ -85,14 +92,16 @@ ERR_NOT_CAPTURED = "the capture of '{app}' brought no image: {why}"
 NOTE_MORE_WINDOWS = "The check reads at most {count} windows, and more are open"
 REASON_UNSAID = "the driver gave no reason"
 
-#: Why a capture brought no image, by the ``OMITTED_*`` code ``x11_capture`` stamped or
-#: the floor that withheld it. The check runs on the built-in Linux driver only, so a
-#: code only another platform's capture stamps has no entry.
+#: Why a capture brought no image, by the ``OMITTED_*`` code ``x11_capture`` or
+#: ``capture_macos`` stamped, or the floor that withheld it. The check runs on the
+#: built-in Linux and macOS drivers, so a code only the Windows capture stamps has no
+#: entry.
 CAPTURE_REASONS: dict[str, str] = {
     OMITTED_BLANK_FRAME: "the picture came back all one colour",
     OMITTED_MINIMIZED: "the window is minimized",
     OMITTED_OBSCURED: "another window, Kiro Crew's own included, covers part of it",
     OMITTED_CAPTURE_FAILED: "the capture failed",
+    OMITTED_WINDOW_CHANGED: "the window moved, changed size or closed while it was captured",
     floors.WITHHELD_SECURE: "the window shows a password field, so it is never captured",
     floors.WITHHELD_INCOMPLETE: "its tree is larger than one check reads",
     floors.WITHHELD_NO_WINDOW: "it has no window to capture",
@@ -164,11 +173,25 @@ def pick_target(
     return picked[0] if picked else None
 
 
-def run(backend: ComputerUseBackend, cfg: PolicyConfig, *, capture: bool = True) -> CheckOutcome:
+#: Captures a hardened snapshot's window and returns it with the frame in memory
+#: (``image_jpeg`` and its size) or ``image_omitted`` set; it keeps nothing.
+Measure = Callable[[Snapshot], Snapshot]
+
+
+def run(
+    backend: ComputerUseBackend,
+    cfg: PolicyConfig,
+    *,
+    capture: bool = True,
+    measure: "Measure | None" = None,
+    no_target: str = ERR_NO_TARGET,
+) -> CheckOutcome:
     """List, pick the permitted windows, read their trees and measure one capture.
 
     *capture* is whether the session claims a capture route; without one only the
-    tree is read. The first window whose tree reads decides the outcome.
+    tree is read. *measure*, when given, takes the capture instead of the driver's
+    snapshot. The first window whose tree reads decides the outcome. *no_target* is
+    the detail when no window may be read (the private desktop says its own).
     """
     listed = backend.list_apps()
     if not listed.ok:
@@ -179,10 +202,10 @@ def run(backend: ComputerUseBackend, cfg: PolicyConfig, *, capture: bool = True)
     targets = pick_targets(listed.apps, cfg, verify_anchor=verify_anchor)
     cut_note = _said(listed.text) if listed.text else ""
     if not targets:
-        return CheckOutcome(False, _noted(ERR_NO_TARGET, [cut_note]))
+        return CheckOutcome(False, _noted(no_target, [cut_note]))
     unread: list[CheckOutcome] = []
     for target in targets:
-        outcome, tree_read = _check_window(backend, target, capture=capture)
+        outcome, tree_read = _check_window(backend, target, capture=capture, measure=measure)
         if tree_read:
             return outcome
         unread.append(outcome)
@@ -194,18 +217,34 @@ def run(backend: ComputerUseBackend, cfg: PolicyConfig, *, capture: bool = True)
 
 
 def _check_window(
-    backend: ComputerUseBackend, target: AppRef, *, capture: bool
+    backend: ComputerUseBackend,
+    target: AppRef,
+    *,
+    capture: bool,
+    measure: "Measure | None",
 ) -> tuple[CheckOutcome, bool]:
     """*target*'s outcome, and whether its tree read: only then does it decide the check."""
     app = _name(target)
-    read = backend.snapshot(target, CHECK_REQUEST if capture else TREE_REQUEST)
+    driver_captures = capture and measure is None
+    read = backend.snapshot(target, CHECK_REQUEST if driver_captures else TREE_REQUEST)
     if not read.ok or read.snapshot is None:
         return CheckOutcome(False, ERR_NO_TREE.format(app=app, reason=_said(read.text))), False
     snap = floors.harden_snapshot(read.snapshot)
     count = len(snap.elements)
     if count == 0:
         return CheckOutcome(False, ERR_EMPTY_TREE.format(app=app)), False
+    if capture and measure is not None:
+        snap = _measure(measure, snap)
     return _measured(snap, app, count, capture=capture), True
+
+
+def _measure(measure: Measure, snap: Snapshot) -> Snapshot:
+    """*snap* with *measure*'s frame, or marked as a failed capture when it raised."""
+    try:
+        return measure(snap)
+    except Exception:
+        logger.debug("the desktop check's capture failed", exc_info=True)
+        return replace(snap, image_jpeg=b"", image_omitted=OMITTED_CAPTURE_FAILED)
 
 
 def _measured(snap: Snapshot, app: str, count: int, *, capture: bool) -> CheckOutcome:
@@ -230,6 +269,7 @@ __all__ = [
     "TREE_REQUEST",
     "MAX_CHECK_WINDOWS",
     "CheckOutcome",
+    "Measure",
     "pick_target",
     "pick_targets",
     "run",

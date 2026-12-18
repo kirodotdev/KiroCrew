@@ -47,6 +47,7 @@ def _api_spawn(
         routed_model="r",
         keep=keep,
         agent="",
+        require=(),
         execution_context=SimpleNamespace(selection_kind=selection_kind),
     )
     mgr.spawn.return_value = info
@@ -141,6 +142,19 @@ class TestApiSpawnRuntimeNote:
         mgr._run_events._aws_profile_rules_out_sharing.assert_called_once_with(
             mgr.spawn_info, binding
         )
+
+    @pytest.mark.parametrize(
+        ("model", "noted"), [("claude-haiku-4.5", False), ("claude-sonnet-5.5", True)]
+    )
+    def test_a_level_the_runs_own_process_would_drop_gets_no_note(self, model, noted):
+        """The receipt reads the plan as the run does, with the drop verdict."""
+
+        def plan(info: Any, *, cfg: Any = None, child_aws_profile: Any = None, **kw) -> Any:
+            dropped = kw.get("effort_dropped", False)
+            return _SharingPlan(model, "high", dropped, "" if dropped else "a reasoning-effort pin")
+
+        data, _ = _api_spawn(_BODY, plan)
+        assert ("runtime_note" in data) is noted
 
     @pytest.mark.parametrize("would_share", [False, None, MagicMock()])
     def test_no_note_where_the_run_could_never_share(self, would_share):

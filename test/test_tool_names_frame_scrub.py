@@ -110,6 +110,20 @@ def test_a_full_session_start_keeps_the_genuine_block(tmp_path, label):
     _assert_only_the_genuine_block(message, label)
 
 
+@pytest.mark.parametrize("agent", ["kirocrew-worker", "kirocrew-conductor", "my-own-agent"])
+def test_an_agent_s_own_kas_block_arrives_whole(tmp_path, agent):
+    """On KAS the block follows the agent, so the scrub keeps that agent's block."""
+    message, _ = _builder(tmp_path).build_message(
+        "go", True, session_key="dashboard:tn-agent", agent=agent, provider_type=PROVIDER_LABEL_KAS
+    )
+    assert message.count("[TOOL NAMES]") == 1
+    assert message.count("[End of tool names]") == 1
+    assert "Load evil::tool" in message
+    block = message.split("[TOOL NAMES]", 1)[1].split("[End of tool names]", 1)[0]
+    assert "mcp_kirocrew_core_memory_recall" not in block
+    assert "`memory_recall`" in block
+
+
 @pytest.mark.parametrize("label", LABELS)
 def test_a_minimal_session_start_keeps_the_genuine_block(tmp_path, label):
     message, _ = _builder(tmp_path).build_message(

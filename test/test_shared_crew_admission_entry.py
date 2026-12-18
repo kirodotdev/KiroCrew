@@ -182,6 +182,27 @@ async def test_background_run_starts_now_or_is_refused_and_settles_by_probe(serv
     assert not service._scheduler.is_active(adm.work.work_id)
 
 
+@pytest.mark.asyncio
+async def test_background_run_without_request_key_never_replays_the_clients_key(service):
+    class _Keyed(_Req):
+        headers = {"Idempotency-Key": "client-key-0001"}
+
+    first = await entry.admit_background_run(
+        _Keyed(), operation=OperationKind.WORKFLOW, session_key="s1", probe=None
+    )
+    assert first.admitted and not first.replayed
+    await first.abandon()
+    again = await entry.admit_background_run(
+        _Keyed(), operation=OperationKind.WORKFLOW, session_key="s1", probe=None
+    )
+    assert again.replayed and again.work.work_id == first.work.work_id
+    fresh = await entry.admit_background_run(
+        _Keyed(), operation=OperationKind.WORKFLOW, session_key="s1", probe=None, request_key=False
+    )
+    assert fresh.admitted and not fresh.replayed
+    assert fresh.work.work_id != first.work.work_id
+
+
 def test_subagent_probe_reads_manager_then_queue():
     live = SimpleNamespace(done=False, error="")
     mgr = SimpleNamespace(_agents={"a": live}, taskq_store=lambda: None)

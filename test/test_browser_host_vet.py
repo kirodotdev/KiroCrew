@@ -401,11 +401,30 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     monkeypatch.setattr(raw_ops, "_audit", lambda *_a: None)
     browser = _Browser("https://public.example/")
     browser.helpers["http_get"] = "ok"
-    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://public.example/a"}))
-    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
-    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
+    ctx = browser.ctx(tmp_path, frozenset({"localhost:5173"}))
+    for url in (
+        "https://public.example/a",
+        "https://nowhere.example/a",
+        "https://93.184.215.14/a",
+        "http://localhost:5173/a",
+    ):
+        assert run(raw_ops.http_get(ctx, {"url": url}))["ok"] is True, url
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
-    assert sent == [ANSWERS["public.example"], None, None], "unresolved and literal: as before"
+    # Unresolved: an empty list, so the worker checks its own lookup. A literal and a
+    # listed loopback origin have no name to judge: as before.
+    assert sent == [ANSWERS["public.example"], [], None, None]
+
+
+def test_the_worker_judges_an_answer_as_the_gateway_does() -> None:
+    """``helper_worker`` cannot import this module, so it keeps a copy of the rule."""
+    from kiro_crew.browser_harness import helper_worker
+
+    shapes = [a for answers in ANSWERS.values() for a in answers]
+    shapes += ["169.254.0.1", "::ffff:169.254.10.1", "64:ff9b::a9fe:a01", "FEBF::1", "fe80::1%"]
+    shapes += ["fe80::zz", "[::1]", "not-an-address", "8.8.8.8", "100.64.0.1"]
+    for address in shapes:
+        expected = host_vet._answer_is_inward(address)
+        assert helper_worker._answer_is_inward(address) is expected, address
 
 
 def test_the_relay_keeps_each_tabs_document_remote_address_per_host() -> None:

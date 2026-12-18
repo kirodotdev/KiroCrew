@@ -97,3 +97,31 @@ def _forget_parsed_app_declarations(_floor_monkeypatch):
     with masks._lock:
         kept = {key: hit for key, hit in masks._cache.items() if key[1].startswith(shipped)}
     _floor_monkeypatch.setattr(masks, "_cache", kept)
+
+
+@per_test_guard
+def _forget_crew_api_stops_in_memory():
+    """Give every test no installed-grant stop or App record write held in memory.
+
+    ``local_authorization._STOPPED`` (the grants each record's last write held
+    stopped) and ``crew_api_grant._RECORD_WRITES`` and ``_RECORD_WRITERS`` (each App's record writes,
+    and the writers holding its lock now) live at
+    module level and are read by an unattended call's last check
+    (``crew_api_unattended``). Left set, a later test on the same worker would see
+    another test's stops. Cleared before and after; a test that never imported either
+    module pays two dict lookups.
+    """
+
+    def clear() -> None:
+        for name, attr in (
+            ("kiro_crew.dashboard.local_authorization", "_STOPPED"),
+            ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITES"),
+            ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITERS"),
+        ):
+            module = sys.modules.get(name)
+            if module is not None:
+                getattr(module, attr).clear()
+
+    clear()
+    yield
+    clear()

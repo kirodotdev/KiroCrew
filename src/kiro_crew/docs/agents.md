@@ -89,8 +89,22 @@ that chat in conductor mode, on whichever agent `agent.crew_mode_agent` names, o
 of your Bots is refused rather than opened on another agent). If the dashboard
 tries to turn conductor mode on and is refused, the chat still opens as a plain
 chat and says so. The prompt is never
-sent for you: you read it and press Enter. A bookmark, a browser userscript or an
-issue page can build these links.
+sent for you: you read it and press Enter. Because whoever built the link chose the
+text, pressing Enter or Send on it opens a **Review this prompt** dialog first, and
+the message goes out only after you press **Submit**. The dialog shows the full
+prompt as plain text in a scrollable block, so you review what you confirm. **Submit**
+is not ready for half a second after the dialog appears, and again after you come back
+to the window, so a quick second click cannot send the prompt before you have read it.
+**Close** (or Escape) keeps the
+text in the box and sends nothing. The dialog appears for as long as the box holds
+text from the link, including after you edit it or reload the page, and ends once you
+submit or empty the box. Text you share into the installed dashboard from another app
+opens the same way and asks first too. Text that reaches the box another way in the
+dashboard window (a session link, an app, the command bar) sends on the first press
+as before. When a popped-out chat has no dashboard window to hand that text to, it
+opens a new tab; if that tab starts a new chat, it uses a link of this kind, so the
+text asks first there as well. A
+bookmark, a browser userscript or an issue page can build these links.
 
 The LTS edition does not offer conductor mode:
 
@@ -238,7 +252,9 @@ loads, so the agent is told to use Kiro Crew's own list instead. On Linux, the s
 starts.
 
 A server in a folder's project MCP file starts only after you allow that
-launch in that folder. A server you have not allowed there, or whose launch
+launch in that folder. A Claude Code chat also reads the `.mcp.json` of each
+folder above the chat's folder (your home folder's excepted), so a server there
+asks too and is allowed in its own folder. A server you have not allowed there, or whose launch
 changed, is held back when a chat starts, and the chat shows a card with the
 file, the launch and what changed. **Allow** the server **in this folder**
 records it and restarts the open chats; **Skip for this chat** keeps it held,

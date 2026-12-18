@@ -20,7 +20,7 @@ from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
-from apps_registry_helpers import _identity_harness
+from apps_registry_helpers import _identity_harness, git_words
 
 from conftest import requires_symlinks
 from kiro_crew.apps import registry
@@ -147,8 +147,10 @@ async def test_onInstall_rewriting_the_manifest_loses_the_desktop_requirements_w
     assert registered == []
     # The pre-existing checkout is rolled back the way the post-script admission
     # denial rolls it back: reset to the pre-pull commit and the manifest restored.
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
-    assert any(cmd[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert any(
+        git_words(cmd)[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned
+    )
     assert src.exists()
 
 
@@ -494,6 +496,11 @@ async def test_a_final_desktop_refusal_removes_the_layout_files_that_appeared(
     result = await registry.install_from_registry("demoapp", log_lines=log_lines)
 
     assert result["code"] == "desktop_build_step_unsupported"
+    # The final pass names both files the script created.
+    assert result["error"].startswith(
+        "When this app's build and its setup.onInstall script, if it has one, had run, the "
+        "top of its app directory had pyproject.toml and setup.py and no package.json."
+    )
     assert _ThreadCheckedLog.off_loop == []
     # The checkout is as it was before the script: neither new file wedges the
     # build gate on the next attempt, and what predates the script is untouched.
@@ -702,7 +709,7 @@ async def test_the_removal_runs_before_the_rollback_restores_tracked_files(monke
     async def _fake_spawn(*argv, **kwargs):
         if argv[0] == "/bin/bash":
             (src / "setup.py").write_text("from setuptools import setup\n", encoding="utf-8")
-        if list(argv[:3]) == ["git", "reset", "--keep"]:
+        if git_words(argv)[:3] == ["git", "reset", "--keep"]:
             # What the rollback does to TRACKED files: the pre-pull commit had a
             # pyproject.toml the pull removed, and the reset puts it back.
             (src / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
