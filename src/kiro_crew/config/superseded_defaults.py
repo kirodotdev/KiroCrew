@@ -675,7 +675,9 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         note=(
             "this setting serves app UI scripts from a copy no sandboxed process can "
             "write; to turn it on, run `kirocrew config set agent.apps_ui_protected_copy "
-            "true`; it applies on the next script request"
+            "true`; it applies on the next script request. An app whose scripts sit "
+            "under a directory link in ui/ needs an update, reinstall or registration "
+            "first, so its copy holds those scripts"
         ),
     ),
     # The memory index answers recall from candidates instead of reading every row.

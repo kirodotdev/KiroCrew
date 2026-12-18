@@ -507,6 +507,25 @@ def test_a_file_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch
     assert len(list((dest / "alias").iterdir())) == 2
 
 
+@_POSIX_LINKS
+def test_a_script_past_the_link_byte_cap_skips_only_itself(tmp_path, monkeypatch):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "base").mkdir(parents=True)
+    (ui / "base" / "big.mjs").write_bytes(b"x" * 20)
+    (ui / "base" / "small.mjs").write_bytes(b"y" * 5)
+    _dir_symlink(ui / "alias", ui / "base")
+    monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_BYTES", 10)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "alias" / "small.mjs").read_bytes() == b"y" * 5
+    assert not (dest / "alias" / "big.mjs").exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
 def test_a_junction_is_not_followed_as_the_install_leaves_it_out(tmp_path):
     from kiro_crew.apps import protected_app_ui

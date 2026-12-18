@@ -217,8 +217,8 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
                 ):
                     continue
                 if aliased and alias_bytes + st.st_size > _MAX_ALIAS_BYTES:
-                    alias_bytes = _MAX_ALIAS_BYTES
-                    _over_budget()
+                    # Only this script is skipped; a smaller one later may still fit.
+                    logger.warning("%s: %s is past the link byte cap", src_root, file_name)
                     continue
                 data = bounded_read(src, _MAX_BYTES + 1)
             if len(data) > _MAX_BYTES:
