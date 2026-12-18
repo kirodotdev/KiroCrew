@@ -127,14 +127,18 @@ def run_width(concurrency: Optional[int]) -> int:
     return max(1, min(default_width(), int(AGENT_BUDGET.limit())))
 
 
-def _refuse_oversized_fanout(kind: str, count: int) -> None:
+def _refuse_oversized_fanout(kind: str, entries: Any) -> Any:
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    # With the runtime fabric off, main's: no bound on a call's entries.
-    if count > MAX_FANOUT_ENTRIES and runtime_fabric_on():
+    # With the runtime fabric off, main's: the entries untouched, no bound.
+    if not runtime_fabric_on():
+        return entries
+    entries = list(entries)  # once, so a generator or a zip is counted and kept
+    if len(entries) > MAX_FANOUT_ENTRIES:
         raise BudgetExceeded(
-            f"{kind} of {count} entries refused: at most {MAX_FANOUT_ENTRIES} per call"
+            f"{kind} of {len(entries)} entries refused: at most {MAX_FANOUT_ENTRIES} per call"
         )
+    return entries
 
 
 # Bounds on a caller-supplied per-run ceiling. The ceiling is the runaway
@@ -800,12 +804,12 @@ class _RunContext:
 
             return run
 
-        _refuse_oversized_fanout("parallel", len(thunks))
+        thunks = _refuse_oversized_fanout("parallel", thunks)
         branches = [in_branch(i, t) for i, t in enumerate(thunks)]
         return await _parallel(branches, limit=self._concurrency)
 
     async def pipeline(self, items: list, *stages: Callable) -> list:
-        _refuse_oversized_fanout("pipeline", len(items))
+        items = _refuse_oversized_fanout("pipeline", items)
         group = self._call_position()
         # One scope per item, shared by its stages: an item's stages run one
         # after another, so its calls keep one ordinal sequence.
