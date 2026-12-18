@@ -95,6 +95,17 @@ describe('Bot messaging channel pane', () => {
     expect(box.value).toBe('Hey @momo ')
   })
 
+  it('a mention picked inside its @token replaces the whole token', async () => {
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('@momx please check')
+    // The caret between "@mo" and "mx": the list offers Momo for "mo".
+    box.setSelectionRange(3, 3)
+    fireEvent.select(box)
+    fireEvent.click(within(await screen.findByTestId('bot-messaging-autocomplete')).getByText('Momo Helper'))
+    expect(box.value).toBe('@momo please check')
+  })
+
   it('a failed send keeps the draft and says so; a later send clears it', async () => {
     const post = vi.spyOn(botMessagingApi, 'postMessage').mockRejectedValueOnce(new Error('offline'))
     renderPane()

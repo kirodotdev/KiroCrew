@@ -253,9 +253,13 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
       return
     }
     const start = caret - at[0].length
+    // The whole @token is replaced, its part after the caret too, and one space
+    // follows it unless one is already there.
+    const end = caret + (text.slice(caret).match(/^[a-z0-9_-]*/i)?.[0].length ?? 0)
+    const rest = text.slice(end)
     // The id, not the name: the server finds a mention by the Bot's id, and a
     // mentions-only Bot hears nothing else.
-    const next = `${text.slice(0, start)}@${id} ${text.slice(caret)}`
+    const next = `${text.slice(0, start)}@${id}${rest.startsWith(' ') ? '' : ' '}${rest}`
     setText(next)
     setQuery(null)
     el?.focus()
