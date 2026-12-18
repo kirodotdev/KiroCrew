@@ -111,6 +111,10 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
     declined sends none, and a turn cancelled during the steer keeps its record. The steer goes as automation, through
     the helper the repeat-loop notice uses, never as the user's text or an
     attachment. A client that cannot take a steer shows nothing. Never raises.
+
+    No note is steered on a cron turn, a channel-origin turn (a linked Slack reply)
+    or a sub-agent's call, where the steer would reach this turn's own session
+    rather than the child that asked; the hooks themselves ran as before.
     """
     try:
         notes = turn._pre_tool_hook_notes
@@ -118,6 +122,12 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
     except (AttributeError, NameError):  # a request decided before any fire
         return
     if not notes:
+        return
+    if (
+        getattr(turn, "_turn_actor", "") == "cron"
+        or getattr(turn, "_directive_channel_origin", False) is True
+        or getattr(turn, "_pre_tool_hook_note_child", False) is True
+    ):
         return
     try:
         text, trimmed = _hook_note_text(notes)

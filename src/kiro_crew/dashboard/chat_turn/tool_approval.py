@@ -686,6 +686,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _tc = getattr(event, "tool_call_id", "") or ""
     if _tc and _tc in (getattr(turn, "_native_child_tc", None) or ()):
         event.native_child_call = True
+    turn._pre_tool_hook_note_child = bool(getattr(event, "sub_session_id", "")) or (
+        getattr(event, "native_child_call", False) is True
+    )
     # The mode that answers this turn's calls (YOLO, Trust or none), read before the
     # holds below; the unconditional rung at the end reads it again.
     turn._grant = turn_grant(state, slot, turn)
