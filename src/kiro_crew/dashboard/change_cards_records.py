@@ -245,11 +245,21 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     apply_plan = preview["apply"]
     if not _same(apply_plan, plan.get("apply")):
         # A crewmate.create card stored before goal records: the same card with
-        # the goal in description. Still unrun, it runs the current plan; once
-        # applied, its steps and evidence keep the shape they ran with.
-        if kind != catalog.KIND_CREWMATE_CREATE or not any(
-            _same(catalog.legacy_create_apply(params, first_greeting=g), plan.get("apply"))
-            for g in (True, False)
+        # the goal in description. A trust.app card stored before its grant sent
+        # ``{}`` for an app with no repository: the same step with no body. Still
+        # unrun, either runs the current plan; once applied, its steps and
+        # evidence keep the shape they ran with.
+        legacy_trust = (
+            kind == catalog.KIND_TRUST_APP
+            and apply_plan[0]["body"] == {}
+            and _same([{**apply_plan[0], "body": None}], plan.get("apply"))
+        )
+        if not legacy_trust and (
+            kind != catalog.KIND_CREWMATE_CREATE
+            or not any(
+                _same(catalog.legacy_create_apply(params, first_greeting=g), plan.get("apply"))
+                for g in (True, False)
+            )
         ):
             return None
         if status == STATUS_APPLYING or status not in _PRE_APPLY_STATUSES:

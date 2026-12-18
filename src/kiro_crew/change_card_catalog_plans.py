@@ -994,7 +994,7 @@ def build_preview(
             # Apply sends this repository as the one the person saw, so it is shown.
             out["changes"].append({"label": "Repository", "after": _display(p["repository"])})
         out["risk"] = RISK_WIDEN
-        body = {"repository": p["repository"]} if p.get("repository") else None
+        body = {"repository": p["repository"]} if p.get("repository") else {}
         out["apply"] = [step("POST", f"/api/security/trusted-apps/{_q(p['name'])}", body)]
     elif kind == KIND_FOLDER_STEERING:
         if not snapshot.get("exists"):

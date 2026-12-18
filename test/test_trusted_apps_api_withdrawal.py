@@ -48,7 +48,7 @@ async def test_failed_cron_cleanup_does_not_report_a_successful_revoke(
         patch.object(appteardown, "deregister_app", lambda name: None),
     ):
         async with _client() as client:
-            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 409
             body = await resp.json()
@@ -115,7 +115,7 @@ async def test_unfinished_job_cleanup_reaches_the_revoke_response(
         patch.object(appteardown, "deregister_app", lambda name: None),
     ):
         async with _client() as client:
-            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
             body = await resp.json()
@@ -143,7 +143,7 @@ async def test_live_detached_startup_hook_does_not_report_successful_revoke(
         patch.object(appteardown, "deregister_app", lambda name: None),
     ):
         async with _client() as client:
-            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 409
             body = await resp.json()
@@ -231,7 +231,7 @@ async def test_mutations_refuse_when_config_local_owns_the_trust_setting(
     _install(tmp_path, _APP, enabled=False)
     async with _client() as client:
         for call in (
-            client.post(f"/api/security/trusted-apps/{_APP}"),
+            client.post(f"/api/security/trusted-apps/{_APP}", json={}),
             client.delete(f"/api/security/trusted-apps/{_APP}"),
             client.put("/api/security/trusted-apps/allow-all", json={"value": True}),
         ):
@@ -785,7 +785,7 @@ async def test_grant_preserves_base_settings_shadowed_by_the_overlay(
     )
 
     async with _client() as client:
-        resp = await client.post(f"/api/security/trusted-apps/{_APP}")
+        resp = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         assert resp.status == 200, await resp.text()
 
     base = json.loads((home / "config.json").read_text(encoding="utf-8"))
@@ -981,7 +981,7 @@ async def test_grant_holds_the_app_lifecycle_lock_across_validate_and_write(
 
     with patch.object(sec, "_mutate_agent_config", _spy):
         async with _client() as client:
-            resp = await client.post(f"/api/security/trusted-apps/{_APP}")
+            resp = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             assert resp.status == 200, await resp.text()
 
     # The write ran while the per-app lifecycle lock was held, so an uninstall
@@ -1142,7 +1142,7 @@ async def test_a_pending_config_json_is_refused_before_any_teardown(
     teardown = MagicMock()
     sweep = MagicMock()
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
         put = await client.put("/api/security/trusted-apps/allow-all", json={"value": True})
         assert put.status == 200
         config = home / "config.json"
@@ -1203,7 +1203,7 @@ async def test_teardown_incomplete_409_clears_revocation_fence(
         patch.object(appteardown, "deregister_app", lambda name: None),
     ):
         async with _client() as client:
-            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
             async def _replace_teardown(name, record, **kw):
                 return type(
@@ -1263,7 +1263,7 @@ async def test_fence_hold_cleared_even_when_mutate_agent_config_raises(
 
     # First, trust the app (let _mutate_agent_config run normally).
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
     # Now mock _mutate_agent_config to raise on the REVOKE call only.
     async def _always_raises(mutate):
@@ -1352,7 +1352,7 @@ async def test_revoke_reports_409_when_bot_stop_raises(
 
     _install(tmp_path, _APP, enabled=True)
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
     async def _raises(state, app_name):
         raise RuntimeError("simulated stop failure")
@@ -1384,7 +1384,7 @@ async def test_fence_released_when_bot_stop_raises(tmp_path: Path, home: Path, m
 
     _install(tmp_path, _APP, enabled=True)
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
     async def _raises(state, app_name):
         raise RuntimeError("simulated stop failure")
@@ -1457,7 +1457,7 @@ async def test_revoke_fence_released_after_trust_write_not_during_teardown(
 
     _install(tmp_path, _APP, enabled=True)
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
     hold_during_mutate: list[int] = []
     original_mutate = sec._mutate_agent_config
@@ -1497,7 +1497,7 @@ async def test_revoke_holds_the_stop_fence_before_the_teardown_starts(
     monkeypatch.setattr(tools, "_FENCE_HOLD_COUNTS", {})
     _install(tmp_path, _APP, enabled=True)
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
     seen: list[int] = []
     real_preflight = teardown_mod.stop_app_startup_hooks

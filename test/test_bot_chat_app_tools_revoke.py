@@ -475,7 +475,7 @@ async def test_revoking_trust_stops_bot_chats_when_app_metadata_is_missing(tmp_p
 
         with patch("kiro_crew.dashboard.handlers.security._sel"):
             async with trust._client() as client:
-                grant_resp = await client.post(f"/api/security/trusted-apps/{trust._APP}")
+                grant_resp = await client.post(f"/api/security/trusted-apps/{trust._APP}", json={})
                 assert grant_resp.status == 200, await grant_resp.text()
                 with patch(
                     "kiro_crew.dashboard.handlers.security_trusted_apps.get_app",

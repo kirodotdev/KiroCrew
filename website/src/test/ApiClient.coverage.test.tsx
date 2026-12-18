@@ -112,6 +112,12 @@ describe('client transport', () => {
     expect(call(2).body).toEqual({ enabled: false })
   })
 
+  it('trusting a local app with no repository still sends a JSON object body', async () => {
+    await api.trustApp('demo')
+    expect(call().headers['Content-Type']).toBe('application/json')
+    expect(call().body).toEqual({})
+  })
+
   it('uses a distinct adoption route before ordinary tag policy PATCH', async () => {
     await api.adoptChatTag('tag / one', true)
     expect(call()).toMatchObject({

@@ -158,19 +158,16 @@ async def test_repository_grant_never_persists_embedded_clone_credentials(
 @pytest.mark.parametrize(
     "body",
     [
-        None,
+        {},
         {"repository": _REG_ONLY_REPO_ALIAS},
         {"repository": "https://clone.example.test/Owner/different-app"},
     ],
 )
 async def test_repository_grant_requires_matching_consent_proof(
-    home: Path, mock_sel, seeded_registry: str, body: dict[str, str] | None
+    home: Path, mock_sel, seeded_registry: str, body: dict[str, str]
 ):
     async with _client() as client:
-        if body is None:
-            resp = await client.post(f"/api/security/trusted-apps/{_REG_ONLY}")
-        else:
-            resp = await client.post(f"/api/security/trusted-apps/{_REG_ONLY}", json=body)
+        resp = await client.post(f"/api/security/trusted-apps/{_REG_ONLY}", json=body)
 
         assert resp.status == 409
         assert (await resp.json())["code"] == "app_trust_repository_mismatch"
@@ -290,7 +287,7 @@ async def test_unrelated_mutation_never_heals_legacy_unsupported_binding(
 
     async with _client() as client:
         if operation == "grant":
-            response = await client.post(f"/api/security/trusted-apps/{_APP}")
+            response = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         else:
             response = await client.delete(f"/api/security/trusted-apps/{_APP}")
         assert response.status == 200, await response.text()
@@ -374,7 +371,7 @@ async def test_grant_of_a_name_in_neither_registry_nor_installs_404s(
     # runs: a name in neither the index nor the installs is still a 404, so an
     # arbitrary name cannot sit in config waiting for an app to claim it.
     async with _client() as client:
-        resp = await client.post("/api/security/trusted-apps/not-in-any-registry")
+        resp = await client.post("/api/security/trusted-apps/not-in-any-registry", json={})
         assert resp.status == 404
         assert (await resp.json())["code"] == "app_not_installed"
 

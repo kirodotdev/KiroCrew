@@ -4452,6 +4452,9 @@ prefers `gitUrl` for the actual clone. The trust dialog displays
 `POST /api/security/trusted-apps/{name}` freshly resolves the target and requires
 the normalized proof to match before it records that target in
 `agent.apps_trusted_repositories` beside the name in `agent.apps_trusted`.
+Its body is a JSON object read by `read_bounded_json` (a local app sends `{}`),
+so a request with no body, or with a Content-Type that does not declare JSON,
+writes nothing.
 Missing or stale proof for a repository-backed app is refused. A local installed
 app with no repository remains grantable with no proof and records its grant kind
 in `agent.apps_trusted_local`; this prevents a pre-binding name-only grant from

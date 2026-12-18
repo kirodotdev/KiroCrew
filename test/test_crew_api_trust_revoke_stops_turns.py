@@ -55,7 +55,7 @@ async def test_a_trust_revoke_stops_the_grants_turns_after_the_disable(
         patch.object(crew_api_response_cancel, "stop_ended_grant_turns", _sweep),
     ):
         async with _client() as client:
-            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
             assert (await resp.json())["disabled"] is True
@@ -75,7 +75,7 @@ async def test_a_revoke_of_an_app_that_was_off_runs_no_sweep(home: Path, tmp_pat
         patch.object(crew_api_response_cancel, "stop_ended_grant_turns", sweep),
     ):
         async with _client() as client:
-            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
     sweep.assert_not_called()

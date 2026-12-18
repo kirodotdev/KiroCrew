@@ -1142,6 +1142,41 @@ def test_a_base_build_create_card_survives_a_store_reload(tmp_path, first_greeti
         assert loaded["status"] == rec["status"]
 
 
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "proposed"])
+def test_a_base_build_trust_card_survives_a_store_reload(tmp_path, applied):
+    # The base build planned no body for an app with no repository.
+    path = tmp_path / "change_cards.json"
+    store = CardStore(path, clock=Clock(), key=lambda: b"k" * 32)
+    params = catalog.validate_params("trust.app", {"name": "radar"})
+    before = {"trusted": False}
+    preview = catalog.build_preview("trust.app", params, before, {})
+    step = {"method": "POST", "path": "/api/security/trusted-apps/radar", "body": None}
+    preview["apply"] = [step]
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind="trust.app",
+        params=params,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    if applied:
+        store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+        store.record_success(rec, op="apply", index=0, evidence={})
+        undo, reason = catalog.build_undo("trust.app", params, before, [{}], 1, {})
+        store.complete_apply(rec, after={"trusted": True}, undo=undo, undo_reason=reason)
+    asyncio.run(store.flush())
+    again = CardStore(path, clock=Clock(), key=lambda: b"k" * 32)
+    asyncio.run(again.warm())
+    loaded = again.get(rec["id"])
+    assert loaded is not None
+    assert loaded["status"] == rec["status"]
+    # Unrun, it sends the current plan's {}; applied, it keeps the plan it ran with.
+    assert loaded["plan"]["apply"][0]["body"] == (None if applied else {})
+
+
 def test_a_legacy_applied_create_card_survives_a_rebuild_and_keeps_its_undo():
     """Stored before goal records: schedule at step 1, goal in description."""
     rec = _legacy_create_card(CardStore(None, clock=Clock()), applied=True)

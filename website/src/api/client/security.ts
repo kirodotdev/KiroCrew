@@ -645,7 +645,7 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     trustApp: (name: string, repository?: string) =>
       post(
         '/api/security/trusted-apps/' + encodeURIComponent(name),
-        repository ? { repository } : undefined,
+        repository ? { repository } : {},
       ).then(j) as Promise<TrustedAppsData>,
     // Returns the snapshot PLUS `disabled` — revoking trust also disables an app
     // that is currently enabled, so its code stops running immediately.

@@ -199,6 +199,14 @@ def test_a_trust_card_names_the_repository_it_sends():
     assert {"label": "Repository", "after": "github.com/acme/radar"} in preview["changes"]
 
 
+def test_a_trust_card_for_a_local_app_sends_an_empty_json_object():
+    # The grant route reads a declared JSON object, so a card with no repository
+    # to send still sends a body.
+    p = catalog.validate_params("trust.app", {"name": "radar"})
+    preview = catalog.build_preview("trust.app", p, {"trusted": False}, {})
+    assert preview["apply"][0]["body"] == {}
+
+
 def test_a_schedule_card_shows_the_message_in_full():
     message = "Check the build. " * 60
     p = catalog.validate_params(

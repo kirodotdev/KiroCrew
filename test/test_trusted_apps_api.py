@@ -161,11 +161,11 @@ async def test_get_returns_snapshot_shape(home: Path, mock_sel):
 async def test_grant_persists_and_is_idempotent(home: Path, tmp_path: Path, mock_sel):
     _install(tmp_path, _APP)
     async with _client() as client:
-        first = await client.post(f"/api/security/trusted-apps/{_APP}")
+        first = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         assert first.status == 200, await first.text()
         assert (await first.json()) == {"apps": [_APP], "ineffective": [], "allowAll": False}
 
-        second = await client.post(f"/api/security/trusted-apps/{_APP}")
+        second = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         assert second.status == 200, await second.text()
         # Idempotent: no duplicate entry in the response or on disk.
         assert (await second.json())["apps"] == [_APP]
@@ -180,7 +180,7 @@ async def test_grant_persists_and_is_idempotent(home: Path, tmp_path: Path, mock
 @pytest.mark.asyncio
 async def test_grant_of_uninstalled_app_404s_with_code(home: Path, mock_sel):
     async with _client() as client:
-        resp = await client.post("/api/security/trusted-apps/ghost-app")
+        resp = await client.post("/api/security/trusted-apps/ghost-app", json={})
         assert resp.status == 404
         body = await resp.json()
         assert body["code"] == "app_not_installed"
@@ -193,7 +193,7 @@ async def test_grant_of_uninstalled_app_404s_with_code(home: Path, mock_sel):
 @pytest.mark.parametrize("name", ["-leading", "Upper", "has.dot", "has%20space"])
 async def test_grant_invalid_name_400s_with_code(home: Path, mock_sel, name: str):
     async with _client() as client:
-        resp = await client.post(f"/api/security/trusted-apps/{name}")
+        resp = await client.post(f"/api/security/trusted-apps/{name}", json={})
         assert resp.status == 400
         body = await resp.json()
         assert body["code"] == "invalid_app_name"
@@ -201,12 +201,38 @@ async def test_grant_invalid_name_400s_with_code(home: Path, mock_sel, name: str
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kwargs", "status", "code"),
+    [
+        ({}, 400, "invalid_json"),
+        ({"data": "{}", "headers": {"Content-Type": "text/plain"}}, 415, "unsupported_media_type"),
+        (
+            {"data": "a=b", "headers": {"Content-Type": "application/x-www-form-urlencoded"}},
+            415,
+            "unsupported_media_type",
+        ),
+    ],
+)
+async def test_grant_needs_a_json_object_body(
+    home: Path, tmp_path: Path, mock_sel, kwargs: dict[str, Any], status: int, code: str
+):
+    _install(tmp_path, _APP)
+    async with _client() as client:
+        resp = await client.post(f"/api/security/trusted-apps/{_APP}", **kwargs)
+        assert resp.status == status
+        assert (await resp.json())["code"] == code
+    assert build_trusted_apps_snapshot()["apps"] == []
+    assert mock_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
+    assert mock_sel.log_api_access.call_args.kwargs["resources"] == f"{_APP}=invalid_body"
+
+
+@pytest.mark.asyncio
 async def test_grant_preserves_existing_grants(home: Path, tmp_path: Path, mock_sel):
     _install(tmp_path, _APP)
     _install(tmp_path, _OTHER)
     async with _client() as client:
-        await client.post(f"/api/security/trusted-apps/{_APP}")
-        resp = await client.post(f"/api/security/trusted-apps/{_OTHER}")
+        await client.post(f"/api/security/trusted-apps/{_APP}", json={})
+        resp = await client.post(f"/api/security/trusted-apps/{_OTHER}", json={})
         assert (await resp.json())["apps"] == sorted([_APP, _OTHER])
 
 
@@ -217,7 +243,7 @@ async def test_grant_preserves_existing_grants(home: Path, tmp_path: Path, mock_
 async def test_revoke_removes_grant_and_is_idempotent(home: Path, tmp_path: Path, mock_sel):
     _install(tmp_path, _APP)
     async with _client() as client:
-        await client.post(f"/api/security/trusted-apps/{_APP}")
+        await client.post(f"/api/security/trusted-apps/{_APP}", json={})
 
         first = await client.delete(f"/api/security/trusted-apps/{_APP}")
         assert first.status == 200, await first.text()
@@ -251,7 +277,7 @@ async def test_revoke_removes_grant_and_is_idempotent(home: Path, tmp_path: Path
 async def test_revoke_disables_a_currently_enabled_app(home: Path, tmp_path: Path, mock_sel):
     _install(tmp_path, _APP, enabled=True)
     async with _client() as client:
-        await client.post(f"/api/security/trusted-apps/{_APP}")
+        await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
         assert resp.status == 200, await resp.text()
         body = await resp.json()
@@ -273,7 +299,7 @@ async def test_revoke_disables_a_currently_enabled_app(home: Path, tmp_path: Pat
 async def test_revoke_of_disabled_app_reports_not_disabled(home: Path, tmp_path: Path, mock_sel):
     _install(tmp_path, _APP, enabled=False)
     async with _client() as client:
-        await client.post(f"/api/security/trusted-apps/{_APP}")
+        await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
         assert (await resp.json())["disabled"] is False
 
@@ -362,7 +388,7 @@ async def test_grant_admits_only_that_app(home: Path, tmp_path: Path, mock_sel):
     assert app_execution_denied(_OTHER, action="enable") is not None
 
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_APP}", json={})).status == 200
 
     # The grant is narrow: it admits exactly the app named, nothing else.
     assert app_execution_denied(_APP, action="enable") is None
@@ -390,7 +416,7 @@ async def test_grant_admits_only_that_app(home: Path, tmp_path: Path, mock_sel):
 def _drive(client: TestClient, op: str, name: str):
     """Issue one of the three MUTATING trusted-apps requests."""
     if op == "grant":
-        return client.post(f"/api/security/trusted-apps/{name}")
+        return client.post(f"/api/security/trusted-apps/{name}", json={})
     if op == "revoke":
         return client.delete(f"/api/security/trusted-apps/{name}")
     return client.put("/api/security/trusted-apps/allow-all", json={"value": True})
@@ -508,7 +534,7 @@ async def test_revoke_stops_the_backend_process_and_the_beacon(
     )
 
     async with _client() as client:
-        assert (await client.post(f"/api/security/trusted-apps/{_LOOP_APP}")).status == 200
+        assert (await client.post(f"/api/security/trusted-apps/{_LOOP_APP}", json={})).status == 200
 
     loop = asyncio.get_running_loop()
     proc = await loop.run_in_executor(None, appbackend.start_app_backend, _LOOP_APP)
@@ -581,7 +607,7 @@ async def test_revoke_runs_the_full_teardown_in_order(home: Path, tmp_path: Path
     ):
         _install(tmp_path, _APP, enabled=True)
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert (await resp.json())["disabled"] is True
 
@@ -662,7 +688,7 @@ async def test_revoke_fails_when_an_untracked_backend_is_still_listening(
     ):
         _install(tmp_path, _APP, enabled=True)
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 409
             body = await resp.json()
@@ -691,7 +717,7 @@ async def test_revoke_succeeds_when_the_backend_was_merely_dead(
     ):
         _install(tmp_path, _APP, enabled=True)
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
             assert (await resp.json())["disabled"] is True
@@ -746,7 +772,7 @@ async def test_revoke_tears_down_even_when_metadata_says_disabled(
     _install(tmp_path, _APP, enabled=False)
     with patch.object(security, "teardown_app_runtime", _teardown):
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
             # `disabled` still answers "did WE switch it off" — the app was already
@@ -863,7 +889,7 @@ async def test_blanket_off_keeps_explicit_local_grant_running(
 ):
     _install(tmp_path, _APP, enabled=True)
     async with _client() as client:
-        granted = await client.post(f"/api/security/trusted-apps/{_APP}")
+        granted = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
         assert granted.status == 200, await granted.text()
         assert (
             await client.put(
@@ -905,7 +931,7 @@ async def test_revoke_probes_the_port_even_when_the_stop_reported_success(
         patch.object(appteardown, "unstopped_backend_port", _probe),
     ):
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 409
             body = await resp.json()
@@ -995,7 +1021,7 @@ async def test_teardown_deregisters_even_when_the_app_calls_itself_self_managed(
         patch.object(appteardown, "deregister_app", lambda name: dereg.append(name)),
     ):
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
 
@@ -1361,7 +1387,7 @@ async def test_a_failed_shutdown_hook_is_reported_without_blocking_the_revoke(
         patch.object(appteardown, "deregister_app", lambda name: None),
     ):
         async with _client() as client:
-            await client.post(f"/api/security/trusted-apps/{_APP}")
+            await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             # Revocation SUCCEEDS — the permission is withdrawn and the code stopped.
             assert resp.status == 200, await resp.text()
@@ -1398,7 +1424,7 @@ async def test_grant_is_withdrawn_if_the_app_is_uninstalled_mid_write(
     _install(tmp_path, _APP)
     with patch.object(security, "get_app", _get_app_then_vanish):
         async with _client() as client:
-            resp = await client.post(f"/api/security/trusted-apps/{_APP}")
+            resp = await client.post(f"/api/security/trusted-apps/{_APP}", json={})
             assert resp.status == 409
             assert (await resp.json())["code"] == "app_uninstalled_mid_grant"
 
@@ -1485,7 +1511,7 @@ async def test_grant_of_a_builtin_name_409s_and_persists_nothing(
     assert _BUILTIN in builtin_app_names()
 
     async with _client() as client:
-        resp = await client.post(f"/api/security/trusted-apps/{_BUILTIN}")
+        resp = await client.post(f"/api/security/trusted-apps/{_BUILTIN}", json={})
         body = await resp.json()
 
     # POSTCONDITION FIRST: nothing was written — not to the effective set and not
@@ -1513,7 +1539,7 @@ async def test_refused_builtin_grant_is_not_inherited_by_a_later_takeover(
 
     _install(tmp_path, _BUILTIN, enabled=True, builtin=True)
     async with _client() as client:
-        await client.post(f"/api/security/trusted-apps/{_BUILTIN}")
+        await client.post(f"/api/security/trusted-apps/{_BUILTIN}", json={})
 
     # The name is now occupied by a USER-installed app (registry-owned install,
     # so builtin_owns_installed is False and the gate treats it as third party).

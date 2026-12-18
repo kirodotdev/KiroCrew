@@ -430,7 +430,10 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
     # reaches back into sibling handler modules, so importing the helper at
     # module scope from here would close a cycle.
-    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+    from kiro_crew.dashboard.handlers._shared import (
+        read_bounded_json,
+        require_owner_dashboard_request,
+    )
 
     denied = await require_owner_dashboard_request(request, op)
     if denied is not None:
@@ -448,24 +451,14 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
         )
 
     # The repository is a consent proof, not authority: the server resolves the
-    # current target independently below. An empty body keeps local installed
-    # apps (which have no repository binding) compatible, while a malformed
+    # current target independently below. The body is a declared JSON object; a
+    # local installed app (no repository binding) sends ``{}``, and a malformed
     # proof is refused before any config mutation.
-    body: object = {}
-    if request.can_read_body:
-        try:
-            body = await request.json()
-        except Exception:
-            _audit(request, operation=op, outcome="denied", resources=f"{name}=invalid_json")
-            return web.json_response(
-                {
-                    "error": "repository consent proof must be valid JSON",
-                    "code": "invalid_repository_consent",
-                },
-                status=400,
-            )
-    if not isinstance(body, dict):
-        body = {}
+    body, bad_body = await read_bounded_json(request)
+    if bad_body is not None:
+        _audit(request, operation=op, outcome="denied", resources=f"{name}=invalid_body")
+        return bad_body
+    assert body is not None  # read_bounded_json returns (dict, None) on success
     consent_raw = body.get("repository")
     if consent_raw is not None and not isinstance(consent_raw, str):
         _audit(request, operation=op, outcome="denied", resources=f"{name}=bad_repository")

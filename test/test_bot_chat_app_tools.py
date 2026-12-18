@@ -552,7 +552,7 @@ async def test_revoking_trust_in_an_enabled_app_reaches_bot_chats(tmp_path, monk
     trust._install(tmp_path, trust._APP, enabled=True)
     with patch("kiro_crew.dashboard.handlers.security._sel"):
         async with trust._client() as client:
-            await client.post(f"/api/security/trusted-apps/{trust._APP}")
+            await client.post(f"/api/security/trusted-apps/{trust._APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{trust._APP}")
             assert resp.status == 200, await resp.text()
             assert (await resp.json())["disabled"] is True
@@ -914,7 +914,7 @@ async def test_revoking_trust_in_an_app_already_switched_off_still_reaches_bot_c
     trust._install(tmp_path, trust._APP, enabled=False)
     with patch("kiro_crew.dashboard.handlers.security._sel"):
         async with trust._client() as client:
-            await client.post(f"/api/security/trusted-apps/{trust._APP}")
+            await client.post(f"/api/security/trusted-apps/{trust._APP}", json={})
             resp = await client.delete(f"/api/security/trusted-apps/{trust._APP}")
             assert resp.status == 200, await resp.text()
             assert (await resp.json())["disabled"] is False
