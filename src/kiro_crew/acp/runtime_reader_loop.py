@@ -468,7 +468,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
     )
     # The step frames, loaded only for that runtime (main loads no workflow module
     # here). The ends are a tuple: a peer's ``method`` may be a list or an object.
-    _step_start, _step_ends = None, ()
+    _step_start: str | None = None
+    _step_ends: tuple[str, ...] = ()
     if _learns_workflow_steps:
         from kiro_crew.kas_workflows import wire as _wf
 
