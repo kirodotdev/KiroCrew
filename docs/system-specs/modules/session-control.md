@@ -1290,7 +1290,9 @@ record's `mcp_granted` (`selection_of` reads selection plus grants), then writes
 decision, decision time or ask changed, or it is gone, since the grant read it: only this
 grant's names are taken off the record, other grants' stay, no notice is sent, and the
 conductor retries; grants on one item run one at a time, from the item read to the
-notice or the rollback, under a per-item lock), through the record route's
+notice or the rollback, under a per-item lock, and grants on one worker from its record
+write on under a per-worker lock taken after it, so a grant on the worker's earlier item
+never rolls back a name a grant on its next item reported), through the record route's
 one commit-and-record path (`_record_conductor_write`: the board lock and the
 crew-log entry the ledger is rebuilt from, so a rebuild keeps it; refused
 `crew_log_off` with the crew log off, as every ledger write); a failed ledger write,

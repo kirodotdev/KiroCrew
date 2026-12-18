@@ -1191,3 +1191,70 @@ async def test_an_already_granted_answer_stays_true(asks, records, delivered, mo
     assert all(status == 200 for status, _ in out), out
     held = {n for _s, body in out for n in body["already_granted"]}
     assert held <= set(_granted(records)), (out, _granted(records))
+
+
+async def test_a_refused_grant_on_an_old_item_keeps_the_grant_on_the_workers_next_item(
+    records, delivered, monkeypatch
+):
+    """Inside a grant on item A, the conductor closes A (its grants dropped), binds the
+    worker to item B and grants on B. A's refused decide rolls back its own names, and
+    must not take back what B's 200 just named: grants on one worker run one at a time."""
+    _with_github(monkeypatch)
+    watched = _Watched()
+    monkeypatch.setattr(grant, "_WORKER_LOCKS", watched.map(), raising=False)
+    item_a = _open_item()
+    loop = asyncio.get_running_loop()
+    on_b: list[Any] = []
+    real_grant = grant._grant_record
+
+    def gapped(session_key, slot, names, granter):
+        out = real_grant(session_key, slot, names, granter)
+        if on_b:
+            return out
+        wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_a, state="abandoned")
+        grant._clear(session_key, slot)
+        item_b = _open_item()
+        on_b.append(
+            asyncio.run_coroutine_threadsafe(_call({"item_id": item_b, "servers": ["slack"]}), loop)
+        )
+        on_b[0].add_done_callback(lambda _f: watched.note())
+        watched.until(
+            lambda: watched.parked == 1 or on_b[0].done(),
+            "the grant on B parked on the worker or ended",
+        )
+        return out
+
+    monkeypatch.setattr(grant, "_grant_record", gapped)
+
+    status_a, _body_a = await _call({"item_id": item_a, "servers": ["slack"]})
+    status_b, body_b = await asyncio.wrap_future(on_b[0])
+
+    assert status_a == 409, _body_a
+    assert status_b == 200 and "slack" in body_b["servers_added"] + body_b["already_granted"]
+    assert _granted(records) == ("slack",), (body_b, _granted(records))
+
+
+async def test_a_grant_cancelled_while_it_holds_the_locks_frees_them(records, monkeypatch):
+    _with_github(monkeypatch)
+    entered = asyncio.Event()
+    told: list[str] = []
+
+    async def deliver(state, slot, session_key, backend, notice, *, reload_row):
+        told.append(notice)
+        if len(told) == 1:
+            entered.set()
+            await asyncio.Event().wait()  # held here until cancelled
+        return grant.NOW
+
+    monkeypatch.setattr(grant, "deliver", deliver)
+    item_id = _open_item()
+    first = asyncio.create_task(_call({"item_id": item_id, "servers": ["slack"]}))
+    await entered.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+    status, body = await asyncio.wait_for(
+        _call({"item_id": item_id, "servers": ["puppeteer"]}), timeout=30
+    )
+    assert status == 200 and body["servers_added"] == ["puppeteer"], body
