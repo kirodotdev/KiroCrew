@@ -114,11 +114,14 @@ async def _batch_record(
 
     async def no_ask() -> web.Response | None:  # under the board lock: a decide clears an ask
         item_id = str(cleaned.get("item_id"))
-        try:  # strict: an unreadable item is never read as one with no ask
+        here = lambda: work_ledger.item_path(key, item_id).exists()  # noqa: E731
+        with contextlib.suppress(OSError):  # strict; a present file read as None is torn
             item = await asyncio.to_thread(work_ledger.read_work_item, key, item_id, strict=True)
-        except OSError:
-            return routes._refuse_503("item_unreadable", "its item could not be read; not decided")
-        return routes._refuse_409("item_asked", "it has an open ask") if item and item.ask else None
+            if item is not None and item.ask:
+                return routes._refuse_409("item_asked", "it has an open ask")
+            if item is not None or not await asyncio.to_thread(here):  # absent: unknown_item
+                return None
+        return routes._refuse_503("item_unreadable", "its item could not be read; not decided")
 
     if refusal is None:
         assert unit is not None
@@ -431,9 +434,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "") if status == 200 else ""
         landed = await asyncio.to_thread(_landed, key, minted[index]) if not item_id else True
-        if landed is None:  # not known: its spec stays stored, as when nothing was read
+        if landed is None:  # not known: its spec stays stored, and it is not "not created"
             unknown[minted[index]] = spec
-            payload["error"] = f"{payload.get('error') or status}; its create could not be read"
+            continue
         if not landed:
             not_created.append(
                 {
@@ -475,6 +478,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "starting": len(created),
             "not_created": not_created[:50],
             "not_created_total": len(not_created),
+            "not_known": list(unknown),  # created or not could not be read; spec kept
         }
     )
 
