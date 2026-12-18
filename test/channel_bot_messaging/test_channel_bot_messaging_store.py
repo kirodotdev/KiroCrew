@@ -19,7 +19,6 @@ from kirocrew_channel_bot_messaging.feed import (
     MEMBER_CHANGED,
     MESSAGE_POSTED,
     PAGE,
-    PREVIEW_MAX,
     REACTION_ADDED,
     TYPED_NAMES,
     Feed,
@@ -158,7 +157,8 @@ def test_two_processes_can_open_and_write_the_same_file(store: Store, tmp_path: 
 def test_feed_events_follow_sep_3415_and_skip_the_bot_itself(store: Store) -> None:
     s = store
     mine = _post(s, "momo")
-    theirs = _post(s, "zezhen", "word " * (PREVIEW_MAX // 5 + 2))
+    long_text = "word " * 2_000
+    theirs = _post(s, "zezhen", long_text)
     s.append("c1", "reaction.added", "zezhen", {"message_id": mine, "emoji": "tada"})
     feed = Feed(s, "acct")
     evs, last = feed.visible("momo", 0, TYPED_NAMES, False)
@@ -170,7 +170,8 @@ def test_feed_events_follow_sep_3415_and_skip_the_bot_itself(store: Store) -> No
     assert posted["eventId"] == f"bot-messaging:acct:{theirs}"
     d = posted["data"]
     assert (d["user_id"], d["sender_kind"], d["message_id"]) == ("zezhen", "person", str(theirs))
-    assert len(d["text"]) == PREVIEW_MAX and d["truncated"] == "true"
+    # Whole: the host scrubs it all before it cuts what the Bot reads.
+    assert d["text"] == long_text and "truncated" not in d
     assert all(isinstance(v, str) for e in evs for v in e["data"].values())
     assert by_name[REACTION_ADDED]["data"]["message_id"] == str(mine)
 

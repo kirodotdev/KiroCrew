@@ -2,8 +2,9 @@
 
 Each occurrence is ``{eventId, name, timestamp, data}`` plus ``cursor`` (the row's
 ``seq``, which the Slack server's tool shape and Kiro Crew's events shim carry
-per event). ``data`` is flat strings and kept small: who, where, which message,
-and a short preview; the bot reads the whole message with ``read_history``.
+per event). ``data`` is flat strings: who, where, which message, and its text,
+whole; the host scrubs it and gives the Bot the start, and the bot reads the
+whole message with ``read_history``.
 
 Names:
 
@@ -48,23 +49,8 @@ MAX_TIMEOUT_MS = 60_000
 PAGE = 50
 #: Rows read from the store per step while looking for visible events.
 SCAN = 500
-#: A message's text in an event is cut to this; read_history has it whole.
-PREVIEW_MAX = 500
 #: How often a waiting poll re-reads the store, for rows another process wrote.
 TICK_S = 0.25
-
-
-def preview(text: str) -> str:
-    """*text* cut to :data:`PREVIEW_MAX` at the end of a whole word.
-
-    The host scrubs credentials from what an event carries, and a scrubber finds
-    a token only whole, so the cut never splits one: a word that crosses the
-    limit is left out, and a first word that does is too (the preview is empty).
-    """
-    if len(text) <= PREVIEW_MAX:
-        return text
-    cut = text[:PREVIEW_MAX]
-    return cut if text[PREVIEW_MAX].isspace() else re.sub(r"\S+\Z", "", cut)
 
 
 #: The Stop presses the host's shim asks for while a message is held. Bot
@@ -135,8 +121,10 @@ class Feed:
                 message_id=str(row.seq),
                 thread_id=str(d.get("thread") or ""),
                 sender_kind=self.store.member_kind(row.channel, row.by, row.seq) or "",
-                text=preview(text),
-                truncated="true" if len(text) > PREVIEW_MAX else "false",
+                # Whole (a message is at most common.MAX_TEXT): only the host polls
+                # events, and it scrubs the whole text before it cuts the preview a
+                # Bot reads, so no cut ever splits a credential from its label.
+                text=text,
                 is_mention="true" if mentioned else "false",
             )
         elif row.type == "reaction.added":

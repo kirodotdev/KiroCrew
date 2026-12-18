@@ -1712,13 +1712,12 @@ def test_a_message_the_feed_cut_short_tells_the_bot_to_read_the_rest() -> None:
             "message_id": "1",
             "user_id": "rusty",
             "sender_kind": "bot",
-            "text": "x" * 500,
-            "truncated": "true",
+            "text": "x" * (bot_messaging.EVENT_TEXT_MAX + 1),
         }
     }
     text = bot_messaging.event_text("bot-messaging", event)
     assert text.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
-    whole = {"data": {**event["data"], "truncated": "false"}}
+    whole = {"data": {**event["data"], "text": "x" * bot_messaging.EVENT_TEXT_MAX}}
     assert bot_messaging.TRUNCATED_NOTE not in bot_messaging.event_text("bot-messaging", whole)
 
 
@@ -1894,36 +1893,30 @@ def test_no_sender_can_forge_the_owner_lead(tmp_path: Path) -> None:
         bot_messaging.set_running(None)
 
 
-def test_the_owner_post_digest_covers_what_the_event_carries() -> None:
-    from kirocrew_channel_bot_messaging.feed import PREVIEW_MAX, preview
-
-    assert bot_messaging.EVENT_TEXT_MAX == PREVIEW_MAX
-    for text in ("short", "a " * 300, "word " * 99 + "crossing" * 9, "x" * 600, "ab" * 250):
-        assert bot_messaging._preview(text) == preview(text)
-
-
-def test_a_token_across_the_preview_cut_reaches_the_bot_scrubbed() -> None:
+def test_a_credential_across_the_cut_reaches_the_bot_scrubbed() -> None:
     from kiro_crew.testing.synthetic_credentials import github_classic
-    from kirocrew_channel_bot_messaging.feed import PREVIEW_MAX, preview
 
     token = github_classic()
-    # The token starts 10 characters before the cut: a plain slice keeps a part
-    # the scrubber cannot recognise as a token.
-    text = "x " * ((PREVIEW_MAX - 10) // 2) + token + " and the rest"
-    event = {
-        "data": {
-            "kind": "message",
-            "conversation_id": "c",
-            "message_id": "1",
-            "user_id": "rusty",
-            "sender_kind": "bot",
-            "text": preview(text),
-            "truncated": "true",
+    lead = "x " * ((bot_messaging.EVENT_TEXT_MAX - 10) // 2)
+    for secret, text in (
+        (token, lead + token + " and the rest"),
+        # A quoted value with spaces on a config line: cut before the scrub, the
+        # value loses its closing quote and the scrub sees no assignment.
+        ("Velvet", "x " * 238 + 'x\npassword: "Velvet Otter Nineteen Copper"\nmore'),
+    ):
+        event = {
+            "data": {
+                "kind": "message",
+                "conversation_id": "c",
+                "message_id": "1",
+                "user_id": "rusty",
+                "sender_kind": "bot",
+                "text": text,
+            }
         }
-    }
-    line = bot_messaging.event_text("bot-messaging", event)
-    assert token[:10] not in line
-    assert line.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
+        line = bot_messaging.event_text("bot-messaging", event)
+        assert secret[:10] not in line, line[-80:]
+        assert line.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
 
 
 def test_no_bot_takes_the_owner_s_id(monkeypatch: pytest.MonkeyPatch) -> None:

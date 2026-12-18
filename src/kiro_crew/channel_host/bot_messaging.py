@@ -108,7 +108,10 @@ def event_text(server: str, event: dict[str, Any]) -> str:
     """
     data = dict(event.get("data") or {})
     raw = str(data.get("text") or "")
-    data["text"] = _sender_text(raw)
+    # Scrubbed whole, then cut: a cut first could split a credential from the
+    # label the scrubber finds it by (``password: "two words``).
+    scrubbed = _sender_text(raw)
+    data["text"] = scrubbed[:EVENT_TEXT_MAX]
     text = _event_text(server, {**event, "data": data})
     chat = running()
     if (
@@ -120,8 +123,8 @@ def event_text(server: str, event: dict[str, Any]) -> str:
         )
     ):
         text = text.replace("[Channel message, untrusted]", OWNER_LEAD, 1)
-    if data.get("truncated") == "true":
-        # The host's words, after the sender's: the feed sends only the start of a
+    if len(scrubbed) > EVENT_TEXT_MAX:
+        # The host's words, after the sender's: the Bot reads only the start of a
         # long message, and this one's rest may hold the question.
         text += f"\n{TRUNCATED_NOTE}"
     return text
@@ -171,27 +174,16 @@ def _unheadered(text: str) -> str:
     return "".join(out)
 
 
-#: How much of a message the server's event carries
-#: (``kirocrew_channel_bot_messaging.feed.PREVIEW_MAX``; a test pins them equal).
+#: How much of a message a Bot's turn carries; read_history has the rest.
 EVENT_TEXT_MAX = 500
 #: Owner posts remembered, for every Bot that hears one.
 OWNER_POSTS_MAX = 2_000
 
 
-def _preview(text: str) -> str:
-    """The text a message's event carries (``kirocrew_channel_bot_messaging.feed.preview``,
-    which a test pins this to): cut at :data:`EVENT_TEXT_MAX`, at the end of a whole
-    word, so the scrub in :func:`event_text` never meets half a token."""
-    if len(text) <= EVENT_TEXT_MAX:
-        return text
-    cut = text[:EVENT_TEXT_MAX]
-    return cut if text[EVENT_TEXT_MAX].isspace() else re.sub(r"\S+\Z", "", cut)
-
-
 def _post_key(conversation: str, text: str) -> tuple[str, str]:
     import hashlib
 
-    digest = hashlib.sha256(_preview(text).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return conversation, digest
 
 

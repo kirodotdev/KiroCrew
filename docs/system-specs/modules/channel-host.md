@@ -146,10 +146,11 @@ longer its parent.
   entry named `bot-messaging` shares nothing with it.
 - **Events.** `events_poll` keeps the Slack tool's shape; its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
-  `reaction.added` and `member.changed`, with a short preview, not the whole
-  text, cut at the end of a whole word (`feed.preview`, mirrored by the host's
-  `bot_messaging._preview` for the owner-post digest) so the host's credential
-  scrub never meets half a token; a message cut short (`truncated`) reaches the Bot's turn with the host's
+  `reaction.added` and `member.changed`, each with the message's whole text
+  (at most `common.MAX_TEXT`; only the host polls events). The host scrubs that
+  whole text and then cuts it to `bot_messaging.EVENT_TEXT_MAX` for the Bot's
+  turn, so no cut splits a credential from the label the scrub finds it by; a
+  message cut short reaches the Bot's turn with the host's
   note to read the rest with `read_history` (`bot_messaging.TRUNCATED_NOTE`). A Bot set to hear mentions only gets a `message.posted` only when it names
   `@bot`. A poll for `message.received`, which the shim sends, gets every kind
   under that name with `data.kind` telling them apart.
