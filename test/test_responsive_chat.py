@@ -536,15 +536,20 @@ def test_recovery_guidance_is_bounded_scrubbed_and_not_user_speech():
 
 
 def test_guidance_keeps_answer_early_and_forbids_restating_it_after_tools():
-    """The first sentence still comes early; a turn that calls a tool opens
-    with a one-line acknowledgement, and text after the tools adds only what
-    is new when the first reply already answered."""
+    """The first sentence still comes early; when a tool will check the answer
+    it names only the check and the answer comes once, after the tools; a tool
+    that asks for no text first keeps that rule; and text after the tools never
+    restates an answer but still closes the turn."""
     text = " ".join(rc.RESPONSE_GUIDANCE.split())
     assert "write your first sentence to them within your first few lines of thought" in text
-    assert "acknowledge their message in one line when it needs work or a tool call follows" in text
     assert (
-        "When your first reply already gave the answer, the text after those tools adds "
-        "only what they showed is new or changed, or nothing; it does not restate the answer."
+        "If a tool will check or find the answer this turn, the first sentence says only "
+        "what you will check, not the answer; give the answer once, after the tools."
+    ) in text
+    assert "A tool whose own instructions ask for no text before it keeps that rule." in text
+    assert (
+        "After tools, do not restate an answer you already gave; add only what is new, "
+        "or one short line saying the check changed nothing."
     ) in text
 
 
