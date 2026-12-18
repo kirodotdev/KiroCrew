@@ -266,10 +266,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
         onScrollerElement={bindScroller}
         onScroll={handleScroll}
         virt={virt}
-        loadingOlder={earlier?.loading ?? false}
-        // The bar carries its own busy state; the header-pinned overlay
-        // belongs to the page's overlay header, which these hosts do not have.
-        spinnerNearTop={false}
+        // The bar carries its own busy state.
         headerSpacer={false}
         announcement={announcement}
         scrollerStyle={scrollerStyle}
