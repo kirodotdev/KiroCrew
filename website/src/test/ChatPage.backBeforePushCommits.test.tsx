@@ -28,6 +28,7 @@ import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
 const framed = vi.hoisted(() => ({ value: false }))
+const ownTabs = vi.hoisted(() => ({ value: false }))
 vi.mock('../utils/sessionUrlHistory', async importOriginal => ({
   ...await importOriginal<typeof import('../utils/sessionUrlHistory')>(),
   isTopLevelDocument: () => !framed.value,
@@ -48,7 +49,7 @@ vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
 vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () => null, McpInfoButton: () => null, UserMessage: () => null, CronAckBar: () => null, NotificationItem: () => null, PinnedPrompt: () => null }))
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
-vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact' }), CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
+vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact', sidebarClickOpensTab: ownTabs.value }), CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: null }) }))
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
@@ -194,11 +195,12 @@ async function openOrigin() {
 beforeEach(() => {
   localStorage.clear()
   committedPath = ''
+  ownTabs.value = false
   _resetRouteHistoryPositionForTest()
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
+  vi.mocked(api.resumeChatSlot).mockReset().mockResolvedValue({} as never)
 })
 
-  vi.mocked(api.resumeChatSlot).mockReset().mockResolvedValue({} as never)
 afterEach(() => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -392,6 +394,31 @@ describe('one Back entry per session open, none per close', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
     expect(liveSid()).toBe(ORIGIN.key)
     expect(push).not.toHaveBeenCalled()
+  })
+
+  it('steps Back on a tab close after an older session opened whose navigate committed before its resume', async () => {
+    const OLD = slot('chat-9-900', 'Older')
+    ownTabs.value = true
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key]))
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+
+    await act(async () => {
+      void store.dispatch(resumeFromHistory({ ...OLD, opensTab: true }))
+      router.history.push('/chat')
+    })
+    await waitFor(() => expect(committedPath).toBe('/chat'))
+    await act(async () => { answer({ ok: true, key: OLD.key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) })
+    await act(async () => { store.dispatch(sseSlots([ORIGIN, OLD, NEW, THIRD])) })
+    await waitFor(() => expect(liveSid()).toBe(OLD.key))
+    expect(idx()).toBe(1)
+
+    await act(async () => { (await screen.findByLabelText('Close tab Older')).click() })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
   })
 
   it('replaces instead of stepping Back in a framed document, whose Back is its parent\'s', async () => {

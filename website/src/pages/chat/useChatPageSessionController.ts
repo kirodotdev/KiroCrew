@@ -336,6 +336,12 @@ export function useChatPageSessionController({
   /** The entry a close stepped Back off, held until the pop commits so a re-run
    *  standing on it does not step Back a second time. */
   const steppedBackFromKeyRef = useRef<string | null>(null)
+  /** The committed entry the sync effect last ran on: its key, the session it
+   *  names, and the session the entry under it names when this mount rendered
+   *  that entry too (a push sits on it; a replace keeps what was under it). It
+   *  stands in for the record (`liveSessionBelow`) an entry pushed by a caller
+   *  lacks when the router commits it before this writer names a session in it. */
+  const renderedEntryRef = useRef<{ key: string; sid: string | null; below: string | null } | null>(null)
   /**
    * The sync effect's last URL write while the router has not committed it.
    *
@@ -1120,6 +1126,16 @@ export function useChatPageSessionController({
     // A run still standing on the entry our last write left is a re-run before
     // that write committed, not the landing.
     if (inFlightWriteRef.current && inFlightWriteRef.current.fromKey !== locationKey) inFlightWriteRef.current = null
+    if (renderedEntryRef.current?.key !== locationKey) {
+      const prev = renderedEntryRef.current
+      const below = !prev ? null : navigationType === 'PUSH' ? prev.sid : navigationType === 'REPLACE' ? prev.below : null
+      const rendered = searchParamsRef.current
+      renderedEntryRef.current = { key: locationKey, sid: rendered.get('sid') || rendered.get('slot'), below }
+    }
+    // The session under the entry the browser stands on: its own record, else
+    // what this mount saw under it when that entry is the rendered one.
+    const entryBelow = () => liveSessionBelow()
+      ?? (renderedEntryRef.current?.key === liveHistoryKey() ? renderedEntryRef.current.below : null)
     const inFlight = inFlightWriteRef.current
     if (pushedEntryPending.current && !inFlight) {
       pushedEntryPending.current = false
@@ -1193,7 +1209,7 @@ export function useChatPageSessionController({
       if (inFlight.url === url) return
       if (inFlight.sid === activeSlot) {
         inFlight.url = url
-        navigate(url, { replace: true, state: sessionEntryState(liveSessionBelow()) })
+        navigate(url, { replace: true, state: sessionEntryState(entryBelow()) })
         return
       }
     } else if (sp.get('sid') === activeSlot && locationPathname === expectedPath) return
@@ -1249,14 +1265,14 @@ export function useChatPageSessionController({
     // replacing would leave two entries for one session and the next Back would
     // do nothing, so step Back onto that entry instead. Only a top-level
     // document does (see `isTopLevelDocument`), and only onto an entry it wrote
-    // itself (see `liveSessionBelow`).
+    // or rendered itself (see `entryBelow`).
     // shortcut: the record is written with this entry, and the browser shows no
     // other entry's state, so an entry under it that a close later rewrote in
     // place still reads as the session recorded here, and a close landing on
     // what it now names replaces. Upgrade if that case is reported in practice.
     // An uncommitted write already stands on the entry it wrote, with its record,
     // so the live entry is the one to read either way.
-    const below = isTopLevelDocument() ? liveSessionBelow() : null
+    const below = isTopLevelDocument() ? entryBelow() : null
     if (!isSessionSwitch && !!current && current !== activeSlot && below === activeSlot) {
       if (inFlight) {
         // The step leaves our write's entry as the Forward target before the
@@ -1300,7 +1316,7 @@ export function useChatPageSessionController({
       pushedEntryPending.current = true
     }
     inFlightWriteRef.current = { fromKey: locationKey, url, sid: activeSlot, pushed: newEntry }
-    navigate(url, { replace, state: sessionEntryState(newEntry ? current : liveSessionBelow()) })
+    navigate(url, { replace, state: sessionEntryState(newEntry ? current : entryBelow()) })
     // `locationKey` and not just `locationPathname`: consuming the mobile
     // drawer's history entry lands on a DIFFERENT entry whose pathname is
     // IDENTICAL (the entry was a duplicate), so pathname alone reports no change
@@ -1310,7 +1326,7 @@ export function useChatPageSessionController({
     // POPs are still funnelled through the `popInFlightRef` bail above, so this
     // adds a re-check, not a new writer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSlot, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, navigate, basePath, locationPathname, locationKey, embedded, noUrlSync, isMobile, popout, openPending])
+  }, [activeSlot, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, navigate, basePath, locationPathname, locationKey, navigationType, embedded, noUrlSync, isMobile, popout, openPending])
 
   // Re-fetch slot messages on mount (handles nav away + back).
   // Skip when newSession=1 — createSlot in send() will set the active slot;
