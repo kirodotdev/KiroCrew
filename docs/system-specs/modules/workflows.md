@@ -167,7 +167,13 @@ Semantics, from `runner._RunContext.agent`:
   never a warm pool worker. A named `session=` keeps the servers its first call
   set: a later call that names none reuses that record, and one with another list
   is refused `mcp_servers_fixed`, naming the session. A later list is compared with the
-  first call's selection, not checked again in the later call's `cwd`. The turn's own re-bind (`prepare` without
+  first call's selection, not checked again in the later call's `cwd`. Limit: when the
+  named session's process has died and a later call from another `cwd` builds it again,
+  the new session reads that dir's spec, and a named server that dir does not declare,
+  or mutes, is not in it. It fails toward fewer tools, never more: the record's selection
+  still switches off every server it does not name (`worker_mcp_selection.narrowed_spec`).
+  The step author sees no refusal and no note; the call runs, and the model has no tools
+  from that server. The turn's own re-bind (`prepare` without
   `step_agent`, which `WorkflowScope.prompt` runs after every step's prepare) keeps
   whatever record of the run's store the session already holds, a named agent's
   narrowed step included, so it never replaces a step's record with the run's; and a step that declares no server has
