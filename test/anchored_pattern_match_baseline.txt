@@ -145,7 +145,6 @@
  5 tool_call_title_shell_parse.py
  1 transcribe_ffmpeg.py
  1 transcribe_local.py
- 1 validation_parts/artifact_schemas.py
  2 voice_reply.py
  1 whatsapp/renderer.py
  5 widget_parse.py
