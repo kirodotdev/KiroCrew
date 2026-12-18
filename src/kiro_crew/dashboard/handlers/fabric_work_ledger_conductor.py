@@ -113,7 +113,11 @@ async def _batch_record(
         refusal = await routes._refuse_if_dirty(key, key, operation)
 
     async def no_ask() -> web.Response | None:  # under the board lock: a decide clears an ask
-        item = await asyncio.to_thread(work_ledger.read_work_item, key, str(cleaned.get("item_id")))
+        item_id = str(cleaned.get("item_id"))
+        try:  # strict: an unreadable item is never read as one with no ask
+            item = await asyncio.to_thread(work_ledger.read_work_item, key, item_id, strict=True)
+        except OSError:
+            return routes._refuse_503("item_unreadable", "its item could not be read; not decided")
         return routes._refuse_409("item_asked", "it has an open ask") if item and item.ask else None
 
     if refusal is None:
@@ -284,9 +288,9 @@ async def retry_unbound_as(
     return len(retry), len(queued)
 
 
-def batch_item_unstarted(key: str, item_id: str) -> bool:
+def batch_item_unstarted(key: str, item_id: str, *, strict: bool = False) -> bool:
     """Whether *item_id* on *key*'s board is open with no worker: one item read. BLOCKING."""
-    item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id)
+    item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id, strict=strict)
     return (
         item is not None
         and not item.is_terminal
@@ -298,7 +302,7 @@ def batch_item_unstarted(key: str, item_id: str) -> bool:
 def batch_item_bound_to(key: str, item_id: str, worker: str) -> bool | None:
     """Whether *item_id* is bound to *worker*; ``None`` when it cannot be read. BLOCKING."""
     try:
-        item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id)
+        item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id, strict=True)
     except (WorkLedgerError, OSError):
         return None
     return item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
@@ -307,7 +311,7 @@ def batch_item_bound_to(key: str, item_id: str, worker: str) -> bool | None:
 def _landed(key: str, item_id: str) -> bool | None:
     """Whether a create of *item_id* landed; ``None`` when it cannot be read. BLOCKING."""
     try:
-        return batch_item_unstarted(key, item_id)
+        return batch_item_unstarted(key, item_id, strict=True)
     except (WorkLedgerError, OSError):
         return None
 
