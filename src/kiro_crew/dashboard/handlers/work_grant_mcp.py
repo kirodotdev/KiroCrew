@@ -303,13 +303,23 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
         try:  # check and write in one step under the board lock a close or a bind holds
             async with routes._board_lock(key):
+                if (dirty := await routes._refuse_if_dirty(key, key, OPERATION)) is not None:
+                    return dirty  # as main refuses every write on a dirty board
                 now = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
                 if now is None or now.is_terminal or now.worker_session_key != session_owner:
                     routes._audit(key, OPERATION, "denied", resources=item_id, error=ITEM_CHANGED)
                     return routes._refuse_409(ITEM_CHANGED, f"Nothing was granted: {CHANGED}")
+
+                async def write() -> Any:  # the ``ok`` row lands with the names it audits
+                    out = await asyncio.to_thread(_grant_record, session_key, slot, names, granter)
+                    granted = f"{item_id} {','.join(out[2])} {reason}".strip()
+                    if out[2]:
+                        routes._audit(key, OPERATION, "ok", resources=granted)
+                    return out
+
                 # Drained as main drains a board-lock write: a cancel waits for it to land.
                 _before, _after, added, held, backend = await routes._drain_before_cancelling(
-                    asyncio.to_thread(_grant_record, session_key, slot, names, granter)
+                    write()
                 )
         except sel.SelectionRefused as exc:
             routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
@@ -339,9 +349,6 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 "the grant stands and reaches the worker at its next start; the notice was "
                 "not delivered, so tell the worker yourself if it is waiting"
             )
-        routes._audit(
-            key, OPERATION, "ok", resources=f"{item_id} {','.join(added)} {reason}".strip()
-        )
         note = "; ".join(n for n in (note, await _answer(state, key, item, added)) if n)
         return web.json_response(
             {

@@ -37,7 +37,7 @@ from kiro_crew.dashboard.handlers import work_grant_mcp as grant
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "delivered")
 
-_WAIT = 10.0
+_WAIT = 30.0  # D1: a ceiling only names a hang, never decides pass or fail
 
 
 class _Gate:
@@ -394,3 +394,62 @@ async def test_a_cancel_during_the_in_lock_read_writes_nothing(recs, monkeypatch
     body = {"action": "close", "item_id": item_id, "state": "abandoned"}
     assert (await asyncio.wait_for(_record_route(monkeypatch, body), _WAIT)).status == 200
     assert recs.by_key[WORKER_KEY].mcp_granted == ()
+
+
+@pytest.mark.asyncio
+async def test_a_dirty_board_refuses_the_grant_and_writes_nothing(recs):
+    """L1 (r35b5 check): under the board lock, a board flagged dirty is refused as main
+    refuses every write on it, before the record write."""
+    item_id = _open_item()
+    wl.mark_cache_dirty(CONDUCTOR, "test")
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (409, wl.CODE_CACHE_DIRTY), body
+    assert recs.by_key[WORKER_KEY].mcp_granted == ()
+
+
+def _audits(monkeypatch) -> list[tuple]:
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+
+    rows: list[tuple] = []
+    monkeypatch.setattr(routes, "_audit", lambda *a, **k: rows.append((*a, k)))
+    return rows
+
+
+def _ok_rows(rows: list[tuple]) -> list[tuple]:
+    """The grant's own ``ok`` rows (the answer's decide audits ``decide <item>`` apart)."""
+    grants = [r for r in rows if r[1:3] == (grant.OPERATION, "ok")]
+    return [r for r in grants if not r[3].get("resources", "").startswith("decide ")]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_write_still_audits_the_grant(recs, monkeypatch):
+    """L4 (r35b5 check): the ``ok`` row lands with the record write, so a cancel that
+    the drain lets finish the write cannot skip it; a normal grant writes one row."""
+    _with_github(monkeypatch)
+    rows = _audits(monkeypatch)
+    item_id = _open_item()
+    assert (await _call({"item_id": item_id, "servers": ["github"]}))[0] == 200
+    assert len(_ok_rows(rows)) == 1, rows
+    rows.clear()
+    gate, real = _Gate(), grant._grant_record
+
+    def held(*a: Any, **k: Any):
+        gate.hold()
+        try:
+            return real(*a, **k)
+        finally:
+            gate.leave()
+
+    monkeypatch.setattr(grant, "_grant_record", held)
+    task = asyncio.ensure_future(_call({"item_id": item_id, "servers": ["slack"]}))
+    await gate.reached()
+    task.cancel()
+    gate.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, _WAIT)
+    await gate.gone()
+
+    assert "slack" in recs.by_key[WORKER_KEY].mcp_granted
+    assert [r[3] for r in _ok_rows(rows)] == [{"resources": f"{item_id} slack"}], rows

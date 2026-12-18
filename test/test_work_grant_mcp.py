@@ -1117,7 +1117,6 @@ def _no_unit(mp: pytest.MonkeyPatch) -> None:
     [
         (lambda mp: mp.setattr(routes.crew_log_emit, "enabled", lambda: False), "crew_log_off"),
         (_no_unit, "crew_log_unit_unknown"),
-        (lambda mp: wl.mark_cache_dirty(CONDUCTOR, "test"), wl.CODE_CACHE_DIRTY),
         (
             lambda mp: mp.setattr(routes.crew_log_emit, "work_entry_fits", lambda data: False),
             "work_item_too_large",

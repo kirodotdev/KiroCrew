@@ -1305,6 +1305,18 @@ answer (a refusal, a cancel or a crash between the record write and the answer) 
 the worker's question open, and the conductor answers it with its own `decide`; a
 repeat grant call for names already held answers `already_granted` and writes nothing,
 so it never answers a question the worker asked since.
+A board flagged dirty is refused (`cache_dirty`) under the board lock before the
+record write, as every write on it is, and nothing is written. The grant's `ok` audit
+row is written with the record write, in the same drained step, so a cancel that lets
+the write land does not skip it.
+Limit: a question the worker reports while a grant's record write or notice is still
+in flight can read answered by that grant's answer `decide`, because the answer's check
+compares the item's decision, decision time and worker, not its reports.
+Limit: a `spawn_continue(mcp_servers=)` cancelled while its grant is being written keeps
+the added servers on the run's record (the cancel skips the put-back); they stay for
+the rest of the conversation, as a granted continue's names do, until `spawn_release`
+or prune ends it (`continue_mcp_grant` module doc), and every name is one the parent's
+own set gives.
 Delivery is at a turn boundary: KAS marks the provider
 (`mark_mcp_config_changed`, applied by `apply_pending_mcp_reinjection` at the next
 turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. A
