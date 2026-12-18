@@ -234,9 +234,7 @@ class TestHostsFileWarmUp:
         assert _denied_by("ssh farbox uptime") is None
         assert _denied_by("ssh loopalias uptime") == self._RULE
 
-    def test_the_startup_warm_off_linux_caches_a_large_file_without_the_worker(
-        self, monkeypatch
-    ):
+    def test_the_startup_warm_off_linux_caches_a_large_file_without_the_worker(self, monkeypatch):
         # Off Linux the startup warm starts no own-host worker (its DNS lookups
         # raise the macOS Local Network prompt), but it still parses a file over
         # the in-call cap against the seed, so the first dotless ssh on the loop
