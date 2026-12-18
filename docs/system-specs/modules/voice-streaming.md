@@ -23,6 +23,19 @@ platform whose engine binary is missing; Linux is the common case — a stock
 Ubuntu Desktop ships the espeak-ng library and data but not the CLI — and that is
 reported as unavailable rather than papered over.
 
+Windows answers `None` too when Windows PowerShell runs in Constrained Language
+Mode, the mode an AppLocker or WDAC policy imposes: both SAPI scripts need
+`Add-Type` and `New-Object`, which that mode refuses, so the engine would be
+reported and then fail every call. `powershell_language_mode.full_language()`
+asks PowerShell for `$ExecutionContext.SessionState.LanguageMode` once per process
+(the headless desktop update's overnight check asks the same probe); a printed mode
+other than `FullLanguage` means no engine, so the dashboard's synthesis answers
+`voice_unavailable`. A manual Read aloud that allowed a client fallback is then
+spoken by the webview's own engine when client speech is available; any other
+request shows the failure notice. A probe that cannot run leaves the engine
+reported. The probe is a process start, so it sits behind the same worker-thread
+offload as the stats below.
+
 Resolution is a handful of directory stats, and a stat is not bounded: a fixed
 directory on a stalled network or fuse mount blocks, and one loop serves every
 session plus its heartbeats. So EVERY async path that reaches it offloads to a
@@ -50,7 +63,9 @@ Two properties are load-bearing:
   provider skips it — each parses text it did not author. That entry point is
   chosen over a bare `wrap_argv` because it returns BOTH layers, the OS-level
   wrap and a credential-scrubbed environment, and the child is spawned with that
-  `env`. The distinction is load-bearing rather than stylistic: on a host with no
+  `env` (on Windows minus `PSModulePath`: the engine there is Windows PowerShell
+  5.1, see `windows_powershell_env` in platform-compat.md). The distinction is
+  load-bearing rather than stylistic: on a host with no
   sandbox backend the wrap is inert, so the env scrub is the only control that
   still applies, and a TTS child has no use for the gateway's credentials on any
   platform. macOS and Linux confine normally (`say` was
@@ -549,6 +564,11 @@ speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
 removes option markers, emoji, formatting markers, and diff hunk headers. The
 thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+`text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
+sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+most Polly accepts in one request, tags included. A reply of short lines can pass
+that once each line break becomes a break tag; it is then cut at the latest
+earlier sentence end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its

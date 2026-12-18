@@ -3,8 +3,9 @@
 An app credential from local authorization carries ``local-grant:<grant id>`` as its
 request's app (``crew_api_auth``). A session whose owner is that claim is the grant's:
 the app wrote its prompts. A turn on it is started as a Dashboard card's turn is
-(``_ChatTurn._card_origin``), so it takes no auto-approval, and its session is not
-given the Profile Permissions of a Bot. It runs as a Bot only when its grant may run
+(``_ChatTurn._card_origin``), so it takes no auto-approval (the one exception is a
+call on the list of an installed grant that holds ``turns.unattended``,
+``crew_api_unattended``), and its session is not given the Profile Permissions of a Bot. It runs as a Bot only when its grant may run
 that Bot (:func:`runs_listed_bot`); every other selection, including a template,
 agent or no selection, is refused before a memory store is attached or an execution
 record is written (``chat_turn.app_agent_binding``). Its prompt is the app's
@@ -81,7 +82,8 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     """Whether the grant *slot* belongs to may run a turn as the Bot *bindings* name.
 
     True only for a member selection whose name the grant may run now
-    (``LocalAuthorization.bots_a_turn_may_run``) and, when the session already has an
+    (``LocalAuthorization.bots_a_turn_may_run``; for a wake's session, the Bots the
+    grant may wake, ``crew_api_bot_wake.bots_a_wake_may_run``) and, when the session already has an
     execution record, whose record holds that Bot's member id. A session of no
     grant, a config that was not read and a grant record that cannot be read answer
     False, so the caller refuses.
@@ -94,14 +96,18 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     name = str(getattr(bindings, "resolved_alias", "") or "")
     if not name:
         return False
+    from kiro_crew.dashboard import crew_api_bot_wake
     from kiro_crew.dashboard import local_authorization as la
+
+    def may_run(now_is: Any) -> list[str]:
+        if crew_api_bot_wake.is_grant_wake_slot(slot.key):
+            return crew_api_bot_wake.bots_a_wake_may_run(grant_id, now_is)
+        return la.gateway_local_authorization().bots_a_turn_may_run(grant_id, now_is)
 
     try:
         now_is = la.bot_identities(config)
         # The store is built off the loop too: building it reads the data home.
-        allowed = await asyncio.to_thread(
-            lambda: la.gateway_local_authorization().bots_a_turn_may_run(grant_id, now_is)
-        )
+        allowed = await asyncio.to_thread(may_run, now_is)
     except Exception:  # noqa: BLE001 - an unreadable record or roster gives no Bot
         return False
     if name not in allowed:

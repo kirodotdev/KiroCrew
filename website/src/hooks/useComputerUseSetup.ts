@@ -7,7 +7,7 @@ import type { ComputerUseSetupAction, ComputerUseSetupDoc } from '../api/client'
 export const COMPUTER_USE_SETUP_QK = ['computer-use-setup'] as const
 
 /** Read the setup document. `refetchInterval` is the caller's bounded poll; the
- *  status card passes none. */
+ *  status card passes one only while the private desktop moves on its own. */
 export function useComputerUseSetupQuery(options: {
   enabled?: boolean
   refetchInterval?: (doc: ComputerUseSetupDoc | undefined) => number | false

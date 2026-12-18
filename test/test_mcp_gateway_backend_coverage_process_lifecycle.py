@@ -1,6 +1,7 @@
 """How a pooled backend process is spawned, probed for liveness and torn down.
 
 These tests pin ``spawn_backend`` with the subprocess seam faked: the spawn env markers and pipes,
+the PATHEXT match a Windows extension-less path starts,
 the start id read before any await, no stderr drain without a stderr pipe, and a child killed when
 its pipes are missing. The contained temp dir it injects puts ``TMPDIR``, ``TMP`` and ``TEMP`` under
 the managed root and overrides ambient keys; an unsealed declaration is honored and a partial one
@@ -32,6 +33,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import shutil
 import sys
 import threading
 import time
@@ -460,6 +463,49 @@ class TestSpawnBackend:
         assert backend._last_ping_response_mono > 0
         assert backend._stderr_task is not None
         await await_until(backend._stderr_task, what="stderr drain ends at the fake pipe EOF")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("beside", "managed"),
+        [(True, False), (False, False), (True, True)],
+        ids=["exe-beside", "no-match", "managed-control-plane"],
+    )
+    async def test_windows_starts_the_pathext_match_of_an_extensionless_path(
+        self,
+        fake_spawn: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        beside: bool,
+        managed: bool,
+    ) -> None:
+        """CreateProcess adds no extension to a path, so a POSIX launcher ``srv``
+        with ``srv.exe`` beside it would fail with WinError 193: the spawn starts
+        the PATHEXT match, as cmd.exe does, and the path as given when none exists.
+        A managed control plane starts the binary the daemon attested, as given."""
+        fake_spawn["with_stderr"] = False
+        (tmp_path / "srv").write_text("#!/bin/sh\n")
+        if beside:
+            (tmp_path / "srv.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+
+        def _windows_which(cmd: str, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
+            # Windows' answer for a path: the PATHEXT match, extension spelled as PATHEXT has it.
+            return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+
+        monkeypatch.setattr(shutil, "which", _windows_which)
+        command = str(tmp_path / "srv")
+        await spawn_backend(
+            _pool_key(),
+            command,
+            ["--stdio"],
+            {},
+            "/nonexistent-work-dir",
+            managed_control_plane=managed,
+        )
+        started = str(tmp_path / "srv.exe") if beside and not managed else command
+        assert fake_spawn["program"] == started
+        assert fake_spawn["args"] == ["--stdio"]
+        assert fake_spawn["kwargs"]["env"][backend_mod.POOLED_RESPAWN_COMMAND_ENV] == command
 
     @pytest.mark.asyncio
     async def test_spawn_captures_the_start_id_before_any_await(

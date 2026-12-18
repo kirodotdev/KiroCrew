@@ -214,6 +214,15 @@ is what the SDK resolves when Kiro Crew does not pin a model.
   keeps Crew's tools but runs in `default` there). See "A project-owned settings file"
   in [claude-code-provider.md](../system-specs/modules/claude-code-provider.md).
   Tool calls pre-approved in your own `~/.claude`
-  settings (including a `.claude/settings.json` inside a cloned project) never
-  reach Crew's approval path, so Crew's deny rules and audit log do not see
-  them.
+  settings never reach Crew's approval path, so Crew's deny rules and audit log
+  do not see them.
+- A folder's own `.claude/settings.json` and `.claude/settings.local.json` wait
+  for your yes when they set anything that runs something (`hooks`, `env`,
+  `apiKeyHelper` and the like): until you turn them on for that folder, the
+  session leaves that settings tier out and keeps only its deny and ask rules.
+  A file with only inert keys (`model`, `$schema` and the like) loads as before.
+  Turn a folder on from the chat's **Turn on** row or with
+  `kirocrew project-settings allow <folder>`; `status` shows what waits and
+  `hold` takes the yes back. A change to a held key asks again. See "A folder's
+  own settings files wait for the owner's yes" in
+  [claude-code-provider.md](../system-specs/modules/claude-code-provider.md).

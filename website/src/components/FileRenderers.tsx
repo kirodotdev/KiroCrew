@@ -10,6 +10,7 @@ import FileDownloadLink from './FileDownloadLink'
 import { useCanOpenFile, useCopyAck } from './FilePathMenu'
 import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl } from '../utils/fileReadUrl'
 import { drawDeckInBrowser, useSlideSrc, type SlideManifest } from './officeSlidesSource'
+import { LazyOfficeDocPreview } from './LazyOfficeDocPreview'
 import { sendErrorToChat } from '../utils/errorReport'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useIsDark } from '../hooks/useIsDark'
@@ -45,8 +46,9 @@ const PDF_EXTS = new Set(['.pdf'])
 // Excalidraw scene JSON. Without this the extension falls through to `code` and
 // the user gets a wall of raw element JSON in the code editor instead of the diagram.
 const EXCALIDRAW_EXTS = new Set(['.excalidraw'])
-// OOXML spreadsheets rendered inline by SheetViewer via /api/file-sheet
-// (server-side openpyxl parse). Legacy .xls (OLE compound) and ODF .ods stay
+// OOXML spreadsheets rendered inline by SheetViewer: drawn in the browser
+// (OfficeDocPreview), else the /api/file-sheet grid (server-side openpyxl
+// parse). Legacy .xls (OLE compound) and ODF .ods stay
 // on the OfficeViewer download card — openpyxl reads neither.
 const SHEET_EXTS = new Set(['.xlsx', '.xlsm'])
 // Office binary formats (ZIP-based OOXML + legacy OLE + ODF). These cannot be
@@ -529,6 +531,8 @@ export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: strin
  *      says so and the renderer degrades to state 1 under a row naming the
  *      install command — the product does not install system packages from a
  *      browser request, so the honest answer is to say what is missing.
+ *      A .docx is drawn the same way, as pages (`OfficeDocPreview`, same bytes
+ *      route); one the browser cannot draw shows state 1 with no notice.
  *   1. **Text preview** — for .docx and .pptx the backend can extract plaintext
  *      via `kiro_crew.doc_parser` (defusedxml-hardened, no python-docx /
  *      python-pptx dep). A .docx renders as one scrollable pre; a .pptx
@@ -1008,7 +1012,19 @@ type SlideDegrade =
  *  the text preview / download card. Not memoized: it renders no copy of its
  *  own, and both targets are memo boundaries that subscribe to the language. */
 export function OfficeViewer({ filePath, hideHint }: { filePath: string; hideHint?: boolean }) {
-  if (SLIDE_EXTS.has(extOf(filePath))) return <OfficeSlidesRenderer filePath={filePath} hideHint={hideHint} />
+  const ext = extOf(filePath)
+  if (SLIDE_EXTS.has(ext)) return <OfficeSlidesRenderer filePath={filePath} hideHint={hideHint} />
+  // A .docx as Word lays it out; the text preview is what shows when the browser cannot draw it.
+  if (ext === '.docx') {
+    return (
+      <LazyOfficeDocPreview
+        filePath={filePath}
+        kind="docx"
+        fallback={<OfficeTextViewer filePath={filePath} hideHint={hideHint} />}
+        footer={<OfficeCard filePath={filePath} showBigDownload={false} />}
+      />
+    )
+  }
   return <OfficeTextViewer filePath={filePath} hideHint={hideHint} />
 }
 
@@ -1406,6 +1422,9 @@ type SheetGrid = {
   rows: (string | number | boolean | null)[][]
   truncated_rows: boolean
   truncated_cols: boolean
+  /** [row, col] of each cell showing its formula because the file stores no
+   *  value for it. A text cell that starts with "=" is not listed. */
+  formula_cells?: [number, number][]
 }
 type SheetPayload = { sheets: SheetGrid[]; total_sheets: number; truncated_sheets: boolean }
 
@@ -1416,7 +1435,13 @@ export function columnLetter(index: number): string {
   return s
 }
 
-export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: string }) {
+/** A workbook as Excel draws it (OfficeDocPreview); the grid below is what the
+ *  panel shows when the browser cannot draw it. */
+export function SheetViewer({ filePath }: { filePath: string }) {
+  return <LazyOfficeDocPreview filePath={filePath} kind="xlsx" fallback={<SheetGridViewer filePath={filePath} />} />
+}
+
+const SheetGridViewer = memo(function SheetGridViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [payload, setPayload] = useState<SheetPayload | null>(null)
   const [failed, setFailed] = useState(false)
@@ -1459,7 +1484,11 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
 
   const sheet = payload.sheets[Math.min(active, Math.max(payload.sheets.length - 1, 0))]
   const colCount = sheet ? sheet.rows.reduce((m, r) => Math.max(m, r.length), 0) : 0
-  const hasFormulas = !!sheet && sheet.rows.some(r => r.some(c => typeof c === 'string' && c.startsWith('=')))
+  // Only the cells the gateway marks: a text cell such as "=Cs/(Cs + Ce)" also
+  // starts with "=", and a guess from that showed the note on files that store
+  // every value.
+  const formulaCells = new Set((sheet?.formula_cells ?? []).map(([r, c]) => `${r}:${c}`))
+  const hasFormulas = formulaCells.size > 0
 
   return (
     <div className="h-full flex flex-col border border-border rounded-md bg-bg-elevated overflow-hidden">
@@ -1480,7 +1509,7 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
       )}
       {sheet && hasFormulas && (
         <div className="text-center text-muted text-[12px] py-1.5 border-b border-border bg-chrome shrink-0">
-          {i18nT('components.fileRenderers.sheet_formulas_note')}
+          {i18nT('components.fileRenderers.sheet_formulas_missing_values_note')}
           {' · '}
           <FileDownloadLink filePath={filePath} className="text-accent no-underline hover:underline">
             {i18nT('components.fileRenderers.download')}
@@ -1506,7 +1535,7 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
                   <th scope="row" className="px-2 py-1 text-right text-[10px] font-semibold text-muted border-b border-r border-border/50 bg-chrome sticky left-0">{ri + 1}</th>
                   {Array.from({ length: colCount }, (_, ci) => {
                     const cell = row[ci]
-                    const isFormula = typeof cell === 'string' && cell.startsWith('=')
+                    const isFormula = formulaCells.has(`${ri}:${ci}`)
                     const display = cell === null || cell === undefined ? '' : typeof cell === 'boolean' ? (cell ? 'TRUE' : 'FALSE') : String(cell)
                     return (
                       <td

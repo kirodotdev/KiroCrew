@@ -52,7 +52,22 @@ if TYPE_CHECKING:
         runtime_death,
         sel,
         vet_and_audit,
+        work_holders,
     )
+
+
+def _cron_runs_in_flight(self: GatewayOrchestrator, job: CronJob) -> str:
+    """The other command and script runs in flight, longest running first.
+
+    Logged when *job* never got a cron worker: these jobs are the cron pool's only
+    callers, so the runs that held its workers are the first ones listed.
+    """
+    holders = work_holders.summarize(
+        work_holders.script_holder(self.cron_svc, run_id)
+        for run_id in list(self._running_script_ids)
+        if run_id != job.id
+    )
+    return work_holders.describe(*work_holders.payload(holders)) or "none"
 
 
 async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | None:
@@ -289,6 +304,12 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         # Pool starvation, not a broken command: every worker was
         # busy for the whole budget so this never started.  Say so,
         # or the next saturation reads as N independent failures.
+        logger.warning(
+            "Command cron '%s' never got a worker slot: %s; runs in flight: %s",
+            job.name,
+            exc,
+            self._cron_runs_in_flight(job),
+        )
         job.clear_carried_result()
         job.last_error = str(exc)
         job.last_status = "error"
@@ -317,6 +338,9 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
                 "SEL logging failed in cron command queue-timeout path",
                 exc_info=True,
             )
+        # Told like a failed run, under the job's own alert threshold: the
+        # tick is lost, and the run history alone would show it.
+        await self._alert_cron_failure(job, f"command {exc}: every cron worker stayed busy")
         return None
     except asyncio.TimeoutError:
         # Retain the one-shot when the payload never started. This arm
@@ -905,7 +929,12 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # busy for the whole budget so this never ran a line.  The
         # distinct text is what makes the next saturation legible
         # instead of looking like N scripts that each overran.
-        logger.warning("Script cron '%s' never got a worker slot: %s", job.name, exc)
+        logger.warning(
+            "Script cron '%s' never got a worker slot: %s; runs in flight: %s",
+            job.name,
+            exc,
+            self._cron_runs_in_flight(job),
+        )
         job.clear_carried_result()
         job.last_error = str(exc)
         job.last_status = "error"
@@ -930,6 +959,10 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 "SEL logging failed in cron script queue-timeout path",
                 exc_info=True,
             )
+        # Told like a failed run: see the command path.
+        await self._alert_cron_failure(
+            job, f"script {exc}: every cron worker stayed busy", pin=run_dest
+        )
         return None
     except asyncio.TimeoutError:
         # See the command path above: this is the claim backstop, and

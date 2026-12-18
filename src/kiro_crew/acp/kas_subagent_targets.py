@@ -72,6 +72,7 @@ from typing import Any
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp.kas_permissions import (
+    APPROVED_MCP_SERVER_PREFIX,
     CREW_ANSWERED_BUILTINS_KEY,
     CREW_ANSWERED_COMMANDS_KEY,
     CREW_ANSWERED_HOOK_HELD_KEY,
@@ -226,21 +227,23 @@ _BINDS_NO_CHILD: frozenset[str] = frozenset(
 )
 
 #: The :data:`CREW_SPEC_DENIES_KEY` fields that only grant: what the gate answers
-#: once the record's denies are checked, and ``askedCommands``, which only narrows
-#: them (its rules travel to the engine). It empties them for a sub-agent's request
-#: (``spec_denied_grant.denies_only``).
+#: once the record's denies are checked, and ``askedCommands`` and ``askedRules``,
+#: which only narrow them (their rules travel to the engine). It empties them for a
+#: sub-agent's request (``spec_denied_grant.denies_only``).
 _RECORD_GRANTS: frozenset[str] = frozenset(
-    {"builtins", "commands", "webFetchTrusted", "askedCommands"}
+    {"builtins", "commands", "webFetchTrusted", "askedCommands", "askedRules"}
 )
 
 #: Every other field of that record refuses, with the one value under which it
-#: refuses nothing. A field named in neither, and a value of another type, count
-#: as a refusal.
+#: refuses nothing (``hookShellAsk``, only ever written ``true``, is a note on the
+#: grants). A field named in neither, and a value of another type, count as a
+#: refusal.
 _RECORD_REFUSES_NOTHING: dict[str, Any] = {
     "deniedCommands": [],
     "deniedPaths": [],
     "webFetchBlocked": [],
     "webFetchBlockedComplete": True,
+    "hookShellAsk": True,
 }
 
 #: Server-entry keys that never change which process a server launches or which
@@ -1323,7 +1326,9 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
 
     *active* is the answer recorded for the agent the session runs
     (``kas_auto_approved``), then each entry's of the registered batch
-    (``unprompted_capabilities``), each once and none empty. Never their union:
+    (``unprompted_capabilities``), each once and none empty. An answer that only
+    names servers (``mcp-server:``) lets KAS decide nothing, so it counts as empty.
+    Never their union:
     an ``mcp-held:`` pattern, or the servers an entry's ``mcp`` grant is confined
     to, says nothing about another entry's grant. KAS keeps the whole batch for
     the session's life, and a registered target's calls run under its own entry
@@ -1336,7 +1341,11 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
         active,
         *(unprompted_capabilities(a.get("permissions")) for a in entries if isinstance(a, dict)),
     ):
-        if part and part not in parts:
+        decides = any(
+            not (isinstance(e, str) and e.startswith(APPROVED_MCP_SERVER_PREFIX))
+            for e in part or ()
+        )
+        if decides and part not in parts:
             parts.append(part)
     return parts
 

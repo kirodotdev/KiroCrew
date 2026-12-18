@@ -15,7 +15,7 @@
  *  every action posts to (see `crewWindowRenderers.tsx` for the rows a hub
  *  must not draw from its own state). */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Server, X } from 'lucide-react'
 import { api, ApiError } from '../../../api/client'
@@ -36,11 +36,14 @@ import ChatMessageList from '../../../app-sdk/ChatMessageList'
 import StatusNotice from '../../../components/StatusNotice'
 import { useChatFileDrop } from '../../../components/ChatDropOverlay'
 import { useQuoteJump } from '../useQuoteJump'
+import EarlierMessagesBar from '../EarlierMessagesBar'
+import { EMBED_PAGE_LIMIT } from '../../../app-sdk/ChatEmbed'
 import { findTranscriptRow } from '../usePinnedPrompt'
+import { msgIdentityKey, rowOfMessage, tailMessage } from '../../../chat-core/transcript/rowKeys'
 import type { DisplayItem } from '../types'
 import ChatFooter from '../ChatFooter'
 import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from '../../../components/QueueStack'
-import { hydrateQueuedBubbles, normalizeQueueEntries } from '../../../store/chatSlice'
+import { deduplicateByMid, hydrateQueuedBubbles, normalizeQueueEntries } from '../../../store/chatSlice'
 import { DOCK_CLEARANCE_PX, useComposerDockMetrics } from '../composerDockMetrics'
 import { ReadOnlyCodeCtx } from '../../../components/markdown/contexts'
 import { SlotProvider } from '../../../providers/SlotContext'
@@ -81,8 +84,12 @@ interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
   stopping?: boolean; stop_state?: ChatSlot['stop_state']; stop_declined?: boolean; compacting?: boolean; project?: string
   turn?: number; turn_gen?: string
 }
-/** The slot detail, with the peer's own context meter reading. */
-interface PeerDetail { title?: string; running?: boolean; messages?: ChatMessage[]; queue?: unknown[]; context_pct?: number; context_used_tokens?: number; context_window_tokens?: number }
+/** The slot detail, with the peer's own context meter reading. `next_before`
+ *  is the peer's index of the first row sent, and the cursor for older rows. */
+interface PeerDetail { title?: string; running?: boolean; messages?: ChatMessage[]; queue?: unknown[]; context_pct?: number; context_used_tokens?: number; context_window_tokens?: number; has_more?: boolean; next_before?: number }
+/** The cached detail. `paged`, never sent by the peer, marks held rows a
+ *  refresh joins rather than replaces: a press sets it, and only a join keeps it. */
+type WindowDetail = PeerDetail & { paged?: true }
 
 /** How long a burst of peer frames waits before one transcript re-read. */
 const REFETCH_THROTTLE_MS = 300
@@ -91,6 +98,25 @@ const CAPS_RETRY_MS = 5000
 /** How far above the bottom a reader can be and still count as at the bottom. */
 const FOLLOW_BOTTOM_SLACK_PX = 48
 const NO_MESSAGES: ChatMessage[] = []
+/** A refreshed newest page over a window holding older pages: the held rows
+ *  that sit above the page's first row, then the page. Positional, by the
+ *  peer's row index; a page that does not meet the held rows (on the same
+ *  message at the same row), or that has nothing older (a display floor),
+ *  replaces them. */
+function joinNewestPage(held: WindowDetail | undefined, page: PeerDetail): WindowDetail {
+  const from = held?.next_before
+  const rows = held?.messages
+  const at = page.next_before
+  if (!held?.paged || page.has_more === false || typeof from !== 'number' || !rows || typeof at !== 'number' || at < from || at > from + rows.length) return page
+  const met: ChatMessage | undefined = rows[at - from]
+  const first = page.messages?.[0]
+  if (!met || !first || !readingRowKey(met) || readingRowKey(met) !== readingRowKey(first)) return page
+  return { ...page, messages: [...rows.slice(0, at - from), ...(page.messages ?? NO_MESSAGES)], next_before: from, has_more: held.has_more, paged: true }
+}
+/** A message's own timestamp identity, or '' for a row that has none. */
+const explicitMessageKey = (m: ChatMessage): string => (m.meta?.clientTs as string | undefined) || m.ts || ''
+/** The held reading row's message identity, told apart by `mid` on a shared timestamp. */
+const readingRowKey = (m: ChatMessage): string => (explicitMessageKey(m) ? msgIdentityKey(m, explicitMessageKey) : '')
 /** The tail a loaded empty transcript gives the announcement hook, so an
  *  approval that lands with a session's first row is still spoken. */
 const LOADED_EMPTY_TAIL: AnnouncementTail = { ts: 'crew-window:loaded-empty' }
@@ -159,11 +185,40 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     queryFn: async () => ((await api.crewPeerGet(instanceId, slotsPath + '?crew=all')) as PeerSlot[]).find(s => s.key === key) ?? null,
     enabled: versionOk,
   })
+  // The newest page, under the older pages the window already holds, so every
+  // refresh (feed frame, settle, reopen) keeps them.
   const detailQ = useQuery({
     queryKey: detailKeyQ,
-    queryFn: () => api.crewPeerGet(instanceId, slotPath + '?limit=200') as Promise<PeerDetail>,
+    queryFn: async (): Promise<WindowDetail> => {
+      const page = await api.crewPeerGet(instanceId, slotPath + '?limit=' + EMBED_PAGE_LIMIT) as PeerDetail
+      // Read after the await, so an older page that landed meanwhile is kept.
+      return joinNewestPage(queryClient.getQueryData<WindowDetail>(detailKeyQ), page)
+    },
     enabled: versionOk,
   })
+  // "Load earlier messages": one older page per press from the window's
+  // cursor, byte-bounded by the peer like any page, as the split pane pages
+  // (loadOlderSlotMessages). The session key resets the bar on a switch and
+  // keeps a press in flight on the session it was made for, its bar busy
+  // through a close and reopen until the press settles.
+  const olderPage = useMutation({
+    mutationKey: detailKeyQ,
+    // So a refresh landing while the press flies joins its rows, not replaces them.
+    onMutate: () => { queryClient.setQueryData<WindowDetail>(detailKeyQ, d => (d ? { ...d, paged: true } : d)) },
+    mutationFn: (before: number) => api.crewPeerGet(instanceId, `${slotPath}?limit=${EMBED_PAGE_LIMIT}&before=${before}`) as Promise<PeerDetail>,
+    onSuccess: (page, before) => {
+      queryClient.setQueryData<WindowDetail>(detailKeyQ, d => {
+        // A refresh replaced the rows, or the cursor moved.
+        if (!d?.paged || d.next_before !== before) return d
+        const held = d.messages ?? NO_MESSAGES
+        // A row read twice (same mid, role and ts) keeps its held copy.
+        return { ...d, messages: deduplicateByMid([...(page.messages ?? NO_MESSAGES), ...held]), next_before: page.next_before ?? 0, has_more: page.has_more ?? false }
+      })
+    },
+  })
+  const hasOlder = !!detailQ.data?.has_more && (detailQ.data?.next_before ?? 0) > 0
+  const olderPending = useIsMutating({ mutationKey: detailKeyQ }) > 0
+  const mutateOlder = olderPage.mutate
 
   // Live updates from the peer's event feed, held ONLY while this window is
   // open: the feed carries the peer's whole broadcast, not just this session.
@@ -475,14 +530,57 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // Open at the newest message and stay on it as rows land or the dock grows,
   // as the local chat does, unless the reader has scrolled up from the bottom.
   const followBottom = useRef(true)
+  // "Load earlier messages" sits at the top of the scroller, where the browser
+  // keeps no scroll anchor, so the rows a press adds would leave the reader a
+  // page above where they were. Hold the first row they can see by its newest
+  // message (older rows can join a turn's head, never its tail) and put that
+  // row's bottom edge back once the older page lands.
+  const readingRow = useRef<{ msg: ChatMessage; bottom: number } | null>(null)
+  const olderPendingRef = useRef(olderPending)
+  olderPendingRef.current = olderPending
+  const holdReadingRow = useCallback(() => {
+    const sc = scrollerRef.current
+    readingRow.current = null
+    if (!sc) return
+    const top = sc.getBoundingClientRect().top
+    const items = displayItemsRef.current
+    for (let i = 0; i < items.length; i++) {
+      const bottom = (findTranscriptRow(sc, i)?.getBoundingClientRect().bottom ?? top) - top
+      if (bottom <= 0) continue
+      // A row with no timestamp cannot be found again once the page lands.
+      const msg = tailMessage(items[i])
+      if (!msg || !explicitMessageKey(msg)) continue
+      readingRow.current = { msg, bottom }
+      return
+    }
+  }, [])
   const noteScroll = useCallback(() => {
     const el = scrollerRef.current
     if (el) followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_BOTTOM_SLACK_PX
-  }, [])
+    // Scrolled while the older page is on its way: hold the row they scrolled to.
+    if (olderPendingRef.current) holdReadingRow()
+  }, [holdReadingRow])
   useLayoutEffect(() => {
     const el = scrollerRef.current
     if (el && followBottom.current) el.scrollTop = el.scrollHeight
   }, [messages, displayRunning, approval?.request_id, dockH])
+  useLayoutEffect(() => {
+    const held = readingRow.current
+    const sc = scrollerRef.current
+    if (!held || olderPending || !sc) return
+    readingRow.current = null
+    // A reader who went back to the bottom meanwhile keeps following it.
+    if (followBottom.current) return
+    // Found anywhere in its row: a live turn can gain newer messages too.
+    const i = rowOfMessage(displayItemsRef.current, held.msg, readingRowKey)
+    const row = i >= 0 ? findTranscriptRow(sc, i) : null
+    if (row) sc.scrollTop += row.getBoundingClientRect().bottom - sc.getBoundingClientRect().top - held.bottom
+  }, [messages, olderPending])
+  // Retry is the same press: it re-reads at the current cursor.
+  const loadEarlier = useCallback(() => {
+    holdReadingRow()
+    mutateOlder(queryClient.getQueryData<WindowDetail>(detailKeyQ)?.next_before ?? 0)
+  }, [holdReadingRow, mutateOlder, queryClient, detailKeyQ])
   useLayoutEffect(() => {
     const el = scrollerRef.current
     const content = contentRef.current
@@ -677,6 +775,14 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </div>
         {/* Every code fence here is the peer's: copy only, never Run in THIS
             machine's terminal. */}
+        {/* No hand-off: the composer below may hold an unsent draft. */}
+        {/* Out of scroll anchoring, as TranscriptScrollShell keeps its own
+            chrome; a press holds the reader's row itself (holdReadingRow). */}
+        {hasOlder && (
+          <div style={{ overflowAnchor: 'none' }}>
+            <EarlierMessagesBar loading={olderPending} failed={olderPage.isError} onLoad={loadEarlier} onFocusRelease={revealCrewComposer} handOff={false} />
+          </div>
+        )}
         <ReadOnlyCodeCtx.Provider value={true}>
         <JumpRevealContext.Provider value={quoteJump.reveal}>
           <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />

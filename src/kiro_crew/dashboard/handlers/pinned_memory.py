@@ -158,6 +158,12 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
         return _bad(f"op must be one of {', '.join(_OPS)}", "op_invalid")
     if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:
         return _refusal("off")
+    if op == "remember_and_pin":
+        from kiro_crew.dashboard.handlers.cron import _agent_memory_writes_refusal
+
+        refusal = await _agent_memory_writes_refusal(state, session_key, "pinned_memory")
+        if refusal is not None:
+            return refusal
     if "chat" in body:
         answer = await _for_worker(state, session_key, op, body)
         _audit_reach(state, session_key, op, body.get("chat"), answer)
@@ -722,13 +728,10 @@ def _existing_episode(vectors: Any, content: str) -> str:
     """The id of the live episode whose text is *content*, else ``""``.
 
     The store's dedup can match on less than the whole text (the first 80 characters
-    on v1), so its match is taken only when the stored text is the same.
+    on v1), and an imported edit is kept beside the older text it starts with, so the
+    lookup asks for the same text.
     """
-    found = vectors.duplicate_episode_id(content)
-    if not found:
-        return ""
-    row = vectors._fetch_one_locked("SELECT text FROM episodic_memories WHERE id = ?", (found,))
-    return str(found) if row is not None and str(row[0]).strip() == content.strip() else ""
+    return str(vectors.duplicate_episode_id(content, exact_text=True) or "")
 
 
 def _fact_says(vectors: Any, key: str, content: str) -> bool:

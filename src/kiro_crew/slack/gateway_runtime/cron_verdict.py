@@ -16,7 +16,9 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -107,6 +109,13 @@ class _GateTally:
         # ``mcp__server__send_message`` (ACP); ``_bare_tool_name`` strips
         # either wrapper so the comparison is on the name alone.
         self.delivered = False
+        # (title, reason, waivable) of the first refused call per deny rule, so
+        # the owner can be told which rule refused the run and whether allowing
+        # it for the job would reach the call.
+        self.deny_hits: list[tuple[str, str, bool]] = []
+        # Called with each entry :meth:`note_deny_hit` adds or upgrades, so the
+        # owner is told while the run goes on, not only once it ends.
+        self.on_deny_hit_noted: Callable[[tuple[str, str, bool]], None] | None = None
 
     def note(
         self,
@@ -129,6 +138,37 @@ class _GateTally:
             if hook_refused:
                 self.hook_refused += 1
                 self._keep(self.hook_refused_calls, title, reason)
+
+    def note_deny_hit(self, title: str, reason: str, waivable: bool) -> None:
+        """Keep the first refused call of each deny rule. One entry per rule, so the
+        list is bounded by the rules the owner has on, and every one is told.
+
+        *waivable* says a waiver could reach the call (``stream_and_collect``'s
+        ``on_deny_hit``); a rule refused only where none could is still told, with
+        no allow offered.
+        """
+        from kiro_crew.security.deny_waiver import deny_reason_key
+
+        key = deny_reason_key(reason or "")
+        if key is None:
+            return
+        for i, (_t, r, w) in enumerate(self.deny_hits):
+            if deny_reason_key(r) == key:
+                if waivable and not w:
+                    self.deny_hits[i] = (title, reason, True)
+                    self._tell(self.deny_hits[i])
+                return
+        self.deny_hits.append((title, reason, waivable))
+        self._tell(self.deny_hits[-1])
+
+    def _tell(self, hit: tuple[str, str, bool]) -> None:
+        if self.on_deny_hit_noted is not None:
+            try:
+                self.on_deny_hit_noted(hit)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "could not start telling the owner about a refusal", exc_info=True
+                )
 
     def _keep(self, calls: list[tuple[str, str]], title: str, reason: str) -> None:
         """Keep one refused call by name, within the bounds the summary reads.

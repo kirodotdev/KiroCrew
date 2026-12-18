@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
 import { configureStore } from '@reduxjs/toolkit'
 import { Provider } from 'react-redux'
@@ -447,6 +447,31 @@ describe('ElicitationCard Enter in a text field', () => {
     release(new Response('{"ok":true}'))
     await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
     expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends nothing for a held key\'s repeat on an idle card', () => {
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('an answer')
+    // No answer is in flight, so only the repeat check stands between this
+    // keydown and a post: a key held down as focus arrived is not an answer.
+    enter({ repeat: true })
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('sends the stored answer when the Enter lands before the card redraws', async () => {
+    render(<ElicitationCard message={ask()} slot="dashboard:main" />)
+    type('an answ')
+    // One batch: the store takes the last keystroke and the Enter arrives
+    // before React draws the card again, so this render's copy of the draft
+    // still holds the older text.
+    act(() => {
+      writeElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!, { answer: 'an answer' })
+      expect((answerBox() as HTMLInputElement).value).toBe('an answ')
+      enter()
+    })
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(post.mock.calls[0][1]).toMatchObject({ action: 'accept', content: { answer: 'an answer' } })
+    await waitFor(() => expect(readElicitationDraft(elicitationDraftKey('dashboard:main', 'mid-1')!)).toBeUndefined())
   })
 
   it('keeps the normal check on a form with a required field still empty', () => {

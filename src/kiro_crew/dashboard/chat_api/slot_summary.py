@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         DashboardState,
         KiroCrewConfig,
+        _append_unflushed_tail,
+        _snapshot_slot_window,
         count_user_turns_in_records,
         deny_app_slot_access,
         generate_session_summary,
@@ -69,12 +71,12 @@ async def api_chat_slot_summary(request: web.Request) -> web.Response:
         "generated_at": (payload or {}).get("generated_at"),
         "user_turns": (payload or {}).get("user_turns"),
         "last_activity": (payload or {}).get("last_activity"),
-        "generate_state": _generate_state(cfg, slot),
+        "generate_state": await _generate_state(cfg, slot, log),
     }
     return web.json_response(body)
 
 
-def _generate_state(cfg: KiroCrewConfig, slot: Any) -> str:
+async def _generate_state(cfg: KiroCrewConfig, slot: Any, log: Any = None) -> str:
     """Which on-demand affordance the panel should offer for *slot*.
 
     Three values, because the panel has three honest things to say and a bool
@@ -85,19 +87,35 @@ def _generate_state(cfg: KiroCrewConfig, slot: Any) -> str:
     "not enough messages" would print a reason that is simply untrue for an
     incognito session.
 
-    The turn count is an ESTIMATE from the slot's IN-MEMORY messages, not a
-    transcript read: this runs on every panel mount and tab switch, and reading a
-    thousand-message session from disk to answer a yes/no question is waste. A
-    restored slot keeps only a window of its transcript, and the window is NOT a
-    safe proxy for the whole session -- a tail made mostly of assistant replies
-    and injected automation messages can hold fewer than the minimum genuine user
-    turns while the file holds dozens. So `too_few_turns` is only claimed when the
-    window IS the whole session (`_disk_older_count == 0`); a truncated window
-    reports `ready` and lets the POST's disk-backed count decide.
+    The turn count comes from the slot's IN-MEMORY messages: this runs on every
+    panel mount and tab switch, and reading a thousand-message session from disk
+    to answer a yes/no question is waste. A restored slot keeps only a window of
+    its transcript, and the window is NOT a safe proxy for the whole session -- a
+    tail made mostly of assistant replies and injected automation messages can
+    hold fewer than the minimum genuine user turns while the file holds dozens. So
+    a window that holds the minimum, or a truncated one (`_disk_older_count`),
+    reports `ready` with no read and lets the POST's disk-backed count decide, and
+    `too_few_turns` is only claimed when the window IS the whole session's live
+    rows. A rotated chat's window can lack the rows the rotation archived (a
+    restored one holds the live rows only), while the generator counts the archive
+    too, so for a chat with archived rows whose window would claim too few, and
+    only there, the transcript is read and the count is the generator's: the
+    transcript through *log*'s derivation seam, joined with the window's rows it
+    does not hold yet as slot detail joins them (`_append_unflushed_tail`, the
+    window taken on the loop after the read), since the generator's flush writes
+    those rows before its read, and with the window's rows that were not below the
+    save's boundary (`_disk_window_len`) before the read and that the join did not
+    keep (it can take one for another writer's row with the same text); off the
+    loop, from the archive cache slot detail reads. While a rewind or regeneration
+    waits for its save, or a save or a rewind is under way during the read, the
+    count can run high; it runs low only for such a row below a boundary a
+    mid-stream flush left ahead. On that read, a transcript the seam could not
+    lock, or an archive that cannot be read, reports `ready`, and a line the seam
+    withholds reports `unavailable`.
 
     The authoritative gate lives in the generator and reads disk; if this estimate
-    is wrong the POST refuses and says why, so the cost is a refused click, never
-    a wasted call.
+    is wrong the POST refuses (`summary_unavailable`), so the cost is a refused
+    click, never a wasted call.
 
     A turn in flight is deliberately NOT one of these values, even though the
     generator refuses one. This field is only refreshed when a summary is written,
@@ -113,10 +131,52 @@ def _generate_state(cfg: KiroCrewConfig, slot: Any) -> str:
         return "unavailable"
     if is_incognito_transcript(getattr(slot, "memory_mode", "")):
         return "unavailable"
+    minimum = cfg.session_summary.min_user_turns
     turns = count_user_turns_in_records(getattr(slot, "messages", []) or [])
-    if turns < cfg.session_summary.min_user_turns and not getattr(slot, "_disk_older_count", 0):
+    if turns >= minimum or getattr(slot, "_disk_older_count", 0) > 0:
+        return "ready"
+    if log is None:
         return "too_few_turns"
-    return "ready"
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.history import TranscriptBusy, TranscriptWithheld
+
+    key = slot_history_key(slot)
+    # The rows on disk before the read. A save can write any other row of the window
+    # after the read and move its boundary past it before the window is taken.
+    saved = list(getattr(slot, "messages", []) or [])[: getattr(slot, "_disk_window_len", 0)]
+
+    def _transcript() -> list[dict] | None:
+        if archived_prefix.count(log, key) == 0:
+            return None
+        rows, _chain = log.derive_messages_chained_full_with_keys(key)
+        return rows
+
+    try:
+        rows = await asyncio.to_thread(_transcript)
+    except (OSError, TranscriptBusy):
+        return "ready"
+    except TranscriptWithheld:
+        return "unavailable"
+    if rows is None:
+        return "too_few_turns"
+    # Taken after the read, as the join requires: a row the window holds counts once,
+    # matched when the read has it and added when it does not.
+    snapshot = _snapshot_slot_window(slot)
+
+    def _session_turns() -> int:
+        # One list, as the generator reads it after its flush: a steer superseded
+        # across the archive seam is hidden.
+        merged = _append_unflushed_tail(slot, rows, snapshot=snapshot)
+        # The join can match a row the save writes to another writer's row with the
+        # same text, and the save still writes it, so any window row not on disk
+        # before the read that the join did not keep counts too.
+        held = {id(row) for row in merged} | {id(m) for m in saved}
+        extra = [m for m in snapshot[1] if id(m) not in held]
+        return count_user_turns_in_records(merged + extra)
+
+    whole = await asyncio.to_thread(_session_turns)
+    return "ready" if whole >= minimum else "too_few_turns"
 
 
 async def api_chat_slot_summary_generate(request: web.Request) -> web.Response:
@@ -215,6 +275,6 @@ async def api_chat_slot_summary_generate(request: web.Request) -> web.Response:
             "generated_at": payload.get("generated_at"),
             "user_turns": payload.get("user_turns"),
             "last_activity": payload.get("last_activity"),
-            "generate_state": _generate_state(cfg, slot),
+            "generate_state": await _generate_state(cfg, slot, log),
         }
     )

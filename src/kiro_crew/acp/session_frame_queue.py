@@ -3,7 +3,7 @@
 A KAS engine re-sends a session's whole MCP status and its whole ``configOptions``
 whenever something changes, idle sessions included, and an idle session reads its
 queue only when its next turn starts. Left alone, those frames pile up for as
-long as the session stays idle.
+long as the session stays idle, as does the ``_kiro/tools/didChange`` after each status.
 
 :meth:`SessionFrameQueue.drop_superseded_by` removes the unread frame a new one
 makes redundant, so a parked queue holds at most one of each. It runs only on a
@@ -20,11 +20,12 @@ frames, and why dropping one changes nothing they keep:
   it where reading the newer one alone does. So a status frame is dropped only
   for a newer one that agrees on every field except the four lists a server
   carries (``tools``, ``prompts``, ``resources``, ``resourceTemplates``).
+* the pre-turn drain discards each tools snapshot unread (``_is_between_turn_state``).
 * the session's MCP report already folded every frame when the reader loop
   received it (``McpSessionReport.fold_frame``), so it never reads the queue.
 
 A frame is never moved past another kind of frame: the search for the frame to
-drop stops at the first one that is neither a status nor an options update.
+drop stops at the first one that is not a status, a tools snapshot or an options update.
 """
 
 from __future__ import annotations
@@ -32,11 +33,19 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, METHOD_SESSION_UPDATE, JsonRpcMessage
+from kiro_crew.acp import kas_wire
+from kiro_crew.acp.types import (
+    METHOD_KAS_MCP_STATUS,
+    METHOD_KAS_TOOLS_CHANGED,
+    METHOD_SESSION_UPDATE,
+    UPDATE_SESSION_INFO,
+    JsonRpcMessage,
+)
 
 #: The lists a status entry carries that no reader of a parked queue compares.
 _SERVER_LISTS = frozenset({"tools", "prompts", "resources", "resourceTemplates"})
 _STATUS = "status"
+_TOOLS = "tools"
 _OPTIONS = "options"
 
 
@@ -49,11 +58,32 @@ def _kind(msg: Any) -> str | None:
         return None
     if msg.method == METHOD_KAS_MCP_STATUS:
         return _STATUS if isinstance(params.get("servers"), list) else None
+    if msg.method == METHOD_KAS_TOOLS_CHANGED:
+        return _TOOLS if isinstance(params.get("tags"), list) else None
     if msg.method == METHOD_SESSION_UPDATE:
         update = params.get("update")
         if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
             return _OPTIONS
     return None
+
+
+def is_resent_state(msg: Any) -> bool:
+    """Whether *msg* is state a KAS engine re-sends to idle sessions, which says nothing about work.
+
+    One of the three kinds above, or the context usage report the engine sends with
+    each new MCP status.
+    """
+    if _kind(msg) is not None:
+        return True
+    if not isinstance(msg, JsonRpcMessage) or msg.id is not None:
+        return False
+    if msg.method != METHOD_SESSION_UPDATE or not isinstance(msg.params, dict):
+        return False
+    update = msg.params.get("update")
+    if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_SESSION_INFO:
+        return False
+    kiro = kas_wire.kiro_meta(update)
+    return kiro is not None and kiro.get(kas_wire.FIELD_KIND) == kas_wire.KIND_CONTEXT_USAGE
 
 
 def _status_view(params: dict[str, Any]) -> dict[str, Any]:
@@ -72,7 +102,7 @@ def _status_view(params: dict[str, Any]) -> dict[str, Any]:
 def _supersedes(new: JsonRpcMessage, old: JsonRpcMessage, kind: str) -> bool:
     if new.params.get("sessionId") != old.params.get("sessionId"):
         return False
-    if kind == _OPTIONS:
+    if kind in (_OPTIONS, _TOOLS):
         # Each update replaces the whole set, and a parked queue's reader drops
         # them all unread.
         return True

@@ -12,6 +12,7 @@ import json
 import subprocess
 from typing import Any
 
+import pytest
 from test_slack_code_channel_dispatch_exemption import (  # noqa: F401 - fixtures among them
     _channel,
     _create,
@@ -26,7 +27,7 @@ from test_slack_code_channel_dispatch_exemption import (  # noqa: F401 - fixture
     ledger_routes_open,
 )
 
-from kiro_crew import mcp_core, mcp_work
+from kiro_crew import mcp_core, mcp_work, work_verify
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import work_ledger as routes
 
@@ -120,6 +121,34 @@ def test_a_bar_that_needs_a_working_directory_is_skipped_not_judged(
         assert body["results"] == []
         assert body["skipped"] == [{"id": item_id, "why": work_ledger_read._UNPLACED_WHY}]
     assert ran == []
+
+
+@pytest.mark.parametrize(
+    "bar",
+    [{"kind": "pr_checks", "pr": 41, "repo": "owner/name"}, {"kind": "pr_checks", "pr": 41}],
+    ids=["placed", "needs-a-working-directory"],
+)
+def test_a_done_ruled_fail_is_named_as_handed_back_and_not_judged(
+    tmp_path, monkeypatch, ledger_routes_open, bar  # noqa: F811
+):
+    """A ``fail`` hands the work back to its worker, so with no item named the gateway
+    judges no ``done`` of it and says why, whatever its bar."""
+    state = _state(tmp_path, monkeypatch)
+    sk, item_id = _done_item(state, tmp_path, bar)
+    ruling = {"action": "verdict", "item_id": item_id, "verdict": "fail", "fails": 1}
+    assert _record(state, sk, ruling)[0] == 200
+    ran: list[Any] = []
+
+    def _checked(argv, **kwargs):
+        ran.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "build  pass  https://ci/42", "")
+
+    # The evaluator's one exec seam, so no other caller of ``subprocess`` is faked.
+    monkeypatch.setattr(mcp_work._skill_script("accept_eval"), "_run_bounded", _checked)
+    status, body = _eval(state, sk)
+    assert status == 200, body
+    handed_back = [{"id": item_id, "why": work_verify.HANDED_BACK}]
+    assert (body["results"], body["skipped"], ran) == ([], handed_back, [])
 
 
 def test_only_a_code_channels_conductor_is_evaluated_by_the_gateway(

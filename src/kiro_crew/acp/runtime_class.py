@@ -100,6 +100,7 @@ class AcpRuntime:
         _native_skill_projection: NativeSkillProjection | None
         _skill_projection_generation: int
         _spawn_skill_projection: NativeSkillProjection | None
+        _spawn_steps: dict[str, float]
         _skill_projection_issued: int
         _skill_projection_lock_obj: asyncio.Lock
         _skill_projection_unadopted: int
@@ -246,6 +247,7 @@ class AcpRuntime:
     saw_kas_engine_refusal = _rt_liveness.saw_kas_engine_refusal
     delegate_launch_failure_text = _rt_liveness.delegate_launch_failure_text
     redacted_stderr_tail = _rt_liveness.redacted_stderr_tail
+    shown_stderr_line = _rt_liveness.shown_stderr_line
     _exit_watch_loop = _rt_liveness._exit_watch_loop
     _reader_has_buffered_input = _rt_liveness._reader_has_buffered_input
     _exit_reason = _rt_liveness._exit_reason
@@ -807,6 +809,11 @@ class AcpRuntime:
         # line, latched by ``_drain_stderr`` before the first session is ready
         # (whatever ``recording_allowed`` says) and cleared by a revive.
         self._kas_extract_server_path = ""
+        # The Linux launcher's refusal line its own classification calls ``transient``
+        # (``sandbox.launcher_refusal``), latched by ``_drain_stderr`` the same way and
+        # cleared by a revive: the start retry reads it, not the ring a temporary or
+        # incognito session does not keep.
+        self._launcher_transient_refusal = ""
         # Latched observation of kiro-cli refusing its v3 (KAS) engine on this host.
         # Same sink, ring-turnover reason and startup-only lifetime as the delegate
         # latch: the refusal is printed before ``initialize`` and the child exits.
@@ -921,7 +928,8 @@ class AcpRuntime:
         # load runs (``keep_record_on_teardown``).
         self._record_keeping_sessions: set[str] = set()
         self._dropped_frames_flushed_at: float = 0.0
-        # Monotonic time of the last attributable backend frame observed.
+        # Monotonic time of the last attributable backend frame observed, not
+        # counting re-sent state.
         # The idle sweep reads it (``session_activity_at``) because a session's
         # own clock moves only when a turn is dispatched, while its backend and
         # the children it spawned keep emitting between turns. Per session, not

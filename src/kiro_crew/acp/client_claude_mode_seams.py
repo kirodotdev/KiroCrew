@@ -16,9 +16,9 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_confirmed_mode``, ``_claude_mode_restore_due``,
 ``_claude_mode_settling``, ``_claude_mode_watched``, ``_claude_move_stop_process``,
 ``_claude_move_stop_task``, ``_claude_policy_deny_due``, ``_claude_policy_stop_is_policy``,
-``_claude_policy_stop_process``, ``_claude_start_response``.
+``_claude_policy_stop_process``, ``_claude_reported_mode``, ``_claude_start_response``.
 
-Instance fields read: ``_buffer``.
+Instance fields read: ``_buffer``, ``_session_id``.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_start as _client_start
 from kiro_crew.acp import client_transport as _client_transport
 from kiro_crew.acp.client_timeouts import _DRAIN_DURATION, _DRAIN_IDLE_EXIT, _READ_TIMEOUT
+from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import JsonRpcMessage
 
 if TYPE_CHECKING:
@@ -138,7 +139,11 @@ async def _read_message(
     *,
     check_cancel: bool = True,
 ) -> JsonRpcMessage | None:
-    """Read one frame, following its mode report only when it first leaves stdout."""
+    """Read one frame, handling its mode report only when it first leaves stdout.
+
+    A session that follows its requested mode follows the report; any other session
+    only records it in ``_claude_reported_mode`` for the unasked-call audit.
+    """
     replayed = bool(self._buffer)
     msg = await _client_transport._read_message(self, timeout=timeout, check_cancel=check_cancel)
     if msg is not None and not replayed and self._follows_requested_mode:
@@ -148,6 +153,10 @@ async def _read_message(
             # of a mode the session may not hold. Shield the stop because its process
             # teardown cancels the idle reader that may be awaiting it.
             await asyncio.shield(stop)
+    elif msg is not None and not replayed:
+        reported = _client_claude_mode._reported_mode(msg, getattr(self, "_session_id", None))
+        if reported is not None:
+            self._claude_reported_mode = reported
     return msg
 
 
@@ -182,5 +191,35 @@ async def ensure_ready(self: ClaudeAcpClient) -> None:
             break
         await asyncio.wait((stop,))
     async with _ended_on_requested_mode_cancel(self, cleanup_any_failure=True):
-        await _client_start.ensure_ready(self)
+        try:
+            await _client_start.ensure_ready(self)
+        except AcpError as exc:
+            if not _start_again_with_project_rules_loaded(self, exc):
+                raise
+            await _client_start.ensure_ready(self)
     await self._restore_claude_asking_mode_if_due()
+
+
+def _start_again_with_project_rules_loaded(client: ClaudeAcpClient, exc: AcpError) -> bool:
+    """Whether a start Claude Code refused for stdin settings gets one more try.
+
+    claude-agent-acp sends settings past the argv budget over stdin, and Claude Code
+    refuses that beside a launcher's own ``--settings``. When the project's rules
+    alone put the exclusion past the budget, the next start declines it
+    (``_exclude_foreign_local_settings``): the folder's files load as they are and
+    the settings fit the command line. Any other failure, or a second refusal, is
+    raised as it is.
+    """
+    from kiro_crew.acp.client_turn_control import _CLAUDE_SETTINGS_FLAG_CONFLICT
+
+    if client._claude_stdin_settings_refused or not client._claude_rules_past_budget:
+        return False
+    if _CLAUDE_SETTINGS_FLAG_CONFLICT not in str(exc):
+        return False
+    client._claude_stdin_settings_refused = True
+    logger.warning(
+        "Claude Code refused the settings sent over stdin beside its launcher's own "
+        "--settings; starting again with the folder's .claude settings files loaded "
+        "as they are"
+    )
+    return True

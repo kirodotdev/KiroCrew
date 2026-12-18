@@ -610,13 +610,41 @@ class TestTheWindowsExeEntry:
         assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
 
     def test_a_launcher_that_cannot_start_leaves_the_cmd(self, forwarder_dir) -> None:
-        """Its ``--version`` run fails to start (blocked, say), so the ``.cmd`` stays alone."""
+        """Its ``--version`` run fails to start (blocked, say), so the ``.cmd`` stays the entry."""
         forwarder_dir.mkdir(parents=True)
         (forwarder_dir / "kirocrew.cmd").write_bytes(b"@echo today\r\n")
 
         own_mod.replace_windows_exe(forwarder_dir / "kirocrew.exe", b"not a launcher")
 
-        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
+
+    def test_a_refused_launcher_is_not_started_again_until_it_or_the_version_changes(
+        self, forwarder_dir, monkeypatch, inline_jobs
+    ) -> None:
+        """Windows refuses the same bytes again, and each refused start is one more block notice."""
+        target = r"C:\install\Scripts\kirocrew.cmd"
+        starts: list[Path] = []
+
+        def _refused(launcher: Path) -> bool:
+            starts.append(launcher)
+            raise PermissionError(1, "blocked by an application control policy")
+
+        monkeypatch.setattr(own_mod, "_prints_this_version", _refused)
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"STUB")
+        for _ in range(3):
+            agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert len(starts) == 1
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
+
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"OTHER")
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+        monkeypatch.setattr("kiro_crew.version_line", lambda: "kirocrew 99.0.0")
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert len(starts) == 3
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd", "kirocrew.exe.refused"]
 
     def test_the_stub_is_read_from_this_prefix_never_from_sys_path(
         self, tmp_path, monkeypatch, real_exe_stub
@@ -629,6 +657,81 @@ class TestTheWindowsExeEntry:
         monkeypatch.chdir(tmp_path)
 
         assert own_mod.windows_exe_stub() != b"PLANTED"
+
+    def test_a_venv_without_pip_reads_the_stub_from_the_shared_pip_its_pth_names(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        shared = tmp_path / "shared" / "Lib" / "site-packages"
+        distlib = shared / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        (distlib / "t64.exe").write_bytes(b"SHARED")
+        (distlib / "t64-arm.exe").write_bytes(b"SHARED")
+        site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / "pipx_shared.pth").write_text(
+            f"# shared libraries\nimport os\n{shared}\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+
+        assert own_mod.windows_exe_stub() == b"SHARED"
+
+    @staticmethod
+    def _plant_stub(root: Path, data: bytes) -> None:
+        distlib = root / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        (distlib / "t64.exe").write_bytes(data)
+        (distlib / "t64-arm.exe").write_bytes(data)
+
+    def _venv(self, tmp_path, monkeypatch, pth_name: str, pth_text: str) -> Path:
+        site_packages = tmp_path / "venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / pth_name).write_text(pth_text, encoding="utf-8")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+        return site_packages
+
+    def test_the_prefix_stub_wins_over_the_shared_pip(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        shared = tmp_path / "shared"
+        self._plant_stub(shared, b"SHARED")
+        site_packages = self._venv(tmp_path, monkeypatch, "pipx_shared.pth", f"{shared}\n")
+        self._plant_stub(site_packages, b"PREFIX")
+
+        assert own_mod.windows_exe_stub() == b"PREFIX"
+
+    def test_a_relative_pipx_shared_line_is_not_read_from_the_working_directory(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        work = tmp_path / "work"
+        self._plant_stub(work / "shared", b"PLANTED")
+        self._venv(tmp_path, monkeypatch, "pipx_shared.pth", "shared\n")
+        monkeypatch.chdir(work)
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pth_file_other_than_pipx_shared_is_not_read(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        other = tmp_path / "editable-src"
+        self._plant_stub(other, b"OTHER")
+        self._venv(tmp_path, monkeypatch, "__editable__.thing.pth", f"{other}\n")
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pipx_shared_line_with_a_nul_gives_no_stub_rather_than_an_error(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        self._venv(tmp_path, monkeypatch, "pipx_shared.pth", f"{tmp_path}/a\0b\n")
+
+        assert own_mod.windows_exe_stub() is None
+
+    def test_a_pipx_shared_file_that_is_not_utf8_gives_no_stub_rather_than_an_error(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        site_packages = self._venv(tmp_path, monkeypatch, "pipx_shared.pth", "")
+        (site_packages / "pipx_shared.pth").write_bytes(b"\xff\xfe\n")
+
+        assert own_mod.windows_exe_stub() is None
 
 
 @pytest.mark.usefixtures("real_exe_stub")

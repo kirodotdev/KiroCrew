@@ -34,6 +34,19 @@ function cancelled(): DOMException {
   return new DOMException('The upload was cancelled.', 'AbortError')
 }
 
+/** Whether the browser can read `file`'s bytes. A file it cannot open (one
+ *  shared from another profile or app, or a cloud file not downloaded yet)
+ *  fails here, where posted as it is the request would fail like a dropped
+ *  connection. Opening one byte is enough, and an empty file reads as empty. */
+async function isReadable(file: File): Promise<boolean> {
+  try {
+    await file.slice(0, 1).arrayBuffer()
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** `work`, abandoned the moment `signal` aborts. A HEIC decode cannot be
  *  interrupted part-way, so it finishes unobserved and its result is dropped;
  *  what matters is that Cancel ends the upload at once instead of after it. */
@@ -64,13 +77,17 @@ export async function uploadComposerFiles(
   // so what reaches the server already fits the model's image limits (see
   // heicImage.ts and resizeImage.ts). One file at a time: a full-size photo
   // decodes to tens of megabytes of pixels, and twenty at once would not fit.
-  // A photo that cannot be converted refuses the whole batch before anything
-  // is sent, as a server refusal of any one file does.
+  // A file the browser cannot read, or a photo that cannot be converted,
+  // refuses the whole batch before anything is sent, as a server refusal of
+  // any one file does.
   const prepared: ResizeResult[] = []
   for (const f of files) {
     // Checked before the next preparation starts, not only while one runs:
     // a cancelled upload must not begin decoding the photo after it.
     if (signal?.aborted) throw cancelled()
+    if (!(await untilAborted(isReadable(f), signal))) {
+      return { paths: [], error: i18nT('utils.composerUpload.unreadable', { name: f.name }), resized: [], resizedByPath: {} }
+    }
     try {
       prepared.push(await untilAborted(prepareComposerFile(f), signal))
     } catch (err) {

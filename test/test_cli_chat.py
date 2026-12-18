@@ -384,6 +384,63 @@ async def test_send_and_print_prints_a_finished_or_cancelled_turn(stop_reason, c
     assert "timed out" not in err
 
 
+def _chunks_provider(*chunks: str) -> SimpleNamespace:
+    async def stream(message, **_kw):
+        for chunk in chunks:
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=chunk)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    return SimpleNamespace(stream=stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "shown"),
+    [
+        # A colour pair, a carriage return over the line, and a window title cut by a chunk.
+        (
+            ("Here is the summary \x1b[31mRED\x1b[0m\rOVER \x1b]0;DUMMY-", "TITLE\x07 tail\n"),
+            "Here is the summary \x1b[31mRED\x1b[0mOVER  tail\n",
+        ),
+        # A colour code cut by a chunk, then a cursor move left unfinished at the end.
+        (("a \x1b[3", "2mgreen\x1b[0m b\x1b[2"), "a \x1b[32mgreen\x1b[0m b"),
+        (
+            ("A **plain** reply 👨\u200d👩\u200d👧,", "\tok\n"),
+            "A **plain** reply 👨\u200d👩\u200d👧,\tok\n",
+        ),
+    ],
+    ids=["title-and-overwrite", "split-colour", "plain"],
+)
+async def test_the_terminal_gets_the_reply_without_its_control_codes(chunks, shown, capsys):
+    await cli_chat._send_and_print(_chunks_provider(*chunks), "question")
+    assert capsys.readouterr().out == shown + "\n"
+
+
+def _timed_out_provider(chunk: str, partial: str) -> SimpleNamespace:
+    async def stream(message, **_kw):
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=chunk)
+        raise AcpTimeoutError(partial)
+
+    return SimpleNamespace(stream=stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunk", "shown"),
+    [
+        # A colour reset that ends the chunk is printed, not held and lost.
+        ("on \x1b[8mquiet\x1b[0m", "on \x1b[8mquiet\x1b[0m"),
+        # A window title still running is dropped, not run into the partial output.
+        ("ok \x1b]0;TITLE-", "ok "),
+    ],
+    ids=["finished-reset", "unfinished-title"],
+)
+async def test_a_timed_out_turn_prints_its_partial_output_after_the_reply(chunk, shown, capsys):
+    with pytest.raises(SystemExit):
+        await cli_chat._send_and_print(_timed_out_provider(chunk, "first line"), "question")
+    assert capsys.readouterr().out == shown + "first line\n"
+
+
 @pytest.mark.asyncio
 async def test_send_and_print_names_kas_login_first_when_kiro_is_signed_out(capsys):
     """A signed-out KAS turn names ``kirocrew kas login`` before the dashboard card:

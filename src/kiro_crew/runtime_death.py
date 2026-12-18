@@ -17,17 +17,20 @@ What a tenant is NEVER given is a pid. A session asks about the runtime handle i
 already holds, exactly as :func:`kiro_crew.runtime_ownership.outstanding_leases`
 answers by object identity, because a session that can name a pid can signal it.
 
-Why the tenants PULL the record rather than being pushed it
------------------------------------------------------------
+Why the tenants PULL the record, and the one layer that is pushed it
+--------------------------------------------------------------------
 A tenant learns of the death the way it already does -- its poisoned session
 queue raises into whatever turn it had -- and reads this record while handling it.
-No layer is woken on its behalf, because none needs to be: a tenant with no turn
+No tenant is woken on its behalf, because none needs to be: a tenant with no turn
 in flight has nothing to recover and re-acquires on its next turn through the
 ownership registry, which drops a dead runtime on the way past. A sub-agent run
 parked on a wait cannot, so the sub-agent reaper asks that run's own handle.
 
-So there is no observer registry here; a layer that needs one adds it with its
-first consumer.
+One layer is pushed the death, through :func:`subscribe`: the dashboard's Kiro
+Workflows reconnect. A workflow run lives in its chat's process and can lose it
+while no turn is in flight on it, so no tenant's poisoned queue would ever report
+it. A listener runs inside the death path: it must return at once and schedule
+its own work.
 
 Two independent readings of co-tenancy, and why both are needed
 ---------------------------------------------------------------
@@ -64,7 +67,7 @@ import hashlib
 import logging
 import weakref
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew.metrics.chat_runtime_share import record_process_died
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
@@ -110,6 +113,27 @@ class RuntimeDeath:
 #: here would retain every dead runtime -- and its stderr ring and its child
 #: record -- for the gateway's life.
 _deaths: "weakref.WeakKeyDictionary[Any, RuntimeDeath]" = weakref.WeakKeyDictionary()
+
+#: Called with ``(runtime, death)`` once per announced death (:func:`subscribe`).
+_listeners: list[Callable[[object, RuntimeDeath], None]] = []
+
+
+def subscribe(listener: Callable[[object, RuntimeDeath], None]) -> Callable[[], None]:
+    """Call *listener* with ``(runtime, death)`` after each :func:`announce`.
+
+    The listener runs inside the death path, after the record is stored: it must
+    return at once and schedule anything that waits. One that raises is logged
+    and skipped. Returns the unsubscribe; calling it again does nothing.
+    """
+    _listeners.append(listener)
+
+    def unsubscribe() -> None:
+        try:
+            _listeners.remove(listener)
+        except ValueError:
+            pass
+
+    return unsubscribe
 
 
 def _chat_leases_at_death(runtime: object, death: RuntimeDeath) -> int:
@@ -169,6 +193,11 @@ def announce(
             death.expected,
             death.reason,
         )
+    for listener in list(_listeners):
+        try:
+            listener(runtime, death)
+        except Exception:  # noqa: BLE001 -- a listener never breaks the death path
+            logger.debug("runtime_death: a death listener failed", exc_info=True)
     return death
 
 
@@ -346,6 +375,7 @@ def _reset_for_tests() -> None:
     """Drop all death state. Tests only -- there is one record per gateway."""
     _deaths.clear()
     _shared_streaks.clear()
+    _listeners.clear()
 
 
 __all__ = [
@@ -355,4 +385,5 @@ __all__ = [
     "clear_shared_deaths",
     "note_shared_death",
     "shared_deaths",
+    "subscribe",
 ]

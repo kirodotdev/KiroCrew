@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 
@@ -334,6 +334,26 @@ class TestOneShot:
             err = _refused(_ns(at="1590969600"), capsys)
             svc_cls.return_value.add_job.assert_not_called()
         assert "resolved time 2020-06-01 09:00 AM JST is in the past" in err
+
+    def test_past_local_time_is_refused_in_utc_on_a_host_with_no_zone_data(
+        self, home, capsys, monkeypatch
+    ):
+        # With no zone data every ZoneInfo lookup fails, UTC included.
+        def no_zone(key):
+            raise ZoneInfoNotFoundError(f"No time zone found with key {key}")
+
+        monkeypatch.setattr("kiro_crew.cli_commands.ZoneInfo", no_zone)
+        monkeypatch.setattr("kiro_crew.cron_service.schedule.ZoneInfo", no_zone)
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            try:
+                err = _refused(_ns(at="2020-06-01 09:00", timezone="local"), capsys)
+            except ZoneInfoNotFoundError as exc:
+                pytest.fail(f"cron add raised {exc!r}")
+            svc_cls.return_value.add_job.assert_not_called()
+        assert "resolved time 2020-06-01 09:00 AM UTC is in the past" in err
 
     def test_huge_relative_time_is_refused_without_parsing(self, home, capsys):
         with (

@@ -44,6 +44,7 @@ from kiro_crew.relay_client.ingress import (
     RelayedWebSocket,
 )
 from kiro_crew.relay_client.protocol import WS_MESSAGE_MAX_BYTES, FrameError, parse_inbound
+from kiro_crew.relay_client.provider import RelaySettings, RelayTunnelProvider
 
 pytestmark = pytest.mark.asyncio
 
@@ -506,3 +507,192 @@ async def test_a_tokenless_frame_for_another_user_on_a_personal_crew_is_still_re
         finally:
             await ingress.aclose()
     assert gateway.seen == []
+
+
+# ── a key set the Crew cannot fetch ──
+
+KEY_SET_URL = ISSUER + "/.well-known/jwks.json"
+
+
+class _DownIssuer(_Issuer):
+    """An issuer whose key set fetch fails while ``down`` is set, as blocked egress does."""
+
+    def __init__(self, *, down: bool = True, error: Exception | None = None) -> None:
+        super().__init__()
+        self.down = down
+        self.error = error or ConnectionRefusedError("no route to the issuer")
+
+    async def fetch(self, url: str) -> bytes:
+        self.fetched.append(url)
+        if self.down:
+            raise self.error
+        return self.jwks()
+
+
+async def _refusal(verifier: AccessTokenVerifier, token: str) -> str:
+    with pytest.raises(AccessTokenRefused) as refused:
+        await verifier.verify(token, scope=TEAM, user=TEAMMATE)
+    return refused.value.code
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionRefusedError("no route to the issuer"), asyncio.TimeoutError()],
+    ids=["refused", "timed-out"],
+)
+async def test_a_failed_first_fetch_refuses_key_set_unreachable_and_says_where(
+    error: Exception,
+) -> None:
+    # A path that drops packets ends in the fetch's own 5-second timeout, not a refusal.
+    issuer = _DownIssuer(error=error)
+    verifier = _verifier(issuer)
+    assert verifier.access_check(TEAM) is None
+    assert await _refusal(verifier, issuer.token()) == "key_set_unreachable"
+    assert verifier.access_check(TEAM) == {
+        "key_set_url": KEY_SET_URL,
+        "key_set_error": type(error).__name__,
+        "key_set_error_at": NOW,
+        "key_set_ever_fetched": False,
+    }
+    # Inside the refetch interval nothing is fetched, and the miss is still explained.
+    assert await _refusal(verifier, issuer.token()) == "key_set_unreachable"
+    assert issuer.fetched == [KEY_SET_URL]
+
+
+async def test_a_fetched_key_set_without_the_key_id_still_refuses_unknown_key() -> None:
+    issuer = _DownIssuer(down=False)
+    verifier = _verifier(issuer)
+    bogus = issuer.token(header={"kid": "nope"}, signer=issuer.keys[KID])
+    assert await _refusal(verifier, bogus) == "unknown_key"
+    assert verifier.access_check(TEAM) is None
+
+
+async def test_a_failed_refetch_explains_a_missing_key_and_keeps_the_held_ones() -> None:
+    issuer = _DownIssuer(down=False)
+    clock = [0.0]
+    verifier = _verifier(issuer, clock=clock)
+    assert await verifier.verify(issuer.token(), scope=TEAM, user=TEAMMATE) == TEAMMATE
+    issuer.down = True
+    # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size -- ES256 access tokens are P-256 by definition; this is a test signing key, not a key choice
+    issuer.keys["key-2"] = ec.generate_private_key(ec.SECP256R1())
+    clock[0] = 11.0
+    rotated = issuer.token(header={"kid": "key-2"})
+    assert await _refusal(verifier, rotated) == "key_set_unreachable"
+    check = verifier.access_check(TEAM)
+    assert check is not None and check["key_set_ever_fetched"] is True
+    # The key fetched before the failure still admits its tokens.
+    assert await verifier.verify(issuer.token(), scope=TEAM, user=TEAMMATE) == TEAMMATE
+    assert len(issuer.fetched) == 2
+
+
+async def test_a_fetch_that_succeeds_again_clears_the_check_and_admits_tokens() -> None:
+    issuer = _DownIssuer()
+    clock = [0.0]
+    verifier = _verifier(issuer, clock=clock)
+    assert await _refusal(verifier, issuer.token()) == "key_set_unreachable"
+    issuer.down = False
+    clock[0] = 11.0
+    assert await verifier.verify(issuer.token(), scope=TEAM, user=TEAMMATE) == TEAMMATE
+    assert verifier.access_check(TEAM) is None
+    key_set = verifier.key_set(TEAM)
+    assert (key_set.last_error, key_set.last_error_at, key_set.ever_fetched) == ("", 0.0, True)
+
+
+async def test_the_fetch_failure_warning_names_the_key_set_url(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="kiro_crew.relay_client.access_token")
+    issuer = _DownIssuer()
+    await _refusal(_verifier(issuer), issuer.token())
+    messages = [
+        r.getMessage() for r in caplog.records if r.name == "kiro_crew.relay_client.access_token"
+    ]
+    assert messages == [
+        f"relay issuer key set fetch failed: {KEY_SET_URL} (ConnectionRefusedError)"
+    ]
+
+
+async def test_the_ingress_refusal_and_status_name_the_unreachable_key_set(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="kiro_crew.relay_client.ingress")
+    issuer = _DownIssuer()
+    async with _Gateway() as gateway:
+        ingress = gateway.handoff(issuer, kind="team")
+        try:
+            assert ingress.access_check() is None
+            with pytest.raises(IngressForbidden, match=r"\(key_set_unreachable\)"):
+                await ingress.open_http(_get(TEAMMATE, issuer.token()), None)
+            check = ingress.access_check()
+            assert check is not None and check["key_set_url"] == KEY_SET_URL
+            ingress.unbind_host()
+            assert ingress.access_check() is None
+        finally:
+            await ingress.aclose()
+    assert gateway.seen == []
+    refusals = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.relay_client.ingress"
+        and "relay_access_check=refused" in r.getMessage()
+    ]
+    assert refusals == [
+        "relay_access_check=refused reason=key_set_unreachable refused=1 "
+        f"key_set={KEY_SET_URL} error=ConnectionRefusedError"
+    ]
+
+
+async def test_the_relay_status_carries_the_access_check_only_while_the_fetch_fails() -> None:
+    issuer = _DownIssuer()
+    clock = [0.0]
+    verifier = _verifier(issuer, clock=clock)
+    ingress = LoopbackIngress(
+        "127.0.0.1",
+        9,  # never dialled: the token is refused before any hand-off
+        gateway=RelayIngress(enabled=True),
+        max_ws_message_bytes=WS_MESSAGE_MAX_BYTES,
+        verifier=verifier,
+    )
+    ingress.bind_host(crew_kind="team", owner_user_id="", access_scope=TEAM)
+    base = {"state": "connected", "url": "https://x.example", "error": ""}
+
+    class _Client:
+        running = True
+
+        def register_callbacks(self, **_: object) -> None:
+            return None
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+        def snapshot(self) -> Dict[str, Any]:
+            return dict(base)
+
+    provider = RelayTunnelProvider(
+        RelaySettings(
+            enabled=True,
+            host_url="wss://host-us-east-1.relay.example/v1/host",
+            crew_domain="us-east-1.relay.example",
+        ),
+        ingress_factory=lambda: ingress,
+        client_factory=lambda **_: _Client(),  # type: ignore[arg-type,return-value]
+        client_version="0.0.0-test",
+    )
+    await provider.start()
+    try:
+        assert provider.status_snapshot() == base
+        with pytest.raises(IngressForbidden):
+            await ingress.open_http(_get(TEAMMATE, issuer.token()), None)
+        snapshot = provider.status_snapshot()
+        assert snapshot is not None
+        assert {k: snapshot[k] for k in base} == base
+        assert snapshot["access_check"]["key_set_error"] == "ConnectionRefusedError"
+        issuer.down = False
+        clock[0] = 11.0
+        assert await verifier.verify(issuer.token(), scope=TEAM, user=TEAMMATE) == TEAMMATE
+        assert provider.status_snapshot() == base
+    finally:
+        await provider.stop()

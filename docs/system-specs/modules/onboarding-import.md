@@ -512,8 +512,10 @@ evil — a false "already have it" silently drops user knowledge, which is worse
 than a near-duplicate — and the layers that actually protect the user are
 unaffected:
 
-- **Exact-text dedupe still applies** (the text-prefix check runs before any
-  embed), so a byte-identical re-import is still a no-op.
+- **Exact-text dedupe still applies** (the write passes `exact_text=True`, so
+  even the Global V1 store compares the whole text, not its first 80
+  characters, before any embed), so a byte-identical re-import is still a no-op
+  and an edited chunk is never refused as its older version.
 - **The fingerprint ledger still applies**, so re-running an import does not
   duplicate anything.
 - **The native memory is still never destroyed.** `preserve_existing=True` means
@@ -715,7 +717,11 @@ Concurrency: apply holds a module-level import lock. Config-writing categories
 run under the config lock; `mcp_servers` runs in a separate phase **outside**
 the config lock (the MCP handlers take the MCP file lock before the config lock,
 so holding both in the other order would invert). MCP writes reuse the
-dashboard's MCP sidecar lock.
+dashboard's MCP sidecar lock. Before either phase writes, the handler builds one
+fresh plan for the request and checks every pick against it, so a pick that went
+stale while the review was open (servers removed from the other tool's config)
+refuses the apply with nothing imported; each phase then applies its own share
+of that plan, and the engine re-scans the source as in any apply.
 
 Response: `{imported: {<category>: <count>}, imported_count, already_imported,
 embedding_backfill_pending, item_outcomes: [...], conflicts: [...],

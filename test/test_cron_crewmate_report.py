@@ -146,6 +146,25 @@ async def test_an_identical_crewmate_cron_result_wakes_nobody(monkeypatch, woken
 
 
 @pytest.mark.asyncio
+async def test_a_silent_crewmate_crons_unchanged_result_wakes_the_thread_once(monkeypatch, woken):
+    """A silent run posts nothing, yet the next run is still compared with its result."""
+    monkeypatch.setattr(mate_worker, "cron_worker_execution", lambda execution, config=None: True)
+    state = _State()
+    # A post from before the job went silent: its time must not hold back an unposted repeat.
+    job = _job(silent=True, last_posted_at=time.time())
+
+    for _ in range(2):
+        # The repeat is stored as it came, with no "same result" reminder, and rings no bell.
+        assert await _deliver(state, job, "nothing new", "same") == "nothing new"
+        await _settle()
+        state.notify.assert_not_called()
+
+    assert len(woken) == 1
+    assert job.last_posted_hash == "same"
+    assert (job.consecutive_dupes, job.last_posted_at) == (0, 0.0)
+
+
+@pytest.mark.asyncio
 async def test_a_cron_that_is_no_crewmates_never_wakes_a_thread(monkeypatch, woken):
     state = _State()
     template = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew")

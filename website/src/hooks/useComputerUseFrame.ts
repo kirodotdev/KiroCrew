@@ -51,11 +51,13 @@ export const COMPUTER_USE_FRAME_EVENT = 'kirocrew-computer-use-frame'
  * Presentation-agnostic: this hook owns the frame state and the session-title
  * lookup only. `ComputerUseLiveView` owns the window chrome.
  */
-export function useComputerUseFrame(): ComputerUseFrameState {
-  const [frame, setFrame] = useState<string | null>(null)
-  const [lastTs, setLastTs] = useState<number | null>(null)
-  const [sessionKey, setSessionKey] = useState<string | null>(null)
-  const [appName, setAppName] = useState<string | null>(null)
+export function useComputerUseFrame(seed?: ComputerUseFrameDetail | null): ComputerUseFrameState {
+  // *seed* is the frame that mounted the view (it loads on its first frame),
+  // shown as if this hook had heard it.
+  const [frame, setFrame] = useState<string | null>(() => (seed?.data ? `data:image/jpeg;base64,${seed.data}` : null))
+  const [lastTs, setLastTs] = useState<number | null>(() => (seed?.data ? Date.now() : null))
+  const [sessionKey, setSessionKey] = useState<string | null>(() => (seed?.data && seed.session_key) || null)
+  const [appName, setAppName] = useState<string | null>(() => (seed?.data && seed.app) || null)
 
   useEffect(() => {
     const onFrame = (e: Event) => {

@@ -78,8 +78,12 @@ def _refuse_stale_wake_arm(
 
     A wake that names no loop id (a caller outside the fire path) falls back to
     the session's bound row, which answers the same three ways.
+
+    A row this session's own agent stopped (``agent_stop``) is admitted as
+    well: that stop does not hold the session (``agent_stop_admits_rearm``).
     """
     from kiro_crew.autonudge import _stopped_row_is_replaceable, get_instance
+    from kiro_crew.monitoring.models import agent_stop_admits_rearm
 
     svc = get_instance()
     if svc is None:
@@ -104,7 +108,15 @@ def _refuse_stale_wake_arm(
             "removed, so this turn may not start a replacement. A new user request "
             "is required."
         )
-    if not getattr(row, "active", False) and not _stopped_row_is_replaceable(row):
+    monitor = getattr(row, "monitor", None)
+    agent_stopped = monitor is not None and agent_stop_admits_rearm(
+        getattr(monitor, "outcome", None), getattr(monitor, "stopped_reason", "")
+    )
+    if (
+        not getattr(row, "active", False)
+        and not _stopped_row_is_replaceable(row)
+        and not agent_stopped
+    ):
         raise _DirectiveDenied(
             "Monitor NOT armed: the loop that delivered this wake was stopped by a "
             "person and is retained, so this turn may not start a replacement. A new "
@@ -987,6 +999,7 @@ async def _stop_resolved_loop(
             source="mcp-directive",
             caller="session-directive",
             user_reason=reason,
+            by_agent=True,
         )
         if error is not None:
             raise _DirectiveDenied(f"Failed to stop structured monitor: {error}")

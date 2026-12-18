@@ -17,6 +17,7 @@ import AttentionCard, { RestoredQuestionNotice } from './AttentionCard'
 import { APPROVAL_MODE_KEYS, isRootSession, runTitle } from './model'
 import { PANEL_HEADING_ATTR } from './panelHeading'
 import { slotRowByKey } from '../../../store/slotIndex'
+import { queryReadFailed } from '../../../utils/queryReadFailed'
 
 // The Overview chunk is lazy-loaded. A chunk that fails to load (a 404 after a
 // frontend rebuild on an open tab) shows its notice in the Overview region, with
@@ -99,8 +100,9 @@ export default function CommandCenterPanel({ slot, active, sessionReady = true, 
   // read failed, so the notice renders, while `target` below keeps the cached DM
   // dashboard mounted rather than blanking it. Gating this on `!dm` would let a
   // refresh failure after a good read pass silently, showing a stale page with no
-  // sign the request failed.
-  const rosterFailed = roster.isError
+  // sign the request failed. `queryReadFailed`, not `isError`: a re-read of a
+  // roster that never loaded clears `error` while it runs, and the notice holds.
+  const rosterFailed = queryReadFailed(roster)
   const target = dm
     ? { kind: 'member' as const, slug: dm.slug, member: dm.name }
     : roster.isPending || rosterFailed ? null : { kind: 'session' as const, slot: slot ?? '' }

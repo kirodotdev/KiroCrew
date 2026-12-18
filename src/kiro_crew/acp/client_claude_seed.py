@@ -8,9 +8,9 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
-``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
-``_claude_settings_dir_identity``, ``_claude_settings_shared``, ``_claude_settings_written``,
-``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
+``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``, ``_claude_settings_authored``,
+``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``, ``_claude_settings_shared``,
+``_claude_settings_written``, ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
 ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
@@ -33,12 +33,14 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import model_registry, pinned_fs
 from kiro_crew.acp import seed_provenance
 from kiro_crew.acp.claude_settings_sources import (
+    a_source_chooses_default_mode,
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
 from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
     _CLAUDE_GATE_ASK_RULES,
+    _CLAUDE_PINNED_MODE,
     _CLAUDE_SCHEDULER_ASK_RULES,
     _claude_carries_gate_asks,
     _prepare_claude_credential_asks,
@@ -47,6 +49,7 @@ from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.claude_worker_tools import claude_builtin_deny_rules
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.security import is_sensitive_canonical_path
 
@@ -394,6 +397,12 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     perms: dict[str, Any] = {}
     if self._permission_mode:
         perms["defaultMode"] = self._permission_mode
+    elif not a_source_chooses_default_mode(Path(self._work_dir)):
+        # With no file naming a mode, claude-agent-acp 0.101.0 and later start the
+        # session in ``auto``, where Claude's classifier decides every call no ask rule
+        # below names (an MCP call, for one) without asking Crew's gate. The asking mode
+        # keeps the start the adapter had before.
+        perms["defaultMode"] = _CLAUDE_PINNED_MODE
     # Same resolution as the wire array: a project-only agent's disabledTools
     # are a restriction, and resolving only the user level would drop them. A
     # crewmate's worker reads its own per-session spec, keyed by the session.
@@ -407,6 +416,10 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     )
     if deny_rules is None:
         deny_rules = session_mcp_deny_rules(self._agent, work_dir=self._work_dir)
+        # And each Claude Code built-in the spec's excludedTools names (@builtin/Workflow).
+        if self._agent:
+            spec = session_allowlist_spec(self._agent, self._work_dir)
+            deny_rules = [*deny_rules, *claude_builtin_deny_rules(spec)]
     if deny_rules:
         perms["deny"] = list(deny_rules)
     # The spec's `toolsSettings` shell and write allowlists are refused at Crew's
@@ -418,6 +431,17 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # Every seed also makes Claude's own scheduler tools ask, after the toolsSettings
     # rules so those keep their order.
     ask_rules.extend(rule for rule in _CLAUDE_SCHEDULER_ASK_RULES if rule not in ask_rules)
+    # And Claude's own sub-agent tool while the spawn policy would refuse it: it asks
+    # nothing by itself, so without this the gate's spawn check never sees it.
+    from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules
+
+    ask_rules.extend(
+        rule
+        for rule in claude_spawn_ask_rules(
+            getattr(self, "_session_key", "") or "", self._agent or "", with_profile=False
+        )
+        if rule not in ask_rules
+    )
     # Then the shell, file-write and web-fetch asks, so an allow rule or a mode in the
     # user's or the project's Claude settings cannot run those calls past Crew's gate.
     if _claude_carries_gate_asks(self):
@@ -554,9 +578,13 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
        :func:`~kiro_crew.acp.session_mcp.session_mcp_deny_rules`: the agent
        spec's ``disabledTools`` cannot ride along in the ``mcpServers`` array,
        and silently dropping a restriction while forwarding the server it
-       narrows would widen the tool surface. ``permissions.ask`` carries
+       narrows would widen the tool surface; and from
+       :func:`~kiro_crew.agent_sdk.claude_worker_tools.claude_builtin_deny_rules`,
+       one bare rule per Claude Code built-in the spec's ``excludedTools``
+       names (``@builtin/Workflow``). ``permissions.ask`` carries
        :data:`_CLAUDE_SCHEDULER_ASK_RULES`, so Claude Code's own cron and
-       wake-up calls reach the host as ``session/request_permission``, and the
+       wake-up calls reach the host as ``session/request_permission``, its
+       sub-agent tool while the policy would refuse it (``claude_spawn_asks``), and the
        credential-path and write-protected asks, so a file-tool call on a
        credential path, or a file edit of a write-protected row, does too.
     3. The resolved ``model`` once the backend has actually advertised a list,
@@ -622,9 +650,11 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     local_settings = self._claude_local_settings_path()
     # Re-decided on every run; only the foreign-file branch below sets it.
     self._claude_local_settings_excluded = False
+    self._claude_project_tier_by_hold = False
     self._claude_inline_settings = None
     self.claude_mode_pinned_notice = ""
     self._claude_tools_withheld_reason = None
+    self._claude_rules_past_budget = False
     if not _claude_settings_usable(local_settings):
         # A symlink, or a sensitive resolved target: creating the file would
         # follow the link and write Crew's settings through it. Left entirely

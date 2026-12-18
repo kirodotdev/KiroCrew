@@ -300,6 +300,7 @@ def _build_heartbeat_hooks(user_hooks: HookManager) -> HookManager:
     through takes the ``on_tool_approval`` branch, where ``_heartbeat_approval``
     enforces the strict allowlist + SEL audit.
     """
+    user_hooks._follow_denied_file()  # noqa: SLF001 -- carry the current keystone state
     user_cfg = user_hooks._config  # noqa: SLF001 -- internal hooks state by design
     scoped = HooksConfig(
         auto_approve_tools=[],

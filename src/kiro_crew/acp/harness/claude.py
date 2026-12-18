@@ -208,6 +208,7 @@ def _resolve_claude_acp_bin() -> tuple[list[str] | None, str]:
         bin_name=CLAUDE_ACP_BIN,
         override_env="CLAUDE_AGENT_ACP_BIN",
         vendored_entry=_resolve_vendored_claude_acp,
+        package_entry=_CLAUDE_ACP_PKG_ENTRY,
     )
 
 
@@ -222,19 +223,20 @@ def _sdk_bundles_native_binary(resolved: object) -> bool:
     spawn that runs first. The SDK ships that binary as an optional dependency,
     ``@anthropic-ai/claude-agent-sdk-<platform>-<arch>[-musl]``, and Node resolves
     it by walking up from the adapter's entry script, so this walks the same way
-    and looks for the ``claude`` file inside. An npm Windows shim is a text file,
-    not a link to that script, so the walk starts from the script it launches
+    and looks for the ``claude`` file inside. Any ``<arch>`` counts: npm installs
+    the one for Node's own arch, which need not be the one ``platform.machine()``
+    reports (Windows on ARM runs x64 and arm64 programs side by side). An npm
+    Windows shim is a text file, not a link to that script, so the walk starts
+    from the script it launches
     (:func:`~kiro_crew.acp.launch._npm_windows_shim_target`). Blocking: it stats
     files.
     """
-    import platform
     import sys
 
     argv = resolved[0] if isinstance(resolved, tuple) and resolved else None
-    arch = _SDK_NATIVE_ARCH.get(platform.machine().lower())
-    if not isinstance(argv, list) or not arch:
+    if not isinstance(argv, list):
         return False
-    pattern = f"claude-agent-sdk-{sys.platform}-{arch}*"
+    pattern = f"claude-agent-sdk-{sys.platform}-*"
     for part in argv:
         entry = Path(str(part))
         if not entry.is_file():
@@ -273,7 +275,7 @@ def _read_manifest(path: Path) -> dict[str, Any]:
 def _sdk_platform_packages() -> tuple[str, ...]:
     """The SDK's native package names for this host, in the order the adapter tries them.
 
-    claude-agent-acp 0.113.0 (``installedClaudeCliPath`` in ``dist/claude-cli.js``)
+    claude-agent-acp 0.115.0 (``installedClaudeCliPath`` in ``dist/claude-cli.js``)
     tries the glibc package before the musl one on a glibc Linux and the other way
     round on musl. ``()`` on an architecture the SDK ships no binary for.
     """
@@ -652,10 +654,13 @@ async def _resolve_claude_argv() -> list[str]:
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
+        # Read at call time: the claude session module imports this one.
+        from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
+
         raise AcpError(
             f"{CLAUDE_ACP_BIN} not found "
             f"({describe_search_path(acp_search_path)}). Install it with "
-            f"'npm i -g {CLAUDE_ACP_NPM_PKG}' (or add it as a project "
+            f"'{CLAUDE_ACP_TESTED_INSTALL}' (or add it as a project "
             f"dependency), or set CLAUDE_AGENT_ACP_BIN to its entry script."
         )
     return list(claude_argv)
@@ -1345,7 +1350,7 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.113.0
+        Recorded on claude-agent-acp 0.115.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
         close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.

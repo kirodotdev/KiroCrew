@@ -55,7 +55,9 @@ from kiro_crew.sqlite_quarantine import reserve_quarantine_name
 logger = logging.getLogger(__name__)
 
 #: The agents whose patrol wake may drop its own chat: the goal conductor and its
-#: deprecated alias name (``conductor_agents.DEPRECATED_AGENT_SPECS``).
+#: deprecated alias name (``conductor_agents.DEPRECATED_AGENT_SPECS``). A Bot's chat
+#: (``kirocrew-mate-conductor``) is left out on purpose: its wake cannot reset its
+#: conversation. The context cap reaches it on its own (``context_cap.py``).
 WAKE_RESET_AGENTS: frozenset[str] = frozenset({"kirocrew-conductor", "kirocrew-ledger-conductor"})
 
 SELF_ARM_RECORD_NAME = "autonudge-self-armed.json"

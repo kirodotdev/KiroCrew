@@ -701,8 +701,17 @@ class CronHistoryStore:
         # A command cron's failure summary comes from ``job.last_error``, which
         # slack/gateway_runtime/cron_exec.py already caps at 200 for crons.json.
         record.summary = truncate_summary(record.summary, self._summary_cap)
-        if len(record.trace) > self._trace_cap:
-            record.trace = record.trace[:self._trace_cap] + "\n...[truncated]"
+        # The trace cap is in bytes, so the trace is measured and cut as UTF-8: a
+        # character count keeps three times the cap of Chinese, Japanese or Korean.
+        encoded = record.trace.encode("utf-8", "surrogatepass")
+        if len(encoded) > self._trace_cap:
+            head = encoded[: self._trace_cap]
+            # Whole characters only: while the first byte left out continues a
+            # character (0b10xxxxxx), that character is left out whole.
+            cut = len(head)
+            while cut and (encoded[cut] & 0xC0) == 0x80:
+                cut -= 1
+            record.trace = head[:cut].decode("utf-8", "surrogatepass") + "\n...[truncated]"
 
     async def append(self, record: CronRunRecord) -> None:
         """Write record to job file and index."""

@@ -43,8 +43,9 @@ rather than copying them, so ``register_selectable_backend`` and
 they were imported.
 
 The leaf property is preserved and it is load-bearing. Nothing on the import
-chain this module now sits behind (``agent_sdk/__init__`` ->
-``backend_install`` + ``native_commands`` -> ``agent_sdk.drivers.acp``) imports
+chain this module now sits behind (``agent_sdk/__init__``, whose re-exports load
+on first use, and ``backend_install`` + ``native_commands`` ->
+``agent_sdk.drivers.acp`` once they do) imports
 ``kiro_crew.config``, ``kiro_crew.platform`` or ``kiro_crew.acp`` at module
 scope — the driver defers every ACP import into a function body — so
 ``config.loader`` can still reach the registry from inside
@@ -277,6 +278,10 @@ with no row here.
      - driver-internal (whether ``AcpClient`` carries a native compaction's
        summary, streamed or on its ``completed`` update, on the compaction event
        the dashboard's compaction card folds)
+   * - ``ACP_BACKENDS_SETTLED_TOOL_CALL``
+     - driver-internal (whether ``AcpClient`` and the shared ``parse_session_update``
+       read a ``tool_call`` that already carries a terminal status as the call's
+       result)
    * - ``ACP_BACKENDS_TOOL_TITLE_REFINEMENT``
      - semantic question (``SessionCapabilities.refines_tool_call_titles``: whether
        a Crew-spawned subagent's card, or a channel turn's task card, takes a
@@ -349,14 +354,14 @@ with no row here.
    * - ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED``,
        ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED``
      - driver-internal (whether that transport's permission events say
-       ``child_calls_marked``, which a deny-rule override card and a session
-       waiver require; read per frame by each transport's permission builder)
+       ``child_calls_marked``, which "Trust all tools" answering a deny-rule
+       override card requires; read per frame by each transport's permission builder)
    * - ``ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD``
      - semantic question (``SessionCapabilities.permission_requests_name_child``:
        whether the dashboard's native-crew auto-approve rung may treat a request
        raised while a native sub-agent card is open as that sub-agent's. Not the
        two ``..._CHILD_CALLS_MARKED`` sets above: those let a transport mark one
-       request for a deny-rule override, and claude is in them but not here)
+       request as the agent's own, and claude is in them but not here)
    * - ``ACP_BACKENDS_HOOKS_LIST``
      - driver-internal (whether this harness's agent asks its client for the hooks
        matching a trigger and to run one, read by the session dispatch loop that
@@ -489,7 +494,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.61.x (1.61.1 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.62.x (1.62.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #
@@ -536,8 +541,8 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.6.0 over strands-harness 0.6.0 /
-# strands-agents 1.67.0, the release the captures (``test/fixtures/acp_frames/strands/``)
+# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
+# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
 # were taken on.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
@@ -1079,6 +1084,17 @@ def kiro_cli_offers_kas() -> bool:
     return _kiro_cli_offers_kas
 
 
+def kiro_cli_kas_started() -> bool:
+    """Whether this process recorded one v3 start this host's kiro-cli did not refuse.
+
+    The fact itself, read apart from :data:`KIRO_SELECTION_BACKEND`, which an edition
+    may point elsewhere: for an edition's background backend policy
+    (``kiro_crew.background_backend``), which decides on this fact rather than on the
+    chats' remap.
+    """
+    return _kiro_cli_kas_started
+
+
 def kiro_cli_pick_verdict_open() -> bool:
     """Whether a Kiro CLI pick could still move onto KAS: no v3 start confirmed, KAS still selectable.
 
@@ -1326,12 +1342,17 @@ def resolve_selected_backend(value: object) -> str:
     # config load would bury that notice under copies of a vaguer one.
     if isinstance(value, str) and value in _host_unservable:
         return floor
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` and run-time callers repeat it.
+    # Imported here (circular import): the config sections import this module.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "Ignoring agent.acp_backend %r (not selectable in this build); using "
         "the %s floor. Selectable values: %s",
         value,
         floor_label(),
         ", ".join(repr(b) for b in selectable_stored_backend_values()),
+        log=logger.warning,
     )
     return floor
 
@@ -1447,11 +1468,19 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     ACP_BACKENDS_POD_HOME_REMAP,
     ACP_BACKENDS_RELAY_INTERNAL_SANDBOX,
     ACP_BACKENDS_SELF_SERVED_ACP,
+    CODEX_ACP_TESTED_INSTALL,
+    CODEX_ACP_TESTED_RANGE,
+    CODEX_ACP_TESTED_VERSION,
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
     COPILOT_VERIFIED_VERSION,
+    GOOSE_TESTED_RANGE,
+    GOOSE_TESTED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    PI_ACP_TESTED_RANGE,
+    PI_ACP_TESTED_VERSION,
+    STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
     STRANDS_PYTHON_REQUIREMENT,
@@ -1623,6 +1652,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_READ_PATH_ARG,
     ACP_BACKENDS_REPORT_USAGE,
     ACP_BACKENDS_SENT_IMAGE_RECORD,
+    ACP_BACKENDS_SETTLED_TOOL_CALL,
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,
     ACP_BACKENDS_STEER_RETRACT,

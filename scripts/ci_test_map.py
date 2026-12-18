@@ -844,11 +844,9 @@ def git_first_parent_files(
         cwd=root,
         check=True,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         timeout=GIT_LOG_TIMEOUT_SECS if timeout is None else timeout,
         env=_git_names().git_env(),
-    ).stdout
+    ).stdout.decode("utf-8")  # bytes: text mode turns a CR inside a name into a newline
     found: list[list[str]] = []
     for token in out.split("\x00"):
         # A commit's header token is the marker, then its first path after a newline.

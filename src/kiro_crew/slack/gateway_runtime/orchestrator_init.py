@@ -8,7 +8,7 @@ for the type checker; this module assigns them.
 Orchestrator fields read: none.
 Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
-``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``,
+``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``, ``_channel_host_task``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
 ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
 ``_cron_armed``, ``_cron_injecting``, ``_cron_reconciled``, ``_cron_runs_holding``,
@@ -109,10 +109,10 @@ def __init__(
         c["channel_id"] for c in cfg.slack.tracking_channels if c.get("channel_id")
     }
     self._open_channels = set(cfg.slack.open_channels)
-    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY, SLACK_TRANSPORT_SOCKET
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
 
-    # Boot value only. No setting writes it yet, so it is always socket here.
-    self._slack_transport = getattr(cfg.slack, "transport", SLACK_TRANSPORT_SOCKET)
+    # Boot value only: a change applies on restart (the field is restart=True).
+    self._slack_transport = cfg.slack.transport
     # Relay mode needs no Slack token: the relay's shared app holds it. The owner
     # check in prepare_slack still applies to both.
     self._slack_enabled = self._slack_transport == SLACK_TRANSPORT_RELAY or bool(
@@ -288,6 +288,8 @@ def __init__(
     # and so broker shutdown can cancel an install still in flight.
     self._mcp_resolve_prefetch = None
     self._mcp_resource_subscription_task = None
+    # The channel host (kiro_crew/channel_host/boot.py); None while it is off.
+    self._channel_host_task = None
     # The rewriter's ``KIROCREW_MCP_TARGET_*`` mapping from the last broker
     # start, kept so an explicit refresh resolves the same launches the
     # daemon is actually serving rather than a freshly re-derived guess.

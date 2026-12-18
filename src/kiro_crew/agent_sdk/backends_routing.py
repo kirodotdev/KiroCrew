@@ -67,7 +67,7 @@ from kiro_crew.agent_sdk.backends import (
 #   paths, pinned to ``default`` mode (``AcpClient._claude_session_meta``,
 #   ``_pin_claude_starting_mode``). No write tool exists for an allow rule to
 #   pre-approve, and the ``ask`` rules override ``default`` mode's silent in-cwd
-#   reads. Captured on claude-agent-acp 0.113.0
+#   reads. Captured on claude-agent-acp 0.115.0
 #   (``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl`` and
 #   ``side-read-ask-live.jsonl``): without the rules four in-cwd reads ran unasked;
 #   with them all five asked. Its routing (``Routing.SEEDED_SETTINGS``) is declared
@@ -97,7 +97,7 @@ from kiro_crew.agent_sdk.backends import (
 #   unknown, shadowed, MCP and command tools fail closed.
 # * strands: no pre-approval store in project mode. Crew's gate module
 #   (``agent_sdk/gate_extensions/strands``) raises one interrupt per tool call,
-#   naming the tool's owner. Captured on Strands CLI 0.6.0
+#   naming the tool's owner. Captured on Strands CLI 0.7.0
 #   (``test/fixtures/acp_frames/strands/side-read-only-live.jsonl``): the built-in
 #   ``read`` of an absolute path ran; ``shell`` running ``ls`` and ``write`` were
 #   refused and left no file. No MCP server is mounted, only that built-in ``read``
@@ -201,10 +201,10 @@ ACP_BACKENDS_SPAWN_CALL_RECEIPTS: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO})
 # stamp on ``session/update`` frames only; no ``session/request_permission`` frame
 # carrying it has been recorded. For Claude, what keeps a child's call out today is
 # the dashboard's ``_native_child_tc`` set, filled from those update frames and read
-# by ``dashboard.chat_turn.tool_approval`` before any override is offered. Only a member
-# is offered a deny-rule override card or a session waiver
+# by ``dashboard.chat_turn.tool_approval`` before any override is answered. Only on a
+# member does "Trust all tools" answer a deny-rule override card with no card
 # (``security.deny_waiver.child_calls_marked``): on any other backend a child's call
-# would look like the parent's, so it fails closed to today's refusal. KAS is not a
+# would look like the parent's, so the card goes to a person. KAS is not a
 # member because the direct client does not serve it; the shared runtime's set
 # below covers KAS.
 ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED: FrozenSet[str] = frozenset(

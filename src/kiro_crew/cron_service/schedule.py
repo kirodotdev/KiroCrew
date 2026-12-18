@@ -584,7 +584,10 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         tz = ZoneInfo(tz_name)
     elif tz_name:
         resolved_tz_name = host_timezone.published_host_timezone() or "UTC"
-        tz = ZoneInfo(resolved_tz_name)
+        try:
+            tz = ZoneInfo(resolved_tz_name)
+        except Exception:  # no zone data on this host: fixed UTC, as get_local_tz falls back
+            resolved_tz_name, tz = "UTC", timezone.utc
     else:
         resolved_tz_name, tz = seams.get_local_tz()
     now = seams.datetime.now(tz)
@@ -694,8 +697,39 @@ _BAD_TZ_WARNED_MAX = 1024
 _BAD_TZ_REFUSED = [0]  # resolutions the full memo refused a row
 
 
+def _ahead_of_clock(stamp: float, now: float) -> bool:
+    """Whether the wall-clock *stamp* lies more than one timer poll after *now* and the clock.
+
+    Such a stamp is read as the host clock having stepped back since it was written,
+    because a wait counted from it would add the step to the wait. The clock is read as
+    well as *now* because a caller can judge a time it read earlier: the timer re-checks
+    a tick's due jobs with that tick's ``now`` after an await, and a manual run that
+    starts and ends inside the await is stamped after that ``now`` but not after the
+    clock. The poll of slack keeps a step back shorter than a poll on the interval.
+    """
+    if stamp <= now + _TIMER_POLL_SECS:
+        return False
+    return stamp > time.time() + _TIMER_POLL_SECS
+
+
+def _every_due_ts(last: float, every_secs: float, now: float) -> float:
+    """When an ``every`` job stamped at *last* is due: one interval after it.
+
+    A *last* ahead of the clock (:func:`_ahead_of_clock`) is due at *now*. A sum that
+    is not a finite float is kept, so :func:`compute_next_run_ts` still reads it as
+    no next run.
+    """
+    due = last + every_secs
+    if isinstance(due, float) and not math.isfinite(due):
+        return due
+    return now if _ahead_of_clock(last, now) else due
+
+
 def backoff_delaying_next_run(job: CronJob, now: float | None = None) -> float | None:
     """The failure-backoff end that moved this job's next run later, or ``None``.
+
+    Failures only: a usage-limit hold also moves the next run (``compute_next_run_ts``
+    names the reset), but it is no failure, so it is not reported here.
 
     ``None`` for a disabled job, which has no next run to move, and for a job
     whose next scheduled slot already falls at or after the backoff end (an
@@ -705,10 +739,13 @@ def backoff_delaying_next_run(job: CronJob, now: float | None = None) -> float |
     """
     if not job.enabled:
         return None
-    return _backoff_shift(job, _compute_next_run_ts_raw(job, now))
+    current = now if now is not None else time.time()
+    return _backoff_shift(job, _compute_next_run_ts_raw(job, current), current, hold=False)
 
 
-def _backoff_shift(job: CronJob, unshifted: float | None) -> float | None:
+def _backoff_shift(
+    job: CronJob, unshifted: float | None, now: float, *, hold: bool = True
+) -> float | None:
     """The backoff end when it falls after ``unshifted``, the job's next slot; else ``None``.
 
     The one copy of the backoff-shift test, shared by :func:`compute_next_run_ts`
@@ -716,7 +753,7 @@ def _backoff_shift(job: CronJob, unshifted: float | None) -> float | None:
     """
     if unshifted is None:
         return None
-    backoff_until = job.failure_backoff_until()
+    backoff_until = job.failure_backoff_until(now, hold=hold)
     if backoff_until is None or unshifted >= backoff_until:
         return None
     return backoff_until
@@ -748,12 +785,12 @@ def compute_next_run_ts(job: CronJob, now: float | None = None) -> float | None:
     RESULT, covering every arithmetic route at the serialize site.
     """
     result = _compute_next_run_ts_raw(job, now)
+    current = now if now is not None else time.time()
     # A cron job due at a backoff end still ahead runs then: nothing runs before
     # the end, and next_wake_secs wakes on it. croniter's get_next is strictly
     # after its base, so the raw lookup alone never names that end.
     if result is not None and job.schedule.kind == "cron":
-        backoff_end = job.failure_backoff_until()
-        current = now if now is not None else time.time()
+        backoff_end = job.failure_backoff_until(current)
         if (
             backoff_end is not None
             and backoff_end > current
@@ -761,7 +798,7 @@ def compute_next_run_ts(job: CronJob, now: float | None = None) -> float | None:
         ):
             return backoff_end
     # A failing job past the default limit: its next fire is the first slot after its backoff.
-    backoff_until = _backoff_shift(job, result)
+    backoff_until = _backoff_shift(job, result, current)
     if backoff_until is not None:
         if job.schedule.kind == "cron":
             result = _compute_next_run_ts_raw(job, backoff_until)
@@ -902,7 +939,7 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
             last = job.last_run_ts if job.last_run_ts is not None else job.created_ts
             if last is None:
                 return None
-            nxt = last + sched.every_secs
+            nxt = _every_due_ts(last, sched.every_secs, now)
             return _next_unskipped_ts(job, nxt if nxt > now else now)
         if sched.kind == "at" and sched.at_ts is not None:
             return _next_unskipped_ts(job, sched.at_ts) if sched.at_ts > now else None
@@ -1127,13 +1164,13 @@ def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     # A failing job past the default limit waits out its backoff whatever its schedule says.
-    backoff_until = job.failure_backoff_until()
+    backoff_until = job.failure_backoff_until(now)
     if backoff_until is not None and now < backoff_until:
         return False
     when = now
     if job.schedule.kind == "every" and job.schedule.every_secs:
         last = job.last_run_ts or job.created_ts
-        if now < last + job.schedule.every_secs:
+        if now < _every_due_ts(last, job.schedule.every_secs, now):
             return False
     elif job.schedule.kind == "at" and job.schedule.at_ts:
         if now < job.schedule.at_ts:
@@ -1207,11 +1244,11 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             continue
         if job.schedule.kind == "every" and job.schedule.every_secs:
             last = job.last_run_ts or job.created_ts
-            next_run = last + job.schedule.every_secs
+            next_run = _every_due_ts(last, job.schedule.every_secs, now)
             # Wake when the backoff ends, not on each skipped interval. A cron
             # job keeps its boundary wakes: one landing inside the backoff is
             # the same cheap no-op as a skip date.
-            backoff_until = job.failure_backoff_until()
+            backoff_until = job.failure_backoff_until(now)
             if backoff_until is not None:
                 next_run = max(next_run, backoff_until)
             delay = max(0.0, next_run - now)
@@ -1219,7 +1256,7 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             # Same as `every`: a re-enabled one-shot inside its backoff would
             # otherwise re-arm at 0 s and spin until the backoff ends.
             next_attempt = _at_next_attempt_ts(job)
-            backoff_until = job.failure_backoff_until()
+            backoff_until = job.failure_backoff_until(now)
             if backoff_until is not None:
                 next_attempt = max(next_attempt, backoff_until)
             delay = max(0.0, next_attempt - now)
@@ -1242,7 +1279,7 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
                 delay = _TIMER_POLL_SECS
             # A backoff ending inside a matching minute makes the job due at that
             # end, which can fall between the boundary wake and the next poll.
-            backoff_until = job.failure_backoff_until()
+            backoff_until = job.failure_backoff_until(now)
             if (
                 backoff_until is not None
                 and backoff_until > now

@@ -490,7 +490,7 @@ def test_a_heartbeat_drift_past_the_threshold_emits_one_loop_stall_event() -> No
     try:
         # Backdate the heartbeat so the probe sees a stall on its next tick, then
         # let it tick on inside the same stall: each later tick must stay silent.
-        dt._probe._beat_at = time.monotonic() - 5.0
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
         wait_until(
             lambda: any(kind == "loop_stall" for kind, _p in events), describe=lambda: events
         )
@@ -520,7 +520,7 @@ def test_a_recovered_heartbeat_allows_a_later_episode_to_be_captured() -> None:
     dt.start_probe(emit_event=lambda kind, _p: events.append(kind), stall_after=0.5)
     try:
         for episode in (1, 2):
-            dt._probe._beat_at = time.monotonic() - 5.0
+            dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
             # The probe thread captures the stall on its next tick.
             wait_until(lambda n=episode: events.count("loop_stall") >= n, describe=lambda: events)
             _beat_steadily(10)  # a healthy loop again: closes the episode
@@ -541,7 +541,7 @@ def test_a_probe_restarted_mid_stall_still_reports_its_first_stall() -> None:
     first: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: first.append(kind), stall_after=0.15)
     try:
-        dt._probe._beat_at = time.monotonic() - 5.0
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
         # The stall fires; the probe is stopped without recovering.
         wait_until(lambda: "loop_stall" in first, describe=lambda: first)
     finally:
@@ -551,7 +551,7 @@ def test_a_probe_restarted_mid_stall_still_reports_its_first_stall() -> None:
     second: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: second.append(kind), stall_after=0.15)
     try:
-        dt._probe._beat_at = time.monotonic() - 5.0
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
         wait_until(lambda: "loop_stall" in second, describe=lambda: second)
         _await_probe_ticks(10)
     finally:
@@ -1074,7 +1074,7 @@ def test_a_contended_window_names_the_threads_involved(
         "_interpret",
         lambda *_a: "GIL contention: threads wait for the interpreter, not for a CPU",
     )
-    dt.ledger_now()  # establish a baseline so the deltas are non-null
+    dt.window_stats()  # the previous sample: a baseline so the deltas are non-null
     # Real CPU, because the ranking drops threads with a zero delta and an idle
     # process accumulates none: the kernel counts CPU in clock ticks (10 ms here),
     # so a window that merely sleeps has nothing to rank and the assertion below
@@ -1101,3 +1101,175 @@ def test_window_stats_is_json_serialisable(probe) -> None:
 
     _await_probe_ticks(5, since=dt._probe._window_from)
     json.dumps(dt.window_stats())
+
+
+# ── the recorder's window and the on-demand read keep their own baselines ─────
+
+
+class _FakeTask:
+    """``/proc/self/task/<tid>`` for the main thread, with counters a test sets.
+
+    CPU is counted in clock ticks and run-queue wait in nanoseconds, so every
+    delta below is exact and the tests run the same on every platform. Every
+    other thread reads as having no procfs entry, and the probe's GIL wait is
+    the fixed ``gil_p95_ms``.
+    """
+
+    def __init__(self) -> None:
+        self.utime = 0
+        self.run_ns = 0
+        self.wait_ns = 0
+        self.gil_p95_ms = 0.5
+
+    def add(self, *, ticks: int = 0, run_ms: int = 0, wait_ms: int = 0) -> None:
+        self.utime += ticks
+        self.run_ns += run_ms * 1_000_000
+        self.wait_ns += wait_ms * 1_000_000
+
+    def read(self, path: str) -> str | None:
+        base = dt._task_dir(threading.main_thread().native_id)
+        if path == f"{base}/stat":
+            # The state, fields 4 to 13, then utime (field 14) and stime (15).
+            fields = ["S"] + ["0"] * 10 + [str(self.utime), "0"]
+            return "1 (MainThread) " + " ".join(fields) + "\n"
+        if path == f"{base}/schedstat":
+            return f"{self.run_ns} {self.wait_ns} 1\n"
+        if path == f"{base}/status":
+            return "voluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t1\n"
+        return None
+
+    def gil_wait(self, *_args: object) -> dict:
+        p95 = self.gil_p95_ms
+        return {"samples": 100, "p50_ms": p95, "p95_ms": p95, "max_ms": p95, "window_secs": 30.0}
+
+
+@pytest.fixture()
+def task(monkeypatch: pytest.MonkeyPatch) -> _FakeTask:
+    fake = _FakeTask()
+    monkeypatch.setattr(dt.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(dt, "_read_text", fake.read)
+    monkeypatch.setattr(dt, "_CLOCK_TICKS", 100.0)
+    monkeypatch.setattr(dt._probe, "window", fake.gil_wait)
+    monkeypatch.setattr(dt._probe, "recent", fake.gil_wait)
+    return fake
+
+
+def _main(entries: list[dict]) -> dict:
+    name = threading.main_thread().name
+    return next(entry for entry in entries if entry["name"] == name)
+
+
+@pytest.mark.parametrize(
+    ("gil_p95_ms", "named"),
+    [
+        (0.5, "CPU contention (host oversubscribed); GIL wait is low"),
+        (17.0, "CPU contention (host oversubscribed); GIL wait is consistent with it"),
+    ],
+)
+def test_an_on_demand_read_leaves_the_recorder_window_whole(
+    task: _FakeTask, gil_p95_ms: float, named: str
+) -> None:
+    """A ``debug_threads mode=now`` read mid-window must not cut the next row.
+
+    The window is contended early (1 s run, 1 s run-queue wait), the read lands,
+    and the tail is quiet (0.5 s run, no wait). A row measured from the read
+    covers only the tail: 0 % run-queue wait, which reads as "no contention
+    signal" with a quiet interpreter and as GIL contention, the opposite remedy,
+    with a busy one, and names no thread either way.
+    """
+    task.gil_p95_ms = gil_p95_ms
+    dt.window_stats()  # the recorder's previous sample: the window starts here
+    task.add(ticks=100, run_ms=1000, wait_ms=1000)
+    during = dt.ledger_now()  # a Bot asks debug_threads mode=now mid-window
+    assert during["runqueue_wait_pct"] == 50.0
+    assert during["interpretation"] == named
+    task.add(ticks=50, run_ms=500)
+
+    window = dt.window_stats()
+
+    assert window["runqueue_wait_pct"] == 40.0
+    assert window["interpretation"] == named
+    assert _main(window["top_runqueue_wait"])["runqueue_wait_delta_ms"] == 1000.0
+    assert _main(window["top_cpu"])["cpu_delta_ms"] == 1500.0
+
+
+def test_a_window_with_no_on_demand_read_measures_from_the_previous_sample(
+    task: _FakeTask,
+) -> None:
+    first = dt.window_stats()
+    assert first["runqueue_wait_pct"] is None  # the first sample has no baseline
+    task.add(ticks=30, run_ms=300, wait_ms=100)
+
+    window = dt.window_stats()
+
+    assert window["runqueue_wait_pct"] == 25.0
+    assert _main(window["top_cpu"])["cpu_delta_ms"] == 300.0
+
+
+def test_two_on_demand_reads_in_a_row_measure_the_second_from_the_first(
+    task: _FakeTask,
+) -> None:
+    first = dt.ledger_now()
+    assert _main(first["threads"])["cpu_delta_ms"] is None  # nothing read before it
+    task.add(ticks=20, run_ms=200, wait_ms=50)
+
+    second = dt.ledger_now()
+
+    main = _main(second["threads"])
+    assert (main["cpu_delta_ms"], main["run_delta_ms"], main["runqueue_wait_delta_ms"]) == (
+        200.0,
+        200.0,
+        50.0,
+    )
+    assert second["runqueue_wait_pct"] == 20.0
+
+
+def test_an_on_demand_read_measures_from_a_newer_recorder_sample(task: _FakeTask) -> None:
+    """The newest reading of either kind, as when the two shared one baseline."""
+    dt.ledger_now()
+    task.add(ticks=100)
+    dt.window_stats()  # a recorder sample after that read
+    task.add(ticks=10, run_ms=100, wait_ms=100)
+
+    ledger = dt.ledger_now()
+
+    assert _main(ledger["threads"])["cpu_delta_ms"] == 100.0
+    assert ledger["runqueue_wait_pct"] == 50.0
+
+
+def test_an_on_demand_read_before_a_restarts_first_sample_gives_it_no_baseline(
+    task: _FakeTask,
+) -> None:
+    """A restarted gateway starts with both baselines empty, as this test does.
+
+    The read answers with no deltas, as it would without the split, and the
+    recorder's first row stays unmeasured rather than covering only the seconds
+    since that read.
+    """
+    read = dt.ledger_now()
+    assert _main(read["threads"])["cpu_delta_ms"] is None
+    task.add(ticks=10, run_ms=100, wait_ms=100)
+
+    first_row = dt.window_stats()
+
+    assert first_row["runqueue_wait_pct"] is None
+    assert first_row["interpretation"] == "not measured"
+
+
+def test_only_a_recorder_sample_moves_the_recorders_baseline(task: _FakeTask) -> None:
+    """Each baseline still drops exited threads, as the shared one did."""
+    gone = -1  # no thread has this id
+    dt.window_stats()
+    with dt._prev_lock:
+        dt._prev_reading[gone] = (0.0, 1, 1, 1)
+        recorder_before = dict(dt._prev_reading)
+    task.add(ticks=10)
+
+    dt.ledger_now()
+
+    with dt._prev_lock:
+        assert dt._prev_reading == recorder_before
+    dt.window_stats()
+    with dt._prev_lock:
+        assert gone not in dt._prev_reading
+        assert set(dt._ondemand_prev) == set(dt._prev_reading)

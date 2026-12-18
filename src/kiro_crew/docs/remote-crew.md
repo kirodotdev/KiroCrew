@@ -107,6 +107,15 @@ launcher registers that record for you, and the task runs no gateway to reach.
    crew whose tunnel dropped keeps retrying on its own for up to an hour.
 3. Click **Connect**. The hub opens the tunnel and mints the token.
 
+A crew that was connected when the hub gateway stopped is connected again when it
+starts. If that first try fails, for example because the SSH agent or a
+short-lived SSH certificate is not ready yet, the hub tries again, up to
+`instances.max_recovery_attempts` tries in all with at most
+`instances.recover_backoff_max_secs` between them (about 90 seconds of waiting
+with the defaults), and then stops. A crew that you disconnect, disable, stop or
+remove in that time stays closed. A crew that still fails keeps its last error,
+and **Retry** connects it again.
+
 The registry file (`~/.kiro/crew/instances.json`) holds connection coordinates
 only. No key, password or token is ever written there.
 
@@ -285,6 +294,11 @@ It needs no setting: sign in to Kiro and the list appears. The desktop app opens
 a Crew as a tab in its main window. A browser on the same machine as this Crew
 opens it in a new browser tab, which this Crew relays for you (see "In a browser"
 below). An LTS build keeps it off.
+
+Where a Crew opens as a tab in this window, its row in **Remote Crews** has a pin
+icon, as an SSH Crew's row does. A pinned Crew keeps its chip in the header
+whether or not its tab is open, and choosing the chip opens it or brings it to
+the front.
 
 The list is fetched with your Kiro sign-in, read from the gateway's own sign-in
 store, from the built-in Kiro control plane for your sign-in's region. While you
@@ -563,10 +577,12 @@ kirocrew config set tunnel.relay_lease_credential secret://<name>
 kirocrew config set tunnel.relay_lease_token_type API_KEY
 ```
 
-Without the token type the lease service takes the key for a person's sign-in and
-refuses it; the Tunnel tile then names `tunnel.relay_lease_token_type`. A running
-Kiro Crew picks up either setting only after a restart, and `kirocrew config set`
-says so.
+Without the token type the Crew does not host by default. Turned on with
+`kirocrew remote-control on`, it sends the key, and the lease service takes it for
+a person's sign-in and refuses it; the Tunnel tile and the Remote Control card in
+**Settings → Remote Crew** then name `tunnel.relay_lease_token_type`. A running
+Kiro Crew picks up either setting only after a restart: `kirocrew config set` says
+so, and the card offers the restart.
 
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or
@@ -635,11 +651,51 @@ address: the addresses change. Do not allow all of `*.on.aws`.
 | The one opening a Crew (viewer) | `*.kiro-relay.us-east-1.on.aws`, `*.kiro-relay.eu-central-1.on.aws` |
 | The viewer, for the list of Crews | `management.us-east-1.kiro.dev`, `management.eu-central-1.kiro.dev` |
 | The viewer, for Crews still on the old address | `*.us-east-1.relay.kiro.dev` |
-| The one running a Crew (host) | `host.us-east-1.relay.kiro.dev`, `management.us-east-1.kiro.dev` |
-| A host in Frankfurt | `host.eu-central-1.relay.kiro.dev`, `management.eu-central-1.kiro.dev` |
+| The one running a Crew (host) | `host.us-east-1.relay.kiro.dev`, `management.us-east-1.kiro.dev`, `authproxy.us-east-1.kiroservice.kiro.aws.dev` |
+| A host in Frankfurt | `host.eu-central-1.relay.kiro.dev`, `management.eu-central-1.kiro.dev`, `authproxy.eu-central-1.kiroservice.kiro.aws.dev` |
+
+A host whose Region is `eu-west-1` leases from Frankfurt, so it needs the Frankfurt
+names.
 
 A proxy must pass WebSocket upgrades through: the Crew page and the host's lease
-both stay open as WebSockets.
+both stay open as WebSockets. The host finds a proxy only in the `HTTPS_PROXY`,
+`ALL_PROXY` and `NO_PROXY` environment variables of the process that runs Kiro
+Crew, never in the operating system's proxy settings.
+
+The host needs the `authproxy` name to check who is calling. When the relay hands
+the host a request that carries the person's Kiro access token, the host checks
+the token's signature itself, against the key set its issuer publishes at
+`https://authproxy.<Region>.kiroservice.kiro.aws.dev/.well-known/jwks.json`. It
+fetches the key set the first time a token arrives, and again only for a key it
+does not hold, at most once every 10 seconds, with a 5-second timeout. When the
+fetch fails, the host refuses the request, and its log shows:
+
+```text
+relay issuer key set fetch failed: <key set URL> (<error type>)
+relay_access_check=refused reason=key_set_unreachable refused=<count> key_set=<key set URL> error=<error type>
+```
+
+A firewall that rejects the connection fails the fetch at once (for example
+`ClientConnectorError`). A path that drops or stalls the traffic instead ends in
+the 5-second timeout (`TimeoutError`): the first request through the relay after
+an idle spell waits about 5 seconds and is then refused, and the ones after it are
+refused at once until the next try 10 seconds later.
+
+The local dashboard and model calls do not use this name, so a host that cannot
+reach it looks healthy on its own machine; only requests through the relay fail.
+While the last fetch failed, `kirocrew doctor` prints a `relay keys:` row that
+names the URL and the host to allow, and `/api/tunnel/status` carries an
+`access_check` object with the same URL and error type. Both clear on the next
+fetch that succeeds, with no restart. An earlier Crew logs
+`relay issuer key set fetch failed (<error type>)` and `reason=unknown_key` for the
+same failure, and shows it nowhere else.
+To check by hand, run this where the Crew runs, with the host's Region:
+
+```bash
+curl -v https://authproxy.us-east-1.kiroservice.kiro.aws.dev/.well-known/jwks.json
+```
+
+A JSON document with a `keys` list means the host can reach it.
 
 ## The four things called "crew"
 
@@ -665,14 +721,14 @@ over a normal link.
 |---|---|---|
 | `instances.enabled` | `true` | The main switch; `false` turns Remote Crew off. Read at startup, so changing it needs a restart. |
 | `instances.crew_reads_enabled` | `false` | Lets the agent read a connected crew's sessions through the `crew` argument of `search_chat_history`, `list_sessions` and `get_chat_session`. Off by default, because a peer's transcripts enter the agent's context as untrusted text. Read per call, so no restart. |
-| `instances.pane_relay` | `false` | Opens a remote crew's pane from a dashboard reached over an HTTPS tunnel or Tailscale Serve. Such a dashboard cannot load the pane from the crew's loopback forward port, so with this on the hub serves the pane through its own origin (`/instance-pane/<capability>/`), forwarding each request over the forward it already holds. The owner's browser mints a short-lived, pane-scoped capability (renewed automatically, with a one-hour hard limit) and the pane loads under it; the relay forwards only the routes a pane needs and never a credential-minting one, and every mint, renewal and refusal is audited. A dashboard opened on this machine (`localhost`) is unchanged either way. Be aware that a relayed pane has the crew owner's dashboard access for as long as its capability lives. Widgets, artifact previews and downloads load under their own one-document link, so they never see the pane's. The remote crew must run the same version as this dashboard. The desktop app and the CLI of one release count as the same version, although an Insider release shows it differently in each (`0.16.0-rc.1` in the app, `0.16.0rc1` in the CLI). After the one-hour limit, or when the crew's connection is rebuilt, the pane shows a Reconnect bar: copy any unsent text first, because reconnecting reloads the pane. A relayed pane runs in a locked-down frame, so dictation and QR scanning do not work there, it has no terminal, a project file cannot be downloaded raw from it, everything it reads has credentials hidden, the MCP server, agent detail and export views are not available there, and it is for using the crew's chats: you can read the dashboard and send, stop, approve and organize chats there, but every other change (files, settings, MCP servers, agents, plugins, hooks, scheduled jobs, apps, installs) is refused, and the hook list is not shown; open the dashboard on this machine for those. Turning the setting off also closes relayed panes that are already open. If the relay refuses a pane (for example the remote runs another version), the pane says why and offers Retry. Off by default: nothing is minted and the relay answers 404. Read per call, so no restart. |
+| `instances.pane_relay` | `false` | Opens a remote crew's pane from a dashboard reached over an HTTPS tunnel or Tailscale Serve. It cannot work when that address asks for its own sign-in on every request (an SSO-gated tunnel or an authenticating proxy): a relayed pane's requests carry no cookie, so that front refuses them. The dashboard checks for such a front and then says so instead of offering the relay; open the dashboard on `localhost` there, on this machine or through an SSH forward of the dashboard's and the crew's ports. Such a dashboard cannot load the pane from the crew's loopback forward port, so with this on the hub serves the pane through its own origin (`/instance-pane/<capability>/`), forwarding each request over the forward it already holds. The owner's browser mints a short-lived, pane-scoped capability (renewed automatically, with a one-hour hard limit) and the pane loads under it; the relay forwards only the routes a pane needs and never a credential-minting one, and every mint, renewal and refusal is audited. A dashboard opened on this machine (`localhost`) is unchanged either way. Be aware that a relayed pane has the crew owner's dashboard access for as long as its capability lives. Widgets, artifact previews and downloads load under their own one-document link, so they never see the pane's. The remote crew must run the same version as this dashboard. The desktop app and the CLI of one release count as the same version, although an Insider release shows it differently in each (`0.16.0-rc.1` in the app, `0.16.0rc1` in the CLI). After the one-hour limit, or when the crew's connection is rebuilt, the pane shows a Reconnect bar: copy any unsent text first, because reconnecting reloads the pane. A relayed pane runs in a locked-down frame, so dictation and QR scanning do not work there, it has no terminal, a project file cannot be downloaded raw from it, everything it reads has credentials hidden, the MCP server, agent detail and export views are not available there, and it is for using the crew's chats: you can read the dashboard and send, stop, approve and organize chats there, but every other change (files, settings, MCP servers, agents, plugins, hooks, scheduled jobs, apps, installs) is refused, and the hook list is not shown; open the dashboard on this machine for those. Turning the setting off also closes relayed panes that are already open. If the relay refuses a pane (for example the remote runs another version), the pane says why and offers Retry. Off by default: nothing is minted and the relay answers 404. Read per call, so no restart. |
 | `instances.warm_set_cap` | `0` | How many remote Crews stay warm at once, SSH and relay together: the ones you opened most recently. `0` means 5. A number you set is honoured exactly. |
 | `instances.default_destination` | `""` | The crew **Send a copy to** lists first, marked as the default. Empty means no default. A folder's own **Default destination crew** (Folder settings) overrides it for sessions in that folder. Nothing is sent until you click. |
 | `instances.tunnel_base_port` | `7778` | The first local loopback port handed out for a tunnel. |
 | `instances.ssh_compression` | `true` | Compresses the tunnel. The whole remote dashboard travels over it, so this usually wins; turn it off on a fast local link. |
 | `instances.connect_timeout_secs` | SSH 15s, SSM 25s | How long to wait for a tunnel to start accepting connections. Raise it for a host behind a jump host or `ProxyCommand`. |
 | `instances.mint_timeout_secs` | SSH 30s, SSM 90s | How long to wait for the remote to mint a token. |
-| `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. |
+| `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. A crew that the hub reconnects at startup gets the same number of tries. |
 | `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. |
 | `instances.probe_failure_threshold` | `3` | How many failed health probes tear down a tunnel that has stopped forwarding. |
 

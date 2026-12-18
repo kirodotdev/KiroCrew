@@ -59,6 +59,9 @@ const FAILURE_STOP_KEYS: Readonly<Record<string, string>> = {
   completion_evidence_unavailable: 'pages.membersPage.patrol_failed_blocked',
   invalid_monitor_record: 'pages.membersPage.patrol_failed_blocked',
   unsupported_monitor_version: 'pages.membersPage.patrol_failed_blocked',
+  // Held on load: its saved record does not match the gateway's own last
+  // save, so it waits for its owner to check it before resuming.
+  unverified_row: 'pages.membersPage.patrol_failed_unverified_row',
 }
 
 /**

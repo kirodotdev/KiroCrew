@@ -295,9 +295,14 @@ class TestConfigKey:
 
 
 def _create_owned_dump(
-    dumps_dir: Path, *, pid: int = 4242, domain: str = "host-a", start_id: str = "999"
+    dumps_dir: Path,
+    *,
+    pid: int = 4242,
+    domain: str = "host-a",
+    start_id: str = "999",
+    age_secs: float = 0.0,
 ) -> Path:
-    """A stacked dump whose header carries the full identity triple."""
+    """A stacked dump whose header carries the full identity triple, aged *age_secs*."""
     p = dumps_dir / f"{DUMP_PREFIX}20260810T030000Z{DUMP_SUFFIX}"
     p.write_text(
         "# Kiro Crew loop-stall crash dump — opened 20260810T030000Z\n"
@@ -308,13 +313,25 @@ def _create_owned_dump(
         '  File "example.py", line 1 in main\n',
         encoding="utf-8",
     )
+    if age_secs:
+        old = time.time() - age_secs
+        os.utime(p, (old, old))
     return p
 
 
 def _write_marker(
-    dumps_dir: Path, *, pid: int = 4242, domain: str = "host-a", start_id: str = "999"
+    dumps_dir: Path,
+    *,
+    pid: int = 4242,
+    domain: str = "host-a",
+    start_id: str = "999",
+    age_secs: float = 60.0,
 ) -> None:
-    (dumps_dir / HEALTHY_MARKER_NAME).write_text(f"{pid} {domain} {start_id}\n", encoding="utf-8")
+    """Write the marker *age_secs* ago: by default before the stall, as an owner's own is."""
+    marker = dumps_dir / HEALTHY_MARKER_NAME
+    marker.write_text(f"{pid} {domain} {start_id}\n", encoding="utf-8")
+    old = time.time() - age_secs
+    os.utime(marker, (old, old))
 
 
 class TestPriorInstanceReachedServing:
@@ -376,6 +393,42 @@ class TestPriorInstanceReachedServing:
         """The legacy `# PID: n` header carries no identity; stay conservative."""
         _create_stacked_dump(dumps_dir)
         _write_marker(dumps_dir, pid=12345)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_CRITICAL))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.delay_secs == MAX_DELAY_SECS
+
+
+class TestLaterInstanceReachedServing:
+    """The marker names only the newest gateway that reached a serving state."""
+
+    def test_a_later_healthy_boot_on_a_calm_host_boots_normally(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, pid=4242, start_id="999", age_secs=120.0)
+        _write_marker(dumps_dir, pid=5151, start_id="2000", age_secs=0.0)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_AMPLE))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.active is False
+        assert d.delay_secs == 0.0
+        assert "a later instance reached a serving state" in d.reason
+
+    def test_a_still_pressured_host_keeps_a_mild_stagger(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, pid=4242, start_id="999", age_secs=120.0)
+        _write_marker(dumps_dir, pid=5151, start_id="2000", age_secs=0.0)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_TIGHT))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.active is True
+        assert d.delay_secs == MILD_DELAY_SECS
+
+    def test_a_marker_older_than_the_dump_still_staggers(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, pid=4242, start_id="999")
+        _write_marker(dumps_dir, pid=5151, start_id="2000", age_secs=60.0)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_AMPLE))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.active is True
+        assert d.delay_secs == MILD_DELAY_SECS
+
+    def test_a_later_marker_from_another_host_is_not_evidence(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, domain="host-a", age_secs=120.0)
+        _write_marker(dumps_dir, pid=5151, domain="host-b", start_id="2000", age_secs=0.0)
         monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_CRITICAL))
         d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
         assert d.delay_secs == MAX_DELAY_SECS
@@ -443,7 +496,7 @@ class TestHealthyMarkerIsReadDefensively:
     def test_an_oversized_marker_is_bounded_rather_than_read_whole(self, dumps_dir):
         dump = _create_owned_dump(dumps_dir)
         (dumps_dir / HEALTHY_MARKER_NAME).write_text("x" * 100_000, encoding="utf-8")
-        assert len(crash_dump_store._read_healthy_marker(dumps_dir)) <= 256
+        assert len(crash_dump_store._read_healthy_marker(dumps_dir)[0]) <= 256
         assert dump_owner_reached_healthy(dump, dumps_dir) is False
 
 

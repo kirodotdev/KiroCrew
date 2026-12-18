@@ -22,7 +22,7 @@ import math
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -138,14 +138,17 @@ def cron_store_lock(
 
     Off the event loop ONLY: the spin sleeps. Raises :class:`CronStoreBusy` after
     *timeout*. The lock file is opened without truncating so a contending opener
-    on Windows does not crash at open() before the spin starts.
+    on Windows does not crash at open() before the spin starts, and an open that
+    another process's handle refuses waits inside the same *timeout*
+    (:func:`_enter_lock_file`).
     """
     store_dir.mkdir(parents=True, exist_ok=True)
     # Beside the store's directory, not in it: that directory is read-only in the
     # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
-    with platform_compat.open_lock_file(lock) as lock_fd:
+    with ExitStack() as stack:
+        lock_fd = _enter_lock_file(stack, lock, deadline, poll)
         while not platform_compat.try_acquire_lock(lock_fd, exclusive=True):
             if time.monotonic() >= deadline:
                 if try_lock_at_deadline(lock_fd, lock.name, timeout, logger):
@@ -156,6 +159,27 @@ def cron_store_lock(
             yield
         finally:
             platform_compat.release_lock(lock_fd)
+
+
+def _enter_lock_file(stack: ExitStack, lock: Path, deadline: float, poll: float) -> int:
+    """Open *lock* into *stack*, waiting until *deadline* while a Windows handle refuses it.
+
+    On Windows another process holding the sidecar without write sharing (a backup
+    or sync client) makes the open raise ``PermissionError``, which would fail the
+    lock at once instead of inside its timeout (GH-52488). The open is retried
+    only while :func:`platform_compat.file_held_open_elsewhere` sees that hold; any
+    other refusal, a POSIX one, or one past *deadline* raises as before. A hold
+    that ended before the probe gets one more open, so a release is never missed.
+    """
+    while True:
+        try:
+            return stack.enter_context(platform_compat.open_lock_file(lock))
+        except PermissionError:
+            if not platform_compat.IS_WINDOWS or time.monotonic() >= deadline:
+                raise
+            if not platform_compat.file_held_open_elsewhere(lock):
+                return stack.enter_context(platform_compat.open_lock_file(lock))
+        time.sleep(poll)
 
 
 def _is_representable_number(value: Any) -> bool:
@@ -400,6 +424,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         last_failure_hash=_guard_str("last_failure_hash"),
         last_failure_at=_guard_num("last_failure_at", 0.0),
         consecutive_failures=_guard_num("consecutive_failures", 0),
+        limit_hold_until=_guard_num("limit_hold_until", 0.0),
         skip_dates=_str_list("skip_dates"),
         timezone=_guard_str("timezone"),
         persistent_session=j.get("persistent_session", True),
@@ -436,6 +461,14 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         secret_env_pending_pin=_guard_str("secret_env_pending_pin"),
         secret_env_pending_ts=_guard_num("secret_env_pending_ts", 0.0),
         secret_env_resurfaced_pin=_guard_str("secret_env_resurfaced_pin"),
+        # Anything but a list of strings loads as no allowed rule, so the job still runs.
+        deny_rule_allows=(
+            list(_allows)
+            if isinstance(_allows := j.get("deny_rule_allows"), list)
+            and all(isinstance(r, str) for r in _allows)
+            else []
+        ),
+        deny_rule_allows_pin=_guard_str("deny_rule_allows_pin"),
     )
     # Measured on what the save writes back, so a coerced field does not count.
     # Skipping the record rather than clearing the field keeps a too-deep
@@ -621,6 +654,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # an older build writes.
     if j.user_pause_generation:
         record["user_pause_generation"] = j.user_pause_generation
+    if j.limit_hold_until:
+        record["limit_hold_until"] = j.limit_hold_until
     if j.user_pause_requested:
         record["user_pause_requested"] = True
     # The optional ownership keys follow the same compatibility rule. An older
@@ -653,6 +688,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["notify_only"] = True
     if j.secret_env_resurfaced_pin:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
+    if j.deny_rule_allows or j.deny_rule_allows_pin:
+        record["deny_rule_allows"] = j.deny_rule_allows
+        record["deny_rule_allows_pin"] = j.deny_rule_allows_pin
     if j.on_tab_close == "fresh":
         record["on_tab_close"] = "fresh"
     # ``""`` (no caption) is a setting, unlike ``None`` (the default caption).
@@ -675,7 +713,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
-#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a
+#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
+#: ``limit_hold_until``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -689,6 +728,7 @@ _KNOWN_JOB_KEYS = frozenset(
             schedule=CronSchedule(kind="cron"),
             user_pause_generation=1,
             user_pause_requested=True,
+            limit_hold_until=1.0,
             managed_by="-",
             app_manifest_digest="-",
             person_owner_key="-",
@@ -698,6 +738,8 @@ _KNOWN_JOB_KEYS = frozenset(
             new_chat_per_run=True,
             notify_only=True,
             secret_env_resurfaced_pin="-",
+            deny_rule_allows=["-"],
+            deny_rule_allows_pin="-",
             on_tab_close="fresh",
             header="-",
             channel_type="-",

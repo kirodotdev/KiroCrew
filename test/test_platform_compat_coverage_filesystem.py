@@ -511,6 +511,26 @@ class TestRestrictToOwner:
         assert called and str(called[0]) == str(target)
         assert wrong == []
 
+    def test_make_owner_only_dir_can_claim_a_fresh_name(self, monkeypatch, tmp_path):
+        tightened: list[str] = []
+        test_thread = threading.get_ident()
+
+        def _record(p):
+            if threading.get_ident() == test_thread:
+                tightened.append(str(p))
+
+        monkeypatch.setattr(pc, "restrict_dir_to_owner", _record)
+        taken = tmp_path / "taken"
+        taken.mkdir()
+        with pytest.raises(FileExistsError):
+            pc.make_owner_only_dir(taken, parents=False, exist_ok=False)
+        with pytest.raises(FileNotFoundError):
+            pc.make_owner_only_dir(tmp_path / "absent" / "leaf", parents=False, exist_ok=False)
+        fresh = tmp_path / "fresh"
+        pc.make_owner_only_dir(fresh, parents=False, exist_ok=False)
+        assert fresh.is_dir()
+        assert tightened == [str(fresh)]
+
 
 # Executable / interpreter discovery
 

@@ -1,0 +1,2 @@
+#50298
+The dashboard SDK's useComposerSpots, a startup component's own box beside the docked composer's send button, capped at two apps.

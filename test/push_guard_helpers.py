@@ -122,17 +122,16 @@ def _fixture_git_env() -> dict[str, str]:
 
 def _git(cwd: str, *args: str) -> str:
     """Run a git command in cwd with the scrubbed fixture env; raise on failure."""
+    # Bytes, decoded here: text mode turns a CR inside a -z name into a newline.
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
         timeout=_SUBPROCESS_TIMEOUT_S,
     )
-    return proc.stdout.strip()
+    return proc.stdout.decode("utf-8").strip()
 
 
 @pytest.fixture(scope="session")

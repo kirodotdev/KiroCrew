@@ -11,8 +11,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_fired_schedules``, ``_held_run_records``, ``_held_settlements``,
-``_pending_removals``.
+Instance fields written: ``_held_run_records``, ``_held_settlements``.
 
 Instance fields read: ``_held_run_records_guard``, ``_jobs``, ``_load_failed``,
 ``_path``.
@@ -27,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.cron_service.execution import (
     apply_run_record,
+    one_shot_consume_owed,
     pause_at_current_limit,
     pause_changed_since_start,
 )
@@ -268,8 +268,9 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
     claim, so a replacement run can merge first, and an older record must
     not revert status, error, result and failure count. ONLY the field
     copies are fenced: the one-shot consume below is still owed by this
-    run, or a consumed ``delete_after_run`` at-job stays enabled on disk
-    and fires every tick. The consume tolerates the row being gone.
+    run. The finalizer queued it before the release (``defer_removal``), so
+    a tick that takes the lock first removes the job instead of firing it,
+    and the consume tolerates the row being gone.
     """
     with self._file_lock():
         self._sync()
@@ -284,22 +285,13 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             )
         elif job.id in by_id:
             _apply_to_current_schedule(by_id[job.id], job)
-        # No consume for a fire-time-DENIED run (an at-job must resume when
-        # policy loosens) or a run that never STARTED (the pool was busy all
-        # queue budget; the job stays enabled and retries). A failed run is
-        # parked, not consumed; its auto-pause rides the held run record. Nor
-        # for a row another writer gave a new schedule: the consume was the
-        # fired schedule's, as its park is (_apply_to_current_schedule).
+        # The rule (one_shot_consume_owed) keeps a denied, never-started or
+        # failed run's one-shot, and a row another writer gave a new schedule.
         #   delete_owed      -- is a consume owed by this path at all?
         #   removed_one_shot -- did this path remove a PRESENT job (audit)?
         # Kept apart because `_load` degrades an unreadable store to an empty
         # list without raising, so presence says nothing about what is owed.
-        delete_owed = (
-            job.delete_after_run
-            and job.last_status != "error"
-            and not (job.fire_time_denied or job.run_never_started)
-            and (job.id not in by_id or by_id[job.id].schedule == job.schedule)
-        )
+        delete_owed = one_shot_consume_owed(job, by_id.get(job.id))
         removed_one_shot = False
         restore: list[tuple[CronJob, str, str]] = []
         consumed_row = False
@@ -326,8 +318,7 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
                 if job.id in by_id:
                     by_id[job.id].enabled = False
                     by_id[job.id].user_paused = True
-                self._fired_schedules[job.id] = job.schedule
-                self._pending_removals.add(job.id)
+                self.defer_removal(job.id, job.schedule)
             else:
                 # Consuming the one-shot retires its principal cron:<job id>,
                 # so a child that job created is released in the SAME save --
@@ -364,13 +355,13 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # store-unreadable one: the fingerprint reset above forces a
             # reload, and the save never landed, so the disk copy is still
             # enabled. Without a queue entry the reloaded one-shot comes back
-            # enabled and runs a second time on the next tick. Keyed on
-            # delete_owed, NOT presence: an absent id proves nothing about
-            # whether the delete is owed, and the drain intersects the queue
-            # with what is present and drops the rest.
+            # enabled and runs a second time on the next tick. A run's finalizer
+            # queued it before its release; this queues it for a direct call of
+            # the merge, as its tests make. Keyed on delete_owed, NOT presence:
+            # an absent id proves nothing about whether the delete is owed, and
+            # the drain intersects the queue with what is present and drops the rest.
             if delete_owed:
-                self._fired_schedules[job.id] = job.schedule
-                self._pending_removals.add(job.id)
+                self.defer_removal(job.id, job.schedule)
             if isinstance(exc, CronStoreUnreadable):
                 # Return WITHOUT auditing: the emit below records only a SAVED
                 # removal, and nothing was saved. Auditing here would file a

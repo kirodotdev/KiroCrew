@@ -45,8 +45,9 @@ logger = logging.getLogger(__name__)
 
 #: The scopes an installed App's grant may hold: those a local grant may hold
 #: (``local_authorization.SCOPES``) whose routes serve an app credential today and that
-#: need no entitlement. ``bots:wake`` is left out because its own route does not serve
-#: an app credential yet, and the chat list scope because it reaches the owner's own
+#: need no entitlement. ``bots:wake`` is left out because its route wakes no Bot for an
+#: installed App's grant (an App wakes its Bots with the App SDK), and the chat list
+#: scope because it reaches the owner's own
 #: chats, which the install does not show. Kept here, with no import of the grant
 #: record, so parsing a manifest stays light. The last ones are the
 #: :data:`INSTALLED_ONLY_SCOPES`.
@@ -64,6 +65,39 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
 #: grant holds exactly while it holds the scope (the Crew API RFC, "Installed Apps").
 #: Local authorization never offers either, so no other grant can be given one.
 INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType({"github:run": "github.run"})
+#: The entitlement of unattended turns (the Crew API RFC, "Installed Apps", 10.3 item
+#: 2). Only an installed App's grant holds it, while the owner approved at least one
+#: tool for it; local authorization never offers it.
+UNATTENDED_ENTITLEMENT: Final = "turns.unattended"
+#: A ``permissions.crewApi`` entry that names one tool a turn of the App's grant runs
+#: without asking: this prefix, then the tool exactly as the existing App Kit allowlist
+#: spells it (``agent_turn_limits.parse_allowlist``): a built-in under Crew's name
+#: (``fs_read``, one of :data:`UNATTENDED_BUILTINS`) or one MCP tool (``@server/tool``).
+#: A whole server, a wildcard or a spelling the allowlist would rewrite declares nothing.
+UNATTENDED_ENTRY_PREFIX: Final = UNATTENDED_ENTITLEMENT + ":"
+#: The most tools one App may declare for unattended turns: the allowlist's own bound.
+MAX_UNATTENDED_TOOLS: Final = 64
+#: The built-ins an App may list, each one the owner can be told about in plain words
+#: (the trust prompt's ``website/src/components/appstore/crewApiScopes.tsx`` and the CLI
+#: summary's ``apps/permissions.py`` say what each does). Any other built-in name
+#: declares nothing: another spelling of one of these (``run_command`` is the shell,
+#: ``execute_pwsh`` is what every shell call also answers to) would grant it under a
+#: name the owner does not read as that tool.
+UNATTENDED_BUILTINS: Final = frozenset(
+    {
+        "fs_read",
+        "fs_write",
+        "execute_bash",
+        "grep",
+        "glob",
+        "web_fetch",
+        "web_search",
+        "use_aws",
+        "code",
+        "use_subagent",
+        "knowledge",
+    }
+)
 
 #: The manifest key, ``permissions.crewApi``, and the grant family it is staged under.
 GRANT_FAMILY: Final = "crewApi"
@@ -75,12 +109,52 @@ _LIFECYCLE_CALLER: Final = "app_lifecycle"
 
 
 def declared_scopes(value: Any) -> list[str]:
-    """The scopes an installed App's grant may hold in a raw ``permissions.crewApi``
-    value, each once, in a fixed order. Anything but a list declares nothing, and a scope
-    an installed App's grant may not hold is dropped, so a malformed value grants less."""
+    """The entries an installed App's grant may hold in a raw ``permissions.crewApi``
+    value, each once: the scopes in a fixed order, then the unattended tool entries
+    (:func:`unattended_entries`) in the manifest's order. Anything but a list declares
+    nothing, and an entry an installed App's grant may not hold is dropped, so a
+    malformed value grants less."""
     if not isinstance(value, list):
         return []
-    return installed_scopes(value)
+    return installed_scopes(value) + unattended_entries(value)
+
+
+def _unattended_tool(entry: object) -> str:
+    """The tool an unattended entry names, or ``""`` when *entry* is not one.
+
+    Exact: the tool must already be the allowlist's own spelling of one built-in or one
+    MCP tool, so the approved entry is the string matched at use."""
+    if not isinstance(entry, str) or not entry.startswith(UNATTENDED_ENTRY_PREFIX):
+        return ""
+    tool = entry[len(UNATTENDED_ENTRY_PREFIX) :]
+    # Deferred: parsing a manifest stays light.
+    from kiro_crew.apps.agent_turn_limits import parse_allowlist  # noqa: PLC0415
+
+    try:
+        parsed = parse_allowlist([tool])
+    except ValueError:
+        return ""
+    # ``@server`` alone is the whole server, which no owner sees tool by tool.
+    if parsed != (tool,) or (tool.startswith("@") and "/" not in tool):
+        return ""
+    if not tool.startswith("@") and tool not in UNATTENDED_BUILTINS:
+        return ""
+    return tool
+
+
+def unattended_entries(declared: Iterable[Any]) -> list[str]:
+    """The unattended tool entries in *declared*, each once, in order, at most
+    :data:`MAX_UNATTENDED_TOOLS`."""
+    out: list[str] = []
+    for entry in declared:
+        if _unattended_tool(entry) and entry not in out:
+            out.append(entry)
+    return out[:MAX_UNATTENDED_TOOLS]
+
+
+def unattended_tools(entries: Iterable[Any]) -> tuple[str, ...]:
+    """The tools the unattended entries among *entries* name, in order."""
+    return tuple(_unattended_tool(e) for e in unattended_entries(entries))
 
 
 def installed_scopes(declared: Iterable[Any]) -> list[str]:
@@ -309,10 +383,59 @@ def settled_scopes(name: str) -> list[str] | None:
     return found[0]
 
 
+#: Per App, how many times its record was written or removed in this process. Read in
+#: memory by the last check of an unattended call (``crew_api_unattended``): a write
+#: between that call's last read and its approval may have turned the App off or taken
+#: a tool back, so the approval is withdrawn.
+_RECORD_WRITES: dict[str, int] = {}
+
+
+def record_writes(name: str) -> int:
+    """How many times *name*'s record was written or removed in this process. No file."""
+    return _RECORD_WRITES.get(name, 0)
+
+
+#: Per App, how many writers hold its record lock now, in this process. A writer
+#: between its lock and its last write (a disable has removed the App's execution
+#: grant but not yet written its record) is in flight: an unattended call's last check
+#: withdraws while any is.
+_RECORD_WRITERS: dict[str, int] = {}
+
+
+def record_writer_began(name: str) -> None:
+    """A writer took *name*'s record lock (``manager_records.hold_app_record_lock``)."""
+    note_record_write(name)
+    with _HELD_LOCK:
+        _RECORD_WRITERS[name] = _RECORD_WRITERS.get(name, 0) + 1
+
+
+def record_writer_ended(name: str) -> None:
+    """The writer that took *name*'s record lock let it go."""
+    with _HELD_LOCK:
+        left = _RECORD_WRITERS.get(name, 0) - 1
+        if left > 0:
+            _RECORD_WRITERS[name] = left
+        else:
+            _RECORD_WRITERS.pop(name, None)
+
+
+def record_writer_active(name: str) -> bool:
+    """Whether a writer holds *name*'s record lock now, in this process. No file."""
+    return _RECORD_WRITERS.get(name, 0) > 0
+
+
+def note_record_write(name: str) -> None:
+    """Count one write of *name*'s record: taken by a writer's record lock, and again
+    once the write is done (:func:`after_record_write`, :func:`after_uninstall`)."""
+    with _HELD_LOCK:
+        _RECORD_WRITES[name] = _RECORD_WRITES.get(name, 0) + 1
+
+
 def after_record_write(name: str, enabled: bool) -> None:
     """*name*'s record was written: pause its grant when it is off, else only narrow it."""
     from kiro_crew.dashboard import local_authorization_installed as installed
 
+    note_record_write(name)
     with _HELD_LOCK:
         if name in _HELD:
             return
@@ -349,6 +472,7 @@ def after_uninstall(name: str) -> None:
     from kiro_crew.dashboard import local_authorization_installed as installed
     from kiro_crew.sel import sel
 
+    note_record_write(name)
     try:
         installed.remove(_store(), name, caller=_LIFECYCLE_CALLER)
     except Exception as exc:  # noqa: BLE001 - the uninstall goes on; see above
@@ -443,7 +567,11 @@ __all__ = [
     "GRANT_FAMILY",
     "INSTALLED_ONLY_SCOPES",
     "INSTALLED_SCOPES",
+    "MAX_UNATTENDED_TOOLS",
     "PREVIEW_NAME",
+    "UNATTENDED_BUILTINS",
+    "UNATTENDED_ENTITLEMENT",
+    "UNATTENDED_ENTRY_PREFIX",
     "after_enable",
     "after_record_write",
     "after_uninstall",
@@ -458,6 +586,13 @@ __all__ = [
     "same_install_digest",
     "installed_scopes",
     "reconcile_at_start",
+    "note_record_write",
+    "record_writer_active",
+    "record_writer_began",
+    "record_writer_ended",
+    "record_writes",
     "settled_scopes",
     "ticked_bot_names",
+    "unattended_entries",
+    "unattended_tools",
 ]

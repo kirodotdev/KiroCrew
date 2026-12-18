@@ -150,6 +150,8 @@ def added_lines(diff: str) -> dict[str, str]:
 
 def git_added_lines(base: str, head: str, root: Path) -> dict[str, str]:
     """`added_lines` of the `.py` files `base..head` changes."""
+    # Bytes, decoded here: text mode turns a CR inside an added line into a newline,
+    # and the rest of that line could then pass for a `diff --git` header.
     out = subprocess.run(
         git_names.git_argv(
             "diff", "-U0", "--src-prefix=a/", "--dst-prefix=b/", f"{base}..{head}", "--", "*.py"
@@ -157,12 +159,9 @@ def git_added_lines(base: str, head: str, root: Path) -> dict[str, str]:
         cwd=root,
         check=True,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=GIT_TIMEOUT_SECS,
         env=git_names.git_env(),
-    ).stdout
+    ).stdout.decode("utf-8", "replace")
     return added_lines(out)
 
 

@@ -316,6 +316,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, register: 'Callable[[], Awaitable[bool]] | None' = None) -> 'dict'",
         ),
+        (
+            "_replace_mcp_targets",
+            "async method",
+            "(self, servers: 'Collection[str]') -> 'dict'",
+        ),
         ("_apply_mcp_gateway_enabled", "async method", "(self, enabled: 'bool') -> 'dict'"),
         (
             "_apply_mcp_stub",
@@ -392,6 +397,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, update_task: \"'asyncio.Task[None] | None'\") -> 'None'",
         ),
         ("_unresumable_work", "method", "(self) -> 'int'"),
+        (
+            "_look_again_tonight",
+            "async method",
+            "(self, outcome: 'str', window_end: 'float') -> 'float | None'",
+        ),
         ("_run_update_checks", "async method", "(self) -> 'None'"),
         ("_check_for_updates", "async method", "(self) -> 'None'"),
         (
@@ -639,6 +649,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_start_cron_after_memory_ready", "async method", "(self) -> 'None'"),
     ),
     "cron_exec": (
+        ("_cron_runs_in_flight", "method", "(self, job: 'CronJob') -> 'str'"),
         ("_cron_run_command", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         (
             "_deliver_script_result",
@@ -1359,7 +1370,7 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     ),
     "VectorMemoryStore": frozenset({"gateway", "service_boot"}),
     "configure_default_ladder": frozenset({"subagent_wiring"}),
-    "eventlog_hooks": frozenset({"exit_path", "nudge_wiring", "service_boot"}),
+    "eventlog_hooks": frozenset({"nudge_wiring", "service_boot"}),
     "autonudge_state": frozenset({"nudge_wiring"}),
     "_run_chat": frozenset(
         {

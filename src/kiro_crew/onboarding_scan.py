@@ -606,7 +606,7 @@ def _read_toml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
         scan.diagnostic("settings", "toml_parser_unavailable", unsupported=True)
         return {}
     try:
-        result = _toml.loads(content.decode("utf-8", errors="strict"))
+        result = _toml.loads(strip_utf8_bom(content.decode("utf-8", errors="strict")))
     except ValueError:
         scan.diagnostic("settings", "invalid_config", failed=True)
         return {}

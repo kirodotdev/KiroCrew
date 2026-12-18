@@ -196,7 +196,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "rotation_generation": ("function", "028659ce42ac", "history_marker"),
     "search_sessions": ("function", "fac8d7adbdf1", "history"),
     "session_mtime": ("function", "eed46331c744", "history"),
-    "set_cached_intent_summary": ("function", "22083857f900", "history_summaries"),
+    "set_cached_intent_summary": ("function", "f329008c4fab", "history_summaries"),
     "set_cached_summary": ("function", "1d6bdfb57c5e", "history_summaries"),
     "set_title": ("function", "e8c95d28974e", "history"),
     "sliding_window": ("function", "fa03f21e682f", "history"),

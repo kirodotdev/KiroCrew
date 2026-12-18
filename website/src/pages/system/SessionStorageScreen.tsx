@@ -132,6 +132,10 @@ export default function SessionStorageScreen({ onBack }: { onBack: () => void })
 
   const invalidate = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ['session-inventory'] })
+    // The Disk pane's Session storage row reads its own report and keeps it for
+    // 60s. Back to Disk remounts it, so without this it showed the store as it
+    // was before the move or restore just made here.
+    void qc.invalidateQueries({ queryKey: ['session-storage'] })
     setSelected(new Set())
   }, [qc])
 

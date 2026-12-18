@@ -71,6 +71,10 @@ CRED_BITBUCKET_EMAIL = "BITBUCKET_EMAIL"
 
 CRED_BITBUCKET_API_TOKEN = "BITBUCKET_API_TOKEN"
 
+# A Bitbucket Cloud workspace or repository access token, sent as Bearer. It is
+# not tied to a person, so it needs no BITBUCKET_EMAIL and wins over that pair.
+CRED_BITBUCKET_ACCESS_TOKEN = "BITBUCKET_ACCESS_TOKEN"
+
 MANAGED_VAULT_FIXED_CONSUMERS = {
     CRED_JIRA_API_TOKEN: "jira_api_token",
     CRED_WAKATIME_API_KEY: "wakatime_api_key",
@@ -102,6 +106,7 @@ CREDENTIAL_KEYS = (
     CRED_AZURE_DEVOPS_EXT_PAT,
     CRED_BITBUCKET_EMAIL,
     CRED_BITBUCKET_API_TOKEN,
+    CRED_BITBUCKET_ACCESS_TOKEN,
     CRED_KIRO_API_KEY,
 )
 
@@ -1004,11 +1009,12 @@ def resolve_env_credentials(
     unchanged, so a hand-edited ``.env`` keeps working as it is.
 
     A reference that cannot be resolved -- a malformed name, a name the vault
-    does not hold, or a vault that cannot be read -- fails closed: its key is
-    left out of the result (the credential reads as unset, never as the literal
-    reference) and one warning names the key and a short fixed reason. No log
-    line or error carries a secret value or a referenced name: only the
-    allowlisted key is ever named.
+    does not hold, an entry that fails to decrypt, or a vault that cannot be
+    read -- fails closed: its key is left out of the result (the credential
+    reads as unset, never as the literal reference) and one warning names the
+    key and a short fixed reason. An entry that fails to decrypt fails only its
+    own key. No log line or error carries a secret value or a referenced name:
+    only the allowlisted key is ever named.
 
     *home* is the directory holding the ``.env`` and its ``.vault``; it defaults
     to the data home. Blocking file IO when *values* holds a reference: call via
@@ -1030,21 +1036,31 @@ def resolve_env_credentials(
         pending[key] = name
     if pending:
         from kiro_crew.secrets import SecretVault
+        from kiro_crew.secrets.items import resolve_field
 
         vault_home = home if home is not None else env_path().parent
+        fetched: dict[str, str] | None
+        unreadable: set[str] = set()
         try:
-            fetched = SecretVault(vault_home).get_many(list(pending.values()))
+            found, unreadable = SecretVault(vault_home).get_items_readable(list(pending.values()))
+            fetched = {
+                name: resolve_field(item_type, value.reveal(), None)
+                for name, (item_type, value) in found.items()
+            }
         except Exception:  # noqa: BLE001 - any vault fault fails closed
             fetched = None
         for key, name in pending.items():
             if fetched is None:
                 failures[key] = "the secrets vault could not be read"
                 continue
+            if name in unreadable:
+                failures[key] = "the vault entry could not be decrypted"
+                continue
             secret = fetched.get(name)
             if secret is None:
                 failures[key] = "the vault holds no secret by that name"
                 continue
-            resolved[key] = secret.reveal()
+            resolved[key] = secret
     _warn_unresolved_env_credentials(failures, resolved_keys=pending.keys() - failures.keys())
     return resolved
 

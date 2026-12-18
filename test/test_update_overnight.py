@@ -516,6 +516,28 @@ class TestHeadlessWindowsDesktop:
             return None
 
         monkeypatch.setattr(desktop_installer_update, "local_checks", local_checks)
+        powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        knobs.powershell_found = True
+
+        def find_powershell():
+            if not knobs.powershell_found:
+                raise desktop_installer_update.DesktopUpdateError(
+                    desktop_installer_update.ERR_SIGNATURE, "not found"
+                )
+            return powershell
+
+        monkeypatch.setattr(desktop_installer_update, "_powershell", find_powershell)
+        knobs.full_language = True
+        try:
+            from kiro_crew import powershell_language_mode
+        except ImportError:  # prove.py runs these tests against the base, which has none
+            pass
+        else:
+            monkeypatch.setattr(
+                powershell_language_mode,
+                "full_language",
+                lambda path: path == powershell and knobs.full_language,
+            )
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.unattended_apply_allowed",
             lambda: knobs.unattended,
@@ -555,6 +577,19 @@ class TestHeadlessWindowsDesktop:
         from kiro_crew.platform import desktop_installer_update
 
         desktop.local_refusal = desktop_installer_update.ERR_ELEVATION
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_a_powershell_outside_full_language_arms_nothing(self, desktop):
+        # Constrained Language Mode: the next start's signature check refuses the
+        # installer, so the night must not restart for it.
+        desktop.full_language = False
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_an_install_without_windows_powershell_arms_nothing(self, desktop):
+        # The next start's signature check runs Windows PowerShell from System32.
+        desktop.powershell_found = False
         assert update_overnight.relaunch_first("1.0.0") == ""
         assert update_overnight.applies() is False
 
@@ -714,22 +749,17 @@ class TestRunNight:
         assert _run() == "refused"
         assert disarmed == [42.0]
 
-    def test_a_channel_turn_nothing_resumes_is_waited_for(self, night, tokyo_clock):
-        # A Slack thread nobody opened here: the restart waits for it, not cuts it.
-        counts = [1, 1, 0]
-        start = tokyo_clock.now
-        outcome = _run_until(
-            _ts(2026, 12, 9, 6, 0, tz=TOKYO),
-            unresumable=lambda: counts.pop(0) if len(counts) > 1 else counts[0],
-        )
+    def test_a_channel_turn_nothing_resumes_is_not_waited_for(self, night, tokyo_clock, caplog):
+        # The night waits for nothing (the maintainer's ruling). A Slack thread nobody
+        # opened here is cut, and the log says how much such work there was.
+        with caplog.at_level("WARNING", logger=update_overnight.logger.name):
+            outcome = _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=lambda: 2)
         assert outcome == "restarted"
-        assert tokyo_clock.now - start == 2 * update_overnight._GRACE_POLL_SECS
+        assert tokyo_clock.sleeps == []
+        assert "2 running item(s) no restart record resumes" in caplog.text
 
-    def test_work_that_starts_before_admission_closes_is_waited_for(self, night):
-        # A workflow run starts after the wait and the window checks read zero:
-        # the count taken once admission is closed sees it, so the night
-        # releases and ends.
-        counts = [0, 0, 1]
+    def test_work_that_starts_before_admission_closes_does_not_hold_the_restart(self, night):
+        counts = [1]
         events: list[str] = []
         state = _state()
 
@@ -744,12 +774,12 @@ class TestRunNight:
         state._restart_release = release
         outcome = _run_until(
             _ts(2026, 12, 9, 6, 0, tz=TOKYO),
-            unresumable=lambda: counts.pop(0) if len(counts) > 1 else counts[0],
+            unresumable=lambda: counts[0],
             state=state,
         )
-        assert outcome == "channel_turns"
-        assert events == ["admit force=True", "release"]
-        night.restart.assert_not_awaited()
+        assert outcome == "restarted"
+        assert events == ["admit force=True"]
+        night.restart.assert_awaited_once_with(state, force=True, admission_held=True)
 
     def test_the_restart_runs_on_the_admission_the_night_took(self, night):
         state = _state()
@@ -774,13 +804,11 @@ class TestRunNight:
         night.restart.assert_not_awaited()
         assert "to" not in json.loads(night.record.read_text())
 
-    def test_a_channel_turn_still_running_at_the_window_end_leaves_the_night(
-        self, night, tokyo_clock
-    ):
-        outcome = _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=lambda: 1)
-        assert outcome == "channel_turns"
-        night.restart.assert_not_awaited()
-        assert not night.record.exists(), "the next night tries again"
+    def test_an_unreadable_unresumable_count_does_not_hold_the_restart(self, night):
+        def count() -> int:
+            raise RuntimeError("census gone")
+
+        assert _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=count) == "restarted"
 
     def test_a_zone_changed_before_the_night_ran_is_still_checked(self, night, zone_name):
         # The zone moved during the check, before run_night read it: 00:10 in
@@ -792,23 +820,24 @@ class TestRunNight:
     @pytest.mark.parametrize(
         ("new_zone", "outcome"), [("UTC", "window_closed"), ("Asia/Seoul", "restarted")]
     )
-    def test_a_timezone_changed_during_the_wait_rechecks_the_window(
-        self, night, tokyo_clock, zone_name, new_zone, outcome
+    def test_a_timezone_changed_during_the_checks_rechecks_the_window(
+        self, night, tokyo_clock, zone_name, monkeypatch, new_zone, outcome
     ):
-        # 00:30 in Tokyo; a channel turn holds the restart while the person moves
-        # the zone. 15:30 UTC is daytime there; Seoul shares Tokyo's night.
+        # 00:30 in Tokyo; the person moves the zone while the night reads the
+        # census. 15:30 UTC is daytime there; Seoul shares Tokyo's night.
         tokyo_clock.now = _ts(2026, 12, 9, 0, 30, tz=TOKYO)
-        counts = [1, 0]
 
-        def unresumable() -> int:
+        def busy(_state) -> str:
             zone_name["zone"] = (new_zone, ZoneInfo(new_zone))
-            return counts.pop(0) if len(counts) > 1 else counts[0]
+            return "turns 1"
 
-        assert _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=unresumable) == outcome
+        monkeypatch.setattr(update_overnight, "_busy", busy)
+        assert _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO)) == outcome
         assert night.restart.await_count == (outcome == "restarted")
 
-    def test_an_offer_withdrawn_during_the_grace_does_not_restart(self, night, monkeypatch):
-        # A channel switch while work settles: the check stops offering the staged build.
+    def test_an_offer_withdrawn_during_the_checks_does_not_restart(self, night, monkeypatch):
+        # A channel switch while the night reads the census: the check stops
+        # offering the staged build.
         def busy(_state):
             night.waiting = ""
             return "turns 1"
@@ -823,19 +852,13 @@ class TestRunNight:
         night.restart.assert_awaited_once()
         assert tokyo_clock.sleeps == []
 
-    def test_a_busy_gateway_restarts_after_the_grace_forced(self, night, tokyo_clock):
+    def test_a_busy_gateway_restarts_at_once_forced(self, night, tokyo_clock):
+        # No grace (the maintainer's ruling): the resume carries the running work.
         night.busy = ["turns 1"]
-        start = tokyo_clock.now
         assert _run() == "restarted"
         night.restart.assert_awaited_once()
         assert night.restart.await_args.kwargs["force"] is True
-        assert tokyo_clock.now - start == update_overnight.GRACE_SECS
-
-    def test_work_that_settles_inside_the_grace_stops_the_wait(self, night, tokyo_clock):
-        night.busy = ["turns 1", "turns 1", ""]
-        start = tokyo_clock.now
-        assert _run() == "restarted"
-        assert tokyo_clock.now - start == 2 * update_overnight._GRACE_POLL_SECS
+        assert tokyo_clock.sleeps == []
 
     def test_a_refused_restart_spends_the_night_and_leaves_nothing_to_settle(self, night):
         night.restart.return_value = False
@@ -856,17 +879,16 @@ class TestRunNight:
         assert _run() == "refused"
         night.restart.assert_not_awaited()
 
-    def test_turned_off_during_the_grace_does_not_restart(self, night, monkeypatch):
+    def test_turned_off_during_the_checks_does_not_restart(self, night, monkeypatch):
         night.busy = ["turns 1"]
         answers = iter([True, False])
         monkeypatch.setattr(update_overnight, "overnight_enabled", lambda: next(answers))
         assert _run() == "off"
         night.restart.assert_not_awaited()
 
-    def test_a_window_that_closed_during_the_grace_does_not_restart(self, night, tokyo_clock):
+    def test_a_wake_past_the_windows_end_does_not_restart(self, night, tokyo_clock):
         night.busy = ["turns 1"]
-        # The window ends 30 s into the 60 s grace.
-        out = _run_until(tokyo_clock.now + 30)
+        out = _run_until(tokyo_clock.now)
         assert out == "window_closed"
         night.restart.assert_not_awaited()
 
@@ -903,10 +925,12 @@ class TestRunNight:
         assert _run() == "done_tonight"
         night.restart.assert_not_awaited()
 
-    def test_a_version_that_did_not_come_in_is_not_tried_again(self, night):
+    def test_a_version_that_did_not_come_in_is_tried_again_the_next_night(self, night):
+        # The night skips nothing it can do (the maintainer's ruling).
         night.record.write_text(json.dumps({"night": "2026-12-08", "failed": ["9.9.9"]}))
-        assert _run() == "failed_before"
-        night.restart.assert_not_awaited()
+        assert _run() == "restarted"
+        night.restart.assert_awaited_once()
+        assert json.loads(night.record.read_text())["failed"] == ["9.9.9"]
 
 
 class TestSettleLastNight:
@@ -1008,7 +1032,9 @@ def test_a_staging_build_put_off_in_the_night_keeps_that_night_for_its_retry():
 
     async def retry(delay, window_end):
         order.append(f"retry:{delay}")
-        return window_end
+        # The deferred build's short retry keeps the window; the look the night
+        # takes after it finds nothing again meets the window's end.
+        return window_end if delay == orch._UPDATE_BUSY_RETRY_SECS else None
 
     sleeps = []
 
@@ -1033,6 +1059,7 @@ def test_a_staging_build_put_off_in_the_night_keeps_that_night_for_its_retry():
         f"retry:{retry_delay}",
         "check",
         "night:123.0",
+        f"retry:{update_overnight.RECHECK_SECS}",
         "check",
     ]
     # The night counts as handled only after the check that was not put off.

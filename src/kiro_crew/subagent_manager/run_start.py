@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ..subagent import (
         _DEDICATED_TOPUP_POLL_SECS,
         _DEDICATED_TOPUP_WAIT_SECS,
+        _EFFORT_PIN_REASON,
         DEFAULT_MODEL,
         MEMORY_CAUSE_READ_UNANSWERED,
         AcpRuntime,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _host_memory_reading_off_loop,
+        _kind_role_pins,
         _pinned_model_shares,
         _selection_kind,
         _SharingPlan,
@@ -208,8 +210,10 @@ def _sharing_plan_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
     *,
-    cfg: Any = None,
+    cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
+    start_backend: str | None = None,
+    effort_dropped: bool = False,
 ) -> _SharingPlan:
     """Decide how *info* will start: the ONE decision behind both callers.
 
@@ -220,7 +224,10 @@ def _sharing_plan_impl(
     process), :meth:`_should_use_session_sharing_impl`, and no per-spawn or
     per-role reasoning-effort pin: an effort cannot be applied to the
     parent's already-started runtime, so it forces the dedicated process
-    where the override reaches the provider factory. A model (per-spawn,
+    where the override reaches the provider factory. With *effort_dropped*
+    (``_dedicated_start_drops_effort``, which reads files, so the caller
+    resolves it off the loop) that process would drop the level, so the
+    effort pins nothing; ``eff_effort`` stays as requested. A model (per-spawn,
     per-role or routed) shares only where :func:`_pinned_model_shares` says
     the parent's runtime can put one session on it; the shared session is
     then put on it by ``_bind_shared_handle_impl``. An unpinned KAS start
@@ -234,28 +241,39 @@ def _sharing_plan_impl(
     done here: the run resolves it off the event loop and passes it as
     *child_aws_profile*. Without it -- the admission probe -- a split that is
     possible at all (a binding in the map, or one on the parent) is read as
-    dedicated, the price the run may need. Only a real ``True`` from the
-    session manager's answers rules sharing out, so a double that cannot
-    answer them keeps the decision above.
+    dedicated, the price the run may need. The run and receipt resolve
+    *start_backend* from the admitted execution off-loop. The admission probe
+    leaves it ``None``; it then keeps the plain role model rather than judging a
+    kind's model against the gateway default. Only a real ``True`` from the
+    session manager's answers rules sharing out, so a double that cannot answer
+    them keeps the decision above.
     """
     kind = _selection_kind(info)
-    eff_model = info.model or _subagent_default_model(cfg) or info.routed_model
-    eff_effort = info.reasoning_effort or _subagent_default_effort(cfg)
+    # A spawn that names a kind of work takes that kind's role pins
+    # (``subagent_<kind>``) over the plain sub-agent ones, field by field, and
+    # they are pins like any other from here on. A kind's model is judged only
+    # against the admitted run's resolved start backend.
+    kind_model, kind_effort = _kind_role_pins(cfg, info.task_kind, start_backend)
+    if start_backend is None:
+        kind_model = ""
+    eff_model = info.model or kind_model or _subagent_default_model(cfg) or info.routed_model
+    eff_effort = info.reasoning_effort or kind_effort or _subagent_default_effort(cfg)
+    effort_pin = bool(eff_effort) and not effort_dropped
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
     shared = (
         kind == "template"
         and not info.keep
-        and not eff_effort
+        and not effort_pin
         and self._manager._should_use_session_sharing(info)
     )
     if kind != "template":
         reason = f"a {kind} run"
     elif info.keep:
         reason = "a kept or continued run"
-    elif eff_effort:
-        reason = "a reasoning-effort pin"
+    elif effort_pin:
+        reason = _EFFORT_PIN_REASON
     elif not shared:
         reason = getattr(info, "_placement_reason", "") or "not eligible"
     else:
@@ -268,14 +286,12 @@ def _sharing_plan_impl(
         reason = "another AWS profile than the parent's"
     if shared and not eff_model:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.config.loader import KiroCrewConfig
 
         try:
             host = self._manager._get_parent_runtime(info.parent_session_key) or getattr(
                 self._manager._sessions, "_subagent_runtimes", {}
             ).get(info.parent_session_key)
             if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS:
-                cfg = cfg if cfg is not None else KiroCrewConfig.load()
                 template = info.agent or getattr(info.execution_context, "template_id", "")
                 shared = cfg.resolve_session_effort(template or None, "") == ""
                 reason = "" if shared else "a configured session effort on KAS"

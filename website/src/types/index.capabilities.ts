@@ -211,7 +211,8 @@ export interface SteeringFile {
   name: string
   /** Path relative to the steering root, posix-style. */
   rel: string
-  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering. */
+  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering,
+   *  ``kiro-org`` / ``kiro-cloud`` → documents Kiro cloud syncs (list-only, read-only). */
   source: string
   /** Display path with the home prefix collapsed to ``~``. */
   path: string
@@ -254,6 +255,8 @@ export interface SteeringFile {
 /** Response shape of ``GET /api/steering``. */
 export interface SteeringList {
   files: SteeringFile[]
+  /** The cloud document list reached its row or walk limit before it finished. */
+  cloud_truncated?: boolean
   roots: Array<{ source: string; path: string; exists: boolean }>
   /** Active project directory (display path), empty when none is set. */
   project: string
@@ -315,6 +318,8 @@ export interface DiscoverSkillPreview {
   /** Bundle file manifest (capped at 200 entries). */
   files?: string[]
   file_count?: number
+  /** Digest of a previewed skills.sh bundle; install sends it back so it writes these files. */
+  bundle_sha256?: string
   /** Why the provider could not fetch the skill, when it said (scrubbed server-side). */
   error?: string
 }
@@ -509,6 +514,11 @@ export interface McpServer {
   /** The provider's OAuth app is saved, but Crew's sign-in is unavailable.
    *  The row links to setup instead of offering a sign-in that cannot work. */
   connectionNeedsCrewSignIn?: boolean
+  /** A Connections card's row that Kiro Crew's own sign-in may hold (the
+   *  `crew_oauth` preview serves the provider for the chat backend). It can mark
+   *  a row the status feed's `crewHeld` does not; the card reads it only until
+   *  that feed answers. */
+  connectionCrewSignIn?: boolean
   /** Set by the gateway only while chats run on KAS, on a row that asked for
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */

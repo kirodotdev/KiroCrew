@@ -292,12 +292,11 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
     argv = git_names.git_argv("grep", "--null", "-I", "-F", *terms[0])
     for term in terms[1:]:
         argv += ["--or", *term]
+    # Bytes, decoded below: text mode turns a CR inside a name into a newline.
     done = subprocess.run(
         [*argv, "--", *scope],
         cwd=root,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
         env=git_names.git_env(),
     )
@@ -305,7 +304,7 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
         raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
     hits: set[str] = set()
     continued: set[str] = set()
-    for path, line in grep_rows(done.stdout):
+    for path, line in grep_rows(done.stdout.decode("utf-8")):
         if path in hits or (wanted is not None and path not in wanted):
             continue
         if confirm.search(line):
@@ -335,17 +334,16 @@ def _imports_any(source: str, pairs: set[tuple[str, ...]]) -> bool:
 
 def git_test_files(root: Path) -> list[str]:
     # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
-    # a backslash, a control character or a non-ASCII byte.
+    # a backslash, a control character or a non-ASCII byte. Bytes, decoded here:
+    # text mode turns a CR inside a name into a newline.
     out = subprocess.run(
         git_names.git_argv("ls-files", "-z", "--", *ctm.TESTPATHS),
         cwd=root,
         check=True,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
         env=git_names.git_env(),
-    ).stdout
+    ).stdout.decode("utf-8")
     return [p for p in out.split("\0") if p and ctm.is_test_file(p)]
 
 

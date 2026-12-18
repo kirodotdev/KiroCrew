@@ -248,9 +248,12 @@ def build_session() -> Any:
     The core hands the exporter a copy with redirects off and ``.netrc`` blocked
     (``metrics/otlp_session.py``); this class adds the identity on each request,
     sends nothing to any URL but :data:`ENDPOINT`, and pins standard TLS
-    verification with no client certificate.
+    verification with no client certificate, against the CA file
+    :func:`kiro_crew._ssl_compat.requests_trust_file` names when it names one.
     """
     import requests
+
+    from kiro_crew._ssl_compat import requests_trust_file
 
     class KiroTelemetrySession(requests.Session):
         def request(self, method, url, *args, **kwargs):  # type: ignore[override]
@@ -262,7 +265,7 @@ def build_session() -> Any:
             headers.update(identity)
             kwargs["headers"] = headers
             kwargs["allow_redirects"] = False
-            kwargs["verify"] = True
+            kwargs["verify"] = requests_trust_file() or True
             kwargs["cert"] = None
             return super().request(method, url, *args, **kwargs)
 

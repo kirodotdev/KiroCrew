@@ -116,6 +116,14 @@ async def _stop_grant_turn(state: Any, slot: Any) -> dict[str, Any]:
     )
 
 
+def _running(state: Any, store: ResponseStore) -> list[dict[str, Any]]:
+    """Every running Crew API turn: those ``POST /v1/responses`` runs, and those a wake
+    runs (``crew_api_bot_wake``), each with its ``slot``, ``ended`` and ``stream``."""
+    from kiro_crew.dashboard.crew_api_bot_wake import running_entries
+
+    return [*store.live.values(), *running_entries(state)]
+
+
 async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     """Stop every running turn whose session belongs to local grant *grant_id*.
 
@@ -125,13 +133,22 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     for all of them to be kept is one cancel-acknowledgement budget. Returns how
     many were running.
 
+    The grant's running workflow runs are cancelled too
+    (``crew_api_workflows.cancel_runs_of_grant``) and counted with its turns.
+
     The owner's revoke route calls this with the grant it revoked. The routes where a
     grant ends another way call :func:`stop_turns_of_ended_grants`.
     """
+    from kiro_crew.dashboard.crew_api_workflows import cancel_runs_of_grant, settle
+
+    state = request.app.get("state")
+    # Every run is told to stop first and the turns stop next; only then is there a wait.
+    stopped, ending = await cancel_runs_of_grant(state, grant_id)
     store: ResponseStore | None = request.app.get(STORE_KEY)
-    if store is None:
-        return 0
-    return await _stop_turns_of_grant(request.app["state"], store, grant_id, request)
+    if store is not None:
+        stopped += await _stop_turns_of_grant(state, store, grant_id, request)
+    await settle(ending)
+    return stopped
 
 
 async def _stop_turns_of_grant(
@@ -143,7 +160,7 @@ async def _stop_turns_of_grant(
 ) -> int:
     """Stop *grant_id*'s running turns: those in *entries* when given (the sweep's
     snapshot), else every one live now."""
-    pool = list(store.live.values()) if entries is None else entries
+    pool = _running(state, store) if entries is None else entries
     running = [entry for entry in pool if belongs_to(entry, grant_id)]
     for entry in running:
         slot = entry["slot"]
@@ -192,11 +209,16 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     grant that is not active or whose App is off runs no Bot. If its App was enabled
     again meanwhile, it runs under the resumed grant and this sweep leaves it alone.
     """
+    from kiro_crew.dashboard.crew_api_workflows import (
+        cancel_runs_of_grant,
+        running_grants,
+        settle,
+    )
+
     store: ResponseStore | None = getattr(state, "_crew_api_response_store", None)
-    if store is None:
-        return 0
-    snapshot = list(store.live.values())
-    running = {grant_of(entry["slot"]) for entry in snapshot} - {""}
+    snapshot = [] if store is None else _running(state, store)
+    # A grant's running workflow runs end with it, as its turns do.
+    running = ({grant_of(entry["slot"]) for entry in snapshot} | running_grants(state)) - {""}
     if not running:
         return 0
     from kiro_crew.dashboard import local_authorization
@@ -219,8 +241,14 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
 
     stopped = 0
     # Off the loop: one read of the grant record.
+    ending: set[asyncio.Future[Any]] = set()
     for grant_id in await asyncio.to_thread(ended):
-        stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
+        count, futures = await cancel_runs_of_grant(state, grant_id)
+        stopped += count
+        ending |= futures
+        if store is not None:
+            stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
+    await settle(ending)
     return stopped
 
 

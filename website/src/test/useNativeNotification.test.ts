@@ -118,6 +118,36 @@ describe('useNativeNotification', () => {
     })
   })
 
+  it("titles a Crew API app's note with the app's name, its own title leading the body", () => {
+    setNotification('granted')
+    notifCount = 1
+    latestNotif = {
+      title: 'Kiro Crew: sign in again',
+      body: 'Open **this** link.',
+      channel: 'system.crew_api',
+      source: 'crew-api:grt_1',
+      crew_api_app: 'Notely',
+    }
+
+    renderHook(() => useNativeNotification('Kiro', '/avatar.png'))
+
+    const Ctor = (globalThis as unknown as { Notification: ReturnType<typeof vi.fn> }).Notification
+    expect(Ctor).toHaveBeenCalledWith('From Notely', expect.objectContaining({
+      body: 'Kiro Crew: sign in again\nOpen this link.',
+    }))
+  })
+
+  it('keeps the title of a note that only claims an app name in its meta', () => {
+    setNotification('granted')
+    notifCount = 1
+    latestNotif = { title: 'Hi', body: 'there', channel: 'app.x', source: 'app:x', crew_api_app: 'Notely' }
+
+    renderHook(() => useNativeNotification('Kiro', '/avatar.png'))
+
+    const Ctor = (globalThis as unknown as { Notification: ReturnType<typeof vi.fn> }).Notification
+    expect(Ctor).toHaveBeenCalledWith('Hi', expect.objectContaining({ body: 'there' }))
+  })
+
   it('swallows an unsupported-platform throw from the constructor', () => {
     setNotification('granted')
     ;(globalThis as unknown as { Notification: unknown }).Notification = Object.assign(

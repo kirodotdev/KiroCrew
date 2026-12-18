@@ -13,7 +13,8 @@ unchanged, and nothing here registers or runs app code. Each attempt clones into
 a new folder of its own, ``<data home>/app-git-checkouts/<repository>-<random>/``,
 which is kept: the installed record names the app's folder inside it as its
 source, so ``git -C <checkout> pull`` followed by ``kirocrew app update <name>``
-updates the app.
+(on native Windows, Update or Sync on the app's page in the dashboard) updates
+the app.
 
 Before git runs, the URL must be an ``https://``, ``ssh://`` or scp-style
 ``user@host:path`` remote with no password or token in it: the transport allowlist
@@ -28,6 +29,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -461,9 +463,14 @@ def fetch_app_from_git(
         app_dir = locate_app_dir(checkout, parts)
         name = _manifest_name(app_dir)
         if get_app(name) is not None:
+            # The same test as the `app update` refusal, so this never names a
+            # command that refuses on this platform.
+            if hasattr(socket, "AF_UNIX"):
+                how = f"update it with `kirocrew app update {name}`"
+            else:
+                how = "update it by pressing Update (or Sync) on the app's page in the dashboard"
             raise GitInstallError(
-                f"app {name!r} is already installed; update it with "
-                f"`kirocrew app update {name}`, or uninstall it first"
+                f"app {name!r} is already installed; {how}, or uninstall it first"
             )
         commit, branch = _cloned_head(checkout)
     except BaseException as exc:

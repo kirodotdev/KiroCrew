@@ -75,10 +75,12 @@ import base64
 import binascii
 import json
 import logging
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.platform_compat import trusted_system_bin
 
 logger = logging.getLogger(__name__)
@@ -156,6 +158,23 @@ def verify_document_signature(document: dict, *, max_payload_bytes: int) -> bool
     return _verify_signature(document, max_payload_bytes=max_payload_bytes, flat_strings_only=False)
 
 
+def _trusted_openssl() -> str | None:
+    """The openssl to verify with, from fixed directories only.
+
+    Windows ships no openssl in its system directories, so there the copy Git
+    for Windows installs comes first: ``usr\\bin`` beside the ``cmd`` folder of
+    each fixed install root :func:`kiro_crew.platform_compat.trusted_git_bin`
+    reads, never ``PATH`` or an environment variable. Asking it first keeps the
+    system lookup's "treated as unavailable" warning for a real miss.
+    """
+    if platform_compat.IS_WINDOWS:
+        for directory in platform_compat._WINDOWS_GIT_DIRS:
+            candidate = os.path.join(os.path.dirname(directory), "usr", "bin", "openssl.exe")
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return trusted_system_bin("openssl")
+
+
 def _verify_signature(manifest: dict, *, max_payload_bytes: int, flat_strings_only: bool) -> bool:
     """Shared core: canonicalize the payload and verify it with openssl.
 
@@ -194,12 +213,12 @@ def _verify_signature(manifest: dict, *, max_payload_bytes: int, flat_strings_on
     except (ValueError, binascii.Error):  # pragma: no cover - constant is well-formed
         return False
 
-    # Resolved from fixed system directories, never a bare argv name: the
-    # gateway's PATH can lead with agent-writable directories, and a planted
-    # openssl shim exiting 0 would accept a forged floor — the exact coercion
-    # this verification exists to prevent. None (no system openssl) reads as
+    # Resolved from fixed directories, never a bare argv name: the gateway's
+    # PATH can lead with agent-writable directories, and a planted openssl shim
+    # exiting 0 would accept a forged floor — the exact coercion this
+    # verification exists to prevent. None (no trusted openssl) reads as
     # unverified, the fail-safe direction.
-    openssl = trusted_system_bin("openssl")
+    openssl = _trusted_openssl()
     if openssl is None:
         logger.debug("no trusted openssl available; treating manifest as unverified")
         return False
@@ -214,15 +233,18 @@ def _verify_signature(manifest: dict, *, max_payload_bytes: int, flat_strings_on
             payload_path.write_bytes(canonical)
             signature_path.write_bytes(signature)
             proc = subprocess.run(
+                # Bare names, resolved against ``cwd`` below: Git for Windows'
+                # openssl parses its own command line, where an apostrophe in the
+                # temp path (from a user name) would read as a quote.
                 [
                     openssl,
                     "dgst",
                     "-sha256",
                     "-verify",
-                    str(key_path),
+                    key_path.name,
                     "-signature",
-                    str(signature_path),
-                    str(payload_path),
+                    signature_path.name,
+                    payload_path.name,
                 ],
                 # The scratch directory is this spawn's working directory too: a
                 # child that inherits the gateway's CWD writes anything it drops
@@ -231,6 +253,8 @@ def _verify_signature(manifest: dict, *, max_payload_bytes: int, flat_strings_on
                 cwd=root,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                # A gateway with no console would open a window for every check.
+                creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
                 timeout=_OPENSSL_TIMEOUT_SECS,
             )
     except (OSError, subprocess.SubprocessError):

@@ -280,8 +280,11 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: take_away_check.py DIFF_FILE", file=sys.stderr)
         return 2
-    with open(argv[1], encoding="utf-8", errors="replace") as fh:
-        diff_text = fh.read()
+    # newline="": a lone CR inside an added line stays in that line. Read with newline
+    # translation, it would start a line of its own, such as a forged `diff --git`.
+    # A CRLF is still one line end: a diff file written on Windows ends each line so.
+    with open(argv[1], encoding="utf-8", errors="replace", newline="") as fh:
+        diff_text = fh.read().replace("\r\n", "\n")
     ok, msg = check(diff_text, os.environ.get("PR_BODY", ""))
     if ok:
         print(msg)

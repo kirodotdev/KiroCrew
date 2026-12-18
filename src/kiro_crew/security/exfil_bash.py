@@ -275,7 +275,7 @@ _NC_FILE_REDIRECT_PATTERN = next(
 )
 
 
-def _nc_redirect_line_allows(command: str) -> bool:
+def _nc_redirect_line_allows(command: str, *, posix_shell_only: bool = False) -> bool:
     """A line naming nc whose every input redirect feeds a pipeline without nc.
 
     Reads the shared reader's commands and fails closed: quoting, an escape (a
@@ -288,8 +288,9 @@ def _nc_redirect_line_allows(command: str) -> bool:
     the line can make a later command run nc. Then a pipeline that holds such a
     word must be one command with no input redirect (any redirect word with ``<``).
     False on Windows: a script hook runs there under cmd.exe, which does not split
-    on ``;``, so the bash reading this relies on is not the one that runs."""
-    if platform_compat.IS_WINDOWS:
+    on ``;``, so the bash reading this relies on is not the one that runs. A
+    remote workspace's command (*posix_shell_only*) runs in the guest's POSIX shell."""
+    if platform_compat.IS_WINDOWS and not posix_shell_only:
         return False
     # shortcut: refuses any quoted or expanded line, upgrade only if a real line needs it.
     if any(ch in command for ch in "\\#'\"$`^(){}*?[") or "<<" in command:
@@ -359,7 +360,7 @@ def _file_body_line_is_inert(command: str) -> bool:
 
 
 def audit_bash_exfiltration(
-    command: str, *, enabled_ids: "frozenset[str] | None" = None
+    command: str, *, enabled_ids: "frozenset[str] | None" = None, posix_shell_only: bool = False
 ) -> str | None:
     """Return a denial reason if *command* matches a data-egress / reverse-shell
     shape that must be blocked at the tool-invocation gate, else None.
@@ -374,6 +375,7 @@ def audit_bash_exfiltration(
     (the hook gate, cron command vetting, computer-use input vetting) passes the
     rule ids its resolved effective set turns on. ``None`` (the default) means ALL
     enabled: the catalog's own reading of a command, not what any gate enforces.
+    *posix_shell_only* is :func:`_nc_redirect_line_allows`' own flag.
     """
     lower = command.lower()
 
@@ -426,7 +428,9 @@ def audit_bash_exfiltration(
         for m in rx.finditer(command):
             matched_id = _exfil_rule_id_for_match(label, m.group(0), rule_ids)
             # The redirect belongs to a later command, not to nc: see the reader.
-            if matched_id == _NC_FILE_REDIRECT_RULE and _nc_redirect_line_allows(command):
+            if matched_id == _NC_FILE_REDIRECT_RULE and _nc_redirect_line_allows(
+                command, posix_shell_only=posix_shell_only
+            ):
                 break
             if _on(matched_id):
                 return _exfil_denial(reason, matched_id, command, m.span())

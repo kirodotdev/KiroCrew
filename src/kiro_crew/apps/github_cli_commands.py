@@ -18,7 +18,8 @@ A command fixes, for one ``gh`` invocation:
   matched whole against the shape's pattern: every placeholder is one path segment of
   GitHub's own characters (a login, a repository, a number), never ``.`` or ``..`` once
   the path is fully decoded and split, and never a ``{`` that ``gh`` would fill from the working directory's repository, and the
-  query string is the literal the copy built, with only its own variable parts open;
+  query string is the literal the copy built, with only its own variable parts open
+  (and the one ``labels=`` filter below);
 * every flag the copy passes, each at most once unless the copy repeats it, and the
   exact values each may carry. A ``--jq`` filter is one of the copy's own literals,
   never free text (``gh``'s jq can read the environment), ``--input`` is only ``-``
@@ -28,6 +29,10 @@ A command fixes, for one ``gh`` invocation:
 ``--hostname`` is accepted where the copy passed it, matched and returned lowercased;
 the host it names is checked by the caller against the operator's list (``github_cli_sdk``), not here. Any other token,
 a flag spelled ``--flag=value``, a second endpoint or a ``--`` matches nothing.
+
+One query part does not come from the copies: the issue list
+(``GET repos/{owner}/{repo}/issues``) may end in a ``labels=`` filter, label names
+percent-encoded and joined by commas, which only narrows the list the read returns.
 """
 
 from __future__ import annotations
@@ -309,6 +314,9 @@ _HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 #: A GraphQL cursor or node id, as GitHub returns them (base64-shaped). Never ``@``.
 _OPAQUE = r"[A-Za-z0-9+/=_-]{1,200}"
 _PAGE_SIZE = r"(?:[1-9][0-9]?|100)"
+#: The issue list's ``labels=`` value: label names percent-encoded and joined by
+#: commas, so never a raw ``:`` (``gh`` fills ``:owner``), ``{``, ``&``, ``=`` or ``;``.
+_LABELS = r"(?:[A-Za-z0-9._~,-]|%[0-9A-F]{2}){1,2000}"
 _STDIN = frozenset({"-"})
 
 # The literal ``--jq`` filters and GraphQL documents of the former built-in copies,
@@ -636,6 +644,7 @@ _CATALOG: tuple[GhCommand, ...] = (
         query=(
             "(?:state=(?:open|closed)&sort=updated&direction=desc&per_page=100"
             f"|state=open&sort=created&direction=desc&per_page={_PAGE_SIZE})"
+            f"(?:&labels={_LABELS})?"
         ),
         jq={_ISSUE_LIST_JQ, _ISSUE_POLL_JQ},
         paginate=True,

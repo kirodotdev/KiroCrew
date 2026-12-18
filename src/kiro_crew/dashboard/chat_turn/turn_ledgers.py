@@ -26,7 +26,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     stamp_source_channels,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -112,11 +112,9 @@ def _user_segment_to_carry(turn) -> str | None:
     """
     if isinstance(turn._carried_user_segment, str):
         return turn._carried_user_segment
-    incoming = getattr(turn, "_incoming_message", "")
-    if not isinstance(incoming, SegmentedPrompt) or turn._mention_typed_words is not None:
+    if turn._mention_typed_words is not None:
         return None
-    own = [text for source, text in segments_of(incoming) if source == SOURCE_USER]
-    return own[0] if len(own) == 1 else None
+    return sole_user_segment(getattr(turn, "_incoming_message", ""))
 
 
 def _queue_recovery(

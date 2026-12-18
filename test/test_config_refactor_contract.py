@@ -106,7 +106,7 @@ CHAT_ENTRY_CACHE_BYTES_DEFAULT CHAT_ENTRY_CACHE_BYTES_MAX CHAT_ENTRY_CACHE_BYTES
 CHAT_ENTRY_CACHE_ENTRIES_DEFAULT CHAT_ENTRY_CACHE_ENTRIES_MAX CHAT_ENTRY_CACHE_ENTRIES_MIN
 CHAT_TURN_TIMEOUT_MAX CHAT_TURN_TIMEOUT_MIN COMPLETION_KEEP_CHARS_MAX COMPLETION_KEEP_CHARS_MIN
 CONFIG_DIR_NAME CONFIG_RESERVED_TOP_KEYS CONNECTIONS_UI_MIGRATION_MARKER CONTEXT_WARN_MARGIN_PCT
-CREDENTIAL_KEYS CRED_AZURE_DEVOPS_EXT_PAT CRED_BITBUCKET_API_TOKEN CRED_BITBUCKET_EMAIL
+CREDENTIAL_KEYS CRED_AZURE_DEVOPS_EXT_PAT CRED_BITBUCKET_ACCESS_TOKEN CRED_BITBUCKET_API_TOKEN CRED_BITBUCKET_EMAIL
 CRED_DISCORD_BOT_TOKEN CRED_FEISHU_APP_ID CRED_FEISHU_APP_SECRET CRED_JIRA_API_TOKEN
 CRED_KIRO_API_KEY CRED_MICROSOFT_APP_ID CRED_MICROSOFT_APP_PASSWORD CRED_MICROSOFT_APP_TENANT_ID
 CRED_OWNER_ID CRED_SLACK_APP_TOKEN CRED_SLACK_BOT_TOKEN CRED_TELEGRAM_BOT_TOKEN
@@ -597,6 +597,7 @@ class TestMigrationContract:
     def test_pending_migrations_produce_this_document_and_are_idempotent(self) -> None:
         """Pins the migrated document, its key order, and that a second pass is a no-op."""
         doc = {
+            "meta": {"lastTouchedVersion": "0.6.0"},
             "agent": {"default_agent": "kiro-base"},
             "workspaces": {"default": "~/w", "kept": {"dir": "~/k"}},
             "connections_ui": False,
@@ -613,7 +614,7 @@ class TestMigrationContract:
         kwargs = {"overlay_kiro_agent": None, "default_kiro_agent": "kirocrew"}
 
         assert loader._apply_document_migrations(doc, pending, **kwargs) is True
-        assert list(doc) == ["agent", "workspaces", "default_agent", "agents"]
+        assert list(doc) == ["meta", "agent", "workspaces", "default_agent", "agents"]
         assert doc["workspaces"] == {"default": {"dir": "~/w"}, "kept": {"dir": "~/k"}}
         assert doc["agents"]["default"]["kiro_agent"] == "kiro-base"
         assert doc["agents"]["default"]["workspace"] == "default"

@@ -1,0 +1,2 @@
+#51893
+The gateway-only ctx.source and permissions.pullRequests, a pull request and its checks read through core's own provider cache with the owner's sign-in kept in core.

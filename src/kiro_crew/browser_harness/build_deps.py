@@ -1,6 +1,6 @@
 """Whether this host can build the locked pillow, checked before pip is asked to.
 
-``browser-harness`` pins ``pillow==12.3.0`` (``requirements.lock``), and that release
+``browser-harness`` pins ``pillow==13.0.0`` (``requirements.lock``), and that release
 publishes Linux wheels for glibc 2.27 and later only (``manylinux_2_27``). On an older
 glibc (Amazon Linux 2 ships 2.26) pip falls back to the sdist and compiles it, which
 needs a C compiler, this interpreter's headers and the zlib and libjpeg headers.
@@ -31,7 +31,7 @@ from kiro_crew import constants
 
 #: The pillow ``requirements.lock`` pins; ``test_the_floor_follows_the_pillow_the_lock_pins``
 #: fails when the lock moves it, so a bump re-reads the new release's wheel tags.
-LOCKED_PILLOW = "12.3.0"
+LOCKED_PILLOW = "13.0.0"
 
 #: The oldest glibc :data:`LOCKED_PILLOW` publishes a Linux wheel for.
 PILLOW_WHEEL_MIN_GLIBC: tuple[int, int] = (2, 27)
@@ -50,7 +50,7 @@ _NAMED = "{program} (this build's {var})"
 #: off Linux).
 INCLUDE_DIRS: tuple[str, ...] = ("/usr/include", "/usr/local/include")
 
-#: Every other place pillow 12.3.0's ``setup.py`` adds include directories from, so a
+#: Every other place pillow 13.0.0's ``setup.py`` adds include directories from, so a
 #: header found there is found: ``pathsep`` lists, the glued ``-I<dir>`` its regex
 #: matches in three flag variables (a spaced ``-I <dir>`` it does not read), and a
 #: library root's ``include``.

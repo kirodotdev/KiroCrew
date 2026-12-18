@@ -459,6 +459,13 @@ Resources:
       #   suppression) -- just cheap insurance so first boot degrades to swap
       #   instead of a kill under a transient spike. Unused headroom on every
       #   tier is harmless. Best-effort: never fails on swap.
+      # "IPv4 first": the launcher checks only the subnet's IPv4 default route,
+      #   but a dual-stack subnet also gives the box an IPv6 address, and glibc
+      #   then sorts a host's IPv6 addresses first. With no IPv6 route each one
+      #   stalls in SYN-SENT until the kernel gives up (about 2 minutes), and
+      #   Python's urllib (the engine download) tries them one by one. One
+      #   gai.conf precedence line sorts IPv4 first for the box's life (glibc
+      #   keeps ::/0 below it); appended only when absent.
       # "System packages": install.sh needs Python >= 3.12; AL2023's default
       #   python3 is 3.9, so python3.12 is installed explicitly (install.sh's
       #   _find_python prefers python3.12 over the bare python3). That install
@@ -649,6 +656,10 @@ Resources:
             echo "swap already present or /swapfile exists - skipping"
           fi
 
+          # Sort IPv4 first: see "IPv4 first" above.
+          grep -qs '^precedence ::ffff:0:0/96' /etc/gai.conf \
+            || echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
+
           echo "--- installing system packages ---"
           dnf install -y git tmux python3 python3-pip \
             unzip tar gzip which \
@@ -669,10 +680,10 @@ Resources:
           node_floor_ok() { printf '%s\n' "v$NODE_MIN" "$(node --version 2>/dev/null)" | sort -V -C; }
           command -v node >/dev/null 2>&1 || dnf install -y nodejs npm || true
           if ! node_floor_ok; then
-            NODE_V=v22.23.5
+            NODE_V=v22.24.0
             case "$(uname -m)" in
-              aarch64) NODE_ARCH=linux-arm64; NODE_SHA=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3 ;;
-              x86_64) NODE_ARCH=linux-x64; NODE_SHA=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 ;;
+              aarch64) NODE_ARCH=linux-arm64; NODE_SHA=c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85 ;;
+              x86_64) NODE_ARCH=linux-x64; NODE_SHA=041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463 ;;
               *) fail "unsupported arch for Node install: $(uname -m)" ;;
             esac
             NODE_TARB=node-$NODE_V-$NODE_ARCH

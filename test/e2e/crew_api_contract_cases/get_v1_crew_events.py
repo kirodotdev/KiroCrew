@@ -35,6 +35,10 @@ def _is_the_instance_stream(body: Any) -> None:
             "conversation.created",
             "conversation.deleted",
             "grant.revoked",
+            "chat.created",
+            "chat.updated",
+            "chat.closed",
+            "chat.turn.started",
             "chat.turn.completed",
         )
         assert event["response"] is None, body

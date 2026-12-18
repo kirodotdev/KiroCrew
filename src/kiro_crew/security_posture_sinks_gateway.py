@@ -325,6 +325,18 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`clean_url` first. No field's value is read.",
     ),
     (
+        "Browser site notes",
+        "browser_harness/judge.py",
+        "The notes `browser.task_judge` keeps per site and hands back on a `reflex` "
+        "result (`judge.notes`) and a `navigate` result (`site_notes`). Each is built "
+        "by code from the loop's own move labels and fixed words, never from model "
+        "text or the goal; it passes `change_report.clean` (control characters, the "
+        "credential and exfiltration-URL redactor, split tokens) whole, then loses "
+        "field values, e-mail addresses, links, long digit runs, token-like strings "
+        "and element refs, and is cut to 120 characters before it is stored or "
+        "leaves the op route.",
+    ),
+    (
         "Subagent wait broadcasts",
         "subagent_manager/admission/waits.py",
         "The wait REASON on the `subagent_waiting` frame, which reaches every dashboard "
@@ -646,6 +658,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value passes through the credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Workflows API responses",
+        "dashboard/handlers/kas_workflows.py",
+        "Run rows, recipe details, step transcripts and error text the Kiro Workflows "
+        "routes serve to the dashboard. Each JSON body and error passes through the "
+        "credential + exfiltration-URL chain (_redact_obj) on its way out.",
+    ),
+    (
+        "Kiro Workflows rewind refusal",
+        "kas_workflows/chat.py",
+        "The run names a refused rewind, edit-resend or regenerate answers in its 409 "
+        "body. They are read from the router's rows, which Kiro Agent and the recipe "
+        "author supply, and pass through redact_via_context where the refusal is built.",
+    ),
+    (
         "Kiro Workflows run messages",
         "kas_workflows/router.py",
         "Run and step names, step notes, held approval titles, commands and plan text, "
@@ -962,6 +988,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redacting it would overwrite the user's own file with markers.",
     ),
     (
+        "Kiro cloud steering listing",
+        "dashboard/handlers/steering_cloud.py",
+        "Descriptions, declared front-matter values and display paths of the steering "
+        "Kiro cloud syncs, in the /api/steering listing, through the Steering tab's "
+        "_redact_meta. No document body leaves this route.",
+    ),
+    (
         "Per-chat steering list",
         "dashboard/handlers/chat_steering.py",
         "Display paths in the /api/chat/slots/{slot}/steering listing, through the "
@@ -1038,6 +1071,40 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential scanner, and is then cut to its length cap; a grant with titles off "
         "gets null. Every other field of a row is an id, a time, a model name or a fixed "
         "value, never text written in the chat.",
+    ),
+    (
+        "Crew API chat items",
+        "dashboard/crew_api_chat_items.py",
+        "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
+        "the machine owner, user text included, and each mcp_call item's tool name, "
+        "server label, arguments, output and refusal text. For the owner's own dashboard "
+        "(the owner however the dashboard signed in, not an Authorization credential, not an "
+        "app or a teammate, and not pane-relayed) each gets only "
+        "the dashboard's own display pass for the same field, which follows the owner's "
+        "redaction setting and leaves the user's own text as the slot detail shows it; for "
+        "every other caller each passes the exfiltration-URL scanner, then the credential "
+        "scanner in full, whatever the setting.",
+    ),
+    (
+        "Crew API knowledge search",
+        "dashboard/crew_api_knowledge.py",
+        "The title and snippet of each row served by POST /v1/crew/knowledge/search, to "
+        "the owner and to an app that holds knowledge.read and knowledge:read, pass the "
+        "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
+        "cut to its length cap. The score is a number and source_id an id; the query is "
+        "never logged or audited.",
+    ),
+    (
+        "Crew API memory recall",
+        "dashboard/crew_api_memory.py",
+        "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
+        "app that holds memory.read, memory.global, memory:read and the grant's Global "
+        "memory switch, is checked with the memory redactor at every JSON-escape layer, "
+        "before and after invisible characters are removed: a row that holds a "
+        "credential, including one inside a link, is withheld whole, and so is a row the "
+        "recall cut short; ordinary links are kept. Only Global memory's facts "
+        "and episodes are read; source is the kind alone and score a number; the query is "
+        "never logged or audited.",
     ),
     (
         "A conductor mode root's worker list and timeline",
@@ -1324,5 +1391,22 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
         "the body is the remote's own read, not model output carrying a link; binary "
         "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
+    ),
+    (
+        "Background-task rows",
+        "agent_sdk/background_tasks.py",
+        "A background job's description and notice, as the engine reported them, on "
+        "their way to the chat's `background_task_update` frames and its notice rows. "
+        "Each string becomes one printable line and passes the credential and "
+        "exfiltration-URL redactors before it is stored in the record.",
+    ),
+    (
+        "A background job's output",
+        "dashboard/handlers/background_tasks.py",
+        "The lines a chat's background-job output route returns from Kiro Agent's "
+        "job output, on their way to the browser. They pass the host's credential "
+        "policy (`redact_via_context`) as one text, read with lines above the asked "
+        "window so a key is seen whole; a key the read cut is withheld, and a "
+        "redaction that fails shows nothing.",
     ),
 )

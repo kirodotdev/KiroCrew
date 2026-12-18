@@ -14,8 +14,40 @@ const SCOPE_LINES: Record<string, () => string> = {
   'github:run': () => i18nT('components.appstore.trustAppModal.crew_api_scope_github_run'),
 }
 
+/** A `permissions.crewApi` entry that names one tool its Crew API turns run without
+ * asking (`apps/crew_api_grant.py` `UNATTENDED_ENTRY_PREFIX`). */
+const UNATTENDED_PREFIX = 'turns.unattended:'
+
+/** What each built-in an App may list does, in plain words; the tool id stays beside the
+ * line. These are the built-ins `apps/crew_api_grant.py` `UNATTENDED_BUILTINS` accepts. */
+const UNATTENDED_ACTIONS: Record<string, () => string> = {
+  fs_read: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_fs_read'),
+  fs_write: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_fs_write'),
+  execute_bash: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_execute_bash'),
+  grep: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_grep'),
+  glob: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_glob'),
+  web_fetch: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_web_fetch'),
+  web_search: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_web_search'),
+  use_aws: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_use_aws'),
+  code: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_code'),
+  use_subagent: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_use_subagent'),
+  knowledge: () => i18nT('components.appstore.trustAppModal.crew_api_unattended_knowledge'),
+}
+
+/** What one unattended tool lets the App do. An MCP tool is named with its add-on; a
+ * built-in added after these words were written is named by its id. */
+function unattendedAction(tool: string): string {
+  const mcp = /^@([^/]+)\/(.+)$/.exec(tool)
+  if (mcp) return i18nT('components.appstore.trustAppModal.crew_api_unattended_mcp', { tool: mcp[2], server: mcp[1] })
+  return UNATTENDED_ACTIONS[tool]?.() ?? i18nT('components.appstore.trustAppModal.crew_api_unattended_other', { tool })
+}
+
 /** The plain line for *scope*; a scope this build does not know is shown as written. */
 export function crewApiScopeLine(scope: string): string {
+  if (scope.startsWith(UNATTENDED_PREFIX) && scope.length > UNATTENDED_PREFIX.length) {
+    const action = unattendedAction(scope.slice(UNATTENDED_PREFIX.length))
+    return i18nT('components.appstore.trustAppModal.crew_api_unattended_line', { action })
+  }
   return SCOPE_LINES[scope]?.() ?? scope
 }
 

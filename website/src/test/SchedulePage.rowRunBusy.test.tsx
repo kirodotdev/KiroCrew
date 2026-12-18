@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, within, act } from '@testing-library/react'
+import { screen, waitFor, within, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
 import type { CronJob } from '../types'
 
 /**
- * A job row's Run, Cancel and Delete buttons while their request is out. They
+ * A job row's Run and Cancel buttons, and the row while a delete is out. They
  * took a native `disabled` and the label "...": the keyboard press that started
  * the request blurred focus to the page, so a failed run left the reader nowhere,
  * and a screen reader announced the busy button as dots. They stay focusable,
@@ -122,7 +122,7 @@ describe('SchedulePage row Run, Cancel and Delete while busy', () => {
     expect(document.activeElement).toBe(button)
   })
 
-  it('keeps focus on a confirmed Delete, keeps its name, and ignores a second press', async () => {
+  it('marks the row busy while a confirmed Delete is out, and sends no second delete', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
     let refuse: (e: Error) => void = () => {}
@@ -130,31 +130,32 @@ describe('SchedulePage row Run, Cancel and Delete while busy', () => {
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
-    const button = within(rowOf('Nightly report')).getByRole('button', { name: 'Delete' })
+    const row = rowOf('Nightly report')
 
-    button.focus()
-    await userEvent.keyboard('{Enter}')
-    expect(button).toHaveAccessibleName('Delete?')
-    await userEvent.keyboard('{Enter}')
+    // Delete lives in the row's ⋯ menu (Radix opens on keyboard in jsdom) and
+    // asks in a dialog; nothing is sent until the dialog's Delete job.
+    fireEvent.keyDown(within(row).getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete “Nightly report”?' })
+    expect(api.deleteCron).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
+
+    await waitFor(() => expect(api.deleteCron).toHaveBeenCalledTimes(1))
+    expect(api.deleteCron).toHaveBeenCalledWith('job-1')
+    await waitFor(() => expect(row).toHaveAttribute('aria-busy', 'true'))
+
+    // While it is pending the menu's Delete is disabled: no second delete.
+    fireEvent.keyDown(within(row).getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+    const item = await screen.findByRole('menuitem', { name: 'Delete' })
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(item)
     expect(api.deleteCron).toHaveBeenCalledTimes(1)
-    expect(button).toHaveAccessibleName('Delete')
-    expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAttribute('aria-busy', 'true')
-    expect(button).not.toBeDisabled()
-    expect(document.activeElement).toBe(button)
-    expect(button.querySelector('svg')).not.toBeNull()
+    fireEvent.keyDown(item, { key: 'Escape' })
 
-    // A press while it is pending neither re-arms nor sends a second delete.
-    await userEvent.keyboard('{Enter}')
-    expect(api.deleteCron).toHaveBeenCalledTimes(1)
-    expect(button).toHaveAccessibleName('Delete')
-
-    // A refused delete keeps the row, and the reader where they were.
+    // A refused delete keeps the row and clears the busy state.
     await act(async () => { refuse(new Error('job is locked')) })
     expect(await screen.findByText('job is locked')).toBeInTheDocument()
-    expect(button).toHaveAccessibleName('Delete')
-    expect(button).not.toHaveAttribute('aria-busy')
-    expect(document.activeElement).toBe(button)
+    expect(rowOf('Nightly report')).not.toHaveAttribute('aria-busy')
   })
 
   it('keeps Run natively disabled on a paused job', async () => {

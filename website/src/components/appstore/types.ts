@@ -192,6 +192,8 @@ export type StagedGrantRows = {
   browserSitesGrant?: { approved: string[]; staged: string[] }
   /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
   kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.harnessRequirements` guarantees the owner approved, and the ones waiting; absent when none is known. */
+  harnessRequirementsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */

@@ -648,6 +648,11 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     been seen initializing there anyway.
     """
     global _mcp_probe_in_progress
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_servers")
+    if denied is not None:
+        return denied
     from kiro_crew.mcp_discovery import list_servers  # circular import
 
     # Off the loop: it reads every scope's config file, like the other reads here.
@@ -755,6 +760,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
@@ -856,6 +862,11 @@ async def api_mcp_active(request: web.Request) -> web.Response:
     kiro-cli's. For kirocrew (or no agent), reads every scope through the one
     launch predicate.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_active")
+    if denied is not None:
+        return denied
     agent = request.query.get("agent", "")
 
     # Resolve Kiro Crew agent name → kiro agent name so "default" → "kirocrew"
@@ -947,6 +958,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
@@ -1104,12 +1116,22 @@ async def api_mcp_measure_start(request: web.Request) -> web.Response:
 
 async def api_mcp_measure_progress(request: web.Request) -> web.Response:
     """GET /api/mcp/measure — where the current or last measurement pass got to."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_measure_progress")
+    if denied is not None:
+        return denied
     return web.json_response({"ok": True, **_measure_progress})
 
 
 async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     """GET /api/mcp/probe — return cached probe results (non-blocking)."""
     global _mcp_probe_in_progress
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_probe_cached")
+    if denied is not None:
+        return denied
     stale = time.time() - _mcp_probe_ts > _MCP_PROBE_CACHE_SECS
 
     # Read only when there is something to gate, so an empty cache adds no
@@ -1147,6 +1169,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
@@ -1325,6 +1348,36 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             slug in _crew_sign_in_off_slugs([provider])
         ):
             row["connectionNeedsCrewSignIn"] = True
+
+
+def _annotate_crew_sign_in_card(rows: list[dict]) -> None:
+    """Stamp ``connectionCrewSignIn`` on a card's row that Crew's own sign-in may hold.
+
+    ``crew_oauth.manages``: the ``crew_oauth`` preview is on, Crew's sign-in serves
+    the provider, and chats run on a bridged backend. It leaves out the configured
+    entry's routing test the status feed's ``crewHeld`` adds, so it can mark a row
+    that feed does not. The Connections page reads it only until that feed answers,
+    to keep such a card off Connected on a probe that needs no grant. The row is
+    matched the way the card matches it (slug and registry URL). Every other row
+    carries no key, so a row served from a cache never keeps a stale one.
+    """
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.registry import get_provider
+    from kiro_crew.connections.status import card_url
+
+    managed: dict[str, bool] = {}
+    for row in rows:
+        row.pop("connectionCrewSignIn", None)
+        name, url = row.get("name"), row.get("url")
+        if not isinstance(name, str) or not isinstance(url, str):
+            continue
+        provider = get_provider(name)
+        if provider is None or card_url(url) != card_url(provider["mcp_url"]):
+            continue
+        if name not in managed:
+            managed[name] = crew_oauth.manages(name)
+        if managed[name]:
+            row["connectionCrewSignIn"] = True
 
 
 def _sign_in_rows(rows: list[dict]) -> list[dict]:

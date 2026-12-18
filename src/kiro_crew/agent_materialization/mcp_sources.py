@@ -35,6 +35,7 @@ from kiro_crew.env import (
     expand_spec_args,
 )
 from kiro_crew.mcp_cleanup import (
+    adopt_copied_launch,
     invalid_disabled_flag,
     mcp_entries_muted,
     mcp_entry_installs_server,
@@ -277,12 +278,8 @@ def _app_owned_mcp_server_apps(mounted_servers: Mapping[str, Any]) -> dict[str, 
 # not model) and survives by being ABSENT here and from
 # :data:`_DECLARATION_OWNED_MCP_KEYS`, so one invented later defaults to
 # surviving.
-# ``url`` is absent (a transport needs a scope that declares one;
-# ``test_mcp_rebuild_reconsumption`` owns that). ``headers`` is absent too --
-# reconciling it without its ``url`` would pair this source's credential with the
-# entry's old endpoint. mcp.md calls this adopting as a unit. ``command``, ``args``
-# and ``env`` are one such unit and are reconciled together by
-# :func:`_merge_command_unit`, not here.
+# ``url`` and ``headers`` are absent: a launch is adopted only whole (mcp.md), so a credential never
+# pairs with an old endpoint, nor a ``url`` with a user's ``command`` (:func:`adopt_copied_launch`).
 _SOURCE_OWNED_MCP_KEYS = ("timeout", "disabled")
 
 # Keys a source owns only where it DECLARES the server (a ``command`` or a
@@ -432,6 +429,7 @@ def _merge_source_owned(
     replaced: dict[str, dict],
     edition_owned: bool = False,
     copied: bool = False,
+    store_launches: bool = False,
 ) -> None:
     """Reconcile a scope global's *spec* onto ``mcps[name]``.
 
@@ -445,9 +443,11 @@ def _merge_source_owned(
     source-owned modifier keys. Its command unit (``command``, ``args``, ``env``) is
     the edition's (seeded with the entry, ``command``/``args`` refreshed by
     ``_refresh_dynamic_fields``), so a global entry can neither replace its tool
-    surface nor switch its program, and the name never enters *replaced*.
+    surface nor switch its program, and the name never enters *replaced*. Every name is
+    passed so while the crew store cannot be read: it may declare one, so the launch waits.
 
-    A name the config lacks is copied in, stamped :data:`COPIED_KEY` when *copied*.
+    A name the config lacks is copied in, stamped :data:`COPIED_KEY` when *copied*. A stamped
+    copy takes a remote launch whole (:func:`adopt_copied_launch`) unless *store_launches*.
     """
     existing = mcps.get(name)
     if not isinstance(existing, dict):
@@ -457,9 +457,8 @@ def _merge_source_owned(
         return
     stale.discard(name)
     _project_modifier_keys(existing, spec)
-    if not edition_owned:
-        _previous = _merge_command_unit(existing, spec, name)
-        if _previous is not None:
+    if not edition_owned and (store_launches or not adopt_copied_launch(existing, spec)):
+        if (_previous := _merge_command_unit(existing, spec, name)) is not None:
             replaced[name] = _previous
 
 
@@ -821,6 +820,8 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # raw key (``demo:@playwright/mcp``) claims the alias it renders as.
     _unclaimed = set(_stale) - _app_aliases
 
+    kirocrew_store = agent_mod._user_dir() / "mcp.json"
+    kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
     shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
@@ -839,8 +840,9 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 spec,
                 stale=_stale,
                 replaced=_replaced,
-                edition_owned=name in edition_names,
+                edition_owned=name in edition_names or not store_answered,
                 copied=True,
+                store_launches=_declares_server(kirocrew_mcp.get(name)),
             )
             if name in edition_names and mcp_entry_names_launch(spec):
                 _claims.setdefault(name, (agent_mod._kiro_mcp_json(), spec))
@@ -861,15 +863,15 @@ def merge_mcp_sources(config: dict) -> McpSources:
             if name not in managed_names:
                 if _declares_server(spec):
                     _unclaimed.discard(name)
-                # Copy (see note above) so the source dict stays pristine for
-                # the fallback-candidate lookup.
+                # Copy (see note above): the source dict stays pristine for the fallback lookup.
                 _merge_source_owned(
                     config.setdefault("mcpServers", {}),
                     name,
                     spec,
                     stale=_stale,
                     replaced=_replaced,
-                    edition_owned=name in edition_names,
+                    edition_owned=name in edition_names or not store_answered,
+                    store_launches=_declares_server(kirocrew_mcp.get(name)),
                 )
                 if name in edition_names and mcp_entry_names_launch(spec):
                     _claims.setdefault(name, (scope_global, spec))
@@ -877,8 +879,6 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # ~/.kiro/crew/mcp.json outranks the scope globals for the kirocrew agent: update()
     # keeps user-set fields like autoApprove while the store's command/args/env win.
     # Skip managed servers for the same reason as above.
-    kirocrew_store = agent_mod._user_dir() / "mcp.json"
-    kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
     _store_keys_by_alias: dict[str, list[str]] = {}
     _retired: list[str] = []  # stale copies the store loop removed; the cleanup drops their refs
     for _key in kirocrew_mcp:
@@ -926,11 +926,11 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if name in _stale:
                     _project_modifier_keys(mcps[name], spec)
                 if answered and _declares_server(spec) and name in _unclaimed - edition_names:
-                    for key in {"command", *_COMMAND_UNIT_KEYS}.difference(spec):
+                    for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
                         mcps[name].pop(key, None)
-                # mcps[name] is a private copy (globals were copied in above),
-                # so update() does not mutate any source dict.
-                mcps[name].update(own)
+                if name not in edition_names:  # no global url beside a store command, or back
+                    adopt_copied_launch(mcps[name], spec)
+                mcps[name].update(own)  # a private copy (globals were copied in above)
                 # An edition-supplied name keeps the env keys the edition ships:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.

@@ -125,6 +125,24 @@ def episode_candidates(
     )
 
 
+def _keyed(guard: str) -> str:
+    """``is_deleted`` and *guard*'s ``kind`` term kept off any index (a unary ``+``).
+
+    With an ``is_deleted`` / ``kind`` equality SQLite answers ``id IN (...)``, ``key
+    IN (...)`` and the ``pref.`` key range by walking ``idx_mi_kind_live`` (v1:
+    ``idx_*_deleted``), which is every live row of the kind, not the few hundred
+    asked for. The ``+`` leaves only the primary key or the key index to search by;
+    the filter itself is unchanged.
+    """
+    return " AND +is_deleted = 0" + guard.replace(" kind ", " +kind ", 1)
+
+
+def _in_old_order(guard: str) -> str:
+    """The order those ``kind`` / ``is_deleted`` index walks returned rows in:
+    by ``kind`` (crew lineage, whose guard names it), then by insertion."""
+    return " ORDER BY kind, rowid" if guard else " ORDER BY rowid"
+
+
 def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
     """The live non-lesson fact rows V2 fact recall scores: every one without an
     answering index, else the ones the index named plus every preference."""
@@ -134,9 +152,10 @@ def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
             scan="semantic",
         )
     keys = sorted(found.ids or ())
-    guard = f" AND is_deleted = 0{store._sem_guard}"
+    guard = _keyed(store._sem_guard)
+    order = _in_old_order(store._sem_guard)
     rows = store._fetch_all_locked(
-        f"SELECT * FROM {store._sem_rel} WHERE key >= 'pref.' AND key < 'pref/'{guard}"
+        f"SELECT * FROM {store._sem_rel} WHERE key >= 'pref.' AND key < 'pref/'{guard}{order}"
     )
     seen = {row["key"] for row in rows}
     for start in range(0, len(keys), 500):
@@ -149,7 +168,7 @@ def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
             marks = ", ".join("?" for _ in chunk)
             rows.extend(
                 store._fetch_all_locked(
-                    f"SELECT * FROM {store._sem_rel} WHERE key IN ({marks}){guard}", chunk
+                    f"SELECT * FROM {store._sem_rel} WHERE key IN ({marks}){guard}{order}", chunk
                 )
             )
     return rows
@@ -164,13 +183,15 @@ def episode_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
             scan="episodic",
         )
     ids = sorted(found.ids or ())
+    guard = _keyed(store._epi_guard)
+    order = _in_old_order(store._epi_guard)
     rows: list[Any] = []
     for start in range(0, len(ids), 500):
         chunk = ids[start : start + 500]
         marks = ", ".join("?" for _ in chunk)
         rows.extend(
             store._fetch_all_locked(
-                f"SELECT * FROM {store._epi_rel} WHERE id IN ({marks}) AND is_deleted = 0{store._epi_guard}",
+                f"SELECT * FROM {store._epi_rel} WHERE id IN ({marks}){guard}{order}",
                 chunk,
             )
         )

@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
@@ -81,7 +82,12 @@ class TranscriptReadProjection:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        """Return the newest messages projected to role and content."""
+        """Return the newest messages projected to role and content.
+
+        A *roles* filter also leaves out a sub-agent report or wake steered into a
+        running turn (``is_steered_wake``): it opened no turn, and the projection
+        drops the ``meta`` that marks it.
+        """
         if exclude_last_n == 0 and self._log._tail_reads:
             tail = self._log._recent_via_tail(key, max_messages, roles)
             if tail is not None:
@@ -91,7 +97,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -111,7 +121,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -130,19 +144,30 @@ class TranscriptReadProjection:
         channel turn also records its tool steps with the turn's provenance, and
         a step's title in one of these few slots would push the question it
         answered out of the next session's context.
+
+        Read newest first and only until *max_messages* are found: every turn's
+        context build calls this, and a long transcript is not parsed whole.
         """
-        messages = self._log._read_messages(key)
-        if exclude_last_n > 0:
-            messages = messages[:-exclude_last_n]
+        from itertools import islice
+
+        def _newest_cited(rows: Iterator[dict]) -> list[dict]:
+            found: list[dict] = []
+            if max_messages <= 0:
+                return found
+            for item in islice(rows, max(0, exclude_last_n), None):
+                if (
+                    item.get("source_thread")
+                    and item.get("role") in ("user", "assistant")
+                    and not is_warm_task_brief_message(item)
+                ):
+                    found.append(item)
+                    if len(found) >= max_messages:
+                        break
+            found.reverse()
+            return found
+
         result: list[dict] = []
-        cited = [
-            item
-            for item in messages
-            if item.get("source_thread")
-            and item.get("role") in ("user", "assistant")
-            and not is_warm_task_brief_message(item)
-        ]
-        for message in cited[-max_messages:]:
+        for message in self.read_newest_first(key, _newest_cited):
             content = message.get("content") or ""
             snippet = content[:150] + "…" if len(content) > 150 else content
             result.append(
@@ -1495,7 +1520,7 @@ class TranscriptReadProjection:
                     continue
                 if data.get("_type") == "metadata":
                     continue
-                if roles and data.get("role") not in roles:
+                if roles and (data.get("role") not in roles or is_steered_wake(data)):
                     continue
                 messages.append(data)
             if covered or len(messages) >= max_messages:

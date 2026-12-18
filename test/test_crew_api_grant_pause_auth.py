@@ -9,11 +9,15 @@ it is covered without a new test, and pin the order of the checks before it.
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from test_crew_api_app_credential import (
+    CHALLENGE,
     CLIENT,
     ISSUER,
+    REDIRECT,
+    VERIFIER,
     _answer,
     _assert_401,
     _assert_refused,
@@ -48,6 +52,32 @@ def _concrete(pattern: str, filler: str = "0123456789abcdef") -> str:
     return re.sub(r"\{[^}]+\}", lambda m: f"x_{filler}", pattern)
 
 
+def _entitled_grant(store: la.LocalAuthorization, clock, entitlements: tuple[str, ...]) -> dict:
+    """The tokens of a grant holding ``ALL_SCOPES`` and the scope of each of
+    *entitlements*, whose owner gave those entitlements."""
+    entitled = [scope for scope, needs in la.ENTITLED_SCOPES.items() if needs in entitlements]
+    ask = {
+        "response_type": "code",
+        "client_id": CLIENT,
+        "client_name": "Notely",
+        "redirect_uri": REDIRECT,
+        "scope": " ".join([ALL_SCOPES, *entitled]),
+        "entitlements": " ".join(entitlements),
+        "state": "xyz",
+        "code_challenge": CHALLENGE,
+        "code_challenge_method": "S256",
+    }
+    kind, view = store.authorize(ask)
+    assert kind == "created"
+    request_id = str(view["request_id"])
+    store.decide(request_id, True, None, entitlements=list(entitlements), caller=OWNER)
+    clock.now += la.POLL_INTERVAL_SECS
+    kind, location = store.authorize({**ask, "request_id": request_id})
+    assert kind == "redirect"
+    code = parse_qs(urlsplit(location).query)["code"][0]
+    return store.exchange_code(CLIENT, code, REDIRECT, VERIFIER, ISSUER)
+
+
 def _pause(store: la.LocalAuthorization, grant_id: str) -> None:
     assert store.update(grant_id, pause=True, bots=None, caller=OWNER) is not None
 
@@ -74,7 +104,12 @@ LOCAL_SERVED = sorted(set(crew_api_auth.APP_SERVED_ROUTES) - set(INSTALLED_ONLY)
 async def test_every_app_route_answers_grant_paused_while_paused_and_serves_after_resume(
     store, clock, audit, method, pattern
 ) -> None:
-    tokens = _grant(store, clock, scope=ALL_SCOPES)
+    # A route whose entitlement local authorization gives (the knowledge search) is
+    # reached by a grant the owner gave that entitlement.
+    needs = crew_api_scopes.ROUTES[method, pattern].entitlements
+    tokens = (
+        _entitled_grant(store, clock, needs) if needs else _grant(store, clock, scope=ALL_SCOPES)
+    )
     headers = _bearer(tokens["access_token"])
     path = _concrete(pattern)
 

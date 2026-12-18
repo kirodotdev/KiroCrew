@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 
 import { browserLiveStore } from '../../hooks/useBrowserLive'
 import { createImeLatch, type ImeLatch } from '../../hooks/useImeGuard'
+import { decodeJpeg, newestWinsPump } from '../../live/livePaint'
 import type { DecodedBrowserFrame, MaskRect } from '../../hooks/useBrowserLive.frame'
 import {
   desktopProxyKeyIsForwarded, diffToEvents, focusOfReply, isHandBackKey, isImePlaceholderKey, isSwipe, keyboardHints,
@@ -91,10 +92,10 @@ function paintSecretFocus(ctx: CanvasRenderingContext2D, [x, y, w, h]: MaskRect,
  * The picture in the live-browser card: a `<canvas>` painted from the frame
  * ring OUTSIDE React's render cycle, so 60 frames a second cost no React work.
  *
- * Painting. Each frame is decoded with `createImageBitmap` and drawn; while a
- * decode is in flight the newest arrival waits and every frame between is
- * dropped, so a slow machine shows the latest picture rather than falling
- * behind. The password-field boxes the relay reports are painted over AFTER
+ * Painting. Each frame is decoded and drawn through the shared newest-wins
+ * pump (`live/livePaint`): while a decode is in flight the newest arrival
+ * waits and every frame between is dropped, so a slow machine shows the
+ * latest picture rather than falling behind. The password-field boxes the relay reports are painted over AFTER
  * the frame, in the card's own background colour, so a password never shows
  * even for one frame. Nothing paints while the card is off screen: the owner
  * tells this component so through `visible`.
@@ -151,22 +152,6 @@ interface Props {
 const REPLAY_MAX_GAP_MS = 500
 const REPLAY_MIN_GAP_MS = 16
 
-/** A frame's JPEG as something a 2D context can draw (also the replay's in-memory frames). */
-export async function decode(frame: DecodedBrowserFrame): Promise<ImageBitmap | HTMLImageElement> {
-  const blob = new Blob([frame.jpeg as BlobPart], { type: 'image/jpeg' })
-  if (typeof createImageBitmap === 'function') return createImageBitmap(blob)
-  // A host without createImageBitmap (an old shim, the test DOM): the Image route.
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(blob)
-    const img = new Image()
-    img.onload = () => { URL.revokeObjectURL(url); resolve(img) }
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')) }
-    // An image, not a script: url is a blob: URL made from the frame bytes above.
-    // nosemgrep: semgrep.kirocrew.frontend-external-script-inject
-    img.src = url
-  })
-}
-
 const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(function BrowserLiveCardCanvas(
   { sessionKey, turnId, visible, interactive, onHandBack, onClaim, onFrameSize, className, 'aria-label': ariaLabel },
   ref,
@@ -176,8 +161,6 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const sizeRef = useRef<FrameSize | null>(null)
   const latestRef = useRef<DecodedBrowserFrame | null>(null)
-  const pendingRef = useRef<DecodedBrowserFrame | null>(null)
-  const decodingRef = useRef(false)
   const replayingRef = useRef(false)
   const replayTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const replayDone = useRef<(() => void) | null>(null)
@@ -271,32 +254,21 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     let img: ImageBitmap | HTMLImageElement
-    try { img = await decode(frame) } catch { return }
+    try { img = await decodeJpeg(frame.jpeg) } catch { return }
     ctx.drawImage(img, 0, 0, w, h)
     if ('close' in img) img.close()
     paintMask(ctx, { w, h, mask })
   }, [paintMask])
 
+  const drawRef = useRef(draw)
+  drawRef.current = draw
   /** Paint the newest waiting frame; one decode in flight at a time. */
-  const pump = useCallback(async () => {
-    if (decodingRef.current) return
-    decodingRef.current = true
-    try {
-      while (pendingRef.current) {
-        const next = pendingRef.current
-        pendingRef.current = null
-        await draw(next)
-      }
-    } finally {
-      decodingRef.current = false
-    }
-  }, [draw])
+  const [pump] = useState(() => newestWinsPump<DecodedBrowserFrame>((frame) => drawRef.current(frame)))
 
   const onLiveFrame = useCallback((frame: DecodedBrowserFrame) => {
     latestRef.current = frame
     if (replayingRef.current || !visibleRef.current) return
-    pendingRef.current = frame
-    void pump()
+    pump.offer(frame)
   }, [pump])
 
   useEffect(() => browserLiveStore.subscribeFrames(sessionKey, turnId, onLiveFrame), [sessionKey, turnId, onLiveFrame])
@@ -304,8 +276,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
   // Coming back on screen paints the frame that arrived while hidden.
   useEffect(() => {
     if (visible && latestRef.current && !replayingRef.current) {
-      pendingRef.current = latestRef.current
-      void pump()
+      pump.offer(latestRef.current)
     }
   }, [visible, pump])
 
@@ -314,7 +285,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
     replayingRef.current = false
     replayDone.current?.()
     replayDone.current = null
-    if (latestRef.current) { pendingRef.current = latestRef.current; void pump() }
+    if (latestRef.current) pump.offer(latestRef.current)
   }, [pump])
 
   useImperativeHandle(ref, () => ({
@@ -326,8 +297,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       let i = 0
       const step = () => {
         const f = frames[i]
-        pendingRef.current = f
-        void pump()
+        pump.offer(f)
         i += 1
         if (i >= frames.length) {
           replayTimer.current = setTimeout(() => stopReplay(), REPLAY_MAX_GAP_MS)
@@ -339,7 +309,7 @@ const BrowserLiveCardCanvas = forwardRef<BrowserLiveCanvasHandle, Props>(functio
       step()
     }),
     stop: stopReplay,
-    show: (frame) => { stopReplay(); pendingRef.current = frame; void pump() },
+    show: (frame) => { stopReplay(); pump.offer(frame) },
     frameSize: () => sizeRef.current,
     // No scroll on focus: the card places itself (see `browserLiveClearance`).
     focus: () => canvasRef.current?.focus({ preventScroll: true }),

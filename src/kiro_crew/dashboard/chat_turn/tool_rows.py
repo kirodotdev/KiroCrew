@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.hook_output import keep_post_tool_input
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import message_landed_since, messages_noted
@@ -736,6 +737,8 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
             turn._pending_tool_ids.pop(event.tool_call_id, None)
         else:
             turn._pending_tool_ids[event.tool_call_id] = _post_identity
+        # Fired below or not, the PreToolUse input; its permission request may replace it.
+        keep_post_tool_input(turn._pending_tool_inputs, event)
         # The claim key binds the tool to the arguments of the call that
         # parked the record. Use identities from the wire, before rendering.
         _claude_stamp = event.claude_mcp_tool_name

@@ -90,6 +90,7 @@ from kiro_crew.config.sections import (
     AgentConfig,
     BrowserConfig,
     ChannelConfig,
+    ChannelServersConfig,
     ComputerUseConfig,
     CronConfig,
     CronHistoryConfig,
@@ -214,6 +215,13 @@ class KiroCrewConfig:
         metadata=_meta(
             "Telemetry",
             "Metrics telemetry (local-first JSONL sink). Off by default.",
+        ),
+    )
+    channel_servers: ChannelServersConfig = field(
+        default_factory=ChannelServersConfig,
+        metadata=_meta(
+            "Channel Servers",
+            "Chat apps served as channel MCP servers for bots. Off by default.",
         ),
     )
     stt: SttConfig = field(
@@ -456,6 +464,21 @@ class KiroCrewConfig:
                         ),
                     },
                 },
+                "fail_closed_unattended": {
+                    "type": "boolean",
+                    "default": False,
+                    "x-meta": {
+                        "label": "Fail closed on unattended workflow and report turns",
+                        "help": (
+                            "Off by default. When true, a workflow step and a sub-agent "
+                            "report delivered to a parent no open dashboard tab shows are "
+                            "judged as unattended turns, as cron and heartbeat turns are: when the "
+                            "governance check itself fails, their tool call is refused "
+                            "instead of allowed. A call governance can judge is unchanged. "
+                            "Read on each turn; no restart."
+                        ),
+                    },
+                },
             },
         ),
     )
@@ -625,7 +648,7 @@ class KiroCrewConfig:
         metadata=_meta(
             "Snapshot Directory",
             "Directory for kirocrew snapshot output. "
-            "Defaults to ~/.kiro/crew/snapshots if empty.",
+            "Empty = snapshots in the data directory (~/.kiro/crew/snapshots by default).",
         ),
     )
     registries: list[ExternalRegistryConfig] = field(
@@ -662,6 +685,10 @@ class KiroCrewConfig:
     # live value. See resolution.capture_extra_section_keys for what counts as
     # unknown (a schema-modelled key that validation rejected stays dropped).
     _extra_keys: dict = field(default_factory=dict)
+    # The two captures above as the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS
+    # take them, config.local.json over config.json, for to_dict(live=True). None
+    # while the overlay shadows none of their sections, where the views agree.
+    _live_extras: tuple[dict, dict] | None = None
 
     def channel_config(self, channel_id: str) -> ChannelConfig:
         """Return the config for *channel_id*, falling back to defaults.
@@ -786,10 +813,18 @@ class KiroCrewConfig:
         persist_write_back(cfg, doc)
         return cfg, doc.ticket, doc.content_digest
 
-    def to_dict(self) -> dict:
-        """Serialize config to the JSON structure used by config.json."""
+    def to_dict(self, *, live: bool = False) -> dict:
+        """Serialize config to the JSON structure used by config.json.
+
+        An unmodelled key is config.json's own copy, the one ``save()`` writes.
+        ``live=True`` (``config get``, ``diagnose_settings``) gives config.local.json's
+        value for the keys whose readers merge it (resolution.OVERLAY_READ_UNMODELLED_KEYS).
+        """
         from dataclasses import asdict
 
+        extra_sections, extra_keys = self._extra_sections, self._extra_keys
+        if live and self._live_extras is not None:
+            extra_sections, extra_keys = self._live_extras
         d: dict = {
             "agent": _stored_agent_dict(self.agent),
             "session": asdict(self.session),
@@ -847,6 +882,7 @@ class KiroCrewConfig:
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),
             "telemetry": asdict(self.telemetry),
+            "channel_servers": asdict(self.channel_servers),
             "snapshot_dir": self.snapshot_dir,
             "timezone": self.timezone,
             "auto_update": self.auto_update,
@@ -885,7 +921,7 @@ class KiroCrewConfig:
         # load() so save()/PATCH does not silently drop them. A known section
         # never appears here (only keys absent from d are restored), so this can
         # never clobber a core section with a stale captured copy.
-        for _k, _v in self._extra_sections.items():
+        for _k, _v in extra_sections.items():
             if _k not in d:
                 d[_k] = _v
         # Preserve per-channel activation settings on round-trip
@@ -908,7 +944,7 @@ class KiroCrewConfig:
         # run, so the fill-only rule reads the final truth and a captured copy
         # can only ever FILL a gap, never overwrite a live value or undo a
         # deliberate deletion.
-        _resolution.restore_extra_section_keys(d, self._extra_keys)
+        _resolution.restore_extra_section_keys(d, extra_keys)
         return d
 
     def save(self) -> None:

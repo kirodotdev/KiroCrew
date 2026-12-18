@@ -1,8 +1,8 @@
 """Build the namespace-launcher and Seatbelt argv for one spawn.
 
-Gathers the live host a plan is made from, writes the launcher script or profile into
-the run dir, and reclaims stale artifacts there. One of the owners ``kiro_crew.sandbox``
-is carved into: every name here stays readable and patchable as
+Gathers the live host a plan is made from and writes the launcher script or profile into
+the run dir; ``sandbox_artifact_sweep`` reclaims the stale ones there. One of the owners
+``kiro_crew.sandbox`` is carved into: every name here stays readable and patchable as
 ``kiro_crew.sandbox.<name>``.
 """
 
@@ -18,18 +18,16 @@ import re
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import (
     platform_compat,
     sandbox_launcher,
-    sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
+    supervised_tree,
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.write_provenance import launcher_record as _published_file_record
@@ -115,7 +113,7 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -252,8 +250,9 @@ def _runtime_dir_is_durable(runtime_dir: str) -> bool:
 
 #: The directories under a runtime dir that hold an endpoint which starts programs for a
 #: same-uid caller: the user service manager's own sockets, and the accessibility bus,
-#: a second bus daemon with service activation of its own.
-_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi")
+#: a second bus daemon with service activation of its own, and the session bus's
+#: runtime service folder (``dbus-1/services``), which it loads activatable services from.
+_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi", "dbus-1")
 #: The bus address variables whose ``unix:path=`` sockets are masked too.
 _BUS_ADDRESS_ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS")
 
@@ -619,11 +618,15 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # names the MCP servers that app brings, and only the gateway's own app install and
     # update writes it), each sealed read-only with its parents guarded against rename.
     # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
+    # The folders a program outside the sandbox runs files from later (systemd user units,
+    # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
+    run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
@@ -632,19 +635,145 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
+        # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
+        # their own user units there, and reach the user manager anyway).
+        *(
+            ()
+            if run_later_kept
+            else run_later_targets(home, namespace=namespace, env=os.environ, tier=request.tier)
+        ),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
-    # A hook file linked out of the hooks folder reaches a file in the person's own
-    # folders, so it rides the project files' field: sealed without refusing an
-    # operator exception that holds it.
+    # A hook file linked out of the hooks folder, or an agent spec linked out of the
+    # agents tree, reaches a file in the person's own folders, so it rides the project
+    # files' field: sealed without refusing an operator exception that holds it.
     # A link whose folder this user owns can be replaced after a chmod. No uid on
     # Windows: there only a writable folder counts.
     owner_uid = platform_compat.effective_uid()
-    hook_files, hook_links, hook_way_folders = _linked_kiro_hook_files(
-        _resolved_kiro_hooks_targets(),
-        _resolution_entries,
-        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+    # Call-time imports, so the facade's census of this module's names is unchanged.
+    from kiro_crew.agent_spec_format import is_agent_spec_name
+    from kiro_crew.sandbox_run_later import (
+        _inside_any,
+        link_folder_walk,
+        run_later_link_folders,
+        run_later_links_in_the_way,
+        writable_by_caller,
     )
+
+    def replaceable(link: str) -> bool:
+        return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
+
+    def through_folder_links(
+        walked: tuple[list[str], list[str], list[str]], keep: Callable[[str], bool]
+    ) -> tuple[list[str], list[str], list[str]]:
+        # What the folders a ``link_folder_walk`` returns reach by a link: each folder a
+        # folder link reaches, sealed whole, each file a link reaches outside them that
+        # *keep* keeps, and every link and folder on those chains, guarded. Names inside
+        # the walked folders are sealed with them and add nothing.
+        folders, linked, dir_links = walked
+        trees = [*folders, *linked]
+        files, file_links, way = _linked_kiro_hook_files(
+            trees, _resolution_entries, replaceable, is_scanned=None
+        )
+        # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
+        # and folder on its way outside the sealed trees is guarded, so none can be
+        # re-pointed.
+        dir_way = [
+            entry
+            for link in dir_links
+            for entry in _resolution_entries(link)
+            if entry != link and not _inside_any(entry, trees) and replaceable(entry)
+        ]
+        return (
+            [*linked, *(f for f in files if not _inside_any(f, trees) and keep(f))],
+            [
+                *(link for link in file_links if not _inside_any(link, trees)),
+                *(e for e in dir_way if os.path.islink(e)),
+            ],
+            [
+                *(f for f in way if not _inside_any(f, trees)),
+                *(e for e in dir_way if not os.path.islink(e)),
+            ],
+        )
+
+    # A hook command runs a script by any name under the hooks folder, through a folder
+    # link too (``hooks/lib -> ~/dotfiles/lib``), so the hooks folders take the run-later
+    # walk. A folder a link there reaches is sealed whole, unless it holds a hooks folder
+    # or the crew data home (the home), or the agent could not rename it (``/tmp``).
+    kept_open: list[str] = []
+    for spelling in _resolved_kiro_hooks_targets():
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            kept_open.append(os.path.realpath(spelling))
+    hook_roots = [folder for folder in kept_open if os.path.isdir(folder)]
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        kept_open.append(os.path.realpath(config_dir()))
+
+    def hook_folder_sealable(link: str, folder: str) -> bool:
+        if replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open):
+            return True
+        logger.warning(
+            "hooks folder link %s reaches %s, a folder that holds a hooks folder or the "
+            "crew data home, or a shared system folder; nothing in it is sealed",
+            safe_terminal_line(link),
+            safe_terminal_line(folder),
+        )
+        return False
+
+    hook_files, hook_links, hook_way_folders = through_folder_links(
+        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True
+    )
+    spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
+        _resolved_kiro_agents_targets(),
+        _resolution_entries,
+        replaceable,
+        is_scanned=is_agent_spec_name,
+    )
+    hook_files += spec_files
+    hook_links += spec_links
+    hook_way_folders += spec_way_folders
+    # A unit or entry linked out of a run-later folder (``systemctl --user link``, a
+    # dotfiles manager) is followed by the program that loads it, so the file it reaches
+    # is sealed the same way, and a folder link there seals the folder it reaches. Names
+    # inside a sealed folder are sealed already and add nothing.
+    run_later_walked: tuple[list[str], list[str], list[str]] = (
+        ([], [], [])
+        if run_later_kept
+        else run_later_link_folders(home, namespace=namespace, env=os.environ, tier=request.tier)
+    )
+    # A link in the home that stands where a run-later chain needs a folder and reaches
+    # a file outside it: nothing is sealed for it, so the link itself is pinned below
+    # (``hook_links``) and cannot be swapped for a folder.
+    run_later_blocker_links = (
+        []
+        if run_later_kept or not namespace
+        else run_later_links_in_the_way(
+            home, namespace=namespace, env=os.environ, tier=request.tier
+        )
+    )
+    sealed_trees = [*run_later_walked[0], *run_later_walked[1]]
+    run_later_files, run_later_links, run_later_way = through_folder_links(
+        run_later_walked, writable_by_caller
+    )
+    # The same for a link in the way that reaches out of the home: the link and each link
+    # and folder on its own chain (``~/.local -> ~/l2 -> /data/file``) are pinned.
+    blocker_way = [
+        entry
+        for link in run_later_blocker_links
+        for entry in _resolution_entries(link)
+        if entry != link and not _inside_any(entry, sealed_trees) and replaceable(entry)
+    ]
+    hook_files = [*hook_files, *run_later_files]
+    hook_links = [
+        *hook_links,
+        *run_later_links,
+        *run_later_blocker_links,
+        *(e for e in blocker_way if os.path.islink(e)),
+    ]
+    hook_way_folders = [
+        *hook_way_folders,
+        *run_later_way,
+        *(e for e in blocker_way if not os.path.islink(e)),
+    ]
     project_targets = tuple(
         dict.fromkeys(
             t
@@ -805,10 +934,35 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     app_dir_pins: dict[str, str] = {}
     app_dir_ids: set[str] = set()
 
-    def _is_app_dir_pin(pin: str) -> bool:
-        # A link entry is pinned as itself (moving it retargets what resolves through
-        # it), so it stays with the pins placed first; only the directory moves.
-        return not os.path.islink(pin) and os.path.realpath(pin) in app_dir_ids
+    def _realpaths(paths: Iterable[str]) -> list[str]:
+        # ``os.path.realpath`` of each, walked through this build's ``links`` record, so
+        # the entries a few hundred paths under one home share (a linked ``/home/<user>``
+        # included) are read once for this build, not once per path. Nothing is kept past
+        # the build: each one still reads the host now. A path the walk does not reach
+        # (a missing name, a link chain it gives up on) goes to ``os.path.realpath``.
+        # A missing name is kept as spelled under its parent's answer, as non-strict
+        # ``realpath`` keeps it, so an app folder not created yet costs no fresh walk.
+        def _real(path: str) -> str:
+            if os.sep == "/" and path.startswith("/") and not path.startswith("//"):
+                if path != os.sep and os.path.normpath(path) == path:
+                    reached: list[str] = []
+                    _resolution_entries(path, links, reached)
+                    if reached:
+                        return reached[0]
+                    if not os.path.lexists(path):
+                        return os.path.join(_real(os.path.dirname(path)), os.path.basename(path))
+            return os.path.realpath(path)
+
+        return [_real(path) for path in paths]
+
+    def _app_dir_pins_in(pins: Iterable[str]) -> set[str]:
+        # The pins that are an app's folder. A link entry is pinned as itself (moving it
+        # retargets what resolves through it), so it stays with the pins placed first;
+        # only the directory moves. No declaring app means no pin is one: nothing to read.
+        if not app_dir_ids:
+            return set()
+        folders = [pin for pin in dict.fromkeys(pins) if not os.path.islink(pin)]
+        return {pin for pin, real in zip(folders, _realpaths(folders)) if real in app_dir_ids}
 
     if namespace:
         # A declared leaf is ``apps/<app>/data/<entry>`` (crew-relative, ``/``-separated
@@ -823,18 +977,19 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             )
             if name and not name.startswith(".") and rest.startswith("data/")
         }
-        app_dir_ids = {
-            os.path.realpath(target)
-            for target in (
-                *(
-                    os.path.join(home, f"{prefix}/{rel}")
-                    for prefix in _CREW_HOME_PREFIXES
-                    for rel in app_dirs
-                ),
-                *_relocated_crew_targets(tuple(sorted(app_dirs))),
+        app_dir_ids = set(
+            _realpaths(
+                (
+                    *(
+                        os.path.join(home, f"{prefix}/{rel}")
+                        for prefix in _CREW_HOME_PREFIXES
+                        for rel in app_dirs
+                    ),
+                    *_relocated_crew_targets(tuple(sorted(app_dirs))),
+                )
             )
-        }
-        after_masks = {g for g in readonly_ancestor_guards if _is_app_dir_pin(g)}
+        )
+        after_masks = _app_dir_pins_in(readonly_ancestor_guards)
         for guard in readonly_ancestor_guards:
             if guard in after_masks:
                 app_dir_pins.setdefault(os.path.realpath(guard), guard)
@@ -856,7 +1011,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         else _literal_ancestor_guards(caller_parents)
     )
     # An app's folder is pinned AFTER the masks whichever list it came from (see above).
-    caller_after_masks = {g for g in caller_ancestor_guards if app_dir_ids and _is_app_dir_pin(g)}
+    caller_after_masks = _app_dir_pins_in(caller_ancestor_guards)
     for guard in caller_ancestor_guards:
         if guard in caller_after_masks:
             app_dir_pins.setdefault(os.path.realpath(guard), guard)
@@ -891,8 +1046,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A declaring app's folder among them is pinned after the masks too, for the reason
     # above, whether or not the plan accepts the entry: one more pin costs one mount.
     if app_dir_ids:
+        operator_app_dir_set = _app_dir_pins_in(
+            pin for _entry, pins in operator_parent_pins for pin in pins
+        )
         operator_app_dirs = tuple(
-            pin for _entry, pins in operator_parent_pins for pin in pins if _is_app_dir_pin(pin)
+            pin
+            for _entry, pins in operator_parent_pins
+            for pin in pins
+            if pin in operator_app_dir_set
         )
         for pin in operator_app_dirs:
             app_dir_pins.setdefault(os.path.realpath(pin), pin)
@@ -937,6 +1098,11 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     session_endpoints = (
         _session_service_endpoints(uid, os.environ) if namespace and not keep_session else ((), ())
     )
+    # Call-time imports, as for ``dataclasses`` below.
+    from kiro_crew.config.paths import data_home_display
+    from kiro_crew.sandbox_tmux import _tmux_socket_dir
+
+    config_file = data_home_display("config.json") if namespace else ""
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
@@ -944,7 +1110,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         crew_readonly_targets=(*_CREW_READONLY_TARGETS, *app_readonly),
-        crew_hidden_dirs=(*_CREW_HIDDEN_DIRS, *app_hidden),
+        # The vault's $HOME spellings come from the tier lists, not the hidden leaves, so
+        # they join here: Seatbelt write-seals them as it does a relocated vault.
+        crew_hidden_dirs=(
+            *_CREW_HIDDEN_DIRS,
+            *_crew_home_entries(_RELOCATED_CREW_HIDDEN_LEAVES),
+            *app_hidden,
+        ),
         sealed_mask_dirs=sealed_mask_dirs,
         unreadable_mask_leaves=tuple(_CREW_UNREADABLE_MASK_LEAVES),
         sensitive_env_prefixes=tuple(_SENSITIVE_ENV_PREFIXES),
@@ -998,19 +1170,23 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         session_service_dirs=session_endpoints[0],
         session_bus_sockets=session_endpoints[1],
         session_services_kept=keep_session,
+        # The launcher's refusals already name the default home's file.
+        config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,
+        tmux_tmpdir=_tmux_socket_dir(uid) if namespace else "",
     )
     # Call-time import, so the facade's census of this module's names is unchanged.
     import dataclasses
 
     caps = sandbox_plan.CAPABILITIES[request.backend]
     sources = sandbox_plan._mask_sources(sandbox_plan._tier_dirs(request, host, caps), host)
+    present = [source for source in sources if os.path.exists(source)]
     return dataclasses.replace(
         host,
         mask_target_spellings=tuple(
             dict.fromkeys(
                 resolved
-                for source in sources
-                if os.path.exists(source) and (resolved := os.path.realpath(source)) != source
+                for source, resolved in zip(present, _realpaths(present))
+                if resolved != source
             )
         ),
     )
@@ -1206,6 +1382,12 @@ def namespace_argv(
     # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
     _materialize_kiro_hooks_dirs()
+    # The folders whose files run later outside the sandbox, the same way, in the home
+    # the module binds (the test floor points it at each test's own home). Call-time
+    # import, so the facade's census of this module's names is unchanged.
+    from kiro_crew import sandbox_run_later
+
+    sandbox_run_later.materialize_run_later_dirs(str(sandbox_run_later._DEFAULT_RUN_LATER_HOME))
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
@@ -1377,11 +1559,26 @@ def namespace_argv(
         prefix=f"{_SANDBOX_ARTIFACT_PREFIX}{os.getpid()}_",
         dir=run_dir,
     )
-    os.write(fd, script.encode())
-    os.close(fd)
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.atomic_write import _write_all
+
+    # A short write would leave a prefix that can still compile and exit 0 without
+    # reaching the call that runs the command, so write it all or raise.
+    try:
+        try:
+            _write_all(fd, script.encode(), Path(path))
+        finally:
+            os.close(fd)
+    except OSError:
+        os.unlink(path)
+        raise
     platform_compat.chmod_safe(path, 0o700)
 
-    return [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
+    # The program the gateway runs, by its path: ``env``, ``systemd-run`` or a supervisor
+    # execs this argv in turn, and in a virtual environment ``sys.executable`` is its
+    # ``bin/python``, which the sandbox leaves writable.
+    interpreter = supervised_tree.running_interpreter_path()
+    return [interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
 
 
 def _pinned_env_bin() -> str:
@@ -1573,8 +1770,17 @@ def sandbox_exec_argv(
         prefix=f"{_SANDBOX_ARTIFACT_PREFIX}{os.getpid()}_",
         dir=run_dir,
     )
-    os.write(fd, profile.encode())
-    os.close(fd)
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.atomic_write import _write_all
+
+    try:
+        try:
+            _write_all(fd, profile.encode(), Path(path))
+        finally:
+            os.close(fd)
+    except OSError:
+        os.unlink(path)
+        raise
     # Build env -u flags for sensitive vars present in current env. cc/strict
     # additionally scrub agent-denied credential keys (Slack tokens, owner id)
     # since config/loader_config.py seeds them into os.environ for trusted children only.
@@ -1591,6 +1797,11 @@ def sandbox_exec_argv(
     # position so the scrub cannot drop it — an in-sandbox wrap_argv
     # passthrough compares it against the requested tier to detect downgrades.
     level_assign = f"{_IN_SANDBOX_LEVEL_VAR}={sandbox_level}"
+    # tmux as in the namespace launcher's ``scrub_env``: no inherited server, and the per-uid
+    # socket directory. Not in the ``env -u`` set above, which the kiro-cli delegation shares.
+    from kiro_crew.sandbox_tmux import _tmux_socket_dir
+
+    tmux_dir = "" if (uid := platform_compat.effective_uid()) is None else _tmux_socket_dir(uid)
     # SECURITY: BOTH wrappers this function prepends are pinned here, at the layer
     # that prepends them, so no spawn site has to remember to re-pin (the caller's
     # ``env`` may carry a config-declared PATH, and CPython resolves a slash-less
@@ -1611,8 +1822,10 @@ def sandbox_exec_argv(
         [
             outer_env,
             *unset_args,
+            *("-u", "TMUX", "-u", "TMUX_PANE"),
             marker,
             level_assign,
+            *([f"TMUX_TMPDIR={tmux_dir}"] if tmux_dir else []),
             sandbox_exec,
             "-f",
             path,
@@ -1660,159 +1873,6 @@ def _sandbox_env_unset_args(
     for key in _sandbox_env_scrub_keys(sandbox_level, strip_python_env, forward_ssh_auth_sock):
         unset_args.extend(["-u", key])
     return unset_args
-
-
-def cleanup_stale_sandbox_profiles(*, data_home: Path, legacy_dir: str | None = None) -> int:
-    """Remove orphan sandbox files from runtime artifact directories and legacy /tmp.
-
-    A file is removed when EITHER:
-      - The tagged PID is dead (os.kill probe fails), OR
-      - The file mtime is older than _LAUNCHER_MAX_AGE_SECONDS (the launcher
-        is consumed exactly once at child exec, so old files are garbage
-        regardless of PID liveness — this handles the spawner-PID design
-        where the gateway PID is always alive for current-generation files).
-
-    Also sweeps legacy /tmp/kirocrew_sandbox_*.py files that predate the
-    migration to <config_dir>/run/ — these have no PID segment, so only the
-    age threshold applies — plus the orphaned bind-mount sources the namespace
-    launcher stages on tmpfs (see _cleanup_stale_sandbox_mount_sources).
-
-    Called from the periodic cleanup sweep in session_parts/sweeps.py, offloaded to the
-    maintenance executor (blocking I/O).  Safe to call from sync contexts too.
-
-    *data_home* is the data home every path below is rooted at. The sweep runs on
-    a pool thread, and a pool thread resolves ``config_dir()`` whenever it happens
-    to be scheduled, which, under the test suite, is routinely AFTER the test
-    that queued it has torn down its ``KIROCREW_HOME`` pin, so the sweep then
-    walked (and could stamp or remove under) the operator's real ``~/.kiro/crew``.
-    The caller that knows the home resolves it on ITS thread and passes it in;
-    there is deliberately no default, so no future caller can reopen that path.
-
-    Returns:
-        Number of stale files removed.
-    """
-    now = time.time()
-    if legacy_dir is None:
-        legacy_dir = _LEGACY_LAUNCHER_DIR
-    artifact_dirs = (
-        (str(data_home / "run"), _RUN_DIR_ARTIFACTS),
-        (str(data_home / "pi-gate"), _PI_GATE_DIR_ARTIFACTS),
-    )
-    removed = 0
-
-    # ── Sweep runtime artifact directories (PID + age) ──
-    for artifact_dir, families in artifact_dirs:
-        artifact_fd: int | None = None
-        try:
-            if platform_compat.IS_WINDOWS:
-                # Windows has no os-level pinned-directory primitive, so this
-                # check-then-act arm retains an accepted replacement window.
-                if platform_compat.is_link_or_junction(artifact_dir):
-                    logger.warning(
-                        "Refusing to sweep linked or non-directory artifact directory: %s",
-                        artifact_dir,
-                    )
-                    continue
-                if not os.path.isdir(artifact_dir):
-                    continue
-                entries = os.listdir(artifact_dir)
-            else:
-                try:
-                    artifact_fd = os.open(
-                        artifact_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                    )
-                except OSError as exc:
-                    if exc.errno == errno.ENOENT:
-                        continue
-                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                        logger.warning(
-                            "Refusing to sweep linked or non-directory artifact directory: %s",
-                            artifact_dir,
-                        )
-                        continue
-                    raise
-                with os.scandir(artifact_fd) as iterator:
-                    entries = [entry.name for entry in iterator]
-
-            for entry in entries:
-                prefix = next((p for p in families if entry.startswith(p)), None)
-                if prefix is None:
-                    continue
-                suffix = next((x for x in families[prefix] if entry.endswith(x)), None)
-                if suffix is None:
-                    continue
-                filepath = os.path.join(artifact_dir, entry)
-                # Age check first — handles the spawner-PID design flaw. Not for the
-                # gate artifacts (pi and dsh): those are written once per gateway
-                # process and REUSED by every later spawn of that process, so their
-                # age says nothing, and the PID in their name is the owner's own.
-                try:
-                    if artifact_fd is None:
-                        mtime = os.stat(filepath).st_mtime
-                    else:
-                        mtime = os.stat(entry, dir_fd=artifact_fd, follow_symlinks=False).st_mtime
-                except OSError:
-                    continue
-                if prefix == _SANDBOX_ARTIFACT_PREFIX and (now - mtime) > _LAUNCHER_MAX_AGE_SECONDS:
-                    try:
-                        if artifact_fd is None:
-                            os.remove(filepath)
-                        else:
-                            os.unlink(entry, dir_fd=artifact_fd)
-                        removed += 1
-                    except OSError:
-                        pass
-                    continue
-                # Fresh file — fall back to PID liveness check
-                middle = entry[len(prefix) : -len(suffix)]
-                pid = sandbox_mount_sweep._parse_pid_segment(middle.split("_", 1)[0])
-                if pid is None:
-                    continue
-                # Liveness probe via the shim — NEVER raw os.kill(pid, 0), which
-                # TERMINATES the target process on Windows (see platform_compat).
-                try:
-                    alive = platform_compat.pid_exists(pid)
-                except OverflowError:
-                    alive = False  # absurd pid digits from a corrupt filename — stale
-                if not alive:
-                    try:
-                        if artifact_fd is None:
-                            os.remove(filepath)
-                        else:
-                            os.unlink(entry, dir_fd=artifact_fd)
-                        removed += 1
-                    except OSError:
-                        pass
-        finally:
-            if artifact_fd is not None:
-                os.close(artifact_fd)
-
-    # ── Sweep legacy /tmp/kirocrew_sandbox_*.py (age only, no PID segment) ──
-    if os.path.isdir(legacy_dir):
-        try:
-            with os.scandir(legacy_dir) as it:
-                for dentry in it:
-                    if not dentry.name.startswith(_SANDBOX_ARTIFACT_PREFIX):
-                        continue
-                    if not dentry.name.endswith(_LAUNCHER_SCRIPT_SUFFIX):
-                        continue
-                    try:
-                        mtime = dentry.stat().st_mtime
-                    except OSError:
-                        continue
-                    if (now - mtime) > _LAUNCHER_MAX_AGE_SECONDS:
-                        try:
-                            os.remove(dentry.path)
-                            removed += 1
-                        except OSError:
-                            pass
-        except OSError:
-            pass
-
-    removed += sandbox_mount_sweep._cleanup_stale_sandbox_mount_sources()
-    removed += sandbox_mount_sweep._cleanup_legacy_mount_source_residue(data_home)
-    removed += sandbox_mount_sweep._cleanup_retired_acp_snapshot_dir(data_home)
-    return removed
 
 
 # Absolute paths only: the shim that drops the locators again must not be

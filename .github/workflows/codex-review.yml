@@ -1,6 +1,6 @@
 name: GPT 6.1 Review
 
-# Second AI reviewer using OpenAI GPT-6.1 Sol via Amazon Bedrock (Mantle).
+# Second AI reviewer using OpenAI GPT-6.2 Sol via Amazon Bedrock (Mantle).
 # Runs alongside claude-review.yml to provide a second independent perspective.
 # Runs the Codex CLI directly with model_provider = amazon-bedrock; the CLI
 # authenticates to Bedrock with the OIDC role's SigV4 credentials via the AWS
@@ -347,7 +347,7 @@ jobs:
           # pass fails closed with no verdict.
           cat > "$HOME/.codex/config.toml" <<'EOF'
           model_provider = "amazon-bedrock"
-          model = "openai.gpt-6.1-sol"
+          model = "openai.gpt-6.2-sol"
           model_reasoning_effort = "medium"
           web_search = "disabled"
           EOF
@@ -754,6 +754,39 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_CODEX_BEDROCK_ROLE_ARN }}
           aws-region: us-east-1
+
+      # A tiny fixed-prompt call on the SAME CLI, config and role as the passes,
+      # so a model id this role cannot invoke fails here in seconds with a
+      # message that names it, instead of as two generic incomplete passes.
+      # It runs in an empty directory, so no PR file reaches its context, and
+      # its output is never posted or gated on. A failure skips the passes;
+      # the comment and gate still fail closed on the missing
+      # [GPT-REVIEWED] marker.
+      - name: Preflight the review model (one short call)
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          )
+        env:
+          AWS_REGION: us-east-1
+        run: |
+          set -uo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/codex-preflight.XXXXXX")"
+          model="$(sed -n 's/^model = "\(.*\)"$/\1/p' "$HOME/.codex/config.toml")"
+          rc=0
+          timeout 5m \
+            "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
+            --sandbox read-only --skip-git-repo-check --ephemeral -C "$dir" \
+            --output-last-message "$dir/reply.md" \
+            "Reply with the single word OK and nothing else. Do not run any command." \
+            > "$dir/log.txt" 2>&1 || rc=$?
+          if [ "$rc" -ne 0 ] || [ ! -s "$dir/reply.md" ]; then
+            tail -c 2000 "$dir/log.txt"
+            echo "::error::The review model ${model:-<unset>} did not answer a one-line preflight under this lane's role (AWS_CODEX_BEDROCK_ROLE_ARN, exit ${rc}). Check that the id is served in us-east-1 and that the role may invoke it, or revert the model change. The review passes are skipped and the gate fails closed."
+            exit 1
+          fi
+          echo "Preflight: ${model} answered under this lane's role."
 
       - name: GPT 6.1 review (discovery pass)
         if: >-
@@ -1270,7 +1303,9 @@ jobs:
             #     a-route-declares-its-action-and-tier,
             #     a-cross-file-check-reruns-on-latest-main,
             #     a-shell-byte-filter-runs-in-the-c-locale,
-            #     a-test-size-is-not-checked-against-the-real-host, and the
+            #     a-test-size-is-not-checked-against-the-real-host,
+            #     a-file-size-limit-is-linux-only,
+            #     a-many-git-test-stubs-the-hook-scan, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:

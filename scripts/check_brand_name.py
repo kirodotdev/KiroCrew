@@ -480,14 +480,14 @@ def git(args: list[str]) -> str:
     costs nothing. Strictness belongs in :func:`read_lines`, which is where an
     undecodable file becomes a deliberate fail-closed.
     """
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     return subprocess.run(
         _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
-        encoding="utf-8",
-        errors="replace", env=_git_names().git_env(),
-    ).stdout
+        env=_git_names().git_env(),
+    ).stdout.decode("utf-8", "replace")
 
 
 def tracked_files() -> list[str]:

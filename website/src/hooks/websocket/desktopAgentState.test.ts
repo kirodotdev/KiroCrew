@@ -1,0 +1,61 @@
+/**
+ * The desktop agent's State as the dashboard keeps it: what a read or a
+ * `desktop_agent_state` frame must look like to replace the cached one.
+ */
+import { describe, expect, it } from 'vitest'
+import { QueryClient } from '@tanstack/react-query'
+import { DESKTOP_AGENT_STATE_QUERY_KEY, readDesktopAgentState } from '../../api/desktopAgentStateQuery'
+import { handleDesktopAgentStateFrame } from './desktopAgentState'
+
+const STATE = {
+  available: true,
+  reason: '',
+  screenshots: false,
+  speak_replies: true,
+  slot: 'desktop-1',
+  session_key: 'session-1',
+  run: { state: 'running', reason: '', target_app: 'Calculator' },
+}
+
+describe('readDesktopAgentState', () => {
+  it('reads a whole State', () => {
+    expect(readDesktopAgentState(STATE)).toEqual(STATE)
+  })
+
+  it('drops a value without a boolean available or a known run state', () => {
+    expect(readDesktopAgentState(null)).toBeNull()
+    expect(readDesktopAgentState([])).toBeNull()
+    expect(readDesktopAgentState({ ...STATE, available: 'yes' })).toBeNull()
+    expect(readDesktopAgentState({ ...STATE, run: null })).toBeNull()
+    expect(readDesktopAgentState({ ...STATE, run: { state: 'exploded' } })).toBeNull()
+  })
+
+  it('counts only a literal true for the switches and blanks an unknown reason', () => {
+    const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, run: { state: 'stopped', reason: 'mystery' } })
+    expect(read?.screenshots).toBe(false)
+    expect(read?.speak_replies).toBe(false)
+    expect(read?.run).toEqual({ state: 'stopped', reason: '', target_app: '' })
+  })
+})
+
+describe('handleDesktopAgentStateFrame', () => {
+  it('caches the State the frame carries as its data', () => {
+    const qc = new QueryClient()
+    handleDesktopAgentStateFrame(qc, STATE)
+    expect(qc.getQueryData(DESKTOP_AGENT_STATE_QUERY_KEY)).toEqual(STATE)
+  })
+
+  it('reads the State as the data itself, never a State nested under it', () => {
+    const qc = new QueryClient()
+    handleDesktopAgentStateFrame(qc, { state: STATE })
+    expect(qc.getQueryData(DESKTOP_AGENT_STATE_QUERY_KEY)).toBeUndefined()
+  })
+
+  it('keeps the last state when a frame is unreadable', () => {
+    const qc = new QueryClient()
+    qc.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, STATE)
+    handleDesktopAgentStateFrame(qc, { available: true })
+    handleDesktopAgentStateFrame(qc, null)
+    expect(qc.getQueryData(DESKTOP_AGENT_STATE_QUERY_KEY)).toEqual(STATE)
+  })
+})

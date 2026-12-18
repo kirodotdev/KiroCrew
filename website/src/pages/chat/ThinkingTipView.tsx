@@ -10,6 +10,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useTipShortcutCaps } from '../../hooks/useTipShortcutCaps'
 import type { ExploratoryTip } from './ThinkingTip'
 
 /** Split a tip body into plain, bold and code runs. Shipped copy only, so a
@@ -67,6 +68,7 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
     ro.observe(row)
     return () => ro.disconnect()
   }, [tip.id, phone])
+  const caps = useTipShortcutCaps(tip.shortcut)
   const text = (
     <span className={phone ? 'whitespace-nowrap' : 'min-w-0 break-words'} data-testid="thinking-tip-text">
       <span className="text-accent" data-testid="thinking-tip-label">{i18nT('components.markdownPanel.tip')}</span>{' '}
@@ -75,6 +77,14 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
         : run.kind === 'code'
           ? <kbd key={i} className="font-mono text-[12px] px-1 py-px rounded bg-bg-hover border border-border">{run.text}</kbd>
           : <span key={i}>{run.text}</span>)}
+      {caps && (
+        <>
+          {' '}
+          <span className="inline-flex items-center gap-0.5 align-middle" data-testid="thinking-tip-shortcut">
+            {caps.map((cap, i) => <kbd key={i} className="font-mono text-[12px] px-1 py-px rounded bg-bg-hover border border-border">{cap}</kbd>)}
+          </span>
+        </>
+      )}
     </span>
   )
   const dismissButton = (

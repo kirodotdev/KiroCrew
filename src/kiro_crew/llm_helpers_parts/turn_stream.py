@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     TurnUsage,
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_SUBAGENT_ACTIVITY,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
@@ -166,18 +167,19 @@ def _join_continued(before: str, after: str) -> str:
     return f"{before}\n\n{after}" if before and after else before + after
 
 
-async def _discard_failed_prompt(provider: LLMProvider) -> None:
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
     """Drop a prompt that failed before any output from the backend's history before
     it is re-sent, as the dashboard's retry does, so the model does not read every
-    attempt as another request. Fail-soft: the re-send goes out either way.
+    attempt as another request. Fail-soft: the re-send goes out either way. *who*
+    names the retrying turn in the log line.
     """
     try:
         discarded = await provider.discard_unanswered_prompt() is True
     except Exception:
-        logger.info("stream_and_collect: could not drop the failed prompt", exc_info=True)
+        logger.info("%s: could not drop the failed prompt", who, exc_info=True)
         return
     if discarded:
-        logger.info("stream_and_collect: dropped the failed prompt before re-sending it")
+        logger.info("%s: dropped the failed prompt before re-sending it", who)
 
 
 async def stream_and_collect(
@@ -210,6 +212,8 @@ async def stream_and_collect(
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
     refused_text: str = "",
+    deny_waivers: frozenset[str] = frozenset(),
+    on_deny_hit: Callable[[str, str, bool], None] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -351,10 +355,21 @@ async def stream_and_collect(
             earlier prompt of the same turn that this call continues (cron's post-token
             resume). Put back when this prompt ends ``refusal`` with no text, as one
             prompt would. Empty (default) carries nothing.
+        deny_waivers: Deny-rule keys the turn's owner allowed, handed to each
+            permission request (``_resolve_permission``). Empty (default) waives none.
+        on_deny_hit: Called with ``(what, reason, waivable)`` for each refused
+            permission request, where *what* is the shell command it would run
+            (``soft_confirm.event_command``), or its title for any other call, and
+            *waivable* says a waiver could reach that
+            request at all: the agent's own call, on a provider that carries
+            waivers to its floor. ``None`` (default) calls nothing.
 
     Returns:
         The complete response text.
     """
+    # Tool calls a native sub-agent made this turn (read with *deny_waivers* or
+    # *on_deny_hit*, so a child's refusal is never offered as the agent's own).
+    _child_calls: set[str] = set()
     _undelivered_watch = None
     if undelivered_watch_key:
         from kiro_crew.undelivered_call_watch import UndeliveredCallWatch
@@ -474,6 +489,15 @@ async def stream_and_collect(
                         _undelivered_watch.on_call(event)
                     elif event.kind == EVENT_TOOL_RESULT:
                         await _undelivered_watch.on_result(event)
+                if (
+                    (deny_waivers or on_deny_hit is not None)
+                    and event.kind == EVENT_SUBAGENT_ACTIVITY
+                    and event.sub_session_id
+                    and event.tool_call_id
+                ):
+                    # A native sub-agent's call, named before its permission
+                    # request: that request gets none of the turn's waivers.
+                    _child_calls.add(event.tool_call_id)
                 if on_event is not None:
                     try:
                         await on_event(event)
@@ -509,11 +533,46 @@ async def stream_and_collect(
                     if on_chunk:
                         on_chunk(text)
                 elif event.kind == EVENT_PERMISSION_REQUEST:
+                    if event.tool_call_id and event.tool_call_id in _child_calls:
+                        event.native_child_call = True
                     # Captures this decision's outcome and mechanism, so a hard
                     # security block is distinguishable from a governance denial
                     # or an unattended-approval timeout. Only the former says
                     # anything about the job itself.
                     _decision: list[tuple[str, str, str]] = []
+
+                    def _note_decision(
+                        outcome: str, mech: str, why: str, tier: str = "", _event: Any = event
+                    ) -> None:
+                        _decision.append((outcome, mech, why))
+                        # Told here, before the refusal goes on the wire: a deadline
+                        # that cancels the reject must not lose it. Only a refusal
+                        # carries a reason, and the callee keeps deny-rule ones.
+                        if why and on_deny_hit is not None:
+                            from kiro_crew.dashboard.deny_override import (
+                                DENY_OVERRIDE_TIER,
+                                request_takes_waivers,
+                            )
+                            from kiro_crew.security.soft_confirm import event_command
+
+                            try:
+                                # The command itself, so the owner sees what an allow
+                                # lets through; a title only for a call with none.
+                                on_deny_hit(
+                                    event_command(_event) or _event.title or "",
+                                    why,
+                                    request_takes_waivers(provider, _event)
+                                    # A hook-gate refusal is waivable only from the
+                                    # deny-rules tier; another tier (an MCP auto-deny,
+                                    # say) never reads the waivers.
+                                    and (
+                                        mech not in ("always_deny_hook", "policy_deny")
+                                        or tier == DENY_OVERRIDE_TIER
+                                    ),
+                                )
+                            except Exception:
+                                logger.debug("on_deny_hit callback failed", exc_info=True)
+
                     with unattended_turn(unattended):
                         approved = await _resolve_permission(
                             provider,
@@ -528,9 +587,8 @@ async def stream_and_collect(
                             also_agent=also_agent,
                             turn_floor=turn_floor,
                             turn_withdrawal=turn_withdrawal,
-                            on_decision=lambda outcome, mech, why: _decision.append(
-                                (outcome, mech, why)
-                            ),
+                            deny_waivers=deny_waivers,
+                            on_decision=_note_decision,
                             **(
                                 {"spec_floor": spec_hooks.refusal}
                                 if spec_hooks is not None and spec_hooks.gated
