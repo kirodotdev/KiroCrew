@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, session_head, turn_timing
+from kiro_crew import kas_registry_loopback, platform_compat, session_head, turn_timing
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -1293,7 +1293,7 @@ async def _wait_managed_mcp(
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)
-    t_own = time.monotonic() if turn_timing.ENABLED else 0.0
+    t_own = platform_compat.awake_now() if turn_timing.ENABLED else 0.0
     try:
         # Read off the loop: the declaration is config I/O.
         governed = bool(required) and await asyncio.to_thread(_declared_governed)
@@ -1320,7 +1320,7 @@ async def _wait_managed_mcp(
                     governed=governed,
                     policy_hidden=policy_hidden,
                 )
-                turn_timing.phase("mcp_own_ready", (time.monotonic() - t_own) * 1000.0)
+                turn_timing.phase("mcp_own_ready", (platform_compat.awake_now() - t_own) * 1000.0)
             except KasGovernanceOffError as exc:
                 # A governance read Kiro refused because Crew's sign-in is dead
                 # is a sign-in problem, not a transient one: say so now rather

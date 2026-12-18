@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import types
 
 import pytest
 from test_kas_mounted_mcp_wait import runtime  # noqa: F401 -- fixture
 from test_kas_mounted_mcp_wait import _CORE, _deliver, _handle, _start, _status
 
-from kiro_crew import turn_timing
+from kiro_crew import platform_compat, turn_timing
+from kiro_crew.acp import runtime_session_load
 from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These lines are the runtime fabric's: its timing points run only with the switch on.
@@ -90,6 +93,29 @@ async def test_on_the_first_own_server_is_timed_no_later_than_all_of_them(
     lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.turn_timing"]
     fields = dict(part.split("=", 1) for part in lines[0].split()[1:])
     assert float(fields["mcp_own_first_ms"]) >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_on_the_first_own_server_is_no_later_on_a_coarse_monotonic_clock(
+    runtime, monkeypatch  # noqa: F811
+):
+    # Windows: ``time.monotonic`` can stand still across the whole wait while the
+    # awake clock moves. Both spans must be read on one clock, so the order holds.
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    awake = iter(range(1, 1_000_000))
+    monkeypatch.setattr(platform_compat, "awake_now", lambda: 100.0 + next(awake) * 0.0008)
+    frozen = types.SimpleNamespace(**{**vars(time), "monotonic": lambda: 50.0})
+    monkeypatch.setattr(runtime_session_load, "time", frozen)
+    records: list[dict | None] = []
+    handle, task = await _turn_until_parked(runtime, records)
+    try:
+        phases = records[0]["phases"]
+        assert phases["mcp_own_first"] > 0.0
+        assert phases["mcp_own_first"] <= phases["mcp_own_ready"]
+        _deliver(handle, _status(**{_CORE: "connected", "github": "connected"}))
+        await finished(task, "start barrier")
+    finally:
+        task.cancel()
 
 
 @pytest.mark.asyncio
