@@ -317,6 +317,67 @@ describe('foldCodeChannelCrews with an aggregate and no worker rows', () => {
   })
 })
 
+describe('foldCodeChannelCrews: a conductor mode root folds its crew members', () => {
+  const root = row('root', { crew_mode_root: true })
+  const plain = row('plain')
+  // The members no container holds: `crewModeSplit` left them out of the list.
+  const m1 = row('m1', { crew_root: 'root', pending_approval: true })
+  const m2 = row('m2', { crew_root: 'root' })
+  const members = new Map([['root', [m1, m2]]])
+
+  it('folded by default: a fold with the member count, no drawn count, and no line or marker of its own', () => {
+    const fold = foldCodeChannelCrews([root, plain], [root, plain], [], { narrowed: false, expanded: new Set(), signals: signals(), conductorModeCrews: members })
+    // The root's own row already says "1 needs you": the fold adds only itself,
+    // and its toggle draws no count, as an Ultra Mode row draws no session total.
+    expect(fold.viewOf(root)).toEqual({ workers: 2, expanded: false, state: null, attention: null, interrupted: 0, countHidden: true })
+    expect(fold.openWorkersOf(root)).toBeNull()
+    expect(fold.viewOf(plain)).toBeUndefined()
+    // Nothing leaves the container: the members were never in it.
+    expect(fold.fresh).toEqual([root, plain])
+  })
+
+  it('open, its members draw under it in the order handed in', () => {
+    const fold = foldCodeChannelCrews([root], [root], [], { narrowed: false, expanded: new Set(['root']), signals: signals(), conductorModeCrews: members })
+    expect(fold.viewOf(root)).toMatchObject({ workers: 2, expanded: true })
+    expect(fold.openWorkersOf(root)).toEqual([m1, m2])
+  })
+
+  it('only a conductor mode crew is drawn out of the list; a code channel crew is not', () => {
+    const cond = row('cond', { code_channel: CODE })
+    const w = worker('w1')
+    const fold = foldCodeChannelCrews([root, cond, w], [root, cond, w], [], { narrowed: false, expanded: new Set(['root', 'cond']), signals: signals(), conductorModeCrews: members })
+    expect(fold.workersOutOfList(root)).toBe(true)
+    expect(fold.workersOutOfList(cond)).toBe(false)
+    expect(fold.workersOutOfList(row('plain'))).toBe(false)
+  })
+
+  it('the folder\'s pinned card folds its crew like a fresh row', () => {
+    const fold = foldCodeChannelCrews([root, plain], [plain], [], { narrowed: false, alsoShown: root, expanded: new Set(['root']), signals: signals(), conductorModeCrews: members })
+    expect(fold.openWorkersOf(root)).toEqual([m1, m2])
+  })
+
+  it('no fold while the list is narrowed, on a stale root, a root with no live member, or a peer root', () => {
+    const narrowed = foldCodeChannelCrews([root], [root], [], { narrowed: true, expanded: new Set(), signals: signals(), conductorModeCrews: members })
+    expect(narrowed.viewOf(root)).toBeUndefined()
+    const stale = foldCodeChannelCrews([root], [], [root], { narrowed: false, expanded: new Set(), signals: signals(), conductorModeCrews: members })
+    expect(stale.viewOf(root)).toBeUndefined()
+    const empty = foldCodeChannelCrews([root], [root], [], { narrowed: false, expanded: new Set(), signals: signals(), conductorModeCrews: new Map([['root', []]]) })
+    expect(empty.viewOf(root)).toBeUndefined()
+    const peerRoot = row('root', { crew_mode_root: true, peer_id: 'peer-a' } as Partial<Slot>)
+    const peer = foldCodeChannelCrews([peerRoot], [peerRoot], [], { narrowed: false, expanded: new Set(), signals: signals(), conductorModeCrews: members })
+    expect(peer.viewOf(peerRoot)).toBeUndefined()
+  })
+
+  it('a row that is no conductor mode root has no fold, and none at all with conductor mode off (LTS)', () => {
+    const notRoot = row('root')
+    const fold = foldCodeChannelCrews([notRoot], [notRoot], [], { narrowed: false, expanded: new Set(), signals: signals(), conductorModeCrews: members })
+    expect(fold.viewOf(notRoot)).toBeUndefined()
+    turnOffCrewModeAsLts()
+    const off = foldCodeChannelCrews([root], [root], [], { narrowed: false, expanded: new Set(), signals: signals(), conductorModeCrews: members })
+    expect(off.viewOf(root)).toBeUndefined()
+  })
+})
+
 
 describe('sameCrewView', () => {
   it('tells a tool approval from a question wait with the same count and no detail', () => {
@@ -331,5 +392,11 @@ describe('sameCrewView', () => {
     })
     expect(sameCrewView(view(true), view(true))).toBe(true)
     expect(sameCrewView(view(true), view(false))).toBe(false)
+  })
+
+  it('tells a fold that draws its count from one that does not', () => {
+    const view = { workers: 2, expanded: false, attention: null, interrupted: 0, state: null }
+    expect(sameCrewView({ ...view, countHidden: true }, { ...view, countHidden: true })).toBe(true)
+    expect(sameCrewView({ ...view, countHidden: true }, view)).toBe(false)
   })
 })

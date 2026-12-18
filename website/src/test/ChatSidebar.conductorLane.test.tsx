@@ -778,6 +778,7 @@ describe('chat sidebar — conductor lane', () => {
   })
 
   it("leaves a conductor mode root's workers out of the person's list and keeps the root", () => {
+    openAllBut('k-root') // Its fold shut, as until the person opens it (ChatSidebar.conductorModeCrew.test.tsx).
     const { queryByText } = renderSidebar([
       { key: 'k-root', title: 'Crew root', messages: 1, running: false, modified: 4000, crew_mode_root: true },
       { key: 'k-w1', title: 'Crew worker', messages: 1, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },

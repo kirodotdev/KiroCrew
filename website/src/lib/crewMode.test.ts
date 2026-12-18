@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
-  DEFAULT_CREW_MODE_AGENT, autoOpenRows, crewModeAgent, crewModeView, openingHidesSessionList, isConductorAgent, isDefaultAgentName, runsCrewMode,
+  DEFAULT_CREW_MODE_AGENT, autoOpenRows, crewModeAgent, crewModeSplit, crewModeView, openingHidesSessionList, isConductorAgent, isDefaultAgentName, runsCrewMode,
   memoryModeAllowsCrewMode, runsConductor, resetCrewModeCatalog, setCrewModeCatalog, withoutConductors, agentCycleTarget,
   gatewayRunsCrewMode, CREW_APPROVAL_SURFACES, crewApprovalDecidableHere, crewModeEnabled, crewModeRoot, crewRootOf,
   liveMateThreads, mateThreadsHidingSessions, busySlotKeys, slackRowHidden, showsAsCrewMode,
@@ -116,6 +116,24 @@ describe('crewMode', () => {
       { key: 'c' },
     ]
     expect(crewModeView(rows).map(r => r.key)).toEqual(['w', 'c'])
+  })
+
+  it('crewModeSplit hands back the list and, beside it, the crew members it left out, by root', () => {
+    const rows = [
+      { key: 'a', crew_mode_root: true },
+      { key: 'b', crew_root: 'a' },
+      { key: 'c' },
+      { key: 'd', crew_root: 'a' },
+      { key: 'w', crew_root: 'closed-root' },
+      { key: 's', crew_root: 'a', slack_list_hidden: true },
+    ]
+    const split = crewModeSplit(rows)
+    expect(split.listed.map(r => r.key)).toEqual(crewModeView(rows).map(r => r.key))
+    expect(split.listed.map(r => r.key)).toEqual(['a', 'c', 'w'])
+    // A Slack conversation the list setting leaves out is no member either.
+    expect([...split.members].map(([root, crew]) => [root, crew.map(r => r.key)])).toEqual([['a', ['b', 'd']]])
+    turnOffCrewModeAsLts()
+    expect(crewModeSplit(rows).members.size).toBe(0)
   })
 
   it('treats the empty name and the configured default as the default agent', () => {

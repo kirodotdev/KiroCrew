@@ -163,7 +163,7 @@ export function createLaneRows(shell: SidebarScope) {
   // The enrolled rows in paint order, filled as this pass reaches them and read
   // by `RowOrderPulse` once the lane has rendered.
   const orderPass: RowOrderPass = { enrolled: [] }
-  const renderSessionRow = (s: Slot, _indent: number, dividerNext: Slot | null, scope = 'list', navScope = scope, holdContainer = navScope, conductor?: ConductorRowView, folderConductor?: boolean, crew?: CodeChannelCrewView) => {
+  const renderSessionRow = (s: Slot, _indent: number, dividerNext: Slot | null, scope = 'list', navScope = scope, holdContainer = navScope, conductor?: ConductorRowView, folderConductor?: boolean, crew?: CodeChannelCrewView, outOfList?: boolean) => {
     let scopeStamps = sessionRowStamps.get(scope)
     if (!scopeStamps) {
       scopeStamps = new Map<string, number>()
@@ -178,7 +178,7 @@ export function createLaneRows(shell: SidebarScope) {
       if (orderStamp < SIDEBAR_DISPLACEMENT_WINDOW) orderPass.enrolled.push([scope, stampKey].join('\u0000'))
     }
     const view = rowViews.view(s, {
-      scope, navScope, holdContainer, dividerNext, conductor, folderConductor, crew,
+      scope, navScope, holdContainer, dividerNext, conductor, folderConductor, crew, outOfList,
       // staticRows (the compositor drawer) folds into the one row-animation
       // gate: projection under a WAAPI-driven ancestor mis-attributes the
       // panel's motion to the rows, so the drawer disables row animation

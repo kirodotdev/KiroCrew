@@ -4,7 +4,7 @@
  * sessions list, and leaving the worker brings it back. A wide screen keeps it.
  * Like preview expand, the auto-hide never writes the stored preference.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { render, act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -16,6 +16,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { __resetPanelTabs } from '../hooks/usePanelTabs'
 import { sseSlots } from '../store/dashboardSlice'
 import { switchSlot } from '../store/chatSlice'
+import { CREW_OUT_OF_LIST_ATTR } from '../lib/crewMode'
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
 vi.mock('../components/ChatInput', () => ({ default: () => null }))
@@ -88,6 +89,7 @@ import ChatPage from '../pages/ChatPage'
 const ROWS = [
   { key: 'root', title: 'Root', crew_mode_root: true },
   { key: 'w1', title: 'Worker', crew_root: 'root' },
+  { key: 'w2', title: 'Second worker', crew_root: 'root' },
   { key: 'plain', title: 'Plain' },
 ] as unknown as ChatSlot[]
 
@@ -139,12 +141,46 @@ describe('ChatPage — the sessions list steps aside for a Crew Mode worker', ()
     expect(screen.getByRole('button', { name: 'Hide sessions sidebar' })).toBeInTheDocument()
   })
 
+  it('keeps the list for a worker the folder view draws under its root\'s open fold', async () => {
+    // The box the folder view draws while that fold is open, holding the
+    // worker's row box (ChatSidebar.conductorModeCrew.test.tsx pins the real one).
+    const fold = document.createElement('div')
+    fold.setAttribute(CREW_OUT_OF_LIST_ATTR, '')
+    const workerRow = document.createElement('div')
+    workerRow.setAttribute('data-slot-key', 'w1')
+    fold.append(workerRow)
+    document.body.append(fold)
+    onTestFinished(() => fold.remove())
+    const store = renderChat()
+    open(store, 'w1')
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Hide sessions sidebar' })).toBeInTheDocument()
+    // Closed again, the next visit steps the list aside as before.
+    fold.remove()
+    open(store, 'plain')
+    open(store, 'w1')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Show sessions sidebar' })).toBeInTheDocument())
+  })
+
   it('a person who reopens the list on a worker keeps it', async () => {
     const store = renderChat({ strict: true })
     open(store, 'w1')
     fireEvent.click(await screen.findByRole('button', { name: 'Show sessions sidebar' }))
     expect(screen.getByRole('button', { name: 'Hide sessions sidebar' })).toBeInTheDocument()
     open(store, 'root')
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Hide sessions sidebar' })).toBeInTheDocument()
+  })
+
+  it('a list the person reopened on one worker stays open on the next worker', async () => {
+    const store = renderChat()
+    open(store, 'w1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Show sessions sidebar' }))
+    // Moving to another worker that no open fold draws keeps the person's choice.
+    open(store, 'w2')
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Hide sessions sidebar' })).toBeInTheDocument()
+    open(store, 'plain')
     await act(async () => {})
     expect(screen.getByRole('button', { name: 'Hide sessions sidebar' })).toBeInTheDocument()
   })
