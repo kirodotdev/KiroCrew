@@ -1208,6 +1208,8 @@ class ConversationLog:
     )
     _read_messages_with_rotated_head = _history_derivation._read_messages_with_rotated_head
     _derive_settled_chain_rows = _history_derivation._derive_settled_chain_rows
+    _settled_chain_hold = _history_derivation._settled_chain_hold
+    derive_within_chain = _history_derivation.derive_within_chain
     derive_recent = _history_derivation.derive_recent
 
     # -- Reply-thread sidecar (``history_threads``).
