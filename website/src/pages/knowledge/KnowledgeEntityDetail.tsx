@@ -15,7 +15,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
-import { useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { GraphPeek } from '../overview/memoryPage/GraphPeek'
 import { CONTROLS_BOX, PANEL_PX } from '../overview/memoryGraph/graphTabConfig'
 import { knowledgeApi } from './api'
@@ -31,7 +31,7 @@ export function documentLine(it: KnowledgeItem, sourceName: (id?: string) => str
   return { file: file || it.title, where: parts.filter(Boolean).join(' · ') }
 }
 
-export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch = false, onClose, onOpenItem }: {
+export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch = false, sheet, onClose, onOpenItem }: {
   name: string
   /** The entity's type, as the legend names it. */
   type?: string
@@ -42,6 +42,8 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch 
   top?: number
   /** A touch screen: the fit and zoom buttons are one row along the bottom, so the panel sits above it. */
   touch?: boolean
+  /** A phone's sheet state, held by the caller so it outlives this panel being mounted again; local when unset. */
+  sheet?: { open: boolean; onOpen: (open: boolean) => void }
   onClose: () => void
   onOpenItem: (id: string) => void
 }) {
@@ -51,15 +53,18 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch 
   })
   const items = read.data ?? []
   // The page already reads its sources; a document's source is named from that list.
-  const { data: sources, error: sourcesError } = useQuery({ queryKey: ['knowledge-sources'], queryFn: () => knowledgeApi<Source[]>('/sources') })
+  // A failed sources read is said once, over the graph (KnowledgeGraph), not again here.
+  const { data: sources } = useQuery({ queryKey: ['knowledge-sources'], queryFn: () => knowledgeApi<Source[]>('/sources') })
   const sourceName = (id?: string) => (id ? sources?.find(s => s.id === id)?.name : undefined)
-  const [expanded, setExpanded] = useState(false)
+  const [localExpanded, setLocalExpanded] = useState(false)
+  const expanded = sheet ? sheet.open : localExpanded
+  const setExpanded = sheet ? sheet.onOpen : setLocalExpanded
   // Escape on the sheet goes back to the card, before the graph's own layer ends the open.
-  useEscapeLayer(phone && expanded, () => setExpanded(false))
-  // Rows stay listed under the notice; a failed refresh over cached names says the names may be stale.
-  const failure = read.error ?? sourcesError
-  const error = failure && <ErrorNotice askAgent testId={read.error ? 'knowledge-entity-items-error' : 'knowledge-entity-sources-error'} className="mb-2"
-    title={i18nT(read.error ? 'pages.knowledge.index.entity_items_load_failed' : 'pages.knowledge.knowledgeGraph.sources_load_failed')}
+  useEscapeLayer(phone && expanded, () => setExpanded(false), ESCAPE_PRIORITY.flyout)
+  // Rows stay listed under the notice; a failed refresh over cached rows says they may be stale.
+  const failure = read.error
+  const error = failure && <ErrorNotice askAgent testId="knowledge-entity-items-error" className="mb-2"
+    title={i18nT('pages.knowledge.index.entity_items_load_failed')}
     message={errMessage(failure) || i18nT('pages.knowledge.index.error_no_reason')} />
   const list = <div role="list" aria-label={`${i18nT('pages.knowledge.index.items_mentioning')} ${name}`} className="flex flex-col">
     {read.isPending
@@ -84,7 +89,7 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch 
     const text = read.isPending ? i18nT('pages.overview.memoryTab.loading')
       : items.length ? items.map(it => documentLine(it, sourceName).file).join('\n') : i18nT('pages.knowledge.index.no_items_found')
     return <>
-      {createPortal(<GraphPeek title={name} topic={type} text={text} waiting={read.isPending} onExpand={() => setExpanded(true)} onClose={onClose} />, peekHost)}
+      {createPortal(<div className="relative mx-3 my-2 h-[116px]"><GraphPeek title={name} topic={type} text={text} waiting={read.isPending} onExpand={() => setExpanded(true)} onClose={onClose} /></div>, peekHost)}
       {expanded && <Modal open title={name} onClose={() => setExpanded(false)}>{error}{list}</Modal>}
     </>
   }

@@ -122,6 +122,9 @@ export type LabelCandidate = { id: string; at: Point; text: string; rank: number
   kept?: boolean
   /** The label's lines when it wraps (a topic's name, topicLines); one line when unset. */
   lines?: string[]
+  /** Shortened on purpose, ending in "…" (a Knowledge entity's name with no break that fits):
+   *  placed like any other name, where a memory's or topic's "…" is never shown. */
+  cut?: boolean
   /** A topic's disc, its diameter on screen in px: a name the disc can hold is always shown. */
   room?: number
   /** A topic's name in the memories view: the id of the memory it stands on (scanOnScreen).
@@ -395,8 +398,8 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
     })
   for (const { c, lines, width, height, roomy } of sorted) {
     if (!roomy && counted >= max) break
-    if (seen.has(c.text) || c.text.includes('…')) continue
-    if (!lines.length || lines.some(line => line.includes('…'))) continue
+    if (seen.has(c.text) || (!c.cut && c.text.includes('…'))) continue
+    if (!lines.length || (!c.cut && lines.some(line => line.includes('…')))) continue
     let box: LabelBox | undefined
     if (c.mark !== undefined) {
       const y = c.at.y - height / 2, reach = c.mark / 2 + MARK_GAP - LABEL_PAD
