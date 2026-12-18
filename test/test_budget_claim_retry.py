@@ -333,9 +333,10 @@ async def test_a_failed_shared_open_keeps_the_steps_link_to_its_run():
     AGENT_BUDGET.note_parent(step, workflow_run_key("run-a11"))
     try:
         with pytest.raises(RuntimeError):
-            await claims_fabric.open_task_session(
+            opened = claims_fabric.open_task_session(
                 manager, KEY, step, start_priority=StartPriority.FOREGROUND
             )
+            await await_until(asyncio.ensure_future(opened), what="the failed shared open")
         assert not AGENT_BUDGET.holds(claims.canonical_key(step))
         assert AGENT_BUDGET._parent_of(claims.canonical_key(step)) == workflow_run_key("run-a11")
     finally:
