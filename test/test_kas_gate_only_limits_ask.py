@@ -132,12 +132,26 @@ _ROWS = [
     pytest.param({CREW_SHELL_ALLOWLIST_KEY: ["ls"]}, "shell", id="shell-allowlist"),
     pytest.param({CREW_SHELL_READONLY_KEY: True}, "shell", id="shell-readonly"),
     pytest.param(
-        {CREW_SPEC_DENIES_KEY: {"deniedCommands": ["rm .*"], "deniedPaths": []}},
+        {
+            CREW_SPEC_DENIES_KEY: {
+                "builtins": [],
+                "commands": [],
+                "deniedCommands": ["rm .*"],
+                "deniedPaths": [],
+            }
+        },
         "shell",
         id="denied-commands",
     ),
     pytest.param(
-        {CREW_SPEC_DENIES_KEY: {"deniedCommands": [], "deniedPaths": ["/x/**"]}},
+        {
+            CREW_SPEC_DENIES_KEY: {
+                "builtins": [],
+                "commands": [],
+                "deniedCommands": [],
+                "deniedPaths": ["/x/**"],
+            }
+        },
         "fs_write",
         id="denied-paths",
     ),
@@ -161,18 +175,54 @@ def test_a_session_agents_limit_asks_on_every_entry(record: dict[str, Any], capa
 
 
 @pytest.mark.parametrize(("record", "capability"), _ROWS)
-def test_a_childs_own_limit_asks_nowhere(record: dict[str, Any], capability: str):
-    session, target = _wired({"id": "probe"}, {"id": "helper", **record})
-    assert not _asks(session, capability) and not _asks(target, capability)
+@pytest.mark.parametrize("holder", [1, 2], ids=["mode-switch-target", "last-entry"])
+def test_any_entrys_limit_asks_on_every_entry(
+    record: dict[str, Any], capability: str, holder: int
+) -> None:
+    """A KAS mode switch can make any entry the session agent, and the gate then
+    stamps that entry's limits on its own requests and its native children's."""
+    entries: list[dict[str, Any]] = [{"id": "probe"}, {"id": "b"}, {"id": "c"}]
+    entries[holder] = {**entries[holder], **record}
+    for wire in _wired(*entries):
+        assert _asks(wire, capability), wire["id"]
 
 
-def test_a_native_targets_own_limit_adds_no_ask() -> None:
-    """The gate stamps only the session agent's limits on a native child's request,
-    so a child's own record adds no ask that its parent's grants would then not lift."""
-    record = {CREW_SPEC_DENIES_KEY: {"deniedCommands": ["mkdir .*"], "deniedPaths": []}}
-    session, target = _wired({"id": "probe"}, {"id": "helper", **record})
-    assert not _asks(session, "shell")
-    assert not _asks(target, "shell")
+@pytest.mark.parametrize(("record", "capability"), _ROWS)
+def test_the_ask_matches_the_limit_the_gate_reads_after_a_mode_switch(
+    record: dict[str, Any], capability: str
+) -> None:
+    """The gate's limits after a switch to ``b`` come from the switched readers; the
+    capability they limit is the one ``b``'s wire entry asks on."""
+    from kiro_crew.acp.kas_agents_registered import (
+        switched_shell_allowlist,
+        switched_shell_readonly,
+    )
+    from kiro_crew.acp.kas_parent_limits import projected_parent_limits
+    from kiro_crew.acp.kas_spec_denies import switched_spec_denies, switched_unjudged_denies
+    from kiro_crew.acp.kas_write_allowlist import switched_write_allowlist
+
+    batch = [{"id": "probe"}, {"id": "b", **record}]
+    denies = switched_spec_denies(batch, "b", "/w")
+    gate = {
+        "fs_write": switched_write_allowlist(batch, "b", "/w") is not None
+        or bool(denies and denies.denied_write_paths),
+        "shell": switched_shell_allowlist(batch, "b") is not None
+        or switched_shell_readonly(batch, "b")
+        or bool(switched_unjudged_denies(batch, "b"))
+        or bool(denies and denies.denied_commands),
+        "web_fetch": any(
+            "web_fetch" in limits.unread_denies
+            for limits in projected_parent_limits(batch, "b", "/w")
+        ),
+    }
+    assert gate[capability]
+    _, wire = _wired(*batch)
+    assert {c for c in gate if _asks(wire, c)} >= {c for c, on in gate.items() if on}
+
+
+def test_an_entry_with_no_limit_in_a_batch_without_one_asks_nothing() -> None:
+    for wire in _wired({"id": "probe"}, {"id": "b"}):
+        assert not _asks(wire, "shell") and not _asks(wire, "fs_write")
 
 
 def test_an_own_rule_is_kept_and_not_added_twice() -> None:
