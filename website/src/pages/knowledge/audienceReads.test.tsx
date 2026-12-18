@@ -4,7 +4,7 @@
  * the bot list of the Knowledge page's audience picker. The picker also
  * shrinks to fit a narrow screen.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
@@ -22,6 +22,8 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>
 }
 
+// A one-time answer a test sets must not reach the next test.
+beforeEach(() => { vi.resetAllMocks() })
 afterEach(cleanup)
 
 describe('Knowledge audience reads', () => {
