@@ -12,7 +12,11 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew.acp import child_spawn_record, launch
-from kiro_crew.sandbox import RLIMIT_PROFILE_SESSION_HOST, RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
+from kiro_crew.sandbox import (
+    RLIMIT_PROFILE_SESSION_HOST,
+    RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+)
 
 
 class _Stop(Exception):
@@ -42,7 +46,7 @@ class _Host:
         return await asyncio.to_thread(fn, *args)
 
 
-def _tools(seen: dict[str, Any], *, scoped: bool) -> launch.LaunchTools:
+def _tools(seen: dict[str, Any], *, scoped: bool, weighted: bool = True) -> launch.LaunchTools:
     async def wrap_async(argv: list[str], **kwargs: Any) -> tuple[list[str], str | None]:
         seen["wrap"] = dict(kwargs)
         return ["wrapped", *argv], None
@@ -78,7 +82,15 @@ def _tools(seen: dict[str, Any], *, scoped: bool) -> launch.LaunchTools:
         wrap_argv=lambda *a, **k: None,
         wrapped_by_crew_sandbox=lambda argv: False,
         cgroup_scope_argv=(
-            (lambda argv: ["scope", "--slice=agents-i.slice", "-p", "CPUWeight=100", "--", *argv])
+            (
+                lambda argv: [
+                    "scope",
+                    "--slice=agents-i.slice",
+                    *(["-p", "CPUWeight=100"] if weighted else ["-p", "MemoryMax=1G"]),
+                    "--",
+                    *argv,
+                ]
+            )
             if scoped
             else (lambda argv: argv)
         ),
@@ -138,6 +150,33 @@ def test_the_record_equals_what_the_spawn_passed(tmp_path: Path, scoped: bool) -
         RLIMIT_PROFILE_SESSION_HOST if scoped else RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
     )
     assert "gw-only" not in repr(record) and "SLACK" not in repr(record)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_an_engine_in_a_scope_with_no_cpu_weight_is_recorded_as_scoped(tmp_path: Path) -> None:
+    """A scope without ``CPUWeight`` (cpu not delegated) is still a scope: its record
+    says so, so a copy of the engine's servers gets the engine's slice checks."""
+    host = _Host(tmp_path)
+    seen: dict[str, Any] = {}
+    request = launch.LaunchRequest(
+        argv=["/opt/bin/engine", "acp"],
+        backend="kas",
+        sandbox_mode="standard",
+        extra_env={},
+        scratch_label="probe",
+        env_before_scrub=_passthrough_env,
+    )
+    with (
+        patch("kiro_crew.aws_vend.wiring.apply", lambda h, env: None),
+        pytest.raises(_Stop),
+    ):
+        asyncio.run(launch.launch(host, request, _tools(seen, scoped=True, weighted=False)))
+    record = child_spawn_record.record_of(host)
+    assert record is not None
+    assert seen["profile"] == RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
+    assert record.rlimit_profile == RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
+    assert record.scoped is True
+    assert record.scope_slice == "agents-i.slice"
 
 
 def test_off_a_launch_leaves_no_record_on_the_host(tmp_path: Path, monkeypatch) -> None:
