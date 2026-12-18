@@ -12,6 +12,7 @@ from kiro_crew.artifact_store import dashboard_package as pkg
 from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.dashboard import page_summaries
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SRC = "def refresh(ctx):\n    ctx.crew_log_append('ci', {'state': 'green'})\n"
@@ -52,6 +53,7 @@ def test_a_summary_is_stored_and_versioned_with_the_page():
         ({**SUMMARY, "extra": 1}, "unknown key"),
         ({**SUMMARY, "from": [{}]}, "1 to 4 distinct"),
         ({**SUMMARY, "name": "app__ci"}, "reserved for app records"),
+        ({**SUMMARY, "name": github_classic()}, "credential"),
     ],
 )
 def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
@@ -334,3 +336,34 @@ def test_a_later_summary_reads_the_fold_as_it_stands_after_an_earlier_call(
     monkeypatch.setattr(page_summaries, "_summarize", summarize)
     _tick()
     assert wired["calls"][-1] == {"deploys": {"state": "red"}}
+
+
+def test_a_multi_line_key_in_the_model_reply_is_masked_before_its_lines_are_joined(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import llm_helpers
+    from kiro_crew.config import loader
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.dashboard.handlers import member_dashboard
+
+    body = "MIIEow" + "Qx7Kp2Lm9Rt4Vw8Zs3Nb" * 3
+    reply = "CI is green.\n-----BEGIN RSA PRIVATE KEY-----\n" + body + "\n" + body[::-1] + "\n"
+    cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+
+    async def model(*_a, **_k):
+        return reply
+
+    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(member_dashboard, "_newest_unit", lambda _slot: "unit-1")
+    monkeypatch.setattr(
+        crew_log_emit, "on_dashboard_custom", lambda _unit, entry, **_kw: sent.append(entry) or True
+    )
+    text = asyncio.run(page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "s1"))
+    assert page_summaries._record("s1", "ada-bot", "ada", "ci_summary", text)
+    shown = sent[0]["data"]["text"]
+    assert shown.startswith("CI is green.") and body not in shown and "\n" not in shown
