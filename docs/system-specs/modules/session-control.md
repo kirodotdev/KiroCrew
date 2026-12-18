@@ -1277,7 +1277,9 @@ record write are `mcp_grant_record.grant`, shared with `spawn_continue(mcp_serve
 servers to a running narrowed worker. It is listed, like every `mcp_servers` argument
 and `work_dispatch`'s batch, only with the Runtime Fabric on (`mcp.md`, "With the
 Runtime Fabric off"). It names an item, never a session. Its fence,
-in order, each refusal writing nothing: the caller's own ledger (`no_ledger`), the
+in order, each refusal writing nothing: a caller that is not a code channel's
+conductor (`code_channel`, 403, before anything is read, since such a caller is answered
+with published fields only), the caller's own ledger (`no_ledger`), the
 item on it (`item_not_found`, also for another conductor's item), open
 (`item_not_open`) and bound to an open local session (`item_not_bound`); each name
 one the worker's own spec gives, narrowed by the conductor's own selection without
@@ -1288,7 +1290,8 @@ answer `already_granted` and write nothing. It then appends the names to the
 record's `mcp_granted` (`selection_of` reads selection plus grants), then writes a
 `decide` naming them ahead of the earlier decision (refused `item_changed` when the item's
 decision, decision time or ask changed, it closed, its worker or instance changed,
-or it is gone, since the grant read it: only this
+or it is gone, since the grant read it, and `item_asked` when the item carries an open
+ask, since the decide would clear the person's ask: only this
 grant's names are taken off the record, other grants' stay, no notice is sent, and the
 conductor retries; grants on one item run one at a time, from the item read to the
 notice or the rollback, under a per-item lock, and grants on one worker from its record
@@ -1315,10 +1318,16 @@ and a failed clear (`drop_grants`, called from the record route; never for an it
 to a peer's slot, whose key can equal a local worker's); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
 were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
-Limit: a bind's `drop_grants` runs after the bind is recorded and takes neither grant
-lock. So when one conductor binds an item and grants on that same item at the same
-moment, the drop can clear the grant after it was written; the grant still answers 200
-and its reply lists a server the worker then does not have. Granting again repairs it.
+The board lock is the one serializer: a grant takes the item lock, then the worker
+lock, then the board lock (for its `decide`); a close or bind holds the board lock only,
+and its `drop_grants` takes neither grant lock. The clear retries a lost write on a fresh
+read, up to three tries (under the board lock a grant writes the record at most twice:
+the put-back of the grant that just left the lock and the write of the next). The
+grant's commit point is under the board lock: its `decide` is written only while every
+name it added is still on the record, else `item_changed` and only its names are put
+back. A close or bind recorded after the grant's `decide` is a later transition and
+withdraws the grant; while the grant is still delivering it can tell the worker of a
+server that withdrawal has just taken.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
