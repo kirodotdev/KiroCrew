@@ -8,6 +8,7 @@ sockets; the bucket arithmetic is checked on its own.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from test_instance_pane_relay_ws import _build_apps
 
 from kiro_crew.dashboard import instance_pane_relay as store_mod
+from kiro_crew.instances import ssh_tunnel_manager_peer as peer_mod
+from kiro_crew.instances.ssh_tunnel_manager_peer import ProxyRequestError
 from kiro_crew.testing.wait import async_wait_until
 
 # A pane loads a few hundred assets at once, so a burst of 300 is allowed. These routes
@@ -37,10 +40,16 @@ def _freeze_refill_clock(monkeypatch) -> None:
     monkeypatch.setattr(bounds_mod, "time", SimpleNamespace(monotonic=lambda: 100.0))
 
 
+def _unreachable(*_a, **_k):
+    raise ProxyRequestError("proxy_unreachable", "no remote in this test", http_status=502)
+
+
 async def _first_refusal(client: TestClient, url: str) -> list[int]:
+    """Forwarded GETs until the first ``429``. The test manager has no HTTP
+    forward, so each one the bound lets through answers ``502``."""
     statuses: list[int] = []
     for _ in range(_MANY):
-        statuses.append((await client.options(url, headers=_PREFLIGHT)).status)
+        statuses.append((await client.get(url, headers=_PREFLIGHT)).status)
         if statuses[-1] == 429:
             break
     return statuses
@@ -49,19 +58,43 @@ async def _first_refusal(client: TestClient, url: str) -> list[int]:
 @pytest.mark.asyncio
 async def test_requests_past_the_rate_bound_get_429_with_retry_after(tmp_path, monkeypatch):
     _freeze_refill_clock(monkeypatch)
-    app, remote_server, cap, _mgr = await _build_apps(tmp_path, monkeypatch)
+    app, remote_server, cap, mgr = await _build_apps(tmp_path, monkeypatch)
+    mgr.proxy_request = _unreachable
     try:
         async with TestClient(TestServer(app)) as client:
             url = f"/instance-pane/{cap}/api/ws"
             statuses = await _first_refusal(client, url)
             assert statuses[-1] == 429 and 429 not in statuses[:-1]
             assert len(statuses) > 100  # a pane's normal burst is not refused
-            refused = await client.options(url, headers=_PREFLIGHT)
+            refused = await client.get(url, headers=_PREFLIGHT)
             assert refused.status == 429
             assert refused.headers["Retry-After"] == "1"
             assert refused.headers["Cache-Control"] == "no-store"
-            # An opaque-origin pane can only read the answer if it carries CORS.
+            # An opaque-origin pane can only read the answer if it carries CORS, and
+            # only read Retry-After if the answer exposes it.
             assert refused.headers["Access-Control-Allow-Origin"] == "*"
+            exposed = refused.headers["Access-Control-Expose-Headers"].split(", ")
+            assert "Retry-After" in exposed
+    finally:
+        await remote_server.close()
+
+
+@pytest.mark.asyncio
+async def test_a_preflight_is_answered_and_costs_nothing_past_the_rate_bound(tmp_path, monkeypatch):
+    # A JSON POST needs a preflight first: refusing it would turn the POST's own 429
+    # into a browser network error.
+    _freeze_refill_clock(monkeypatch)
+    app, remote_server, cap, mgr = await _build_apps(tmp_path, monkeypatch)
+    mgr.proxy_request = _unreachable
+    try:
+        async with TestClient(TestServer(app)) as client:
+            url = f"/instance-pane/{cap}/api/ws"
+            assert (await _first_refusal(client, url))[-1] == 429
+            preflights = {
+                (await client.options(url, headers=_PREFLIGHT)).status for _ in range(_MANY)
+            }
+            assert 429 not in preflights
+            assert (await client.get(url, headers=_PREFLIGHT)).status == 429
     finally:
         await remote_server.close()
 
@@ -69,7 +102,8 @@ async def test_requests_past_the_rate_bound_get_429_with_retry_after(tmp_path, m
 @pytest.mark.asyncio
 async def test_the_rate_bound_is_per_capability(tmp_path, monkeypatch):
     _freeze_refill_clock(monkeypatch)
-    app, remote_server, cap, _mgr = await _build_apps(tmp_path, monkeypatch)
+    app, remote_server, cap, mgr = await _build_apps(tmp_path, monkeypatch)
+    mgr.proxy_request = _unreachable
     try:
         other = store_mod.get_store(app).mint(
             instance_id="cdd2",
@@ -81,7 +115,7 @@ async def test_the_rate_bound_is_per_capability(tmp_path, monkeypatch):
         async with TestClient(TestServer(app)) as client:
             assert (await _first_refusal(client, f"/instance-pane/{cap}/api/ws"))[-1] == 429
             assert (
-                await client.options(f"/instance-pane/{other}/api/ws", headers=_PREFLIGHT)
+                await client.get(f"/instance-pane/{other}/api/ws", headers=_PREFLIGHT)
             ).status != 429
     finally:
         await remote_server.close()
@@ -95,9 +129,7 @@ async def test_an_unknown_capability_gets_the_plain_404_not_a_429(tmp_path, monk
         async with TestClient(TestServer(app)) as client:
             statuses = {
                 (
-                    await client.options(
-                        "/instance-pane/not-a-capability/api/ws", headers=_PREFLIGHT
-                    )
+                    await client.get("/instance-pane/not-a-capability/api/ws", headers=_PREFLIGHT)
                 ).status
                 for _ in range(_MANY)
             }
@@ -158,3 +190,40 @@ async def test_a_socket_that_fails_to_dial_gives_its_place_back(tmp_path, monkey
         assert entry.bounds.sockets == 0
     finally:
         await remote_server.close()
+
+
+class _StalledSession:
+    """An upstream that accepts the connection and never answers the upgrade."""
+
+    def __init__(self, *_a, **_k):
+        self.closed = False
+        _StalledSession.made.append(self)
+
+    async def ws_connect(self, *_a, **_k):
+        await asyncio.Event().wait()
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_upstream_handshake_ends_and_closes_its_session(monkeypatch):
+    # The session timeout bounds only the TCP connect. Without a handshake deadline
+    # a stalled upgrade never returns, and its open-socket slot is never given back.
+    _StalledSession.made = []
+    monkeypatch.setattr(peer_mod.aiohttp, "ClientSession", _StalledSession)
+    monkeypatch.setattr(peer_mod, "_WS_HANDSHAKE_TIMEOUT_SECS", 0.05)
+
+    async def _headers(*_a):
+        return {}
+
+    mgr = SimpleNamespace(
+        _peer_target=lambda _i, _p: ("http://127.0.0.1:1/api/ws", "c"),
+        _peer_forward_stamp=lambda _i: 1.0,
+        _peer_headers_for=_headers,
+    )
+    with pytest.raises(ProxyRequestError) as raised:
+        async with peer_mod.proxy_websocket(mgr, "cdd2", "/api/ws"):
+            pass
+    assert raised.value.http_status == 502
+    assert [s.closed for s in _StalledSession.made] == [True]

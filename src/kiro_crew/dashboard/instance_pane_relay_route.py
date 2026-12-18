@@ -449,21 +449,23 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
         _audit("pane_relay_serve", "denied", error=reason)
         return web.Response(status=404)
 
-    # The rate bound comes before any work on the request, so a leaked capability
+    method = request.method.upper()
+    if method not in _RELAY_METHODS:
+        _audit("pane_relay_serve", "denied", request_id=entry.instance_id, error="method")
+        return web.Response(status=405)
+    if method == "OPTIONS":
+        # The pane's own CORS preflight is answered by the relay, not forwarded, and
+        # costs no request: a refused preflight would hide the request's own 429
+        # behind a browser network error.
+        return _preflight_response(request, capability)
+
+    # The rate bound comes before any forwarding work, so a leaked capability
     # cannot be spent as a free proxy. No audit line per refusal: a flood would
     # write one per request. The 404s above stay oracle-free; this answer is only
     # ever seen by a holder of a live capability.
     if not entry.bounds.take_request():
         logger.debug("pane relay: request rate bound reached")
         return _too_many_requests(request, capability)
-
-    method = request.method.upper()
-    if method not in _RELAY_METHODS:
-        _audit("pane_relay_serve", "denied", request_id=entry.instance_id, error="method")
-        return web.Response(status=405)
-    if method == "OPTIONS":
-        # The pane's own CORS preflight is answered by the relay, not forwarded.
-        return _preflight_response(request, capability)
 
     # Traversal check on the RAW tail, then decode the clean path to forward. An
     # encoded separator or dot segment (``%2f`` / ``%2e`` / ``..``) is refused
@@ -737,6 +739,7 @@ def _too_many_requests(request: web.Request, capability: str) -> web.Response:
     network error."""
     resp = _relay_refusal(request, capability, 429, "pane_relay_rate_limited")
     resp.headers["Retry-After"] = "1"
+    resp.headers["Access-Control-Expose-Headers"] = f"{_EXPOSE_HEADERS}, Retry-After"
     return resp
 
 
