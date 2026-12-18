@@ -1205,6 +1205,12 @@ class KasHarness(MembershipHarness):
                     stubbed = worker_stub_names
                 withdrawn = withdrawn_worker_stubs(spec, stubbed, scope_muted=scope_muted)
             else:
+                # The names ``session/new`` carries, when the caller captured them:
+                # the boot's first overlay rewrite can land between its lookup and
+                # the one above, which would then withhold servers the session is
+                # never handed.
+                if worker_stub_names is not None:
+                    stubbed = worker_stub_names
                 # A server this spec declares muted (a checkout's switch-off,
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.

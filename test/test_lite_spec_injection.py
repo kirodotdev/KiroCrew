@@ -478,4 +478,6 @@ class TestWhatKasIsSent:
 
         assert _kas_worker_stub_names(ACP_BACKEND_KAS, _LITE, "", pooled) == frozenset({_SERVER})
         assert _kas_worker_stub_names("", _LITE, "", pooled) is None
-        assert _kas_worker_stub_names(ACP_BACKEND_KAS, "kirocrew", "k", pooled) is None
+        assert _kas_worker_stub_names(ACP_BACKEND_KAS, "kirocrew", "k", pooled) == frozenset(
+            {_SERVER}
+        )
