@@ -491,6 +491,33 @@ async def test_a_long_name_reaches_the_post_cut_and_a_long_id_gives_the_fallback
     (post,) = fired
     assert post["tool_name"] == long_name[:512]
     assert post["tool_identity"] == "use_subagent"
+    # Crew inferred that id, so a hook file's regex matcher is not given it.
+    assert post["tool_id_stated"] is False
+
+
+@pytest.mark.asyncio
+async def test_only_a_dispatch_whose_id_was_stated_gives_it_to_regex_matchers(monkeypatch):
+    from kiro_crew.agent_sdk.spec_hooks_post_tool import PostToolIdentity
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn import dispatch_hooks
+
+    turn = _turn_stub()
+    fired = []
+
+    async def fire(turn_, event, **kwargs):
+        fired.append(kwargs)
+
+    monkeypatch.setattr(chat_runner, "_fire", fire)
+    turn._pending_tool_ids["call-1"] = PostToolIdentity(
+        tool_id=dispatch_hooks.DISPATCH_TOOL_ID,
+        tool_identity=dispatch_hooks.DISPATCH_CREW_NAME,
+        requested=True,
+    )
+    stated = dispatch_hooks.DispatchCall()
+    stated.raw_id = "call-1"
+    await dispatch_hooks._fire_post(turn, stated, "done")
+    await dispatch_hooks._fire_post(turn, None, "done")
+    assert [f["tool_id_stated"] for f in fired] == [True, False]
 
 
 @pytest.mark.asyncio

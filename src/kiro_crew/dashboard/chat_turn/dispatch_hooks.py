@@ -171,6 +171,8 @@ async def _fire_post(turn: _ChatTurn, call: DispatchCall | None, reply: object) 
         text = await asyncio.to_thread(_scanned, reply) if isinstance(reply, str) else ""
         name = call.name if call and call.name else NO_REQUEST_NAME
         identity = turn._pending_tool_ids.pop(call.raw_id, None) if call and call.raw_id else None
+        # Only a permission request states the dispatch's id; the fallback infers it.
+        stated = identity is not None
         if identity is None:
             tool_id = post_tool_hook_tool_id(
                 turn.client, harness_tool_id=DISPATCH_TOOL_ID, is_shell=False
@@ -187,6 +189,7 @@ async def _fire_post(turn: _ChatTurn, call: DispatchCall | None, reply: object) 
             tool_id=(identity.tool_id or None) if identity else None,
             tool_identity=identity.tool_identity if identity else "",
             mcp_server=identity.mcp_server if identity else "",
+            tool_id_stated=stated,
         )
     except Exception:
         logger.debug("PostToolUse hook error on a sub-agent dispatch", exc_info=True)
