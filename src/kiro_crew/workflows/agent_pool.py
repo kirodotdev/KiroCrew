@@ -255,6 +255,10 @@ class _WorkflowSessionWorker:
                 )
             else:
                 await self._memory_scope.prepare(self._context_builder, self._key)
+        if self._fabric and self._budget_parent:  # a reset's start borrows from the run
+            from kiro_crew.workflow_memory_fabric import relink
+
+            relink(self._key, self._budget_parent)
         # Read before the session is acquired: a start cancelled in an await after
         # the acquisition would leave the session held with no worker to release it.
         delete_delay = await self._configured_delete_delay()

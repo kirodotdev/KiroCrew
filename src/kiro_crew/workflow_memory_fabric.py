@@ -84,14 +84,20 @@ def run_parent(run_id: str) -> str:
     return workflow_run_key(run_id)
 
 
+def relink(key: str, budget_parent: str) -> None:
+    """Giving the slot back dropped *key*'s link; its next claim borrows from the run."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    AGENT_BUDGET.note_parent(key, budget_parent)
+
+
 async def claim_turn(key: str, budget_parent: str) -> None:
     """Take *key*'s agent-budget slot for one turn, as the run's child."""
     from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CHILD
     from kiro_crew.turn_class import engine_price
 
     if budget_parent:
-        # Giving the slot back dropped the link; the turn borrows from the run.
-        AGENT_BUDGET.note_parent(key, budget_parent)
+        relink(key, budget_parent)
     own = engine_price(key, None, False)  # asked when it is granted
     await AGENT_BUDGET.acquire(key, priority=PRIORITY_CHILD, own_engine=own)
 

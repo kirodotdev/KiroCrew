@@ -381,11 +381,13 @@ unreadable) sizes its warm pool, not a reservation. With the runtime fabric off
 `build_pooled_agent_fn` reads the switch once per run), the shared runner lane (no lane
 of its own), so a run with no `concurrency` is unbounded, and no `MAX_FANOUT_ENTRIES`
 refusal. The steps' and pool workers' budget calls live in `workflow_memory_fabric`
-(`note_run_child`, `claim_turn`, `give_back`, `prepare_step`), imported only with the switch on.
+(`note_run_child`, `relink`, `claim_turn`, `give_back`, `prepare_step`), imported only with the switch on.
 A pool worker
 (`_WorkflowSessionWorker`) holds its slot only while it starts or runs a task: it
 gives it back when the task ends (`AgentBudget.give_back`) and claims it again,
-as the run's child, for its next task. An idle worker that kept its slot could
+as the run's child, for its next task. A reset that starts the session again (the hard
+reset, a sandbox recycle) links it to the run first (`relink`), so the restart borrows the
+run's slot and does not queue for one of its own. An idle worker that kept its slot could
 hold every slot the run lends, so a worker of another identity, which the run
 waits on, would queue forever.
 

@@ -88,6 +88,44 @@ async def test_idle_pool_workers_leave_room_for_a_worker_of_another_identity(mon
     assert budget.in_use == 0 and budget.state()["waiting"] == 0
 
 
+class _ResettingSessions(_Sessions):
+    """A provider with no ``new_conversation``: every reuse takes the hard reset."""
+
+    async def run_identity_check(self) -> None:
+        pass
+
+    async def reset(self, key: str, **_kw: Any) -> None:
+        self.budget.release(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
+async def test_a_hard_reset_restarts_on_the_runs_slot(monkeypatch):
+    """Giving the slot back drops the worker's link to its run; the restart that
+    re-enters ``start`` borrows the run's slot again instead of queueing for one."""
+    budget = AgentBudget(read_free=lambda: 0)  # at the memory floor
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(agent_pool._WorkflowSessionWorker, "_configured_delete_delay", _zero)
+    monkeypatch.setattr(agent_pool, "publish_turn_identity", _nothing)
+    monkeypatch.setattr(agent_pool, "wait_for_declared_mcp", _nothing)
+    monkeypatch.setattr(agent_exec, "persist_step_usage_row", _nothing)
+    monkeypatch.setattr(agent_pool, "_run_step", _answer)
+    run = workflow_run_key("r1")
+    await budget.reserve(run, 16)  # the run holds every slot there is
+    key = "wf-pool:r1:0"
+    budget.note_parent(key, run)  # what build_pooled_agent_fn's factory notes
+    w = agent_pool._WorkflowSessionWorker(
+        _ResettingSessions(budget), key=key, agent=None, model=None, cwd=None, budget_parent=run
+    )
+    assert await finished(w.send_message("task"), 'w.send_message("task")') == "ok"
+
+    await finished(w.reset(), "w.reset()")
+
+    assert budget.holds(key)
+    await w.shutdown()
+    budget.release(run)
+
+
 async def _zero(_self: Any) -> int:
     return 0
 
