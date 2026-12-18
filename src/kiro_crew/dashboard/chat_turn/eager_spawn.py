@@ -18,6 +18,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
@@ -1048,6 +1049,11 @@ async def _eager_spawn(
         if signal_generation is None:
             signal_generation = _arm_generation
         await asyncio.sleep(_EAGER_SPAWN_DEBOUNCE_SECS if debounce is None else debounce)
+        # A start before the boot's MCP apply lands would run its own copy of every
+        # routed server until reset: wait for it (bounded). Before the semaphore, so
+        # a held start blocks no other; a first message meanwhile starts the session
+        # itself and the checks below stand this one down.
+        await wait_for_boot_apply(f"the pre-start of {slot.key}")
         sessions = getattr(state, "sessions", None)
         if sessions is None:
             return

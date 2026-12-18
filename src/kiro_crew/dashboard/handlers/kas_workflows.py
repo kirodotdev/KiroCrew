@@ -1011,17 +1011,20 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
 
     A chat whose turn runs, or whose process is up while it is idle, has a live
     session, read without a claim as the KAS local commands read it; a background
-    start already in flight is awaited first, as a turn's claim joins it.
+    start already in flight is awaited first, as a turn's claim joins it; one still
+    held for the boot's MCP apply is cancelled instead, as a turn does not wait for it.
     Otherwise the route claims the session itself (:func:`_claim_chat_session`),
     unless a turn would first wait or set something up (:func:`_launch_start_refused`).
     None when no session can be had.
     """
     from kiro_crew.dashboard.chat_runner import (
         _retire_sessions_on_identity_change,
+        eager_spawn_is_starting,
         slot_switch_session_lock,
     )
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
+    from kiro_crew.mcp_gateway.live_manager import boot_apply_pending
 
     key = effective_session_key(slot)
     async with slot_switch_session_lock(key):
@@ -1037,6 +1040,16 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
         if provider is not None:
             return provider
         start = getattr(slot, "_eager_spawn_task", None)
+        if (
+            start is not None
+            and not start.done()
+            and not eager_spawn_is_starting(start)
+            and boot_apply_pending()
+        ):
+            # Parked until the boot's MCP apply lands, up to minutes: a person's
+            # launch does not wait for it. Its claim below starts the session.
+            start.cancel()
+            await asyncio.gather(start, return_exceptions=True)
         if start is not None and not start.done():
             try:
                 await asyncio.shield(start)

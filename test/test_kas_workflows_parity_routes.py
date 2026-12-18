@@ -35,7 +35,7 @@ from kiro_crew.dashboard import server
 from kiro_crew.dashboard.chat_utils import _dequeue_next_message
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, until_parked
 
 pytestmark = pytest.mark.asyncio
 
@@ -833,6 +833,33 @@ async def test_a_launch_awaits_a_background_start_already_in_flight(kas, tmp_pat
     # Then: the route made no claim of its own, and the run started on the session the
     # start brought up
     assert sessions.claims == []
+    assert _new_params(rt)[0]["parentSessionId"] == "acp-parent"
+
+
+async def test_a_launch_does_not_wait_for_a_start_held_for_the_boot_mcp_apply(
+    kas, tmp_path, monkeypatch
+):
+    # Given: an open chat whose background start is parked on the boot's MCP hold
+    from kiro_crew.mcp_gateway import live_manager
+
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    live_manager.hold_starts_until_boot_apply()
+    held = asyncio.get_running_loop().create_task(live_manager.wait_for_boot_apply("chat-1"))
+    await until_parked(live_manager._BOOT_APPLY)
+    chat = _Chat(str(tmp_path), _eager_spawn_task=held)
+
+    # When: a run is launched in it before the hold is released
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        assert resp.status == 200, await resp.text()
+
+    # Then: the held start was cancelled, and the route's own claim started the run
+    assert held.cancelled()
+    assert len(sessions.claims) == 1
     assert _new_params(rt)[0]["parentSessionId"] == "acp-parent"
 
 
