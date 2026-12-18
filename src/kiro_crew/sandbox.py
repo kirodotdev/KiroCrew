@@ -584,6 +584,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_seals import (  # noqa: F401
         _CREW_NO_ALIAS_LEAVES,
         _EMPTY_KIRO_MCP_REGISTRY,
+        _LINK_WARNED,
+        _LINK_WARNED_MAX,
         _MAX_REGISTRY_LINK_HOPS,
         SandboxCeilingUnsealable,
         _default_kiro_hooks_dirs,
@@ -612,6 +614,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _symlink_target_display,
         _warn_aliased_strict_leaves,
         _warn_if_alias_backed,
+        _warn_link_once,
         _warn_unsealed_ceiling,
         _warn_unsealed_ceiling_parent_missing,
         require_real_model_path,

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
 
+import '../../../store' // Register the preview-off observer used by the chat page.
 import type { ChatMessage } from '../../../types'
+import { PREVIEW_CREW_API_DATA, PREVIEW_FLAG_EVENT } from '../../../utils/previewFlags'
 import type { DisplayItem } from '../types'
 
 /**
@@ -47,18 +49,37 @@ const history = [msg('user', 'earlier', 't0'), msg('assistant', 'a', 'ta'), msg(
 const prompt = msg('user', 'question', 't1')
 const NO_APPS: ReadonlySet<string> = new Set()
 
-function mount(slot: string, messages: ChatMessage[], loaded = true) {
+function mount(slot: string, messages: ChatMessage[], loaded = true, crewItemsPreview = false) {
   const displayItemsRef = { current: [] as DisplayItem[] }
   const scrollerRef = { current: null }
   return renderHook(
-    ({ slot, messages, loaded = true }: { slot: string; messages: ChatMessage[]; loaded?: boolean }) => useTranscriptRows({
-      messages, transcriptLoaded: loaded, slotRunning: true, activeSlot: slot, appToolCallIds: NO_APPS, displayItemsRef, scrollerRef,
+    ({ slot, messages, loaded = true, crewItemsPreview = false }: { slot: string; messages: ChatMessage[]; loaded?: boolean; crewItemsPreview?: boolean }) => useTranscriptRows({
+      messages, transcriptLoaded: loaded, slotRunning: true, activeSlot: slot, crewItemsPreview, appToolCallIds: NO_APPS, displayItemsRef, scrollerRef,
     }),
-    { initialProps: { slot, messages, loaded } },
+    { initialProps: { slot, messages, loaded, crewItemsPreview } },
   )
 }
 
 describe('useTranscriptRows while the background render cannot finish', () => {
+  it('shows /api rows as soon as the items preview is turned off', () => {
+    const crewRows = [history[0], { ...history[1], content: 'items reply' }, ...history.slice(2)]
+    const { result, rerender } = mount('chat-a', crewRows, true, true)
+    expect(result.current.renderedTranscript.messages).toBe(crewRows)
+    rerender({ slot: 'chat-a', messages: history, crewItemsPreview: false })
+    expect(result.current.renderedTranscript.messages).toBe(history)
+  })
+  it('drops old items when off and on land in one render', () => {
+    const crewRows = [history[0], { ...history[1], content: 'items reply' }, ...history.slice(2)]
+    const { result, rerender } = mount('chat-a', crewRows, true, true)
+    expect(result.current.renderedTranscript.messages).toBe(crewRows)
+
+    window.dispatchEvent(new CustomEvent(PREVIEW_FLAG_EVENT, { detail: { key: PREVIEW_CREW_API_DATA, on: false } }))
+    window.dispatchEvent(new CustomEvent(PREVIEW_FLAG_EVENT, { detail: { key: PREVIEW_CREW_API_DATA, on: true } }))
+    // Pass the /api rows the page receives after the store clears the overlay.
+    rerender({ slot: 'chat-a', messages: history, crewItemsPreview: true })
+    expect(result.current.renderedTranscript.messages).toBe(history)
+  })
+
   it('draws the sent prompt, the reply and a tool row in the render that brings them', () => {
     const { result, rerender } = mount('chat-a', history)
     const shown = () => result.current.renderedTranscript.messages

@@ -461,7 +461,14 @@ root-owned folder, is left out), is guarded whatever the chain
 ends at (a missing file, a loop, including one through the hook link itself, a device or a
 folder), so the agent cannot break the chain with a hook file of its own: Seatbelt denies
 writing it, and the Linux launcher, which refuses to seal a name it cannot open, pins the link
-itself without following it (`PlanHost.project_ancestor_guards`). Such a chain is logged. A folder
+itself without following it (`PlanHost.project_ancestor_guards`). Such a chain is logged, with
+its own message for a missing target, a name on the way that is not a folder, a loop (or more
+links than the kernel follows), a target that cannot be read and one that is not a file. Each plan build reads the hooks and run-later
+folders again, so every link warning here, and the run-later folders' own, is logged once per
+process and then at debug level (`sandbox_seals._warn_link_once`). The repeat check keys on the
+paths as they are on disk and on what a run-later link reaches, so a changed or repointed link
+warns again; a warning the log level drops is not recorded, and the record keeps the 512 most
+recent. A folder
 outside the hooks folder that a hook's chain steps through, one a `..` climbs back out of
 included, is guarded against rename on both backends, so it cannot be swapped for a link that
 redirects the hook. The
