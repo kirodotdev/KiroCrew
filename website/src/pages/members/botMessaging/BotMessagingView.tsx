@@ -18,7 +18,7 @@ import SegmentedControl from '../../../components/SegmentedControl'
 import { fmtTime } from '../../../i18n/format'
 import { BOT_MESSAGING_MOCK, type Conversation as Channel, type Msg } from './botMessagingApi'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, setBotMessagingDraft, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -207,16 +207,16 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const { t } = useTranslation()
   const { me, name, isBot } = useBotMessagingUsers()
   const actions = useBotMessagingActions()
-  const [text, setText] = useState('')
+  // Kept outside this box (useBotMessaging's drafts), so a channel switch or Back,
+  // which remounts the box, gives the unsent text back.
+  const [text, setText] = useState(() => getBotMessagingDraft(c.id))
   const [query, setQuery] = useState<string | null>(null)
   const [sel, setSel] = useState(0)
   const [sending, setSending] = useState(false)
   const [sendFailed, setSendFailed] = useState(false)
   const ime = useImeGuard()
-  // Told to every error notice, which then offers no hand-off that would lose it.
-  const held = text.trim() !== ''
-  useEffect(() => { setBotMessagingDraft(c.id, held) }, [c.id, held])
-  useEffect(() => () => setBotMessagingDraft(c.id, false), [c.id])
+  // Also told to every error notice, which then offers no hand-off that would lose it.
+  useEffect(() => { setBotMessagingDraft(c.id, text) }, [c.id, text])
   const ref = useRef<HTMLTextAreaElement>(null)
   const matches = useMemo(
     () => query === null ? [] : c.members.filter(id => id !== me && [name(id), id].some(s => s.toLowerCase().startsWith(query.toLowerCase()))),

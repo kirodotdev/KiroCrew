@@ -13,11 +13,12 @@ import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { ChannelPane } from './BotMessagingView'
 import { BotMessagingColumn } from './BotMessagingColumn'
 import { RosterChannelRows } from './BotMessagingRosterChannels'
-import { botMessagingView, useOpenChannel } from './useBotMessaging'
+import { botMessagingView, setBotMessagingDraft, useOpenChannel } from './useBotMessaging'
 
 const TEAM: Conversation = {
   id: 'team', kind: 'channel', name: 'team', members: ['owner', 'momo'], unread: 0, listen: { momo: 'mentions' },
 }
+const OPS: Conversation = { ...TEAM, id: 'ops', name: 'ops' }
 const msg = (reacts: Msg['reacts']): Msg => ({ id: 7, by: 'momo', ts: 1500, text: 'hi', reacts })
 
 function renderIn(node: React.ReactNode) {
@@ -44,6 +45,8 @@ beforeEach(() => {
 afterEach(() => {
   botMessagingView.close()
   cleanup()
+  // After cleanup: no box is mounted to hear it. A draft outlives its box by design.
+  for (const id of ['team', 'ops']) setBotMessagingDraft(id, '')
   localStorage.clear()
   vi.restoreAllMocks()
 })
@@ -83,6 +86,33 @@ describe('Bot messaging channel pane', () => {
     await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
     await waitFor(() => expect(box.value).toBe(''))
     expect(screen.queryByTestId('bot-messaging-send-error')).toBeNull()
+  })
+
+  it('a draft survives a switch to another channel and back, and goes once sent', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pane = (id: string) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><ChannelPane bot="momo" channelId={id} /></MemoryRouter>
+      </QueryClientProvider>
+    )
+    const input = () => screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement
+    const { rerender } = render(pane('team'))
+    await screen.findByText('hi')
+    await typeInBox('half a thought')
+    await act(async () => { rerender(pane('ops')) })
+    await screen.findByText('hi')
+    expect(input().value).toBe('')
+    await act(async () => { rerender(pane('team')) })
+    await screen.findByText('hi')
+    expect(input().value).toBe('half a thought')
+    vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue(msg({}))
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
+    await waitFor(() => expect(input().value).toBe(''))
+    await act(async () => { rerender(pane('ops')) })
+    await act(async () => { rerender(pane('team')) })
+    await screen.findByText('hi')
+    expect(input().value).toBe('')
   })
 
   it('a failed read says so', async () => {

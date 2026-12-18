@@ -137,23 +137,28 @@ export const botMessagingView = {
 
 // ── Unsent drafts (view state too) ───────────────────────────────────────
 
-/** Channels whose message box holds unsent text. An "Ask the agent" hand-off
- *  leaves the page and loses that text, so every bot messaging error notice
- *  offers none while one is held. */
-let drafts: ReadonlySet<string> = new Set()
+/** Each channel's unsent message text, kept here rather than in its message box,
+ *  so switching channels or going back never loses it; it goes only once sent
+ *  or cleared. An "Ask the agent" hand-off leaves the page, so every bot
+ *  messaging error notice offers none while one is held. */
+let drafts: ReadonlyMap<string, string> = new Map()
 const draftListeners = new Set<() => void>()
-export function setBotMessagingDraft(channelId: string, held: boolean): void {
-  if (drafts.has(channelId) === held) return
-  const next = new Set(drafts)
-  if (held) next.add(channelId)
+export function setBotMessagingDraft(channelId: string, text: string): void {
+  if ((drafts.get(channelId) ?? '') === text) return
+  const next = new Map(drafts)
+  if (text) next.set(channelId, text)
   else next.delete(channelId)
   drafts = next
   draftListeners.forEach(l => l())
 }
+/** The unsent text left in *channelId*'s message box, or ''. */
+export function getBotMessagingDraft(channelId: string): string {
+  return drafts.get(channelId) ?? ''
+}
 const subscribeDrafts = (l: () => void) => { draftListeners.add(l); return () => { draftListeners.delete(l) } }
 /** Whether any bot messaging channel holds an unsent draft. */
 export function useBotMessagingDraftHeld(): boolean {
-  return useSyncExternalStore(subscribeDrafts, () => drafts.size > 0)
+  return useSyncExternalStore(subscribeDrafts, () => [...drafts.values()].some(d => d.trim() !== ''))
 }
 
 /** The channel open over the main column, or null; null while bot messaging is
