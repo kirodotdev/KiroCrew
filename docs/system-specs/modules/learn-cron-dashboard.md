@@ -731,8 +731,9 @@ land is a miss (below): it is tried again, and the bell rings from the
   `test_batch_restart_tool_gate.py`) or a YOLO grant that reaches the slot. Anything
   else, or a raise, leaves the board's items unstarted with one log line, one
   denied audit row naming the count and, on each item it leaves, one `decide` naming
-  the refusal and `retry_unbound=true` (`unstarted_decision`; an item that already
-  says it is not written again); no earlier approval carries over. The pass
+  the refusal and `retry_unbound=true`, or only "close it" where the conductor's own
+  retry is refused too (code channel, channel session, not recognised, restricted,
+  denied) (`unstarted_decision`; an item that already says it is not written again); no earlier approval carries over. The pass
   never runs a script hook and keeps no matcher of its own: it refuses ("hook") when
   any enabled PreToolUse hook is in the Hooks page store, the agent spec's own hooks
   (a crewmate's session spec read by the session key) or the user's hook files,
