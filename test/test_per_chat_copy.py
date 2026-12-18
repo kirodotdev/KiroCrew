@@ -1034,3 +1034,95 @@ async def test_the_spawned_copy_argv_for_each_kind_of_scope(
         assert seen["argv"] == [*expected, "launcher", "node", "s.js"]
     assert not wrap_file.exists()
     assert per_chat_copy._LIVE_SCOPES == {}
+
+
+def _launch_recorded_as(profile: str, argv: list[str]) -> per_chat_copy.PerChatLaunch:
+    """The copy launch the engine's own record gives, recorded by the spawn's writer."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import child_spawn_record, launch_fabric
+
+    host = SimpleNamespace(
+        _launch_process_cwd="",
+        _spawn_work_dir="/work/chat",
+        _bound_workspace_fd=None,
+        _sandbox_wrapped_by_crew=True,
+    )
+    launch_fabric.record_child_spawn(
+        host,
+        wrap_kwargs={"mode": "standard"},
+        background=False,
+        session_host_profile=profile,
+        env={"PATH": "/usr/bin"},
+        argv=argv,
+        agent_env={},
+    )
+    record = child_spawn_record.record_of(host)
+    assert record is not None
+    launch = per_chat_copy.parse_launch(
+        per_chat_copy.launch_wire(record, "/work/chat", "dashboard:chat-1")
+    )
+    assert launch is not None
+    return launch
+
+
+_ENGINE = ["/opt/bin/engine", "acp"]
+_IN_SLICE = ["scope", "--slice=kirocrew-agents-i.slice"]
+
+
+@pytest.mark.parametrize(
+    ("profile", "argv", "scoped"),
+    [
+        (
+            sandbox_mod.RLIMIT_PROFILE_SESSION_HOST,
+            [*_IN_SLICE, "-p", "CPUWeight=100", "--", *_ENGINE],
+            True,
+        ),
+        (
+            sandbox_mod.RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+            [*_IN_SLICE, "-p", "MemoryMax=1G", "--", *_ENGINE],
+            True,
+        ),
+        (sandbox_mod.RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST, _ENGINE, False),
+    ],
+    ids=["weighted", "unweighted", "unbounded"],
+)
+def test_a_copy_of_any_scoped_engine_gets_its_engines_slice_checks(
+    monkeypatch: pytest.MonkeyPatch, profile: str, argv: list[str], scoped: bool
+) -> None:
+    """Every engine in a scope, CPU weight or none, is a scoped launch: its copy is
+    refused (the chat keeps its stub) unless the daemon's slice is the engine's, and
+    is put in that slice. An engine with no scope gets no scope and no slice check."""
+    from kiro_crew import sandbox_slice
+
+    launch = _launch_recorded_as(profile, argv)
+    assert launch.scoped is scoped
+    assert launch.rlimit_profile == profile
+    monkeypatch.setattr(sandbox_mod, "detect_backend", lambda mode: "linux")
+    monkeypatch.setattr(sandbox_mod, "_probe_cgroup_scope", lambda: (True, ""))
+    monkeypatch.setattr(sandbox_slice, "scope_parent_slice_name", lambda: "kirocrew-agents-i.slice")
+    assert per_chat_copy.reproducible(launch) is True
+    monkeypatch.setattr(sandbox_slice, "scope_parent_slice_name", lambda: "kirocrew-gatewayd.slice")
+    assert per_chat_copy.reproducible(launch) is (not scoped)
+
+    monkeypatch.setattr(sandbox_mod, "wrap_argv", lambda argv, **kw: (["launcher", *argv], None))
+    monkeypatch.setattr(sandbox_mod, "wrapped_by_crew_sandbox", lambda argv: True)
+    monkeypatch.setattr(
+        sandbox_mod,
+        "cgroup_scope_argv",
+        lambda argv: ["scope", "--slice=kirocrew-gatewayd.slice", "--", *argv],
+    )
+    if scoped:
+        with pytest.raises(RuntimeError, match="slice"):
+            per_chat_copy.wrap_argv_for_copy(
+                launch, "node", [], cgroup_scope_argv=sandbox_mod.cgroup_scope_argv
+            )
+    monkeypatch.setattr(
+        sandbox_mod,
+        "cgroup_scope_argv",
+        lambda argv: [*_IN_SLICE, "--", *argv],
+    )
+    copy_argv, _cleanup = per_chat_copy.wrap_argv_for_copy(
+        launch, "node", [], cgroup_scope_argv=sandbox_mod.cgroup_scope_argv
+    )
+    assert sandbox_slice.scope_slice_of(copy_argv) == "kirocrew-agents-i.slice"
