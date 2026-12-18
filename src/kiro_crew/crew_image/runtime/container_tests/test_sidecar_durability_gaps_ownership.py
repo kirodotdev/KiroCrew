@@ -572,3 +572,11 @@ def test_a_claim_fence_is_retryable_not_a_supersession(tmp_path):
     store.etags[keys.authority_pointer_key(settings)] = '"etag2"'
     with pytest.raises(backup_mod.SidecarSuperseded):
         backup_mod.run_cycle(settings, store, state=state, incarnation=predecessor)
+
+
+@pytest.mark.parametrize("head", ["\u00b2", "\u0663\u0663", "9" * 5000])
+def test_a_malformed_incarnation_counter_reads_as_zero(head):
+    """A token whose counter is not plain ASCII digits is malformed, not an error."""
+    token = f"{head}-abc"
+    assert keys.incarnation_counter(token) == 0
+    assert keys.next_incarnation(token).startswith(f"{1:020d}-")
