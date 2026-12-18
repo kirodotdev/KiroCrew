@@ -173,6 +173,9 @@ longer its parent.
   starts, every `/v1/crew/bot-messaging/*` route answers the owner 404 `not_found`
   (an app is refused first, 403 `owner_only`, on or off),
   the Bot list shows no Channels section, and no channel session mounts its tools.
+  On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
+  owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
+  since a post there leads as the owner's.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the

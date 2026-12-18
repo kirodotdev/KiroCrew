@@ -1467,6 +1467,26 @@ class TestRoutes:
         assert client.chat.calls == []
 
     @pytest.mark.asyncio
+    async def test_a_shared_crew_teammate_neither_posts_nor_reads_as_the_owner(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def teammate_passes(request: Any, operation: str) -> None:
+            return None  # the owner gate admits a Shared Crew teammate
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.crew_api_owner.require_owner_dashboard_request", teammate_passes
+        )
+        client.who["user"] = "U_TEAMMATE"
+        for method, path in (
+            ("GET", "/v1/crew/bot-messaging/conversations/launch/messages"),
+            ("POST", "/v1/crew/bot-messaging/conversations/launch/messages"),
+            ("GET", "/v1/crew/bot-messaging/status"),
+        ):
+            r = await client.request(method, path, json={"text": "x"})
+            assert (r.status, (await r.json())["error"]["code"]) == (403, "owner_only"), path
+        assert client.chat.calls == []
+
+    @pytest.mark.asyncio
     async def test_the_owner_s_reads_come_back_in_the_page_s_shapes(self, client: Any) -> None:
         r = await client.get("/v1/crew/bot-messaging/conversations")
         assert r.status == 200

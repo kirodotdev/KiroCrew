@@ -20,7 +20,9 @@ answers are the page adapter's shapes (``website/.../botMessaging/botMessagingAp
 
 While the ``bot_messaging`` Feature Preview is off, every route answers 404
 ``not_found`` to every caller. On, every caller passes the owner gate (``owner_route``), so an app
-credential and a teammate are refused. A Bot added to or removed from a channel changes which
+credential is refused, and then the machine owner alone passes
+(``is_host_owner_dashboard_request``): a Shared Crew teammate gets 403 ``owner_only``, so
+nobody else posts or reads as the owner. A Bot added to or removed from a channel changes which
 Bots hold the chat's tools (``BotMessaging.refresh_members``).
 """
 
@@ -47,6 +49,7 @@ from kiro_crew.dashboard.crew_api_bot_messaging_routes import (
 )
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
 
@@ -432,6 +435,16 @@ def _handler(
     fn: Callable[[web.Request], Awaitable[web.Response]], method: str, path: str
 ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
     async def run(request: web.Request) -> web.Response:
+        # The owner gate also admits a Shared Crew teammate; these routes post and
+        # read as the machine owner (owner posts lead as the owner's), so they are
+        # the machine owner's alone.
+        if not is_host_owner_dashboard_request(request):
+            return contract_error(
+                403,
+                "owner_only",
+                "Only the Crew's owner can use bot messaging.",
+                request_id_for(request),
+            )
         try:
             if fn is not _status:
                 _chat()  # off or starting answers 503 before the body is read
