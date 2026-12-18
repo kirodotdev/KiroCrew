@@ -85,7 +85,8 @@ per-chat copy does there, so sharing narrows nothing.
 - On a default install with sharing on, each managed follower runs as one backend per
   launch identity for the whole machine, whatever the number of chats.
 - An operator's existing decision about `kirocrew-core`, on or off, is never changed.
-- Turning sharing off (`mcp_gateway.enabled: false`) still restores today's topology.
+- Turning sharing off (`mcp_gateway.enabled: false`) and restarting the gateway still
+  restores today's topology.
 
 ## 4. Non-goals
 
