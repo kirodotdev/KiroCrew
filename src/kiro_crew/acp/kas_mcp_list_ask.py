@@ -78,9 +78,11 @@ def running_launchers(key: str) -> list[Path]:
 async def _ask_one(path: Path) -> bool:
     # Each wait is bounded (a timeout is an OSError): a launcher that never answers
     # would hold the ask every start of its key joins, and the next one is never asked.
+    # The bound is the launcher's own wait for its server plus a second, never less.
+    bound = kas_mcp_lazy._ASK_ANSWER_SECS + 1.0
     try:
         connect = asyncio.open_unix_connection(str(path))
-        reader, writer = await asyncio.wait_for(connect, ASK_WAIT_SECS)
+        reader, writer = await asyncio.wait_for(connect, bound)
     except ConnectionRefusedError:
         # A launcher that was killed leaves its socket file behind.
         try:
@@ -91,7 +93,7 @@ async def _ask_one(path: Path) -> bool:
     except OSError:
         return False
     try:
-        line = await asyncio.wait_for(reader.readline(), ASK_WAIT_SECS)
+        line = await asyncio.wait_for(reader.readline(), bound)
     except OSError:
         line = b""
     finally:

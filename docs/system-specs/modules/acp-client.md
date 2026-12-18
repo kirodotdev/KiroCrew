@@ -3758,8 +3758,11 @@ runs), and the start connects to up to 3 of them, newest first, each of which as
 server every list again and answers once the answers are in the file. Starts that
 arrive while an ask is in flight share it, the whole wait is bounded at
 `ASK_WAIT_SECS` (2 s), the shared ask's connect and read to each launcher are each
-bounded by the same 2 s (so a launcher that never answers does not hold the ask for
-every later start, and the next one is asked), and a server that runs nowhere keeps the generation of the lists
+bounded by the launcher's own wait for its server plus one second
+(`kas_mcp_lazy._ASK_ANSWER_SECS` + 1, 6 s), so a server that answers inside the
+launcher's wait is still heard by the starts that join later, and a launcher that never
+answers does not hold the ask for good (at most 12 s per launcher, 36 s for the 3 it
+tries, while each start still waits at most 2 s), and a server that runs nowhere keeps the generation of the lists
 it gave when it last ran. Rechecking on a timer alone left the first chat opened a
 second after a change on the old list. A child that shares its
 parent's scope (`share_parent_scope`) is not made current: it is declared with the
