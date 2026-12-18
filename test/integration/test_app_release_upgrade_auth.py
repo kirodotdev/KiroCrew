@@ -78,6 +78,12 @@ API = "/api/sessions"
 #: The folder secret the release left: 64 hex characters, like the ones it generated.
 LEFT_IN_FOLDER = "0" * 63 + "1"
 
+#: (status, ``code``) of a folder secret's first refusal in a gateway process.
+FIRST_REFUSAL = (403, "invalid_secret")
+#: The same, for the same secret refused again inside its window: counted and answered
+#: 429 (``kiro_crew.dashboard.app_token_denials``). Both say ``invalid secret``.
+REPEATED_REFUSAL = (429, "auth_throttled")
+
 #: When the release installed the apps; any fixed time before this boot.
 RELEASE_TIME = "2026-11-09T21:26:17Z"
 
@@ -494,13 +500,23 @@ async def _check_self_managed_app(
     assert not os.path.lexists(_folder_secret(gw.home, SELF_MANAGED))
 
 
-async def _check_gateway_managed_apps(gw: IntegrationGateway) -> None:
+async def _check_gateway_managed_apps(
+    gw: IntegrationGateway, *, refusal: tuple[int, str] = FIRST_REFUSAL
+) -> None:
+    """Every app signs in, and the folder secret the release left is refused.
+
+    *refusal* is the answer that refusal must get: :data:`FIRST_REFUSAL` on the first
+    check in a gateway process, :data:`REPEATED_REFUSAL` on a later one in the same
+    process.
+    """
     await _check_hooks_app(gw)
     await _check_spawned_app(gw)
     await _check_mcp_app(gw)
     for name in ALL_APPS:
         refused = await _exchange(gw, name, LEFT_IN_FOLDER)
-        assert refused.status == 403, (name, await refused.text())
+        body = await refused.json()
+        assert body.get("error") == "invalid secret", (name, refused.status, body)
+        assert (refused.status, body.get("code")) == refusal, (name, body)
 
 
 async def _toggle(gw: IntegrationGateway, name: str) -> None:
@@ -546,9 +562,10 @@ async def test_apps_a_release_installed_authenticate_after_an_update_a_toggle_an
 
         for name in ALL_APPS:
             await _toggle(gw, name)
-        await _check_gateway_managed_apps(gw)
+        await _check_gateway_managed_apps(gw, refusal=REPEATED_REFUSAL)
         await _check_self_managed_app(gw, server, version="1.1.0")
 
         await gw.restart()
+        # A new process starts with no refusal recorded.
         await _check_gateway_managed_apps(gw)
         await _check_self_managed_app(gw, server, version="1.1.0")

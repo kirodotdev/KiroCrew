@@ -23,7 +23,7 @@ from app_manager_helpers import _make_app_source
 from kiro_crew import member_records
 from kiro_crew.apps import host_exec_grants, manager_records, protected_app_state
 from kiro_crew.apps.manager import INSTALLED_META_FILENAME, disable_app, enable_app, install_app
-from kiro_crew.dashboard import app_crew_api_token, token_auth
+from kiro_crew.dashboard import app_crew_api_token, app_token_denials, token_auth
 from kiro_crew.dashboard.handlers import core
 from kiro_crew.dashboard.token_auth import (
     issue_in_process_app_token,
@@ -143,10 +143,18 @@ async def test_the_exchange_refuses_a_removed_app_with_the_body_a_turned_off_app
     moved = tmp_path / "moved-aside"
     installed.rename(moved)
     removed = await _exchange(secret)
+    removed_again = await _exchange(secret)
     moved.rename(installed)
 
     assert disable_app(APP).ok
+    # A refusal repeated within a window is a 429 (app_token_denials), so each case
+    # starts with no refusal of the name behind it.
+    app_token_denials._reset()
     turned_off = await _exchange(secret)
-    # A client cannot tell a removed App from a turned-off one by the answer.
+    turned_off_again = await _exchange(secret)
+    # A client cannot tell a removed App from a turned-off one by the answer, on the
+    # first refusal or on a repeat.
     assert removed[0] == turned_off[0] == 403
     assert removed[1] == turned_off[1]
+    assert removed_again[0] == turned_off_again[0] == 429
+    assert removed_again[1] == turned_off_again[1]

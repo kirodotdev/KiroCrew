@@ -177,5 +177,6 @@ async def test_the_dashboard_restart_logs_each_step_as_it_starts(
         "running pre-exec stops",
         "draining queued writes",
         "flushing safety-override records",
+        "draining the security event log",
         "exec",
     ]
