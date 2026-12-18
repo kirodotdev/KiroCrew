@@ -20485,6 +20485,7 @@
       "bot_channels_create_app": "{{channel}} ऐप बनाओ",
       "bot_channels_create_app_body": "इस Bot के लिए अभी {{channel}} ऐप नहीं है? ज़रूरी सेटिंग पहले से भरी हुई एक ऐप बनाओ, उसे अपने वर्कस्पेस में इंस्टॉल करो, फिर नीचे उसके दो टोकन कॉपी करो।",
       "bot_channels_title": "चैनल",
+      "profile_permissions_channels_hint": "{{trust}} पर, {{name}} के यह किसकी सुनता है में रखे लोगों का लाइव Slack मैसेज, जिसे इस Bot का सर्वर जाँच चुका हो, तुमसे पूछे बिना टूल चला सकता है। बाकी Slack मैसेज इस अनुमति पर नहीं चलते।",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} जोड़ो",
       "bot_channels_restart_caption": "बदलाव {{productName}} के फिर से शुरू होने के बाद लागू होते हैं।",
