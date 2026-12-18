@@ -1,0 +1,348 @@
+/*
+ * Styles for the @aws/kiro-crew-ui components. Every rule is scoped to a kcui- class; the
+ * only thing set outside one is this file's own --_kcui-* defaults on :root. Set any
+ * --kcui-* variable on .kcui-root or an ancestor to match the app's own design: the rules
+ * read --kcui-* first and fall back to the --_kcui-* defaults. The default accent is Kiro
+ * purple. Light by default; dark follows prefers-color-scheme, and data-kcui-theme="dark"
+ * or "light" on any element picks one for what is inside it. The nearest one wins, so a
+ * dark panel inside a light page stays dark.
+ */
+:root,
+:host {
+  --_kcui-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --_kcui-mono: ui-monospace, SFMono-Regular, monospace;
+  --_kcui-font-size: 14px;
+  --_kcui-radius: 8px;
+  --_kcui-bg: #fafafa;
+  --_kcui-bg-elevated: #ffffff;
+  --_kcui-bg-hover: #efedf2;
+  --_kcui-text: #3b3842;
+  --_kcui-text-strong: #18161c;
+  --_kcui-muted: #6b6773;
+  --_kcui-border: #dcd8e0;
+  --_kcui-accent: #723acc;
+  --_kcui-accent-fg: #ffffff;
+  --_kcui-accent-subtle: rgba(142, 72, 255, 0.12);
+  --_kcui-ring: #8e48ff;
+  --_kcui-warn: #7a6d10;
+  --_kcui-warn-subtle: rgba(154, 139, 32, 0.1);
+  --_kcui-danger: #c4175a;
+  --_kcui-danger-subtle: rgba(196, 23, 90, 0.1);
+  --_kcui-ok: #467c00;
+}
+
+.kcui-root {
+  font-family: var(--kcui-font, var(--_kcui-font));
+  font-size: var(--kcui-font-size, var(--_kcui-font-size));
+  color: var(--kcui-text, var(--_kcui-text));
+  background: var(--kcui-bg, var(--_kcui-bg));
+  box-sizing: border-box;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  :host {
+    --_kcui-bg: #19161d;
+    --_kcui-bg-elevated: #28242e;
+    --_kcui-bg-hover: #353040;
+    --_kcui-text: #ece9f0;
+    --_kcui-text-strong: #ffffff;
+    --_kcui-muted: #a9a4b0;
+    --_kcui-border: #3a3542;
+    --_kcui-accent: #c19aff;
+    --_kcui-accent-fg: #000000;
+    --_kcui-accent-subtle: rgba(193, 154, 255, 0.16);
+    --_kcui-ring: #c19aff;
+    --_kcui-warn: #e6db74;
+    --_kcui-warn-subtle: rgba(230, 219, 116, 0.12);
+    --_kcui-danger: #f92672;
+    --_kcui-danger-subtle: rgba(249, 38, 114, 0.12);
+    --_kcui-ok: #a6e22e;
+  }
+}
+
+[data-kcui-theme='dark'],
+:host([data-kcui-theme='dark']) {
+  --_kcui-bg: #19161d;
+  --_kcui-bg-elevated: #28242e;
+  --_kcui-bg-hover: #353040;
+  --_kcui-text: #ece9f0;
+  --_kcui-text-strong: #ffffff;
+  --_kcui-muted: #a9a4b0;
+  --_kcui-border: #3a3542;
+  --_kcui-accent: #c19aff;
+  --_kcui-accent-fg: #000000;
+  --_kcui-accent-subtle: rgba(193, 154, 255, 0.16);
+  --_kcui-ring: #c19aff;
+  --_kcui-warn: #e6db74;
+  --_kcui-warn-subtle: rgba(230, 219, 116, 0.12);
+  --_kcui-danger: #f92672;
+  --_kcui-danger-subtle: rgba(249, 38, 114, 0.12);
+  --_kcui-ok: #a6e22e;
+}
+
+[data-kcui-theme='light'],
+:host([data-kcui-theme='light']) {
+  --_kcui-bg: #fafafa;
+  --_kcui-bg-elevated: #ffffff;
+  --_kcui-bg-hover: #efedf2;
+  --_kcui-text: #3b3842;
+  --_kcui-text-strong: #18161c;
+  --_kcui-muted: #6b6773;
+  --_kcui-border: #dcd8e0;
+  --_kcui-accent: #723acc;
+  --_kcui-accent-fg: #ffffff;
+  --_kcui-accent-subtle: rgba(142, 72, 255, 0.12);
+  --_kcui-ring: #8e48ff;
+  --_kcui-warn: #7a6d10;
+  --_kcui-warn-subtle: rgba(154, 139, 32, 0.1);
+  --_kcui-danger: #c4175a;
+  --_kcui-danger-subtle: rgba(196, 23, 90, 0.1);
+  --_kcui-ok: #467c00;
+}
+
+.kcui-root *,
+.kcui-root *::before,
+.kcui-root *::after {
+  box-sizing: inherit;
+}
+
+.kcui-root p {
+  margin: 0;
+}
+
+/* Shared pieces */
+
+.kcui-button {
+  font: inherit;
+  padding: 6px 14px;
+  border: 1px solid var(--kcui-border, var(--_kcui-border));
+  border-radius: var(--kcui-radius, var(--_kcui-radius));
+  background: var(--kcui-bg-elevated, var(--_kcui-bg-elevated));
+  color: var(--kcui-text-strong, var(--_kcui-text-strong));
+  cursor: pointer;
+}
+.kcui-button:hover:not(:disabled) {
+  background: var(--kcui-bg-hover, var(--_kcui-bg-hover));
+}
+.kcui-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.kcui-button--primary {
+  background: var(--kcui-accent, var(--_kcui-accent));
+  border-color: var(--kcui-accent, var(--_kcui-accent));
+  color: var(--kcui-accent-fg, var(--_kcui-accent-fg));
+}
+.kcui-button--primary:hover:not(:disabled) {
+  background: var(--kcui-accent, var(--_kcui-accent));
+  filter: brightness(1.08);
+}
+
+.kcui-button:focus-visible,
+.kcui-input:focus-visible,
+.kcui-link:focus-visible,
+.kcui-picker__list:focus-visible {
+  outline: 2px solid var(--kcui-ring, var(--_kcui-ring));
+  outline-offset: 2px;
+}
+
+.kcui-link {
+  color: var(--kcui-accent, var(--_kcui-accent));
+  text-decoration: underline;
+}
+
+.kcui-muted { color: var(--kcui-muted, var(--_kcui-muted)); }
+.kcui-ok { color: var(--kcui-ok, var(--_kcui-ok)); }
+.kcui-warn { color: var(--kcui-warn, var(--_kcui-warn)); }
+.kcui-problem { color: var(--kcui-danger, var(--_kcui-danger)); }
+
+.kcui-line {
+  padding: 4px 0;
+}
+
+.kcui-code {
+  font-family: var(--kcui-mono, var(--_kcui-mono));
+  font-size: 1.4em;
+  letter-spacing: 0.08em;
+  color: var(--kcui-text-strong, var(--_kcui-text-strong));
+}
+
+.kcui-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--kcui-muted, var(--_kcui-muted));
+}
+.kcui-dot--ok { background: var(--kcui-ok, var(--_kcui-ok)); }
+.kcui-dot--warn { background: var(--kcui-warn, var(--_kcui-warn)); }
+.kcui-dot--problem { background: var(--kcui-danger, var(--_kcui-danger)); }
+
+.kcui-badge {
+  font-size: 0.85em;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--kcui-accent-subtle, var(--_kcui-accent-subtle));
+  color: var(--kcui-text, var(--_kcui-text));
+}
+.kcui-badge--busy {
+  background: var(--kcui-warn-subtle, var(--_kcui-warn-subtle));
+  color: var(--kcui-warn, var(--_kcui-warn));
+}
+
+.kcui-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ConnectButton */
+
+.kcui-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* ConnectionStatus */
+
+.kcui-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* BotPicker */
+
+.kcui-picker__list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--kcui-border, var(--_kcui-border));
+  border-radius: var(--kcui-radius, var(--_kcui-radius));
+  background: var(--kcui-bg-elevated, var(--_kcui-bg-elevated));
+}
+.kcui-picker__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: calc(var(--kcui-radius, var(--_kcui-radius)) - 2px);
+  cursor: pointer;
+}
+.kcui-picker__option:hover,
+.kcui-picker__option--active {
+  background: var(--kcui-bg-hover, var(--_kcui-bg-hover));
+}
+.kcui-picker__option[aria-selected='true'] {
+  background: var(--kcui-accent-subtle, var(--_kcui-accent-subtle));
+  color: var(--kcui-text-strong, var(--_kcui-text-strong));
+  font-weight: 600;
+}
+.kcui-picker__name {
+  overflow-wrap: anywhere;
+}
+
+/* ChatView */
+
+.kcui-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.kcui-chat__log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+.kcui-chat__turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kcui-message {
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: var(--kcui-radius, var(--_kcui-radius));
+  background: var(--kcui-bg-elevated, var(--_kcui-bg-elevated));
+  border: 1px solid var(--kcui-border, var(--_kcui-border));
+}
+.kcui-message--user {
+  align-self: flex-end;
+  background: var(--kcui-accent-subtle, var(--_kcui-accent-subtle));
+}
+.kcui-message--bot {
+  align-self: flex-start;
+}
+.kcui-message__who {
+  display: block;
+  font-size: 0.8em;
+  color: var(--kcui-muted, var(--_kcui-muted));
+  margin-bottom: 2px;
+}
+.kcui-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kcui-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9em;
+  color: var(--kcui-muted, var(--_kcui-muted));
+}
+.kcui-tool__name {
+  font-family: var(--kcui-mono, var(--_kcui-mono));
+  color: var(--kcui-text, var(--_kcui-text));
+}
+.kcui-tool--failed .kcui-tool__state { color: var(--kcui-danger, var(--_kcui-danger)); }
+.kcui-tool--approval { color: var(--kcui-warn, var(--_kcui-warn)); }
+.kcui-chat__composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.kcui-input {
+  flex: 1;
+  font: inherit;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--kcui-border, var(--_kcui-border));
+  border-radius: var(--kcui-radius, var(--_kcui-radius));
+  background: var(--kcui-bg-elevated, var(--_kcui-bg-elevated));
+  color: var(--kcui-text-strong, var(--_kcui-text-strong));
+}
+
+/* ApprovalNotice */
+
+.kcui-approvals__list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--kcui-radius, var(--_kcui-radius));
+  background: var(--kcui-warn-subtle, var(--_kcui-warn-subtle));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kcui-approvals__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--kcui-text, var(--_kcui-text));
+}

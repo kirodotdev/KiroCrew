@@ -21,3 +21,13 @@ it('imports only react, @aws/kiro-crew and its own modules', () => {
   expect(found.length).toBeGreaterThan(0);
   expect(found.filter((f) => !ALLOWED.test(f.split(': ')[1]!))).toEqual([]);
 });
+it('keeps explicit shadow-host themes after the system dark-mode block', () => {
+  const css = readFileSync(join(SRC, 'styles.css'), 'utf8');
+  const mediaStart = css.indexOf('@media (prefers-color-scheme: dark)');
+  expect(mediaStart).toBeGreaterThanOrEqual(0);
+  const mediaEnd = css.indexOf('\n}', mediaStart);
+  expect(mediaEnd).toBeGreaterThan(mediaStart);
+  for (const theme of ['dark', 'light']) {
+    expect(css.indexOf(`:host([data-kcui-theme='${theme}'])`)).toBeGreaterThan(mediaEnd);
+  }
+});
