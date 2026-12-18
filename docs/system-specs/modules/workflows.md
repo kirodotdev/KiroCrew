@@ -2488,7 +2488,7 @@ call site safe without a try/except at each one.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `agent.workflow_default_width` | 16 | agents a run with no `concurrency` runs at once (its budget reservation and its warm pool), under the agent budget; clamped to 1..256. One `parallel` or `pipeline` takes at most `MAX_FANOUT_ENTRIES` (4096) entries and a run at most 1000 agents (`DEFAULT_MAX_AGENTS_PER_RUN`); past either the call raises `BudgetExceeded` |
+| `agent.workflow_default_width` | 16 | agents a run with no `concurrency` runs at once (its budget reservation and its warm pool), under the agent budget; clamped to 1..256. One `parallel` or `pipeline` takes at most `MAX_FANOUT_ENTRIES` (4096) entries (it reads one past that, never the whole input) and a run at most 1000 agents (`DEFAULT_MAX_AGENTS_PER_RUN`); past either the call raises `BudgetExceeded` |
 | `agent.workflow_run_timeout_secs` | 3600 | default wall-clock ceiling per run; clamped to 60..21600 by `clamp_run_timeout`, so it can be raised for long multi-phase investigations but never disabled |
 
 Workflow agent concurrency is **not** configurable: the gateway's runs stop at 4

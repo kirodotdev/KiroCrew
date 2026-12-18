@@ -81,3 +81,21 @@ async def test_on_a_generator_over_the_cap_is_refused(kind, runtime_fabric_on):
     res = await _run(body)
     assert not res.ok
     assert f"at most {MAX_FANOUT_ENTRIES} per call" in str(res.error)
+
+
+@pytest.mark.parametrize("kind", ["parallel", "pipeline"])
+def test_on_the_bound_reads_one_entry_past_the_cap_never_the_whole_input(kind, runtime_fabric_on):
+    """A huge or endless input is not built whole before the cap is checked."""
+    from kiro_crew.workflows import BudgetExceeded
+    from kiro_crew.workflows.runner import _refuse_oversized_fanout
+
+    pulled: list[int] = []
+
+    def entries():
+        for i in range(MAX_FANOUT_ENTRIES * 4):
+            pulled.append(i)
+            yield i
+
+    with pytest.raises(BudgetExceeded, match=f"at most {MAX_FANOUT_ENTRIES} per call"):
+        _refuse_oversized_fanout(kind, entries())
+    assert len(pulled) == MAX_FANOUT_ENTRIES + 1
