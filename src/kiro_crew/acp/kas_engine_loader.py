@@ -218,7 +218,7 @@ def _gate_rows(
 ) -> tuple[tuple[str, Callable[[], bool]], ...]:
     """Every input of :func:`defers_behind_engine_loader` is read by a row here."""
     from kiro_crew.acp.harness._common import operator_mandatory_mcps  # noqa: PLC0415
-    from kiro_crew.agent_discovery_parts.spec_fields import spec_is_toolless  # noqa: PLC0415
+    from kiro_crew.agent_discovery import spec_is_toolless  # noqa: PLC0415
 
     return (
         ("founder_is_dashboard_chat", lambda: _is_dashboard_chat(founder_session_key)),
