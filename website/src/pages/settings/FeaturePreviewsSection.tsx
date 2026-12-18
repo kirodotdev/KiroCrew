@@ -218,8 +218,8 @@ let slackV2RestartAt = 0
 /** The MCP events switch as the gateway applies it (`mcp_events_at_start`), kept the
  *  same way as Slack v2's: it is also read only at gateway start. */
 let mcpEventsAtLoad: boolean | undefined
-/** Bot messaging as this page load first saw it: the gateway starts its server at
- *  start only, so a flip from it needs a restart. */
+/** Bot messaging as the gateway runs it (`bot_messaging_at_start`), kept the same
+ *  way as Slack v2's: the gateway starts its server at start only. */
 let botMessagingAtLoad: boolean | undefined
 
 /** Tests only: forget what this page load first read, as a fresh load would. */
@@ -271,7 +271,7 @@ export function FeaturePreviewsSection() {
   // still needs a restart after a reload; the baseline is what it started with.
   const slackV2StatusQuery = useQuery({
     queryKey: ['slack-v2-at-start'],
-    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown },
+    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown },
     // Re-read on a timer too: a restart from outside this row keeps the page, and
     // the new gateway's start value replaces the baseline.
     staleTime: 30_000,
@@ -329,6 +329,12 @@ export function FeaturePreviewsSection() {
   const botMessagingSaved = usePreviewFlag(PREVIEW_BOT_MESSAGING)
   const botMessagingMissing = previewMissing(PREVIEW_BOT_MESSAGING, f => (f === PREVIEW_MCP_EVENTS ? mcpEvents : readPreviewFlag(f)))
   const botMessaging = botMessagingSaved && botMessagingMissing.length === 0
+  // The gateway's own answer, not this page's first read: a reload after an
+  // unapplied flip must still offer the restart.
+  const botMessagingAtStart = slackV2Status?.bot_messaging_at_start
+  if (typeof botMessagingAtStart === 'boolean' && slackV2StatusQuery.dataUpdatedAt > slackV2RestartAt) {
+    botMessagingAtLoad = botMessagingAtStart
+  }
   if (botMessagingAtLoad === undefined) botMessagingAtLoad = botMessaging
   const botMessagingNeedsRestart = botMessaging !== botMessagingAtLoad
   const visualRefresh = usePreviewFlag(PREVIEW_VISUAL_REFRESH)

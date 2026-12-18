@@ -108,6 +108,20 @@ describe('Feature previews: MCP events and its dependents', () => {
     expect(within(row()).getByTestId('restart-required-badge')).toBeInTheDocument()
   })
 
+  it('a reload after an unapplied Bot messaging flip still asks for a restart', async () => {
+    // Saved on, but the gateway started without it: the badge comes from the
+    // gateway's answer, not from this page's first read.
+    localStorage.setItem(PREVIEW_MCP_EVENTS, '1')
+    localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
+    serverPreviews({ mcp_events: true, bot_messaging: true })
+    vi.spyOn(api, 'status').mockResolvedValue({ slack_v2_configured: true, mcp_events_at_start: true, bot_messaging_at_start: false } as never)
+    renderSection()
+    const bm = await screen.findByRole('switch', { name: BOT_MESSAGING })
+    expect(bm).toHaveAttribute('aria-checked', 'true')
+    const row = () => bm.closest('[data-setting-row], label, div')?.parentElement ?? document.body
+    await waitFor(() => expect(within(row()).getByTestId('restart-required-badge')).toBeInTheDocument())
+  })
+
   it('a Bot messaging saved on with MCP events off reads as off and keeps its saved value', async () => {
     localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
     serverPreviews({ bot_messaging: true })
