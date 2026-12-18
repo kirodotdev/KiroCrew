@@ -40,10 +40,12 @@ function useTitle(c: Channel, bot: string | null): string {
 }
 
 /** Reactions are named, drawn with lucide glyphs (no emoji font is assumed). */
-const REACTION_ICONS: Record<string, LucideIcon> = { 'thumbs-up': ThumbsUp, eyes: Eye, tada: Sparkles, thanks: HandHeart }
+// A Map, not an object: a stored reaction named `constructor` or `__proto__`
+// must find no icon, never an inherited property.
+const REACTION_ICONS: ReadonlyMap<string, LucideIcon> = new Map<string, LucideIcon>([['thumbs-up', ThumbsUp], ['eyes', Eye], ['tada', Sparkles], ['thanks', HandHeart]])
 const QUICK_REACTIONS = ['thumbs-up', 'eyes', 'tada']
 function ReactionGlyph({ name }: { name: string }) {
-  const Icon = REACTION_ICONS[name]
+  const Icon = REACTION_ICONS.get(name)
   // A name with no glyph shows as its name, never as another reaction.
   if (!Icon) return <span className="text-[11px]" data-testid="bot-messaging-reaction-name">:{name}:</span>
   return <Icon className="lucide-inline" aria-hidden="true" />

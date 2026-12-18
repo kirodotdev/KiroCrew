@@ -315,6 +315,16 @@ describe('Bot messaging channel pane', () => {
     expect(status).not.toHaveTextContent('0 ms')
   })
 
+  it('a reaction named after an object property shows as its name, not a crash', async () => {
+    // JSON.parse keeps "__proto__" as an own key, as a response body would.
+    const reacts = JSON.parse('{"constructor": ["momo"], "__proto__": ["momo"]}') as Msg['reacts']
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg(reacts)])
+    renderPane()
+    await screen.findByText('hi')
+    const names = (await screen.findAllByTestId('bot-messaging-reaction-name')).map(n => n.textContent)
+    expect(names).toContain(':constructor:')
+  })
+
   it('a membership line is worded on the page from what happened', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 3, by: 'system', ts: 1, text: '', reacts: {}, system: true, event: { type: 'member.added', member: 'momo', by: 'owner' } },
