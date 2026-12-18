@@ -3,12 +3,14 @@
  * The Dashboard tab's Refresh bar: hidden for a page with no refresh scripts,
  * each script's age shown, and the button held after a press.
  */
+import type React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
 import DashboardRefreshBar from '../pages/members/DashboardRefreshBar'
+import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 
 const source = (type: string, extra: Record<string, unknown> = {}) => ({
   type, every_min: 10, at: null, stale_after: null, failed_at: null, last_error: null, ...extra,
@@ -78,6 +80,21 @@ describe('DashboardRefreshBar', () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j 1' })], wait_s: 0 })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     expect(await screen.findByTestId('dashboard-refresh-turn-on')).toHaveAttribute('href', '/schedule?job=j%201')
+  })
+
+  it('asks the page for unsaved drafts before opening Schedule', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j1' })], wait_s: 0 })
+    const guard = vi.fn(() => false) // a draft is on screen and the owner keeps it
+    function Guarded({ children }: { children: React.ReactNode }) {
+      useRegisterNavigationLeaveGuard(guard)
+      return <>{children}</>
+    }
+    renderWithProviders(
+      <NavigationLeaveGuardProvider><Guarded><DashboardRefreshBar slug="ada" member="Ada" /></Guarded></NavigationLeaveGuardProvider>,
+    )
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-turn-on'))
+    expect(guard).toHaveBeenCalled()
+    expect(screen.getByTestId('dashboard-refresh-bar')).toBeInTheDocument() // still here
   })
 
   it('puts each notice on its own row, apart from the Refresh button', async () => {

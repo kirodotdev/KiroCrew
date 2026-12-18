@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
@@ -34,6 +35,15 @@ function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: str
 export default function DashboardRefreshBar({ slug, member }: { slug: string; member: string }) {
   const { t } = useTranslation()
   const { owner } = useViewerIsNotOwner()
+  const navigate = useNavigate()
+  // The Members page can hold unsaved drafts (the Profile card beside this tab): a
+  // same-tab open of Schedule asks it first. A new-tab open leaves it as it is.
+  const leave = useGuardedLeave()
+  const openSchedule = (event: ReactMouseEvent<HTMLAnchorElement>, to: string) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    leave(() => navigate(to), to)
+  }
   const queryClient = useQueryClient()
   // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
   const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
@@ -97,7 +107,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           {sourceLine(source, owner, t)}
           {/* The owner turns an off script on right from its row. */}
           {owner && source.off && source.job && (
-            <>{' '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
+            <>{' '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} onClick={(event) => openSchedule(event, `/schedule?job=${encodeURIComponent(source.job ?? '')}`)} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
           )}
         </span>
       ))}
