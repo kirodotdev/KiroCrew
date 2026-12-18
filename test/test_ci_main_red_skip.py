@@ -564,6 +564,9 @@ def test_the_step_writes_the_plan_for_a_bot_issue(
 ) -> None:
     monkeypatch.setattr(SKIP, "fetch_open_issues", lambda *_a: [issue(THREE)])
     monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
+    # The open read only. A pull request's CI runs this file on a merge commit,
+    # whose first parent would start a closed read this test does not fake.
+    monkeypatch.setattr(SKIP, "tested_base", lambda: None)
     SKIP.cmd_decide(decide_env(tmp_path))
     out = (tmp_path / "out").read_text()
     assert out.startswith("main_red_skip=") and out.endswith("\n") and out.count("\n") == 1
@@ -650,6 +653,8 @@ class FakeApi:
         )
         monkeypatch.setattr(SKIP, "fetch_open_issues", wired)
         monkeypatch.setattr(SKIP, "changed_paths", lambda _sha: set())
+        # These answers script the open read only: no merge commit, no closed read.
+        monkeypatch.setattr(SKIP, "tested_base", lambda: None)
         assert SKIP.cmd_decide(decide_env(tmp_path, GH_TOKEN=TOKEN)) == 0
         out = (tmp_path / "out").read_text(encoding="utf-8")
         assert out.startswith("main_red_skip=") and out.count("\n") == 1
