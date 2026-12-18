@@ -97,10 +97,12 @@ export function ChannelRow({ c, bot, active, onOpen }: { c: Channel; bot: string
 
 function MessageText({ text }: { text: string }) {
   const { users } = useBotMessagingUsers()
-  const parts = text.split(/(@[a-z0-9_-]+)/gi)
+  // The server's word edge (feed.mentions), as the picker's MENTION_QUERY: a chip
+  // only where the Bot hears it, never for `ping@momo` or `x@momo.dev`.
+  const parts = text.split(/((?<![A-Za-z0-9_@])@[a-z0-9_-]+)/gi)
   return (
     <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[14px] leading-relaxed text-text">
-      {parts.map((p, i) => (p.startsWith('@') && users[p.slice(1).toLowerCase()]
+      {parts.map((p, i) => (i % 2 === 1 && users[p.slice(1).toLowerCase()]
         ? <span key={i} className="rounded px-0.5 bg-accent-subtle text-accent font-medium" data-testid="bot-messaging-mention">{p}</span>
         : <span key={i}>{p}</span>))}
     </div>

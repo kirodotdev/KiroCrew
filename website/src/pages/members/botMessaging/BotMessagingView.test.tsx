@@ -115,6 +115,14 @@ describe('Bot messaging channel pane', () => {
     expect(await screen.findByTestId('bot-messaging-autocomplete')).toBeInTheDocument()
   })
 
+  it('the timeline marks a mention only where the server hears one', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([{ ...msg({}), text: 'ping@momo then @momo' }])
+    renderPane()
+    const chips = await screen.findAllByTestId('bot-messaging-mention')
+    expect(chips.map((c) => c.textContent)).toEqual(['@momo'])
+    expect(chips[0].previousSibling?.textContent).toBe('ping@momo then ')
+  })
+
   it('a picked mention leaves the caret right after it', async () => {
     renderPane()
     await screen.findByText('hi')
