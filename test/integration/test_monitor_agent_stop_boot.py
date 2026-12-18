@@ -18,6 +18,7 @@ import pytest
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.autonudge import get_instance, structured_monitor_binding_key_for
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
+from kiro_crew.testing.wait import async_wait_until
 
 PR_A = "https://github.com/acme/widgets/pull/101"
 PR_B = "https://github.com/acme/widgets/pull/102"
@@ -61,6 +62,11 @@ def _watch(target: str) -> dict[str, Any]:
     return {"kind": "github_pull_request", "target": target, "objective": "review_ready"}
 
 
+async def _service_started() -> None:
+    """A boot is ready once it serves HTTP; the monitor service starts after that."""
+    await async_wait_until(lambda: get_instance() is not None)
+
+
 def _monitor(slot: str) -> Any:
     svc = get_instance()
     assert svc is not None
@@ -70,6 +76,7 @@ def _monitor(slot: str) -> Any:
 @pytest.mark.asyncio
 async def test_who_stopped_decides_the_next_arm_across_a_restart(gateway_boot) -> None:
     async with gateway_boot() as gw:
+        await _service_started()
         agent_slot = (await gw.post_json("/api/chat/slots", {"memory_mode": "persistent"}))["key"]
         person_slot = (await gw.post_json("/api/chat/slots", {"memory_mode": "persistent"}))["key"]
 
@@ -97,6 +104,7 @@ async def test_who_stopped_decides_the_next_arm_across_a_restart(gateway_boot) -
         assert "retained" in await _agent(gw, agent_slot, "monitor_stop", {"reason": "done"})
 
         await gw.restart()
+        await _service_started()
 
         assert _monitor(agent_slot).monitor.stopped_reason == "agent_stop"
         assert _monitor(person_slot).monitor.stopped_reason == "user_stop"
