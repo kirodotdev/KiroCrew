@@ -241,7 +241,7 @@ class KnowledgeKiroCliSignedOut(KnowledgeHarnessUnavailable):
     no extraction. A subclass of the harness refusal so it takes the same path:
     the batch stops, the ingest job ends ``failed`` with this text and nothing is
     stored. An agent document is ingested in full when it is added again after
-    sign-in; a watched-folder file reads ``failed`` with this text until Retry.
+    sign-in; a watched-folder file reads ``failed`` with this text until a sweep reads it again.
     """
 
     code = "knowledge_kiro_cli_signed_out"
@@ -256,10 +256,10 @@ class KnowledgeKiroCliSignedOut(KnowledgeHarnessUnavailable):
             "Knowledge Library extraction needs Kiro CLI signed in when it runs on "
             "Kiro CLI. Kiro CLI is not signed in here, so nothing "
             f"was added. Run `{spawn_login_command()}` in a terminal on the gateway "
-            "host, then add the document again (a watched-folder file: press Retry "
-            "on the Knowledge page). Documents already in the library stay "
+            "host, then add the document again (a watched-folder file is read again "
+            "on its own). Documents already in the library stay "
             # Last, so a store that keeps 500 characters (a folder row's error)
-            # loses only this hint, never the command or the Retry step.
+            # loses only this hint, never the command.
             f"searchable. {HOST_TERMINAL_NOTE}",
         )
 
@@ -971,7 +971,8 @@ class AcpWorker(Worker):
                 f"({detail}); refusing to run the knowledge pool without a confirmed tool "
                 f"ban. {WRITE_BACK_CAUSE}, or remove or rename the file named here if you "
                 "added it yourself; the pool tries again after "
-                f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds"
+                f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds, and a watched-folder file is "
+                "read again on its own"
             )
         if self._backend_key and routing_for(acp_backend) is Routing.AGENT_SPEC:
             await _extraction_pick.align_spec_model(self._client, self._backend_key)

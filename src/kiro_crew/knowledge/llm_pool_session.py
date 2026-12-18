@@ -44,8 +44,8 @@ class KnowledgeKasSignedOut(_pool.KnowledgeHarnessUnavailable):
             self,
             "Knowledge Library extraction runs on Kiro Agent, and Kiro is not signed "
             f"in here, so nothing was added. {KAS_TERMINAL_SIGN_IN}, then add the "
-            "document again (a watched-folder file: press Retry on the Knowledge "
-            "page). Documents already in the library stay searchable.",
+            "document again (a watched-folder file is read again on its own). "
+            "Documents already in the library stay searchable.",
         )
 
 
@@ -66,8 +66,8 @@ class KnowledgeHostMemoryCritical(_pool.KnowledgeHarnessUnavailable):
             self,
             "Knowledge Library extraction did not start because this computer is low "
             "on memory, so nothing was added. Add the document again once memory frees "
-            "up (a watched-folder file: press Retry on the Knowledge page). Documents "
-            "already in the library stay searchable.",
+            "up (a watched-folder file is read again on its own). Documents already in "
+            "the library stay searchable.",
         )
 
 
@@ -167,7 +167,8 @@ async def _confirm_session(session: Any) -> None:
             f"{unconfirmed.code}: the background session KAS opened registered an agent "
             "that mounts a tool, a server or a grant; refusing to send document text to "
             f"it. {WRITE_BACK_CAUSE}. The knowledge pool tries again after "
-            f"{int(_pool.SPEC_REFUSAL_COOLDOWN_SECS)} seconds"
+            f"{int(_pool.SPEC_REFUSAL_COOLDOWN_SECS)} seconds, and a watched-folder file "
+            "is read again on its own"
         )
 
 
@@ -239,7 +240,7 @@ class SessionWorker(_pool.Worker):
                 f"confirmed to mount nothing on {_pool._label(self._backend)} after Kiro "
                 f"Crew's repair; refusing to send document text to it. {WRITE_BACK_CAUSE}. "
                 f"The knowledge pool tries again after {int(_pool.SPEC_REFUSAL_COOLDOWN_SECS)} "
-                "seconds"
+                "seconds, and a watched-folder file is read again on its own"
             )
 
     def _message(self, prompt: str) -> str:
