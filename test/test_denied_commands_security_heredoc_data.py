@@ -65,6 +65,16 @@ def _floor(cmd: str) -> "str | None":
         f"python3 - <<'EOF'\n# coding: utf-8 (was: coding: latin-1)\nprint('`{_CLOUD}` \u00e9')\nEOF",
         f"python3 - <<'EOF'\n# coding:\nprint('`{_CLOUD}`')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('`{_CLOUD}`')\nEOF",
+        # An editor's ``utf-8-unix`` / ``utf-8-dos`` cookie, in either spelling, is
+        # UTF-8 to CPython's tokenizer too.
+        "python3 - <<'EOF'\n# -*- coding: utf-8-unix -*-\nfrom pathlib import Path\n"
+        f"Path('docs/cloud.md').write_text('Pass `{_CLOUD}` to skip the sign-in.\\n')\nEOF",
+        f"python3 - <<'EOF'\n# -*- coding: utf-8-unix -*-\nprint('Pass `{_CLOUD}` \u2014 then reopen the page.')\nEOF",
+        f"python3 - <<'EOF'\n# -*- coding: utf-8-dos -*-\nprint('Pass `{_CLOUD}` to skip the sign-in.')\nEOF",
+        f"python3 - <<'EOF'\n# -*- coding: utf_8_unix -*-\nprint('Pass `{_CLOUD}` to skip the sign-in.')\nEOF",
+        "cd /w && python3 - <<'EOF'\n# -*- coding: utf-8-unix -*-\nfrom pathlib import Path\n"
+        f"Path('docs/cloud.md').write_text('Pass `{_CLOUD}` to skip the sign-in.\\n')\nEOF",
+        f"python3 -u - <<'EOF'\n# -*- coding: utf-8-unix -*-\nprint('Pass `{_CLOUD}` to skip the sign-in.')\nEOF",
         # A script stored by ``cat > F``, then run as ``python F``.
         "cat > /tmp/note.py <<'EOF'\nfrom pathlib import Path\n"
         f'Path("note.md").write_text("Pass `{_CLOUD}` to skip the sign-in.\\n")\nEOF\n'
@@ -163,6 +173,9 @@ def test_executed_heredoc_body_is_still_refused(cmd):
         # A codec that reads the body as the same text, as latin-1 does an ASCII one.
         "# -*- coding: latin-1 -*-\nprint('x')",
         "# coding: iso-8859-1\nprint('x')",
+        "# -*- coding: UTF_8_DOS -*-\nprint('\u00e9')",
+        "# -*- coding: latin-1-unix -*-\nprint('x')",
+        "# -*- coding: iso_latin_1 -*-\nprint('x')",
     ],
 )
 def test_python_body_is_data_accepts_inert(body):
@@ -215,6 +228,9 @@ def test_python_body_is_data_accepts_inert(body):
         "\n# coding: latin-1\nprint('\u00e9')",
         # A ``coding:`` with no name is skipped, and the next one on the line counts.
         "# coding: (now) coding: latin-1\nprint('\u00e9')",
+        # A ``latin-1-`` suffix form is latin-1 to CPython, which reads this as
+        # other text.
+        "# -*- coding: latin-1-unix -*-\nprint('\u00e9')",
         # CPython reads any ``coding:`` in a first comment line, so it refuses to run
         # this body too; it stays kept.
         "# transcoding: handled elsewhere\nx = 1",

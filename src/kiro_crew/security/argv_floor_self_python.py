@@ -138,6 +138,25 @@ def _python_declared_coding(lines: "list[str]") -> "str | None":
     return None
 
 
+def _python_normal_coding_name(name: str) -> str:
+    """*name* as CPython's tokenizer normalises a declared encoding before using it.
+
+    Its first 12 characters, lower-cased with ``_`` read as ``-``, map ``utf-8`` or a
+    ``utf-8-`` suffix form (an editor's ``utf-8-unix``) to ``utf-8``, and ``latin-1``,
+    ``iso-8859-1`` or ``iso-latin-1``, bare or with a ``-`` suffix, to
+    ``iso-8859-1``; any other name is used as written.
+    """
+    if not name.isascii():
+        return name  # CPython lower-cases ASCII only: leave the name to the lookup
+    head = name[:12].replace("_", "-").lower()
+    if head == "utf-8" or head.startswith("utf-8-"):
+        return "utf-8"
+    latin = ("latin-1", "iso-8859-1", "iso-latin-1")
+    if head in latin or head.startswith(tuple(f"{n}-" for n in latin)):
+        return "iso-8859-1"
+    return name
+
+
 def _python_declares_non_utf8(body: str) -> bool:
     """True if *body* may make Python decode it as anything but the text it is.
 
@@ -156,7 +175,8 @@ def _python_declares_non_utf8(body: str) -> bool:
             continue
         try:
             raw = io.BytesIO(body.encode("utf-8"))
-            if io.TextIOWrapper(raw, encoding=name, newline="").read() != body:
+            codec = _python_normal_coding_name(name)
+            if io.TextIOWrapper(raw, encoding=codec, newline="").read() != body:
                 return True
         except (LookupError, ValueError, TypeError):
             return True  # an unknown codec, or text it cannot decode (UnicodeError)
