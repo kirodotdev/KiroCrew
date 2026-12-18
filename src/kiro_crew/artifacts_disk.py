@@ -95,7 +95,7 @@ MAX_COMMENTS_PER_ARTIFACT = 500
 #: keeps the events in meta.json to about 75KB.
 MAX_EVENTS_PER_ARTIFACT = 500
 
-_VERSION_FILE_RE = re.compile(r"^v(\d+)\.html$")
+_VERSION_FILE_RE = re.compile(r"v([0-9]+)\.html\Z")
 
 
 def _now_iso() -> str:
