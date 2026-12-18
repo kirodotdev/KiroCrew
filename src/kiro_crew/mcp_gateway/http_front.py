@@ -915,6 +915,11 @@ class _VirtualSession:
         error = {"code": -32603, "message": f"not delivered: {why}"}
         return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
 
+    def _refuse_dropped(self, frame: dict[str, Any], why: str) -> None:
+        """Refuse *frame* to its server if it is a request, as ``PerChatSession``'s does."""
+        if (refusal := self._refusal(frame, why)) is not None and self.writer is not None:
+            _write_line(self.writer, refusal)
+
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
         if key in self.waiters:  # an id still in flight here: each call keeps its own answer
@@ -990,9 +995,7 @@ class _VirtualSession:
         takes its event first (:func:`_next_event`), and no stream reads the rest.
         """
         while not self.events.empty():
-            refusal = self._refusal(self.events.get_nowait(), "the MCP session closed")
-            if refusal is not None:
-                _write_line(writer, refusal)
+            self._refuse_dropped(self.events.get_nowait(), "the MCP session closed")
         with contextlib.suppress(Exception):
             writer.write_eof() if half else writer.close()
 
@@ -1442,7 +1445,11 @@ async def _handle_get(request: Any) -> Any:
                 break
             await response.write(b": keepalive\n\n")
             continue
-        await response.write(b"event: message\ndata: " + json.dumps(msg).encode("utf-8") + b"\n\n")
+        try:
+            await response.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
+        except (ConnectionError, asyncio.CancelledError):
+            session._refuse_dropped(msg, "its GET stream ended")  # taken, never written
+            raise
     return response
 
 

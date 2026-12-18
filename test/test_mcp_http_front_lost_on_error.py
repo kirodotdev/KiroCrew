@@ -136,6 +136,25 @@ async def test_a_forwarded_cancel_settles_the_cancelled_calls_post(daemon):
         assert _cancel(7) in daemon.got  # the server was told
 
 
+@pytest.mark.asyncio
+async def test_a_server_request_a_dead_get_could_not_write_is_refused_to_its_server(daemon):
+    async with aiohttp.ClientSession() as http:
+        headers = await _open(http, daemon)
+    server = http_front._STATE["runner"].server
+    await async_wait_until(lambda: not server.connections)
+    async with aiohttp.ClientSession() as gone:
+        resp = await gone.get(daemon.url, headers=headers)  # the old GET, now waiting
+        assert resp.status == 200
+        resp.close()
+    # Its connection is gone; its handler, which aiohttp does not cancel, still waits.
+    await async_wait_until(
+        lambda: server.connections and all(h.transport is None for h in server.connections)
+    )
+    daemon.elicit.set()  # its handler, outliving its client, takes the request
+    refused = await async_wait_until(lambda: [m for m in daemon.got if m.get("id") == "srv-1"])
+    assert len(refused) == 1 and refused[0]["error"]["code"] == -32603
+
+
 # -- a per-chat session's cancel ----------------------------------------------
 @pytest.mark.asyncio
 async def test_a_per_chat_cancel_settles_the_call_through_the_copys_own_id(
