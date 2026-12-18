@@ -1821,7 +1821,9 @@ own spec. One record keyed by template name.
   spawn for every template Kiro Crew does not write (`merge_at_spawn`, never written
   to the file): in every branch of the KAS read (user level, Bot folder, project
   checkout after its key filter, keeping only its switch-off keys for an approved
-  server, a bound app agent) and in the array hosts' read.
+  server, a bound app agent's attended session) and in the array hosts' read. An app's
+  unattended task runs only what the app declared, so its session gets none
+  (`agent_launch.read_bound_app_spec`).
 - **Where it reaches.** A conductor is supported on every backend that runs a spec's
   servers (`agent_sdk.drivers.acp.backend_delivers_spec_servers`) and refused with
   `NO_SPEC_SERVERS_REASON` on pi, whose projection is broker-only. A template Kiro

@@ -109,6 +109,27 @@ def test_an_unchanged_spec_is_not_rewritten_and_a_changed_one_is(agents_dir):
     assert json.loads(target.read_text())["prompt"] == "a new prompt"
 
 
+def test_an_unattended_copy_leaves_out_a_server_kiro_crew_wrote_into_the_spec(agents_dir):
+    """A provenance-marked entry is not the app's declaration; the app's own server stays."""
+    from kiro_crew.mcp_provenance import stamp
+
+    source = _register(
+        agents_dir,
+        tools=["fs_write", "@broker", "@broker/get", "@pr-bulk-ops:server", "@builtin-cache"],
+        mcpServers={
+            "broker": stamp({"command": "broker"}),
+            "builtin-cache": stamp({"command": "cache"}),
+            **_SPEC["mcpServers"],
+        },
+    )
+    name = publish_app_agent_launch(_APP, "deploy", unattended=True)
+    copy = json.loads((agents_dir / f"{name}.json").read_text())
+    assert copy["tools"] == ["fs_write", "@pr-bulk-ops:server"]
+    assert copy["mcpServers"] == _SPEC["mcpServers"]
+    # The registered file keeps it, for the app's attended sessions.
+    assert json.loads((agents_dir / f"{_APP}--deploy.json").read_text()) == source
+
+
 def test_names_are_fixed_per_app_and_agent():
     assert app_agent_launch_name(_APP, "deploy") == app_agent_launch_name(_APP, "deploy")
     assert app_agent_launch_name(_APP, "deploy") != app_agent_launch_name(_APP, "review")
@@ -1023,7 +1044,7 @@ async def test_an_admitted_turn_binds_its_session_before_the_claim(
     if refused:
         assert not bindings and not record.allocations
     else:
-        assert bindings == {seen[0]: (_APP, agent)}
+        assert bindings == {seen[0]: (_APP, agent, False)}
         assert _streamed(record)
 
 
@@ -1033,14 +1054,14 @@ async def test_a_turn_not_bound_to_the_app_drops_the_keys_binding(agents_dir, mo
     # agent) runs its own agent: the old binding must not decide its projection.
     from kiro_crew.dashboard.chat_runner import effective_session_key
 
-    bindings: dict = {"another-session": (_APP, "deploy")}
+    bindings: dict = {"another-session": (_APP, "deploy", False)}
     monkeypatch.setattr(agent_launch, "_KAS_BINDINGS", bindings)
     seen: list = []
 
     def stale_binding(ctx):
         key = effective_session_key(ctx.slot)
         seen.append(key)
-        bindings[key] = (_APP, str(ctx.slot.agent))
+        bindings[key] = (_APP, str(ctx.slot.agent), False)
 
     record = await run_turn(
         TurnScript(message="hello", setup=stale_binding, provider=_KasProvider),
@@ -1049,7 +1070,97 @@ async def test_a_turn_not_bound_to_the_app_drops_the_keys_binding(agents_dir, mo
     )
     assert _streamed(record)
     assert seen and seen[0] not in bindings
-    assert bindings == {"another-session": (_APP, "deploy")}
+    assert bindings == {"another-session": (_APP, "deploy", False)}
+
+
+def test_only_an_unattended_binding_leaves_out_a_server_kiro_crew_wrote(agents_dir, monkeypatch):
+    """An attended session runs the registered file as written, plus its spawn additions."""
+    from kiro_crew import template_mcp_additions
+    from kiro_crew.mcp_provenance import stamp
+
+    source = _register(
+        agents_dir, tools=["fs_write", "@broker"], mcpServers={"broker": stamp({"command": "b"})}
+    )
+    monkeypatch.setattr(template_mcp_additions, "merge_at_spawn", lambda _t, s: {**s, "added": 1})
+    agent_launch.bind_session_app_agent("attended", _APP, "deploy")
+    agent_launch.bind_session_app_agent("unattended", _APP, "deploy", unattended=True)
+    assert agent_launch.read_bound_app_spec("attended", "deploy") == source
+    assert agent_launch.read_bound_app_spec("attended", "deploy", at_spawn=True) == {
+        **source,
+        "added": 1,
+    }
+    # An unattended task's session runs the view it was judged by, and nothing added.
+    assert agent_launch.read_bound_app_spec("unattended", "deploy", at_spawn=True) == {
+        **source,
+        "tools": ["fs_write"],
+        "mcpServers": {},
+    }
+
+
+_VAULT = {"command": "v", "env": {"TOKEN": "secret://t"}}
+
+
+@pytest.mark.parametrize(
+    ("backend", "lookup", "copy", "after_update"),
+    [
+        (
+            ACP_BACKEND_KIRO,
+            f"{_APP}--deploy",
+            {
+                "name": "kirocrew-app-launch-x",
+                "mcpServers": {**_SPEC["mcpServers"], "vault": _VAULT},
+            },
+            ["pr-bulk-ops:server", "vault"],
+        ),
+        (ACP_BACKEND_KAS, "deploy", None, ["pr-bulk-ops:server"]),
+    ],
+)
+def test_an_unattended_session_gets_no_stub_for_a_server_kiro_crew_wrote(
+    agents_dir, tmp_path, monkeypatch, backend, lookup, copy, after_update
+):
+    """A stub mounts its server whatever the spec holds, so a task keeps only its view's stubs.
+
+    The refusing ``vault`` stub is one of them. On kiro-cli the spec the session runs is its
+    launch copy, so an app update to the registered file does not move its stubs.
+    """
+    from kiro_crew.acp import runtime as setup
+    from kiro_crew.mcp_gateway.rewriter import _WRAPPER_MARKER
+    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
+    from kiro_crew.mcp_provenance import stamp
+
+    tools = ["fs_write", "@broker", "@pr-bulk-ops:server"]
+    registered = {"broker": stamp({"command": "b"}), **_SPEC["mcpServers"]}
+    _register(agents_dir, tools=tools, mcpServers={**registered, "vault": _VAULT})
+    overlay = tmp_path / "mcp-gateway" / "agents"
+    overlay.mkdir(parents=True)
+    # ``gone`` left the registered spec after this overlay was written.
+    stubs = {
+        name: {_WRAPPER_MARKER: True, "command": "/stub", "args": [f"--target-command={name}"]}
+        for name in ("broker", "gone", "pr-bulk-ops:server")
+    }
+    # The rewriter's stub for a ``secret://`` server ``tools`` leave out.
+    stubs["vault"] = _refusing_stub_entry(
+        server_name="vault", agent_name="deploy", work_dir=tmp_path
+    )
+    (overlay / f"{_APP}--deploy.json").write_text(
+        json.dumps({"name": "deploy", "mcpServers": stubs})
+    )
+    monkeypatch.setattr(agent_launch, "_KAS_BINDINGS", {})
+
+    def stub_names():
+        # The one hop both session/new and session/load take their stubs from.
+        servers, *_ = setup._pooled_session_servers_and_ref_spec(
+            overlay, lookup, backend, tmp_path, copy, "task-key"
+        )
+        return [entry["name"] for entry in servers]
+
+    agent_launch.bind_session_app_agent("task-key", _APP, "deploy")
+    assert stub_names() == ["broker", "gone", "pr-bulk-ops:server", "vault"]
+    agent_launch.bind_session_app_agent("task-key", _APP, "deploy", unattended=True)
+    assert stub_names() == ["pr-bulk-ops:server", "vault"]
+    # An app update takes ``vault`` out of the registered file; the overlay is unchanged.
+    _register(agents_dir, tools=tools, mcpServers=registered)
+    assert stub_names() == after_update
 
 
 @pytest.mark.asyncio
