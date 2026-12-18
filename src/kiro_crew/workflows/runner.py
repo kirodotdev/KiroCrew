@@ -576,6 +576,11 @@ class _RunContext:
             raise TypeError(
                 f"{type(self).__qualname__}.agent() got an unexpected keyword argument 'mcp_servers'"
             )
+        if mcp_servers is not None:  # on only; parsed before the call starts
+            from kiro_crew.worker_mcp_selection import parse
+
+            # A string is refused invalid_field_type, never read as its letters.
+            mcp_servers = list(parse(mcp_servers) or ())
         # B6 cap + A4 ceiling are checked BEFORE the call so a script cannot run
         # past either limit. would_exceed lets us stop at the boundary cleanly.
         # Taken before the first await, so calls that start together in one
@@ -638,11 +643,8 @@ class _RunContext:
             opts["backend"] = backend
         # The MCP servers the step carries (``automated_mcp_scope``): only an
         # asking call names them.
-        if runtime_fabric_on() and mcp_servers is not None:
-            from kiro_crew.worker_mcp_selection import parse
-
-            # A string is refused invalid_field_type, never read as its letters.
-            opts["mcp_servers"] = list(parse(mcp_servers) or ())
+        if mcp_servers is not None:
+            opts["mcp_servers"] = mcp_servers
         # Same rule for memory: only an asking call names it.
         if memory is True:
             opts["memory"] = True
