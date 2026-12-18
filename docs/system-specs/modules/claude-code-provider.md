@@ -413,6 +413,18 @@ In the flag:
   `test_project_rules_past_the_budget_keep_the_project_file_in_once_refused`,
   `test_an_oversized_unowned_file_that_grants_is_left_out_with_the_tools_kept` and
   `TestStdinSettingsRefusal`.
+- A session below a repository root whose `settings.local.json` the folder's settings
+  hold leaves out carries Crew's own seed inline, its credential-path and
+  write-protected asks with it, which can take the envelope past the budget with no
+  long project file at all. Those go whole over stdin, every rule kept, and are never
+  shortened to fit, so behind a launcher that adds its own `--settings` that start is
+  refused and not retried. The envelope records, on its finished settings just before
+  their delivery is named, whether they would fit without Crew's own file asks
+  (`_claude_own_asks_past_budget`, `_note_own_asks_past_budget`); when they would,
+  the refusal's message names Crew's credential and write-protected file rules and
+  asks for a claude that adds
+  no `--settings`, instead of pointing at the folder's rules. Pinned by
+  `TestHeldRootSeedPastTheBudget`.
 - A start that Claude Code refuses with that `--initialize-fields=settings` message is
   named as that refusal (`client_turn_control.startup_failure_hint`), not as an adapter
   release outside the tested range, whatever release answered the handshake. Pinned by

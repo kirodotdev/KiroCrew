@@ -13,7 +13,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_project_asks``,
-``_claude_inline_settings``, ``_claude_local_memory_held``, ``_claude_local_settings_excluded``,
+``_claude_inline_settings``, ``_claude_local_memory_held``,
+``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
 ``_claude_sent_settings_over_stdin``, ``_claude_side_read_denies``, ``_claude_start_response``,
@@ -40,7 +41,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
@@ -54,6 +55,7 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _carry_own_file_asks,
     _claude_root_pattern,
     _fit_inline_own_file_asks,
+    _note_own_asks_past_budget,
     _own_claude_file_asks,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -373,6 +375,22 @@ def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
 
     hold = project_settings_hold(client._work_dir, local_is_crews=False)
     return _fits_credential_ask_argv_budget(carry_held_rules(None, hold))
+
+
+def _side_chat_settings(settings: Any, read_denies: Iterable[str]) -> dict[str, Any]:
+    """A copy of *settings* with a Side Chat's read ask rules, deny rules and hooks off."""
+    side_settings = dict(settings or {})
+    side_permissions = dict(side_settings.get("permissions") or {})
+    ask = list(side_permissions.get("ask") or [])
+    ask.extend(rule for rule in _CLAUDE_SIDE_READ_ONLY_ASK_RULES if rule not in ask)
+    side_permissions["ask"] = ask
+    deny = list(side_permissions.get("deny") or [])
+    carried = set(deny)
+    deny.extend(rule for rule in read_denies if rule not in carried)
+    side_permissions["deny"] = deny
+    side_settings["permissions"] = side_permissions
+    side_settings["disableAllHooks"] = True
+    return side_settings
 
 
 def _log_credential_asks_over_argv_budget() -> None:
@@ -1132,9 +1150,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     """
     # Cleared first: an envelope that raises below is never sent.
     self._claude_project_memory_loaded = False
+    self._claude_own_asks_past_budget = False
     self._claude_local_memory_held = None
     options: dict[str, Any] = {}
     shipped_hold: Any = None
+    held_seed_hold: Any = None
     excluded = getattr(self, "_claude_local_settings_excluded", False) or getattr(
         self, "_session_mcp_excludes_local", False
     )
@@ -1174,6 +1194,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules
 
             options["settings"] = carry_held_rules(options.get("settings"), hold)
+        if isinstance(seed, dict) and seed:
+            held_seed_hold = hold
     held_project = getattr(self, "_claude_held_project_servers", ())
     if held_project:
         carried_settings = dict(options.get("settings") or {})
@@ -1321,24 +1343,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["tools"] = list(CLAUDE_READ_ONLY_BUILTINS)
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
-        side_settings = dict(options.get("settings") or {})
-        side_permissions = dict(side_settings.get("permissions") or {})
-        ask = list(side_permissions.get("ask") or [])
-        ask.extend(rule for rule in _CLAUDE_SIDE_READ_ONLY_ASK_RULES if rule not in ask)
-        side_permissions["ask"] = ask
         read_denies = getattr(self, "_claude_side_read_denies", ())
         if not read_denies:
             raise AcpError(
                 "a claude Side Chat session has no sensitive-path deny rules to "
                 "carry, so it was not started"
             )
-        deny = list(side_permissions.get("deny") or [])
-        carried = set(deny)
-        deny.extend(rule for rule in read_denies if rule not in carried)
-        side_permissions["deny"] = deny
-        side_settings["permissions"] = side_permissions
-        side_settings["disableAllHooks"] = True
-        options["settings"] = side_settings
+        options["settings"] = _side_chat_settings(options.get("settings"), read_denies)
     if self.memory_mode != "persistent" or not getattr(self, "_include_memory", True):
         # Claude Code's auto-memory reads the project's MEMORY.md into the
         # session and writes memory files with no permission request. The
@@ -1367,6 +1378,16 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_claude_keeps_commands_in_own_sandbox", True
     ):
         options["settings"] = {**options["settings"], "sandbox": {"enabled": False}}
+    if held_seed_hold is not None:
+        # Measured on the finished settings: every rule and key added above
+        # lengthens what the delivery below chooses between argv and stdin for.
+        _note_own_asks_past_budget(
+            self,
+            options["settings"],
+            held_seed_hold,
+            fits=_fits_credential_ask_argv_budget,
+            log_credential_over=_log_credential_asks_over_argv_budget,
+        )
     # Recorded with the envelope: a refused start retries in the flag only when this
     # start sent its settings over stdin (client_claude_mode_seams).
     self._claude_sent_settings_over_stdin = _claude_settings_over_stdin(self)
