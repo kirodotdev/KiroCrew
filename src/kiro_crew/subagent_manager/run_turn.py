@@ -1261,6 +1261,7 @@ async def _run_inner_impl(
     _fused_names = _harness is not None and (
         capabilities_for(_harness).names_crew_tools_by_fused_name
     )
+    _harness_servers = lambda: _session.harness_servers(client, _fused_names)  # noqa: E731
 
     from kiro_crew.context_management import cap_streaming_text
     from kiro_crew.security import StreamRedactor
@@ -1502,9 +1503,7 @@ async def _run_inner_impl(
             # increment is parent-scoped.
             info.last_tool = event.title or ""
             info.last_tool_call_id = event.tool_call_id or ""
-            self._manager._note_tool_dispatch(
-                info, event, _harness, _session.harness_servers(client, _fused_names)
-            )
+            self._manager._note_tool_dispatch(info, event, _harness, _harness_servers())
             _card.note_call(event)
             # Persist turn state for orphan recovery diagnostics. Off-loop
             # and drained on cancellation via _write_state_off_loop — the
@@ -1619,9 +1618,7 @@ async def _run_inner_impl(
             info.last_tool = event.title or info.last_tool
             if event.title:
                 info.last_tool_call_id = event.tool_call_id or ""
-            self._manager._note_tool_dispatch(
-                info, event, _harness, _session.harness_servers(client, _fused_names)
-            )
+            self._manager._note_tool_dispatch(info, event, _harness, _harness_servers())
             _card.note_call(event)
             await self._manager._fire_event(
                 "subagent_tool",
