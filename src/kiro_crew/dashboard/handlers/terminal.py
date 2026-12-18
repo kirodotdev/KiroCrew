@@ -1062,9 +1062,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 source="dashboard",
                 resources=f"session={session_id},closed_while_opening=1",
             )
-            if not ws.closed:
-                await ws.close()
+            # The shell ends first, so a slow close handshake cannot keep it
+            # running outside the registry.
             await _kill_session(sess)
+            await _close_terminal_ws_bounded(ws)
         return ws
 
     # A switch-off applied while this open awaited skipped its reservation: read the
