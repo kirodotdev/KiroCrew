@@ -95,7 +95,7 @@ def launch_wire(record: Any, work_dir: str, scope_owner: str) -> dict[str, Any]:
     function, so the copy carries the name a launcher-started server carries.
     """
     from kiro_crew.agent_sdk.kas_mcp_sessions import session_scope
-    from kiro_crew.mcp_gateway.hashing import hash_effective_env
+    from kiro_crew.mcp_gateway.hashing import hash_declared_env
 
     agent_env = getattr(record, "agent_env", None) or {}
     wrap = {
@@ -112,7 +112,8 @@ def launch_wire(record: Any, work_dir: str, scope_owner: str) -> dict[str, Any]:
         "scope_owner": str(scope_owner),
         "slice": str(getattr(record, "scope_slice", "") or ""),
         "session_scope": session_scope(scope_owner),
-        AGENT_ENV_FIELD: hash_effective_env(agent_env) if agent_env else "",
+        # Secret values too: a list made under one credential answers no other chat.
+        AGENT_ENV_FIELD: hash_declared_env(agent_env) if agent_env else "",
     }
 
 

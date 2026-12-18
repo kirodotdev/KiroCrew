@@ -630,13 +630,12 @@ def _per_chat_keys(name: str, register: dict[str, Any], launch: Any) -> tuple[st
     identity = hazards.launch_identity(
         key.command_args_hash, key.effective_env_hash, key.binary_version
     )
+    agent = str(register.get("agent_name") or "")  # its declared env, secrets included
     return (
-        per_chat_copy.copy_key(
-            launch.scope_owner, name, identity, launch, str(register.get("agent_name") or "")
-        ),
+        per_chat_copy.copy_key(launch.scope_owner, name, identity, launch, agent),
         per_chat_record.record_key(
             name,
-            f"{identity}:{launch.agent_env_digest}" if launch.agent_env_digest else identity,
+            f"{identity}:{launch.agent_env_digest}:{agent}",
             launch.work_dir,
             f"{launch.wrap_kwargs['mode']}:{launch.wrapped_by_crew}",
         ),
