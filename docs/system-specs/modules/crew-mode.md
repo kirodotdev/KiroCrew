@@ -3313,9 +3313,22 @@ its `tools` fold. A session with no report (no item, or an item with no summary 
 status) carries `task` and `task_at`: up to four lines of the newest message the Bot (the root, or the
 worker's own dispatcher on a live row) sent it: a `[sent by session <key> via
 session_send|create|broadcast]` row with no human-turn marker, markdown
-stripped, redacted, then cut to 400 characters, with the row's time, shown as "Last
-task given". A loaded window is read first; a window still pending after a restart, a
-window with no such row left, and a closed session read the bounded saved transcript
+stripped, redacted, then cut to 400 characters, shown as "Last task given". A direct
+send shows the row's time. The recap omits the time for a task delivered after a hold
+or a queue. A restored queue entry counts only if its relay names the sender in the
+message header. If the opener is recovered before its transcript row was saved, its
+copy keeps the recap's exclusion and delay verdicts, never the sender or authority
+marks used to decide them. A new fork records the id of its last copied row. The
+recap skips the copied prefix. A fork with a recorded head or tail direction can also prove a copy by
+finding the row id in the named parent's bounded transcript. Keeping a fork carries
+its existing marker only if it identifies exactly one kept row. A kept chat never
+reads its temporary source. If its marker is absent or cannot be found, it shows the
+newest task as an ordinary chat would. An older copy with neither a direction nor a
+marker does the same. If the parent of a directed fork cannot be read or its bounded
+read does not contain the row, the worker's task remains visible. The parent lookup
+uses only current page indexes already in memory; it does not build one under lock.
+A loaded window is read first. A window still pending after a
+restart, a window with no such row left, and a closed session read the bounded saved transcript
 (`crew_workers._closed_rows`) (`2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md`).
 It says "No report yet" only when the Bot never sent one; open
 approvals and questions still show. The work item is looked up on the root's ledger
