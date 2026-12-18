@@ -502,3 +502,29 @@ async def test_the_feed_tells_a_failed_steer_from_an_engine_that_takes_none(stee
     texts = [c.args[1]["text"] for c in state.broadcast_ws.call_args_list]
     assert texts and feed in texts[0], texts
     assert "takes no mid-turn note" not in texts[0]
+
+
+def test_a_credential_in_the_hook_name_is_redacted_in_the_note() -> None:
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    secret = github_classic()
+    text, _ = chat_runner._hook_note_text([(f"lint {secret}", _NOTE)])
+    assert _NOTE in text
+    assert secret not in text
+
+
+@pytest.mark.asyncio
+async def test_a_note_cut_at_the_stream_cap_is_reported_not_dropped(tmp_path) -> None:
+    from kiro_crew.hooks import _HOOK_TRUNCATION_MARKER
+
+    clipped = (
+        '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "'
+        + "lint " * 50
+        + _HOOK_TRUNCATION_MARKER
+    ).strip()
+    assert chat_runner._pre_tool_hook_note(clipped) == ""
+    _, client, _ = await _run(tmp_path, _result("lint-report", 0, clipped))
+    client.approve_tool.assert_called_once()
+    (steer,) = _hook_notes_steered(client)
+    assert "'lint-report'" in steer.args[0]
+    assert "was cut, so the note could not be read" in steer.args[0]

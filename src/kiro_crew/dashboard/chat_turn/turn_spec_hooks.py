@@ -106,7 +106,11 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
-    from kiro_crew.dashboard.chat_turn.pre_tool_gate import _pre_tool_hook_note
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
+        _CUT_HOOK_NOTE,
+        _pre_tool_hook_note,
+        _pre_tool_hook_note_cut,
+    )
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -1222,6 +1226,9 @@ async def _fire(
             if r.exit_code == 0 and r.stdout:
                 if event == HOOK_EVENT_PRE_TOOL_USE:
                     note = _pre_tool_hook_note(r.stdout)
+                    if not note and _pre_tool_hook_note_cut(r.stdout):
+                        # Cut at the stream cap: say so rather than drop it.
+                        note = _CUT_HOOK_NOTE
                     if note:
                         notes.append((r.hook_name, note))
                 injected.append(r.stdout)
