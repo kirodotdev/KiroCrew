@@ -14,7 +14,6 @@
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
  1 apps/manager_builtins.py
- 2 apps/manifest.py
  1 apps/official_catalog.py
  2 apps/registry_pipeline/caches.py
  1 apps/registry_pipeline/indexes.py
