@@ -33,11 +33,13 @@ def _call(req_id, name: str, blob: str = "") -> dict:
 
 @pytest.fixture
 def f():
+    before = mcp_shared_wire._read_message
     fabric = fab.LoopFabric(
         "t", step_workers=None, pending_wait_max_secs=None, offload_calls=True, deferred={}
     )
     yield fabric
     fabric.shutdown()  # gives the wire reader back
+    assert mcp_shared_wire._read_message is before, "a test left its reader in the wire"
 
 
 def _read(fabric, frame) -> dict:
@@ -89,10 +91,11 @@ def test_taking_the_size_reads_the_frame_once_and_the_cap_reads_no_payload(f, mo
     line = json.dumps(_call(1, "t", "x" * (16 * MIB)))
     reads = []
     real = f._read
-    monkeypatch.setattr(f, "_read", lambda stdin: reads.append(1) or real(stdin))
-    monkeypatch.setattr(json, "dumps", lambda *a, **k: pytest.fail("the frame was re-encoded"))
     stdin = types.SimpleNamespace(buffer=io.BytesIO((line + "\n").encode()))
-    msg = f._sized_read(stdin)
+    with monkeypatch.context() as spy:  # undone before ``f`` gives its reader back
+        spy.setattr(f, "_read", lambda stdin: reads.append(1) or real(stdin))
+        spy.setattr(json, "dumps", lambda *a, **k: pytest.fail("the frame was re-encoded"))
+        msg = f._sized_read(stdin)
     assert reads == [1]
     assert msg[fab.WIRE_BYTES] == len(line) + 1
     req = {"jsonrpc": "2.0", "id": 2, "params": _NoWalk(), fab.WIRE_BYTES: len(line) + 1}
@@ -273,6 +276,12 @@ def _held_loop(monkeypatch, request, fabric: bool, **loop_kwargs):
     return harness, started, release
 
 
+def _done(harness, req_id, name: str) -> None:
+    """*req_id* was answered with its tool's own text, not a tool error turned into text."""
+    result = next(r[1] for r in harness.responses if r[0] == req_id)
+    assert [c["text"] for c in result["content"]] == [f"done:{name}"], result
+
+
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
 def test_the_pending_queue_refuses_past_the_bytes_only_with_it_on(monkeypatch, request, fabric):
     harness, started, release = _held_loop(monkeypatch, request, fabric)
@@ -296,7 +305,7 @@ def test_the_pending_queue_refuses_past_the_bytes_only_with_it_on(monkeypatch, r
             assert _outcomes(harness, "rejected_busy") == ["3"]
         release.set()
         harness.wait_for(lambda: {1, 4} <= {r[0] for r in harness.responses})
-        assert _error(harness, 1) is None
+        _done(harness, 1, "slow")
         assert 2 not in {r[0] for r in harness.responses}
     finally:
         release.set()
@@ -318,7 +327,7 @@ def test_the_parked_table_refuses_past_the_bytes_and_frees_them(monkeypatch, req
         assert _outcomes(harness, "failed") == ["2"]
         release.set()
         harness.wait_for(lambda: any(r[0] == 1 for r in harness.responses))
-        assert _error(harness, 1) is None
+        _done(harness, 1, "slow")
         harness.send(_call(3, "c", "x" * 600))  # call 1's bytes are free again
         harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
         assert _error(harness, 3) is None
@@ -361,9 +370,9 @@ _SPELLED = [
 def test_a_size_the_client_spelled_counts_as_a_bounded_int(f, spelled, counted):
     """A frame the reader never sized (one carried from before the loop) keeps the
     client's own value under the key: every read takes only a real int, 0 up to a frame."""
+    assert f.pending_max({"id": 2, fab.WIRE_BYTES: spelled}) == fab.FABRIC_PENDING_CALLS_MAX
     f.note_pending({"id": 1, fab.WIRE_BYTES: spelled})
     assert f.pending_total == counted
-    assert f.pending_max({"id": 2, fab.WIRE_BYTES: spelled}) == fab.FABRIC_PENDING_CALLS_MAX
     boxed = f.wrap_call(lambda _n, _a: "x")("t", {fab.WIRE_BYTES: spelled})
     assert boxed.held_bytes == counted
 
@@ -389,10 +398,14 @@ def _spelled_call(req_id, name: str, spelled) -> dict:
 def test_a_carried_frame_cannot_spell_its_size(monkeypatch, request, spelled):
     """A string must not end the backend; a negative size must not open room under the bound."""
     _carried(monkeypatch, _spelled_call(1, "slow", spelled))
+    sized, real = [], fab.LoopFabric.parked_max
+    # The loop thread parks a call, then reads the next frame: a call it sized is parked.
+    monkeypatch.setattr(fab.LoopFabric, "parked_max", lambda s, b: sized.append(1) or real(s, b))
     harness, started, release = _held_loop(monkeypatch, request, True, offload_calls=True)
     try:
         assert started.wait(30.0)
         harness.send(_call(2, "slow", "x" * 600))  # fits: call 1 counts 0
+        harness.wait_for(lambda: len(sized) == 2)  # call 2 is parked
         harness.send(_call(3, "b", "x" * 600))  # past the bytes: the full-table refusal
         harness.wait_for(lambda: any(r[0] == 3 for r in harness.responses))
         assert _error(harness, 3) == {
@@ -401,7 +414,8 @@ def test_a_carried_frame_cannot_spell_its_size(monkeypatch, request, spelled):
         }
         release.set()
         harness.wait_for(lambda: {1, 2} <= {r[0] for r in harness.responses})
-        assert _error(harness, 1) is None and _error(harness, 2) is None
+        _done(harness, 1, "slow")
+        _done(harness, 2, "slow")
     finally:
         release.set()
         harness.close()
