@@ -217,15 +217,18 @@ async def test_a_raise_out_of_the_answer_keeps_the_grant_and_says_so(recs, monke
 
 
 @pytest.mark.asyncio
-async def test_an_answered_retry_writes_nothing(recs):
+async def test_an_answered_retry_writes_nothing(recs, monkeypatch):
+    """A repeat of names already held writes no decide and no ``ok`` audit row."""
     item_id = _asked()
     await _grant({"item_id": item_id, "servers": ["slack"]})
     decision = wl.read_work_item(CONDUCTOR, item_id).decision
+    rows = _audits(monkeypatch)
 
     status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
 
     assert status == 200 and body["servers_added"] == [], body
     assert wl.read_work_item(CONDUCTOR, item_id).decision == decision
+    assert _ok_rows(rows) == [], rows
 
 
 def _refuse_write(*a: Any, **k: Any) -> Any:
