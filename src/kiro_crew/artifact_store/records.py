@@ -223,7 +223,10 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         raise ValueError(f"meta.json version is not a finite number: {path}") from exc
     return Artifact(
         slug=str(slug),
-        name=str(raw.get("name", slug)),
+        # A null name (an edit outside the store) reads as the slug, like an absent
+        # one, never as the word None. created_at, updated_at, description and
+        # session_key keep str(): the guards, the sweep and the session scope compare them.
+        name=str(slug) if raw.get("name") is None else str(raw["name"]),
         kind=str(raw.get("kind", "widget")),
         kind_auto=bool(raw.get("kind_auto", False)),
         source=str(raw.get("source", "chat")),
