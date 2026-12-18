@@ -102,6 +102,7 @@ _ENSURE_BUDGET_SECS = 600
 _PID_RECHECK_SECS = 5.0
 #: The connections the listener holds at once where no descriptor limit can be read.
 _MIN_CONNECTIONS = 1024
+_ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
 #: own, ``Authorization``, ``mcp-session-id``, ``mcp-protocol-version``, ``mcp-method``,
@@ -919,6 +920,8 @@ class _VirtualSession:
 
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
+        if key in self.waiters:  # an id still in flight here: each call keeps its own answer
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(_ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.waiters[key] = future
         try:
@@ -1489,7 +1492,9 @@ def _cap_connections(server: Any) -> None:
     def connection_made(handler: Any, transport: Any) -> None:
         made(handler, transport)
         if len(server._connections) > cap:
-            logger.warning("http MCP endpoint at its cap of %d connections; closing one", cap)
+            if time.monotonic() - _STATE.get("cap_warned", -60.0) >= 60:  # one a minute
+                _STATE["cap_warned"] = time.monotonic()
+                logger.warning("http MCP cap of %d connections: refused; raise ulimit -n", cap)
             transport.close()
 
     server.connection_made = connection_made

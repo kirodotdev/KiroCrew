@@ -1,0 +1,70 @@
+"""Two calls with one JSON-RPC id on one virtual session (a client retry while the first
+is held): the second is refused at once, the first keeps its own answer, which arrives
+through the session's real reader (``_pump``), and ``close()`` fails every waiter."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from kiro_crew.mcp_gateway import http_front
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+
+def _session() -> tuple[http_front._VirtualSession, asyncio.StreamReader, list]:
+    grant = SimpleNamespace(
+        caller=None, pid=UNALLOCATABLE_PID, stub_session_token="t", pid_start_id=None, sessions={}
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    written: list = []
+
+    async def _write(frame):
+        written.append(frame)
+
+    session._write = _write  # type: ignore[method-assign]
+    reader = asyncio.StreamReader()
+    session.tasks.append(asyncio.ensure_future(session._pump(reader)))
+    return session, reader, written
+
+
+def _call(req_id) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {}}
+
+
+def _answer(reader: asyncio.StreamReader, req_id, tag: str) -> None:
+    reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"tag": tag}}).encode())
+    reader.feed_data(b"\n")
+
+
+@pytest.mark.asyncio
+async def test_a_reused_live_id_is_refused_and_the_first_call_keeps_its_answer():
+    session, reader, written = _session()
+    first = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)  # one loop pass: the first call's waiter is stored
+    refused = await session.request(_call(7))
+    assert refused["id"] == 7 and refused["error"]["code"] == -32600
+    assert len(written) == 1  # the refused call never reached the server
+    _answer(reader, 7, "first")
+    assert (await first)["result"] == {"tag": "first"}
+    assert session.waiters == {} and session.events.empty()
+    again = asyncio.ensure_future(session.request(_call(7)))  # free again once answered
+    await asyncio.sleep(0)
+    _answer(reader, 7, "again")
+    assert (await again)["result"] == {"tag": "again"}
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_close_fails_every_waiter():
+    session, _reader, _written = _session()
+    calls = [asyncio.ensure_future(session.request(_call(i))) for i in (1, 2)]
+    await asyncio.sleep(0)
+    refused = await session.request(_call(1))
+    assert "error" in refused
+    session.close()
+    for call in calls:
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(call, timeout=5)

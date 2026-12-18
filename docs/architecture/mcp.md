@@ -3049,7 +3049,12 @@ can be read; a small limit gives half of it, never below 1;
 `http_front._connection_cap`). It counts connections, not the socketpair (2 descriptors)
 each virtual session keeps, so gatewayd can run out of descriptors before the cap: a chat
 of N servers holds about 3N + 1.5 descriptors, so at 65,536 that is about 2,299 chats of 9
-servers (8,738 of 2), and at 10,240 / 4,096 / 1,024 about 359 / 143 / 35 of 9. It runs on
+servers (8,738 of 2), and at 10,240 / 4,096 / 1,024 about 359 / 143 / 35 of 9. With the
+switch on gatewayd asks for a soft limit of 65,536 for itself at its front start, capped
+at the hard limit (`gatewayd_fabric.start_front`): the gateway and its other children
+keep main's 10,240, while every backend gatewayd starts inherits 65,536. A refused
+connection is closed before its request is read (the client reads end of stream or a
+reset), and gatewayd logs at most one line a minute naming the limit to raise. It runs on
 the dashboard's hardened runner (`dashboard.slowloris`: a request's headers within
 30 s, an idle keep-alive closed after 75 s), reads at most 24 request headers, each
 with a name and a value of at most 2 KiB, and a 2 KiB request line before its token
