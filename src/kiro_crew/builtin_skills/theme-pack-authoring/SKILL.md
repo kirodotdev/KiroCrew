@@ -214,19 +214,16 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 
 **Install IS the validator.** Two ways to run it:
 
-- **Agent:** propose the `theme.install` change card
-  (`propose_change` with `source` = `{"type": "local", "path": ...}`,
-  `{"type": "github", "url": "https://github.com/..."}` or
-  `{"type": "zip", "path": "/path/pack.zip"}`). The card shows the pack, its
-  validator result, whether it replaces an installed pack, and the current
-  theme; the user's press runs the same Install Theme code. Do NOT ask the user
-  to click through Settings — the card is the one-click path. The selected theme
-  changes only if the user ticks **Select it after install** (off by default).
-  The press installs the pack exactly as the card previewed it: finish editing
-  before you propose, because a source changed after the preview is refused and
-  needs a new card or a refreshed preview.
-- **Person:** Settings → Display → Appearance → Install Theme (local folder
-  path, a `github.com` repo URL, or a `.zip` file).
+- **Agent:** propose the `theme.install` change card with
+  `source = {"type": "local", "path": "/path/to/pack"}`. The card shows the
+  validated pack, destination, whether it replaces an installed pack, and its
+  Level 2 contents; the person's press runs the same local-folder install code.
+  Finish editing before you propose: a source changed after preview is refused
+  and needs a new card or refreshed preview. The card never changes the selected
+  theme.
+- **Person:** Settings → Display → Appearance → Install Theme supports a local
+  folder path, a `github.com` repo URL, or an uploaded `.zip` file. GitHub and ZIP
+  are Settings-only sources, not `theme.install` card parameters.
 
 A refusal message names exactly what to change; re-install overwrites, which is
 the update path. Iterate by editing the pack source and re-installing — do not

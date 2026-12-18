@@ -43,17 +43,10 @@ async def propose_in_slot(
         raise routes.CardError(403, "app_only", "only the owner can propose this change")
     try:
         params = catalog.validate_params(kind, params)
-        if kind == catalog.KIND_THEME_INSTALL:
-            # Selecting the installed theme is the owner's opt-in: a proposal's
-            # card always starts with it off, and only the owner's edit of the
-            # card (a re-preview) turns it on.
-            params = {**params, "select": False}
         params = await cards.resolve_params(kind, params)
         cards.check_param_text(params)
         reason = cards.clean_reason(reason)
-        preview, before, context = await cards.build(
-            kind, params, state=state, app=app, slot_key=slot_key
-        )
+        preview, before, context = await cards.build(kind, params, state=state, app=app)
         await routes._settle_state(state)
     except catalog.CardCatalogError as exc:
         if exc.code == "no_change":

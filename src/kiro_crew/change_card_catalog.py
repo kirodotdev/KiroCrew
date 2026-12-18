@@ -955,7 +955,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _step_path_fill,
         _template_chips,
         _template_server_preview,
-        _theme_diff_summary,
         _theme_source_label,
         _user_fill,
         _widening_row,

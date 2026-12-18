@@ -1,20 +1,15 @@
-"""The ``theme.install`` change card: an agent proposes, the owner's press installs.
+"""The local-folder ``theme.install`` change card and its owner-gated press.
 
-The catalog half is pure: params are checked with the installer's own rules, the
-preview shows the pack, its validator result, what it replaces and the current
-theme, and the apply plan is the dashboard's own Install Theme route. The
-end-to-end half runs the REAL card routes, the REAL card hook and the REAL
-install handler over a temporary themes directory: the agent's own direct
-install is refused, nothing is installed until the owner's browser sends the
-card's step, and a ``.zip`` path installs through the same code an upload uses.
+The catalog half checks one local source, shows the validated pack and what it
+replaces, and plans the dashboard's own Install Theme route. The end-to-end half
+runs the real card routes, hook and install handler over temporary directories:
+the agent's direct install is refused, and only the owner's press installs.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,7 +23,7 @@ from theme_install_helpers import _VALID_VARS, _make_theme, _write
 
 import kiro_crew.dashboard.change_cards as change_cards
 import kiro_crew.dashboard.handlers.themes as theme_handlers
-from conftest import make_dir_link, requires_symlinks
+from conftest import make_dir_link
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.dashboard import change_cards_readers as readers
@@ -52,21 +47,13 @@ SK = f"dashboard:{SLOT}"
         ({}, "invalid_param"),
         ({"source": "local"}, "invalid_param"),
         ({"source": {"type": "ftp", "path": "/tmp/x"}}, "invalid_param"),
+        ({"source": {"type": "github", "url": "https://github.com/a/b"}}, "unknown_param"),
+        ({"source": {"type": "zip", "path": "/tmp/pack.zip"}}, "invalid_param"),
         ({"source": {"type": "local"}}, "invalid_param"),
         ({"source": {"type": "local", "path": ""}}, "invalid_param"),
-        ({"source": {"type": "local", "path": "/tmp/x"}, "select": "yes"}, "invalid_param"),
+        ({"source": {"type": "local", "path": "/tmp/x"}, "select": False}, "unknown_param"),
+        ({"source": {"type": "local", "path": "/tmp/x", "url": "x"}}, "unknown_param"),
         ({"source": {"type": "local", "path": "/tmp/x"}, "extra": 1}, "unknown_param"),
-        ({"source": {"type": "github", "url": "http://github.com/a/b"}}, "invalid_param"),
-        ({"source": {"type": "github", "url": "https://gitlab.com/a/b"}}, "invalid_param"),
-        (
-            {"source": {"type": "github", "url": "https://user:pw@github.com/a/b"}},
-            "invalid_param",
-        ),
-        (
-            {"source": {"type": "github", "url": "https://github.com/a/b?x=1"}},
-            "invalid_param",
-        ),
-        ({"source": {"type": "zip", "path": "/tmp/pack.zip", "url": "x"}}, "unknown_param"),
     ],
 )
 def test_bad_params_are_refused(params, code):
@@ -78,27 +65,18 @@ def test_bad_params_are_refused(params, code):
 def test_the_kind_is_listed_for_list_change_kinds():
     listed = {k["id"]: k for k in catalog.list_kinds()}
     assert KIND in listed
-    assert listed[KIND]["editable"] == ["select"]
-    assert "source" in listed[KIND]["params_schema"]["properties"]
+    assert listed[KIND]["editable"] == []
+    schema = listed[KIND]["params_schema"]["properties"]["source"]
+    assert schema["properties"]["type"]["enum"] == ["local"]
+    assert schema["required"] == ["type", "path"]
 
 
 def test_params_keep_the_source_exactly_as_given():
     p = catalog.validate_params(
         KIND,
-        {
-            "source": {"type": "github", "url": "https://github.com/leozhad/KiroCrew"},
-            "select": True,
-        },
+        {"source": {"type": "local", "path": "~/Themes/LCARS "}},
     )
-    assert p == {
-        "source": {"type": "github", "url": "https://github.com/leozhad/KiroCrew"},
-        "select": True,
-    }
-    # Default-off: an omitted select is false in the stored params.
-    assert (
-        catalog.validate_params(KIND, {"source": {"type": "local", "path": "/p"}})["select"]
-        is False
-    )
+    assert p == {"source": {"type": "local", "path": "~/Themes/LCARS "}}
 
 
 def _context(**extra: Any) -> dict[str, Any]:
@@ -112,16 +90,6 @@ def _context(**extra: Any) -> dict[str, Any]:
         "bytes": 2048,
         "level2": ["html"],
         "replaces": True,
-        "diff": {
-            "added": ["topbar/dark.html"],
-            "changed": ["theme.json"],
-            "removed": [],
-            "added_count": 1,
-            "changed_count": 1,
-            "removed_count": 0,
-        },
-        "selected_theme": "custom-matrix",
-        "selected_theme_label": "Matrix",
     }
     ctx.update(extra)
     return ctx
@@ -139,8 +107,8 @@ def test_preview_shows_the_pack_the_source_and_the_install_plan():
     assert rows["Variables"]["after"] == "dark 12 · light 9"
     assert rows["Size"]["after"] == "7 files · 2.0 KB"
     assert rows["Installed"]["after"] == "replaces this pack"
-    assert rows["File changes"]["after"] == "1 added, 1 changed"
-    assert rows["Current theme"]["after"] == "Matrix (unchanged)"
+    assert "File changes" not in rows
+    assert "Current theme" not in rows
     assert rows["Level 2 contents"]["after"] == "overlay or top-bar HTML"
     assert preview["apply"] == [
         {
@@ -152,22 +120,18 @@ def test_preview_shows_the_pack_the_source_and_the_install_plan():
     assert preview["undo_unavailable_reason"] == catalog.UNDO_NO_IDENTITY_CHECK
 
 
-def test_a_level_zero_pack_is_normal_risk_and_select_is_opt_in():
+def test_a_level_zero_pack_is_normal_risk_and_a_new_install():
     p = catalog.validate_params(
         KIND,
-        {"source": {"type": "github", "url": "https://github.com/o/r"}, "select": True},
+        {"source": {"type": "local", "path": "/packs/daybreak"}},
     )
-    preview = catalog.build_preview(
-        KIND, p, {}, _context(level=0, level2=[], replaces=False, diff=None)
-    )
+    preview = catalog.build_preview(KIND, p, {}, _context(level=0, level2=[], replaces=False))
     assert preview["risk"] == "normal"
     rows = {row["label"]: row for row in preview["changes"]}
     assert rows["Installed"]["after"] == "new install"
-    assert rows["Current theme"]["after"] == "Matrix → LCARS"
+    assert "Current theme" not in rows
     assert "File changes" not in rows
-    assert preview["apply"][0]["body"] == {
-        "source": {"type": "github", "url": "https://github.com/o/r"}
-    }
+    assert preview["apply"][0]["body"] == {"source": {"type": "local", "path": "/packs/daybreak"}}
 
 
 @pytest.mark.parametrize(
@@ -183,7 +147,7 @@ def test_only_overlay_or_topbar_html_makes_a_level_two_pack_code_exec(level2, ri
     # A Level 2 pack with no HTML runs no script, so the card must not warn
     # that it does; it names what the pack really carries instead.
     p = catalog.validate_params(KIND, {"source": {"type": "local", "path": "/packs/lcars"}})
-    preview = catalog.build_preview(KIND, p, {}, _context(level2=level2, diff=None))
+    preview = catalog.build_preview(KIND, p, {}, _context(level2=level2))
     assert preview["risk"] == risk
     rows = {row["label"]: row for row in preview["changes"]}
     assert rows["Level 2 contents"]["after"] == shown
@@ -229,28 +193,26 @@ def test_the_result_line_names_the_slug_and_level():
 
 def _isolate_themes(tmp_path: Path, monkeypatch) -> Path:
     root = tmp_path / "themes"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
+    import_staging = tmp_path / "import-staging"
+    import_staging.mkdir(exist_ok=True)
     monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: root)
     monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: root / slug)
+    monkeypatch.setattr(theme_handlers, "staging_dir", lambda _leaf: import_staging)
     return root
 
 
-def test_read_context_validates_the_pack_and_reads_the_selected_theme(tmp_path, monkeypatch):
+def test_read_context_validates_the_local_pack(tmp_path, monkeypatch):
     _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src", name="Leo Test Pack")
-    state = MagicMock()
-    slot = _ChatSlot(SLOT)
-    slot.color_theme = "custom-matrix"
-    state.get_slot.return_value = slot
 
     ctx = asyncio.run(
         readers.read_context(
             KIND,
-            {"source": {"type": "local", "path": str(src)}, "select": False},
+            {"source": {"type": "local", "path": str(src)}},
             {},
-            state=state,
+            state=None,
             app=None,
-            slot_key=SLOT,
         )
     )
     assert ctx["name"] == "Leo Test Pack"
@@ -261,79 +223,8 @@ def test_read_context_validates_the_pack_and_reads_the_selected_theme(tmp_path, 
     assert ctx["bytes"] > 0
     assert ctx["replaces"] is False
     assert ctx["destination_slug"] == "lcars"
-    assert ctx["destination_digest"] == "absent"
-    assert ctx["selected_theme"] == "custom-matrix"
-    assert ctx["selected_theme_label"] == "matrix"
-
-
-@pytest.mark.parametrize(
-    "unsafe_slug",
-    ["//attacker.example/share", "../outside", "nested/name", "..\\outside"],
-)
-def test_selected_theme_unsafe_slug_never_opens_a_path(tmp_path, monkeypatch, unsafe_slug):
-    _isolate_themes(tmp_path, monkeypatch)
-    src = _make_theme(tmp_path / "src", name="Safe Pack")
-    state = MagicMock()
-    slot = _ChatSlot(SLOT)
-    slot.color_theme = f"custom-{unsafe_slug}"
-    state.get_slot.return_value = slot
-
-    def fail_reader(*_args):
-        raise AssertionError("unsafe selected theme reached the filesystem reader")
-
-    monkeypatch.setattr(theme_handlers, "_selected_theme_json", fail_reader)
-    ctx = asyncio.run(
-        readers.read_context(
-            KIND,
-            {"source": {"type": "local", "path": str(src)}, "select": False},
-            {},
-            state=state,
-            app=None,
-            slot_key=SLOT,
-        )
-    )
-
-    assert ctx["selected_theme_label"] == ""
-    preview = catalog.build_preview(
-        KIND,
-        {"source": {"type": "local", "path": str(src)}, "select": False},
-        {},
-        ctx,
-    )
-    rows = {row["label"]: row for row in preview["changes"]}
-    assert rows["Current theme"]["after"] == "built-in default (unchanged)"
-
-
-def test_selected_theme_label_reads_the_manifest_then_the_editor_file(tmp_path, monkeypatch):
-    root = _isolate_themes(tmp_path, monkeypatch)
-    (root / "matrix").mkdir()
-    (root / "matrix" / "theme.json").write_text(json.dumps({"name": "Matrix Pack"}), "utf-8")
-    (root / "lcars.json").write_text(json.dumps({"name": "LCARS Editor"}), "utf-8")
-
-    assert theme_handlers.selected_theme_label("custom-matrix") == "Matrix Pack"
-    assert theme_handlers.selected_theme_label("custom-lcars") == "LCARS Editor"
-
-
-@requires_symlinks
-def test_selected_theme_label_never_follows_a_linked_theme_file(tmp_path, monkeypatch):
-    """A selected theme's manifest an agent swapped for a link is never read through."""
-    root = _isolate_themes(tmp_path, monkeypatch)
-    outside = tmp_path / "outside.json"
-    outside.write_text(json.dumps({"name": "Outside"}), "utf-8")
-    (root / "matrix").mkdir()
-    (root / "matrix" / "theme.json").symlink_to(outside)
-    (root / "matrix.json").symlink_to(outside)
-
-    assert theme_handlers.selected_theme_label("custom-matrix") == "matrix"
-
-
-def test_selected_theme_label_reads_no_manifest_over_its_cap(tmp_path, monkeypatch):
-    root = _isolate_themes(tmp_path, monkeypatch)
-    (root / "matrix").mkdir()
-    pad = "x" * (theme_handlers._THEME_FILE_CAPS["manifest"] + 1)
-    (root / "matrix" / "theme.json").write_text(json.dumps({"name": "Big", "pad": pad}), "utf-8")
-
-    assert theme_handlers.selected_theme_label("custom-matrix") == "matrix"
+    assert "destination_digest" not in ctx
+    assert "selected_theme" not in ctx
 
 
 def test_read_context_refuses_an_invalid_pack(tmp_path, monkeypatch):
@@ -345,7 +236,7 @@ def test_read_context_refuses_an_invalid_pack(tmp_path, monkeypatch):
         asyncio.run(
             readers.read_context(
                 KIND,
-                {"source": {"type": "local", "path": str(bad)}, "select": False},
+                {"source": {"type": "local", "path": str(bad)}},
                 {},
                 state=None,
                 app=None,
@@ -368,7 +259,7 @@ def test_read_context_redacts_an_invalid_manifest_error(tmp_path, monkeypatch):
         asyncio.run(
             readers.read_context(
                 KIND,
-                {"source": {"type": "local", "path": str(bad)}, "select": False},
+                {"source": {"type": "local", "path": str(bad)}},
                 {},
                 state=None,
                 app=None,
@@ -380,13 +271,12 @@ def test_read_context_redacts_an_invalid_manifest_error(tmp_path, monkeypatch):
     assert "[REDACTED: credential]" in exc.value.message
 
 
-def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeypatch):
+def test_preview_reports_a_reinstall_and_installs_nothing(tmp_path, monkeypatch):
     themes_root = _isolate_themes(tmp_path, monkeypatch)
     src = _make_theme(tmp_path / "src", name="LCARS")
     theme, err, status = theme_handlers._do_install("local", {"path": str(src)})
     assert (err, status) == (None, 200)
 
-    # Change one file and add another, then dry-run the same pack over it.
     _write(
         src / "variables.json",
         {
@@ -397,145 +287,12 @@ def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeyp
     (src / "readme.md").write_text("new notes", encoding="utf-8")
     ctx = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
     assert ctx["replaces"] is True
-    assert ctx["diff"]["added"] == ["readme.md"]
-    assert ctx["diff"]["changed"] == ["variables.json"]
-    assert ctx["diff"]["removed"] == []
+    assert "diff" not in ctx
     # The dry run wrote nothing: the installed pack is still the original.
     assert sorted(p.name for p in (themes_root / "lcars").iterdir()) == [
         "theme.json",
         "variables.json",
     ]
-
-
-def test_replacement_preview_refuses_a_hardlinked_installed_file(tmp_path, monkeypatch):
-    themes_root = _isolate_themes(tmp_path, monkeypatch)
-    installed = _make_theme(tmp_path / "installed", name="Installed")
-    rename_with_retry(installed, themes_root / "lcars")
-    installed = themes_root / "lcars"
-    secret = tmp_path / "credential.txt"
-    secret.write_text("protected bytes", encoding="utf-8")
-    try:
-        os.link(secret, installed / "planted.bin")
-    except (AttributeError, OSError) as exc:
-        pytest.skip(f"hard links unavailable here: {exc}")
-    src = _make_theme(tmp_path / "src", name="Replacement")
-
-    assert theme_handlers.preview_theme_install({"type": "local", "path": str(src)}) == {
-        "error": "theme snapshot cannot read file: planted.bin"
-    }
-
-
-def test_preview_refuses_an_oversized_installed_file_and_settings_still_replaces_it(
-    tmp_path, monkeypatch
-):
-    themes_root = _isolate_themes(tmp_path, monkeypatch)
-    installed = _make_theme(themes_root / "lcars", name="Installed")
-    oversized = installed / "planted.bin"
-    with oversized.open("wb") as stream:
-        stream.seek(max(theme_handlers._THEME_FILE_CAPS.values()) + 1)
-        stream.write(b"\0")
-    src = _make_theme(tmp_path / "src", name="Replacement")
-    original_read_bytes = Path.read_bytes
-
-    def _guarded_read_bytes(path):
-        if path == oversized:
-            raise AssertionError("preview tried to materialize the oversized destination file")
-        return original_read_bytes(path)
-
-    monkeypatch.setattr(Path, "read_bytes", _guarded_read_bytes)
-    preview = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
-    assert "per-file limit" in preview["error"]
-    assert oversized.stat().st_size > max(theme_handlers._THEME_FILE_CAPS.values())
-
-    # An install no card sent binds no destination digest, so it never reads the
-    # old pack's files: a Settings reinstall still repairs the malformed pack.
-    theme, error, status = theme_handlers._do_install("local", {"path": str(src)})
-    assert (error, status) == (None, 200)
-    assert theme is not None and theme["slug"] == "lcars"
-    assert not oversized.exists()
-    assert (themes_root / "lcars" / "theme.json").is_file()
-
-
-def test_a_destination_snapshot_refuses_more_entries_than_a_pack_may_hold(tmp_path):
-    from kiro_crew.dashboard.theme_install_snapshot import _theme_tree_digests
-    from kiro_crew.dashboard.theme_validate import _THEME_ENTRIES_BY_LEVEL
-
-    cap = max(_THEME_ENTRIES_BY_LEVEL.values())
-    tree = tmp_path / "installed"
-    tree.mkdir()
-    for i in range(cap):
-        (tree / f"f{i}").touch()
-    assert len(_theme_tree_digests(tree)) == cap
-    (tree / "one-more").touch()
-    with pytest.raises(ValueError, match=f"more than {cap} entries"):
-        _theme_tree_digests(tree)
-
-
-def test_install_locks_are_a_fixed_pool_and_a_shared_lock_is_taken_once():
-    from contextlib import ExitStack
-
-    pool = theme_handlers._THEME_INSTALL_LOCKS
-    locks = {id(theme_handlers._theme_install_lock(f"pack-{i}")) for i in range(1000)}
-    assert theme_handlers._THEME_INSTALL_LOCKS is pool
-    assert locks <= {id(lock) for lock in pool}
-    assert theme_handlers._theme_install_lock("lcars") is theme_handlers._theme_install_lock(
-        "lcars"
-    )
-
-    # Two slugs on one lock (the legacy "custom" and another): holding both takes
-    # it once instead of blocking on itself.
-    index = theme_handlers._theme_install_lock_index("custom")
-    other = next(
-        f"pack-{i}"
-        for i in range(10_000)
-        if theme_handlers._theme_install_lock_index(f"pack-{i}") == index
-    )
-    with ExitStack() as stack:
-        theme_handlers._enter_theme_install_locks(stack, ("custom", other))
-        assert theme_handlers._theme_install_lock("custom").locked()
-    assert not theme_handlers._theme_install_lock("custom").locked()
-
-
-def test_zip_source_validates_like_an_upload(tmp_path, monkeypatch):
-    _isolate_themes(tmp_path, monkeypatch)
-    src = _make_theme(tmp_path / "src", name="Zip Pack")
-    archive = tmp_path / "pack.zip"
-    with zipfile.ZipFile(archive, "w") as zf:
-        for entry in src.rglob("*"):
-            zf.write(entry, entry.relative_to(src).as_posix())
-    ctx = theme_handlers.preview_theme_install({"type": "zip", "path": str(archive)})
-    assert ctx["name"] == "Zip Pack"
-    assert ctx["slug"] == "lcars"
-
-    not_zip = tmp_path / "pack.txt"
-    not_zip.write_text("nope", encoding="utf-8")
-    assert theme_handlers.preview_theme_install({"type": "zip", "path": str(not_zip)}) == {
-        "error": "theme archive must be a .zip file"
-    }
-    assert theme_handlers.preview_theme_install(
-        {"type": "zip", "path": str(tmp_path / "missing.zip")}
-    ) == {"error": f"not a file: {tmp_path / 'missing.zip'}"}
-
-
-def test_zip_inside_its_destination_is_refused_and_preserved(tmp_path, monkeypatch):
-    themes_root = _isolate_themes(tmp_path, monkeypatch)
-    source = _make_theme(tmp_path / "source")
-    archive = themes_root / "lcars" / "update.zip"
-    archive.parent.mkdir(parents=True)
-    with zipfile.ZipFile(archive, "w") as bundle:
-        for entry in source.rglob("*"):
-            bundle.write(entry, entry.relative_to(source).as_posix())
-
-    preview = theme_handlers.preview_theme_install({"type": "zip", "path": str(archive)})
-    theme, err, status, code = theme_handlers._do_install_zip_path(str(archive))
-
-    assert "inside the install destination" in preview["error"]
-    assert (theme, status, code) == (None, 400, None)
-    assert err == preview["error"]
-    assert archive.is_file(), "install deleted its source archive"
-    assert sorted(path.name for path in archive.parent.iterdir()) == ["update.zip"]
-    assert not list(themes_root.glob(".install-staging-*"))
-    assert not list(themes_root.glob(".lcars.old-*"))
 
 
 def test_preview_refuses_the_paths_install_theme_refuses(tmp_path, monkeypatch):
@@ -554,29 +311,12 @@ def test_preview_refuses_the_paths_install_theme_refuses(tmp_path, monkeypatch):
     assert theme_handlers.preview_theme_install({"type": "local", "path": str(src)}) == {
         "error": "local path is not an allowed location"
     }
-    archive = tmp_path / "pack.zip"
-    with zipfile.ZipFile(archive, "w") as zf:
-        zf.write(src / "theme.json", "theme.json")
-    assert theme_handlers.preview_theme_install({"type": "zip", "path": str(archive)}) == {
-        "error": "local path is not an allowed location"
-    }
     assert theme_handlers.preview_theme_install({"type": "ftp", "path": "/x"}) == {
-        "error": "source.type must be 'local', 'github' or 'zip'"
+        "error": "source.type must be 'local'"
     }
-    assert theme_handlers.preview_theme_install(
-        {"type": "github", "url": "https://evil.example/a/b"}
-    ) == {"error": "only https github.com URLs are allowed"}
 
 
-@pytest.mark.parametrize(
-    ("source", "error"),
-    [
-        ({"type": "local", "path": "~missing-user/pack"}, "not a directory: ~missing-user/pack"),
-        ({"type": "zip", "path": "~missing-user/pack.zip"}, "not a file: ~missing-user/pack.zip"),
-    ],
-    ids=["local", "zip"],
-)
-def test_preview_refuses_an_unresolved_home_shorthand(tmp_path, monkeypatch, source, error):
+def test_preview_refuses_an_unresolved_home_shorthand(tmp_path, monkeypatch):
     _isolate_themes(tmp_path, monkeypatch)
 
     def _unknown_user(_path):
@@ -584,7 +324,47 @@ def test_preview_refuses_an_unresolved_home_shorthand(tmp_path, monkeypatch, sou
 
     monkeypatch.setattr(Path, "expanduser", _unknown_user)
 
-    assert theme_handlers.preview_theme_install(source) == {"error": error}
+    source = {"type": "local", "path": "~missing-user/pack"}
+    assert theme_handlers.preview_theme_install(source) == {
+        "error": "not a directory: ~missing-user/pack"
+    }
+
+
+def test_install_stage_is_under_the_sandbox_hidden_import_root(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src")
+    copied_to: list[Path] = []
+    real_copy = theme_handlers._copy_installed_theme
+
+    def record_copy(source: Path, destination: Path) -> None:
+        copied_to.append(destination)
+        real_copy(source, destination)
+
+    monkeypatch.setattr(theme_handlers, "_copy_installed_theme", record_copy)
+    theme, error, status = theme_handlers._do_install("local", {"path": str(src)})
+
+    assert (error, status) == (None, 200)
+    assert theme is not None
+    assert len(copied_to) == 1
+    assert copied_to[0].is_relative_to(tmp_path / "import-staging")
+    assert not copied_to[0].is_relative_to(themes_root)
+
+
+def test_copy_refuses_more_than_the_validator_entry_ceiling(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src")
+    for index in range(159):
+        (src / f"extra-{index:03}.txt").write_bytes(b"")
+
+    source = {"type": "local", "path": str(src)}
+    preview = theme_handlers.preview_theme_install(source)
+    theme, error, status = theme_handlers._do_install("local", source)
+
+    refusal = "theme exceeds the maximum entry count (160)"
+    assert refusal in preview["error"]
+    assert (theme, status) == (None, 400)
+    assert error is not None and refusal in error
+    assert list((tmp_path / "import-staging").iterdir()) == []
 
 
 # ── the real routes ──
@@ -740,31 +520,6 @@ async def _propose(c: TestClient, params: dict[str, Any]):
     )
 
 
-def test_a_proposal_cannot_tick_select_for_the_owner(tmp_path, monkeypatch):
-    src = _make_theme(tmp_path / "src", name="Card Pack")
-    state = _State()
-
-    async def go(c):
-        source = {"type": "local", "path": str(src)}
-        r = await _propose(c, {"source": source, "select": True})
-        assert r.status == 200, await r.text()
-        card = await r.json()
-        assert card["params"]["select"] is False
-        rows = {row["label"]: row for row in card["changes"]}
-        assert rows["Current theme"]["after"] == "matrix (unchanged)"
-
-        # The owner's own edit of the card is what turns it on.
-        r = await c.post(
-            f"/api/cards/{card['id']}/preview",
-            json={"revision": card["revision"], "params": {"source": source, "select": True}},
-            headers=OWNER,
-        )
-        assert r.status == 200, await r.text()
-        assert (await r.json())["params"]["select"] is True
-
-    _run(state, go, monkeypatch, tmp_path)
-
-
 def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch):
     src = _make_theme(tmp_path / "src", name="Card Pack")
     state = _State()
@@ -784,10 +539,10 @@ def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch
         assert r.status == 200, await r.text()
         card = await r.json()
         assert card["kind"] == KIND
-        assert card["params"]["select"] is False
+        assert card["params"] == {"source": {"type": "local", "path": str(src)}}
         rows = {row["label"]: row for row in card["changes"]}
         assert rows["Theme"]["after"] == "Card Pack (lcars)"
-        assert rows["Current theme"]["after"] == "matrix (unchanged)"
+        assert "Current theme" not in rows
         assert card["plan"]["apply"] == [
             {
                 "method": "POST",
@@ -837,30 +592,6 @@ def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch
     assert ("cards.propose", "ok") in audit.operations()
 
 
-def test_zip_path_card_installs_through_the_upload_code(tmp_path, monkeypatch):
-    src = _make_theme(tmp_path / "src", name="Zip Card Pack")
-    archive = tmp_path / "pack.zip"
-    with zipfile.ZipFile(archive, "w") as zf:
-        for entry in src.rglob("*"):
-            zf.write(entry, entry.relative_to(src).as_posix())
-    state = _State()
-
-    async def go(c):
-        r = await _propose(c, {"source": {"type": "zip", "path": str(archive)}})
-        assert r.status == 200, await r.text()
-        card = await r.json()
-        r = await c.post(
-            card["plan"]["apply"][0]["path"],
-            json=card["plan"]["apply"][0]["body"],
-            headers=_step(card),
-        )
-        assert r.status == 200, await r.text()
-        assert (await r.json())["slug"] == "lcars"
-        assert (tmp_path / "themes" / "lcars" / "variables.json").is_file()
-
-    _run(state, go, monkeypatch, tmp_path)
-
-
 def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
     src = _make_theme(tmp_path / "src", name="Card Pack")
     state = _State()
@@ -888,43 +619,6 @@ def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
         assert "not a directory" in stored["error"]["message"]
 
     _run(state, go, monkeypatch, tmp_path)
-
-
-# URLs ``urlparse`` itself rejects with ``ValueError``: an unclosed bracketed
-# host, and a netloc whose NFKC form gains a delimiter (a fullwidth ``#``).
-_UNPARSEABLE_GITHUB_URLS = [
-    "https://[github.com/o/r",
-    "https://github.com\uff03@evil.example/o/r",
-    "https://github.com/o/r\ud800",
-]
-
-
-@pytest.mark.parametrize("url", _UNPARSEABLE_GITHUB_URLS)
-def test_an_unparseable_github_url_is_a_refusal_not_a_server_error(tmp_path, monkeypatch, url):
-    state = _State()
-    source = {"source": {"type": "github", "url": url}}
-    spawned: list[Any] = []
-    monkeypatch.setattr(theme_handlers, "sandboxed_spawn_argv", spawned.append)
-
-    async def go(c):
-        # The agent's proposal names the fault, so it can correct the URL.
-        r = await _propose(c, source)
-        assert r.status == 400, await r.text()
-        assert await r.json() == {
-            "error": "only https github.com URLs are allowed",
-            "code": "invalid_param",
-        }
-        # Install Theme refuses the same text the same way, before any clone.
-        r = await c.post("/api/themes/install", json=source, headers=OWNER)
-        assert r.status == 400, await r.text()
-        assert await r.json() == {"error": "only https github.com URLs are allowed"}
-
-    _run(state, go, monkeypatch, tmp_path)
-    assert state._change_card_store.pending(None) == []
-    assert spawned == []
-    assert theme_handlers.preview_theme_install(source["source"]) == {
-        "error": "only https github.com URLs are allowed"
-    }
 
 
 # ── the press installs the previewed pack ──
@@ -1052,42 +746,6 @@ def test_a_source_changed_after_the_preview_is_refused(tmp_path, monkeypatch, mu
     _run(state, go, monkeypatch, tmp_path)
 
 
-def test_destination_changed_after_preview_is_refused_and_preserved(tmp_path, monkeypatch):
-    source_a = _make_theme(tmp_path / "source-a", name="Card Pack A")
-    source_b = _make_theme(tmp_path / "source-b", name="Settings Pack B")
-    _change_content(source_b)
-    state = _State()
-
-    async def go(c):
-        card = await (
-            await _propose(c, {"source": {"type": "local", "path": str(source_a)}})
-        ).json()
-
-        # Settings installs a different same-slug pack after the card preview.
-        installed = await c.post(
-            "/api/themes/install",
-            json={"source": {"type": "local", "path": str(source_b)}},
-            headers=OWNER,
-        )
-        assert installed.status == 200, await installed.text()
-        destination_before_press = _tree(tmp_path / "themes" / "lcars")
-
-        pressed = await c.post(
-            card["plan"]["apply"][0]["path"],
-            json=card["plan"]["apply"][0]["body"],
-            headers=_step(card),
-        )
-        assert pressed.status == 409, await pressed.text()
-        assert (await pressed.json())["code"] == "changed_since_preview"
-        assert _tree(tmp_path / "themes" / "lcars") == destination_before_press
-        manifest = json.loads(
-            (tmp_path / "themes" / "lcars" / "theme.json").read_text(encoding="utf-8")
-        )
-        assert manifest["name"] == "Settings Pack B"
-
-    _run(state, go, monkeypatch, tmp_path)
-
-
 def test_legacy_destination_preview_replaces_and_press_installs_there(tmp_path, monkeypatch):
     themes = _isolate_themes(tmp_path, monkeypatch)
     _legacy_pack(themes / "custom")
@@ -1098,35 +756,13 @@ def test_legacy_destination_preview_replaces_and_press_installs_there(tmp_path, 
     assert previewed["slug"].startswith("custom-")
     assert previewed["destination_slug"] == "custom"
     assert previewed["replaces"] is True
-    assert previewed["diff"]["changed"] == ["variables.json"]
+    assert "diff" not in previewed
     theme, err, status = theme_handlers._do_install("local", {"path": str(source)}, previewed)
     assert (err, status) == (None, 200)
     assert theme is not None and theme["slug"] == "custom"
     assert not (themes / previewed["slug"]).exists()
     installed = json.loads((themes / "custom" / "variables.json").read_text("utf-8"))
     assert installed["dark"]["--accent"] == "#00aa00"
-
-
-def test_legacy_destination_changed_after_preview_is_refused(tmp_path, monkeypatch):
-    themes = _isolate_themes(tmp_path, monkeypatch)
-    _legacy_pack(themes / "custom")
-    source_a = _legacy_pack(tmp_path / "source-a", accent="#00aa00")
-    source_b = _legacy_pack(tmp_path / "source-b", accent="#ff0000")
-    previewed = theme_handlers.preview_theme_install({"type": "local", "path": str(source_a)})
-    assert previewed["destination_slug"] == "custom"
-
-    installed, err, status = theme_handlers._do_install("local", {"path": str(source_b)})
-    assert (err, status) == (None, 200)
-    assert installed is not None and installed["slug"] == "custom"
-    destination_before_press = _tree(themes / "custom")
-
-    theme, err, status = theme_handlers._do_install("local", {"path": str(source_a)}, previewed)
-    assert (theme, err, status) == (
-        None,
-        theme_handlers._THEME_CHANGED_SINCE_PREVIEW,
-        409,
-    )
-    assert _tree(themes / "custom") == destination_before_press
 
 
 def test_legacy_reinstall_card_names_the_slug_it_installed_under(tmp_path, monkeypatch):
@@ -1167,7 +803,7 @@ def test_a_new_preview_binds_the_press_to_the_changed_pack(tmp_path, monkeypatch
     state = _State()
 
     async def go(c):
-        params = {"source": {"type": "local", "path": str(src)}, "select": False}
+        params = {"source": {"type": "local", "path": str(src)}}
         card = await (await _propose(c, params)).json()
         _raise_level(src)
         r = await c.post(
@@ -1197,36 +833,6 @@ def test_a_new_preview_binds_the_press_to_the_changed_pack(tmp_path, monkeypatch
         )
         assert r.status == 200, await r.text()
         assert (tmp_path / "themes" / "lcars" / "overlays" / "scanner.html").is_file()
-
-    _run(state, go, monkeypatch, tmp_path)
-
-
-def test_a_zip_rewritten_after_the_preview_is_refused(tmp_path, monkeypatch):
-    src = _make_theme(tmp_path / "src", name="Zip Card Pack")
-    archive = tmp_path / "pack.zip"
-
-    def pack() -> None:
-        with zipfile.ZipFile(archive, "w") as zf:
-            for entry in src.rglob("*"):
-                zf.write(entry, entry.relative_to(src).as_posix())
-
-    pack()
-    state = _State()
-
-    async def go(c):
-        r = await _propose(c, {"source": {"type": "zip", "path": str(archive)}})
-        assert r.status == 200, await r.text()
-        card = await r.json()
-        _raise_level(src)
-        pack()
-        r = await c.post(
-            card["plan"]["apply"][0]["path"],
-            json=card["plan"]["apply"][0]["body"],
-            headers=_step(card),
-        )
-        assert r.status == 409, await r.text()
-        assert (await r.json())["code"] == "changed_since_preview"
-        assert list((tmp_path / "themes").iterdir()) == []
 
     _run(state, go, monkeypatch, tmp_path)
 
@@ -1264,34 +870,31 @@ def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, mo
     # The same source read twice is the same pack.
     assert theme_handlers.preview_theme_install(source)["digest"] == previewed["digest"]
 
-    # A record with no digest, or one field off, matches no staged pack.
+    # A record with a missing or changed source identity matches no staged pack.
     for expect in (
         {},
         {k: v for k, v in previewed.items() if k != "digest"},
-        {k: v for k, v in previewed.items() if k not in ("destination_slug", "destination_digest")},
         {**previewed, "level": 2},
         {**previewed, "slug": "other"},
         {**previewed, "digest": "0" * 64},
-        {**previewed, "destination_slug": "other"},
-        {**previewed, "destination_digest": "0" * 64},
     ):
         theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, expect)
         assert (theme, status) == (None, 409)
         assert err == theme_handlers._THEME_CHANGED_SINCE_PREVIEW
         assert list(themes_root.iterdir()) == []
 
-    theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, previewed)
+    # Destination metadata is display-only; the press binds only the source pack.
+    expect = {**previewed, "destination_slug": "other", "destination_digest": "0" * 64}
+    theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, expect)
     assert (err, status) == (None, 200)
     assert theme is not None and theme["slug"] == "lcars"
     assert _tree(themes_root / "lcars") == _tree(src)
 
 
-# ── the preview refuses what the press would refuse ──
+# ── preview destination checks ──
 #
-# Preview and install ask one helper, ``_promotion_refusal``, under the same
-# destination locks. Each case below is a refusal that helper makes: the preview
-# answers it as an error, so no card is built, and the install answers the same
-# words with its own status.
+# Preview runs the destination, containment and editor-record checks without
+# install locks. The press re-runs main's promotion checks under its slug lock.
 
 
 def _editor_theme_owns_the_slug(themes_root: Path, tmp_path: Path) -> Path:
@@ -1315,13 +918,6 @@ def _source_holds_the_themes_directory(themes_root: Path, tmp_path: Path) -> Pat
     return themes_root.parent
 
 
-def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
-    installed = themes_root / "lcars"
-    rename_with_retry(_make_theme(themes_root), installed)
-    (installed / "link.json").symlink_to(installed / "theme.json")
-    return _make_theme(tmp_path / "src")
-
-
 @pytest.mark.parametrize(
     "arrange,message,status",
     [
@@ -1339,7 +935,7 @@ def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
         ),
         pytest.param(
             _source_is_inside_the_destination,
-            "source is inside the install destination 'lcars'"
+            "source directory is inside the install destination 'lcars'"
             " — installing would delete the source",
             400,
             id="source-inside-destination",
@@ -1349,13 +945,6 @@ def _installed_pack_holds_a_link(themes_root: Path, tmp_path: Path) -> Path:
             "source directory must not contain the themes directory",
             400,
             id="source-holds-themes-directory",
-        ),
-        pytest.param(
-            _installed_pack_holds_a_link,
-            "theme snapshot contains a linked file at: link.json",
-            None,
-            id="unreadable-destination",
-            marks=requires_symlinks,
         ),
     ],
 )
@@ -1367,13 +956,6 @@ def test_the_preview_refuses_what_the_install_refuses(
     before = _tree(tmp_path)
 
     assert theme_handlers.preview_theme_install(source) == {"error": message}
-    if status is None:
-        # Only a card binds the destination's digest, so an install no card sent
-        # never reads the old pack and replaces it.
-        theme, error, got = theme_handlers._do_install("local", source)
-        assert (error, got) == (None, 200) and theme is not None
-        assert not (themes_root / "lcars" / "link.json").exists()
-        return
     assert theme_handlers._do_install("local", source) == (None, message, status)
     assert _tree(tmp_path) == before
     assert not list(themes_root.glob(".*")), "a refused install left residue"

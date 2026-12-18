@@ -478,8 +478,8 @@ class TestInstallZipRoute:
         made: list[Path] = []
         real_mkdtemp = th.tempfile.mkdtemp
 
-        def _recording_mkdtemp(*, prefix: str) -> str:
-            path = real_mkdtemp(prefix=prefix)
+        def _recording_mkdtemp(*, prefix: str, dir: str | Path | None = None) -> str:
+            path = real_mkdtemp(prefix=prefix, dir=dir)
             made.append(Path(path))
             return path
 
@@ -543,8 +543,8 @@ class TestInstallZipRoute:
         made: list[Path] = []
         real_mkdtemp = th.tempfile.mkdtemp
 
-        def _recording_mkdtemp(*, prefix: str) -> str:
-            path = real_mkdtemp(prefix=prefix)
+        def _recording_mkdtemp(*, prefix: str, dir: str | Path | None = None) -> str:
+            path = real_mkdtemp(prefix=prefix, dir=dir)
             made.append(Path(path))
             return path
 

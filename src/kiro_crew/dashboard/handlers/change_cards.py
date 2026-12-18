@@ -940,7 +940,6 @@ async def api_cards_preview(request: web.Request) -> web.Response:
             params,
             state=request.app["state"],
             app=request.app,
-            slot_key=str(rec.get("slot_key") or ""),
         )
         store.revise(
             rec,

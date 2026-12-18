@@ -12,7 +12,7 @@ export const REPEAT_POLL_MS = 2_000
 export const REPEAT_DEADLINE_MS = 5 * 60_000
 
 export type PlanOutcome =
-  | { ok: true; card?: Card | null; response?: unknown }
+  | { ok: true; card?: Card | null }
   | { ok: false; step: number; error: unknown }
 
 export interface RunOptions {
@@ -105,18 +105,18 @@ export async function runCardPlan(card: Card, op: CardOp, opts: RunOptions = {})
         return { ok: false, step: i, error }
       }
       const replay = replayedCard(response)
-      if (replay) return { ok: true, card: replay, response }
+      if (replay) return { ok: true, card: replay }
       responses[i] = response
       if (!step.repeat) break
       opts.onRepeat?.(response)
       const current = opts.reload ? await opts.reload() : null
       // The gateway decides when the poll is over: it stops waiting, or the
       // card leaves `applying` (granted, failed, abandoned).
-      if (!current || current.status !== 'applying') return { ok: true, card: current, response }
+      if (!current || current.status !== 'applying') return { ok: true, card: current }
       if (!current.progress?.waiting) break
-      if (Date.now() >= deadline) return { ok: true, card: current, response }
+      if (Date.now() >= deadline) return { ok: true, card: current }
       await sleep(opts.pollMs ?? REPEAT_POLL_MS)
     }
   }
-  return { ok: true, response: responses[responses.length - 1] }
+  return { ok: true }
 }

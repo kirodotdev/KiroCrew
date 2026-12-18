@@ -635,20 +635,23 @@ lowers the entry. `--strict` becomes a CI gate once the baseline is burned down.
 
 ## Installing a pack
 
-A pack installs from a local folder, a `github.com` repository URL, or a `.zip`
-archive. A person installs from Settings → Display → Install theme. An agent
-installs by proposing a `theme.install` change card with one of those sources.
-The card shows the pack's name and slug, its source, the validator result
-(level, variable counts, size), whether it replaces an installed pack (with a
-short file diff), and the theme that is currently selected. Nothing is
-installed until the person presses the card's button, which runs the same
-install code as Settings → Display → Install Theme under the owner's dashboard
-session. The agent never receives a token and gains no install route of its own.
-The press installs only the pack the card previewed (same slug, level and file
-digest) into the destination the card previewed (same resolved destination and
-installed-tree digest, including legacy `themes/custom` continuity). A changed
-source or destination is refused until the card is previewed again.
+A person can install from a local folder, a `github.com` repository URL, or an
+uploaded `.zip` archive in Settings → Display → Install theme. An agent can
+propose only `source: {type: "local", path}` as a `theme.install` change card;
+GitHub and ZIP card sources are intentionally out of scope.
 
-Installing leaves the selected theme unchanged. The card's **Select it after
-install** checkbox is off by default; ticking it switches to the new pack once
-the install succeeds.
+The card shows the pack's name and destination slug, local source, validator
+result (level, variable counts and size), whether it is new or replaces a pack,
+and the actual Level 2 contents. Nothing is installed until the person presses
+the button. The press runs the existing local install route under the owner's
+dashboard session and the card hook's exact-plan check; the agent receives no
+token or direct install route.
+
+Preview validates a temporary copied stage and records its slug, level and file
+digest. Apply stages again under the sandbox-hidden import staging area and
+compares those three fields before promotion; a changed source is refused with
+`409 changed_since_preview`. Destination state is not bound: the press re-runs
+the normal containment, editor-collision, legacy-continuity and per-slug-lock
+promotion checks. After every successful press the browser refreshes the theme
+catalog. Installing never changes the selected theme; selection remains in
+Display settings.

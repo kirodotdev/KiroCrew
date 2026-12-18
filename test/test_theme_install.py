@@ -617,10 +617,9 @@ class TestCopyInstalledTheme:
     def test_source_containing_themes_dir_rejected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Staging lives inside _themes_dir(), so a source
-        # equal to (or an ancestor of) the themes dir would make the copy walk
-        # recursively consume its own staging output (unbounded nesting →
-        # ENAMETOOLONG → residue). Must 400 by containment, leaving no residue.
+        # A source equal to (or an ancestor of) the themes directory can
+        # contain installed packs and, at the data-home level, the protected
+        # staging root itself. Refuse it before copying and leave no residue.
         import kiro_crew.dashboard.handlers.themes as th_mod
         import kiro_crew.dashboard.theme_validate as tv_mod
 
@@ -939,10 +938,12 @@ class TestCopyInstalledTheme:
         theme, err, status = th_mod._do_install("local", {"path": str(src)})
         assert err is None and status == 200 and theme is not None
         assert len(seen) == 1
-        # Validated path is the staging snapshot inside the themes dir —
-        # never the caller-supplied source.
+        # Validated path is the staging snapshot under the sandbox-hidden
+        # import staging root, never the caller-supplied source or themes dir.
         assert seen[0] != src
-        assert seen[0].name.startswith(".install-staging-")
+        assert seen[0].name == "pack"
+        assert seen[0].parent.parent.name == "import-staging"
+        assert not seen[0].is_relative_to(tmp_path / "cfg" / "themes")
         # The install path must opt into the font-pin refusal; the read path is
         # the one that tolerates a legacy pin, so losing this flag here would
         # silently let a pinning pack install.

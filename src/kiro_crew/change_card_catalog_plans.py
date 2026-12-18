@@ -321,25 +321,8 @@ _THEME_LEVEL2_LABELS = (
 
 
 def _theme_source_label(source: dict[str, Any]) -> str:
-    """One line naming a ``theme.install`` source, as the card shows it."""
-    stype = source.get("type")
-    if stype == "local":
-        return f"local folder: {source.get('path', '')}"
-    if stype == "github":
-        return f"GitHub: {source.get('url', '')}"
-    if stype == "zip":
-        return f"zip file: {source.get('path', '')}"
-    return str(stype or "")
-
-
-def _theme_diff_summary(diff: dict[str, Any]) -> str:
-    """``2 changed, 1 added`` — the short file diff of a reinstall."""
-    parts = []
-    for key, word in (("added", "added"), ("changed", "changed"), ("removed", "removed")):
-        count = diff.get(f"{key}_count")
-        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-            parts.append(f"{count} {word}")
-    return ", ".join(parts) if parts else "no file changes"
+    """One line naming a local-folder ``theme.install`` source."""
+    return f"local folder: {source.get('path', '')}"
 
 
 def _plain(value: Any) -> str:
@@ -1006,8 +989,6 @@ def build_preview(
         level: int = raw_level if isinstance(raw_level, int) else 0
         raw_vars = context.get("variables")
         variables: dict[str, Any] = raw_vars if isinstance(raw_vars, dict) else {}
-        diff = context.get("diff") if isinstance(context.get("diff"), dict) else None
-        selected = str(context.get("selected_theme_label") or "built-in default")
         out["title"] = f"Install theme “{_short(name, 80)}”"
         out["changes"] = [
             {"field": "theme", "label": "Theme", "after": f"{name} ({slug})"},
@@ -1033,20 +1014,7 @@ def build_preview(
                 "before": "installed" if context.get("replaces") else "not installed",
                 "after": "replaces this pack" if context.get("replaces") else "new install",
             },
-            {
-                "field": "selected_theme",
-                "label": "Current theme",
-                "after": (f"{selected} → {name}" if p.get("select") else f"{selected} (unchanged)"),
-            },
         ]
-        if diff is not None:
-            out["changes"].append(
-                {
-                    "field": "theme_files",
-                    "label": "File changes",
-                    "after": _theme_diff_summary(diff),
-                }
-            )
         # What the pack really ships at Level 2, not what it declares. Only
         # overlay/top-bar HTML runs script (in the dashboard's sandbox), so only
         # it makes the card code_exec. A context with no list fails closed.

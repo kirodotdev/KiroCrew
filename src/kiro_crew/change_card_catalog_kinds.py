@@ -84,9 +84,9 @@ KIND_FOLDER_STEERING = "folder.steering"
 KIND_WORKFLOW_SAVE = "workflow.save"
 KIND_WORKFLOW_UPDATE = "workflow.update"
 WORKFLOW_KINDS = frozenset({KIND_WORKFLOW_SAVE, KIND_WORKFLOW_UPDATE})
-#: Install a theme pack from a local folder, a github.com URL or a ``.zip``
-#: path. The card's apply step is the dashboard's own Install Theme route; an
-#: agent never gets an install route or a token of its own.
+#: Install a theme pack from a local folder. The card's apply step is the
+#: dashboard's own Install Theme route; an agent never gets an install route or
+#: a token of its own. GitHub and ZIP installs stay in Settings.
 KIND_THEME_INSTALL = "theme.install"
 #: One crewmate from a ``.crewmate`` file
 #: (``docs/request-for-change/rfc-crewmate-share.md``). The owner raises it from
@@ -836,31 +836,26 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_THEME_INSTALL,
-            "Install a theme pack from a local folder, a github.com URL, or a .zip "
-            "path. The card shows the pack, its validator result, and whether it "
-            "replaces an installed pack; nothing is installed until the user "
-            "presses the button. `source` is {type: 'local', path}, "
-            "{type: 'github', url} or {type: 'zip', path}. `select` is the "
-            "user's choice: a proposal's card always starts with it off, and the "
-            "user's current theme stays selected unless they tick 'select it "
-            "after install'.",
+            "Install a theme pack from a local folder. The card shows the pack, "
+            "its validator result, and whether it replaces an installed pack; "
+            "nothing is installed until the user presses the button. `source` is "
+            "{type: 'local', path}. GitHub and ZIP installs remain available in "
+            "Settings.",
             _obj(
                 {
                     "source": {
                         "type": "object",
                         "properties": {
-                            "type": {"type": "string", "enum": ["local", "github", "zip"]},
+                            "type": {"type": "string", "enum": ["local"]},
                             "path": _STR,
-                            "url": _STR,
                         },
-                        "required": ["type"],
+                        "required": ["type", "path"],
                         "additionalProperties": False,
                     },
-                    "select": _BOOL,
                 },
                 ["source"],
             ),
-            ("select",),
+            (),
         ),
         KindDef(
             KIND_CONNECTION_CONNECT,
