@@ -279,7 +279,7 @@ def retrieve_for_instance(
 
     A query whose gold set is empty after :meth:`BenchInstance.resolve_gold` has no
     ground truth in this haystack — 4 LoCoMo items ship an empty evidence list and
-    7 of its evidence refs dangle. Counting those as misses would measure the
+    5 of its evidence refs dangle. Counting those as misses would measure the
     dataset's bookkeeping, so they are excluded here and their count is surfaced by
     :func:`aggregate`.
     """
