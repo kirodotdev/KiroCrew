@@ -571,8 +571,16 @@ class ArtifactStore:
             # versions/vN.html (an artifact from before snapshots), not dirty.
             latest_vfile = self._artifact_dir(slug) / "versions" / f"v{meta.version}.html"
             if latest_vfile.exists():
-                latest_snapshot = self._read_text(latest_vfile)
-                meta.live_dirty = (meta.content or "") != latest_snapshot
+                if meta.source_path and not meta.source_copy_only:
+                    # A linked read keeps the file's line endings. It is clean when it
+                    # equals the version as this machine wrote it (os.linesep undone),
+                    # or with every line ending as "\n" (another machine's write).
+                    raw = self._read_bytes(latest_vfile).decode("utf-8", errors="replace")
+                    folded = raw.replace("\r\n", "\n").replace("\r", "\n")
+                    snapshots: tuple[str, ...] = (raw.replace(os.linesep, "\n"), folded)
+                else:
+                    snapshots = (self._read_text(latest_vfile),)
+                meta.live_dirty = (meta.content or "") not in snapshots
             else:
                 meta.live_dirty = False
             if meta.source_missing:

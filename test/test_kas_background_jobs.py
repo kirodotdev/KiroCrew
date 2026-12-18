@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -1434,3 +1435,269 @@ def test_process_groups_sums_each_job_group_under_the_engine(monkeypatch):
     assert dash_bt._process_groups(1) == []
     monkeypatch.setattr(compat, "read_proc_stat", lambda _pid: None)
     assert dash_bt._process_groups(100) == []
+
+
+def test_jobs_a_gateway_stop_interrupted_are_listed_again_after_the_restart(
+    monkeypatch, tmp_path, _fresh_store
+):
+    slot = _slot()
+    state = _State(slot)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: tmp_path / "interrupted.json")
+    monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
+    dash_bt.watch(state, slot, "sid-1")
+    _fresh_store.upsert(
+        "sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, description="npm test"
+    )
+    assert dash_bt.gateway_stopping(state) == 1
+    dash_bt.save_interrupted()
+    # The next gateway: a new, empty record, and a new engine session for the chat.
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    assert bt.STORE.interrupted("dashboard:chat-1") == []
+    assert dash_bt.load_interrupted() == 1
+    [row] = bt.STORE.interrupted("dashboard:chat-1")
+    assert row.id == "j" and row.status == bt.STATUS_OUTCOME_UNKNOWN
+    assert row.description == "npm test" and row.notice
+    # A second stop keeps them for the start after that.
+    dash_bt.save_interrupted()
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    assert dash_bt.load_interrupted() == 1
+    # A dashboard that read the list before the load ended reads it again.
+    other = _slot("chat-2")
+    state._slots[other.key] = other
+    state.frames.clear()
+    monkeypatch.setattr(dash_bt, "preview_on", lambda: True)
+    dash_bt.interrupted_loaded(state)
+    assert state.frames == [(dash_bt.WS_TASKS_RESET, {"slot": slot.key})]
+    monkeypatch.setattr(dash_bt, "preview_on", lambda: False)
+    dash_bt.interrupted_loaded(state)
+    assert len(state.frames) == 1
+
+
+def test_a_chats_first_session_after_a_restart_has_its_list_read_again(monkeypatch, _fresh_store):
+    """A list read before the chat had a session offered no action: with only the
+    rows a gateway stop left, or with none. The chat's first session must make the
+    dashboard read it again, or Move to background never shows."""
+    slot = _slot()
+    state = _State(slot)
+    monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
+    monkeypatch.setattr(dash_bt, "preview_on", lambda: True)
+    dash_bt.watch(state, slot, "sid-0")  # a new chat, no interrupted rows
+    other = _slot("chat-2")
+    state._slots[other.key] = other
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    _fresh_store.restore_interrupted({"dashboard:chat-2": [row]})
+    dash_bt.watch(state, other, "sid-1")
+    dash_bt.watch(state, other, "sid-1")  # the same session again: nothing new
+    assert state.frames == [
+        (dash_bt.WS_TASKS_RESET, {"slot": slot.key}),
+        (dash_bt.WS_TASKS_RESET, {"slot": other.key}),
+    ]
+    monkeypatch.setattr(dash_bt, "preview_on", lambda: False)
+    third = _slot("chat-3")
+    state._slots[third.key] = third
+    dash_bt.watch(state, third, "sid-3")  # preview off: no frame
+    assert len(state.frames) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [True, False], ids=["before-the-read", "after-the-read"])
+async def test_a_stop_before_the_start_read_the_saved_jobs_keeps_the_file(
+    monkeypatch, tmp_path, _fresh_store, pending
+):
+    """A stop while this start still reads the last stop's file must not erase it
+    with a snapshot that holds none of its rows; once read, the stop writes."""
+    from unittest.mock import patch
+
+    from test_slack_gateway_more_coverage import _make_orchestrator, _mock_dashboard_state
+
+    path = tmp_path / "state" / "interrupted.json"
+    path.parent.mkdir()
+    path.write_text('{"dashboard:chat-1": [{"id": "old"}]}', encoding="utf-8")
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: path)
+    _fresh_store.restore_interrupted(
+        {"dashboard:chat-2": [{"id": "new", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}]}
+    )
+    orch = _make_orchestrator()
+    orch.cron_svc = orch.heartbeat_svc = orch.subagent_mgr = orch.sessions = None
+    orch._dashboard_runner = None
+    ds = _mock_dashboard_state()
+    ds._loop_watchdog = ds._loop_heartbeat = None
+    ds._interrupted_restore_pending = pending
+    orch.dashboard_state = ds
+    orch._stop_mcp_broker = AsyncMock()
+    with patch("kiro_crew.dashboard.chat.save_all_slots_to_history"):
+        await orch._shutdown()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert list(saved) == (["dashboard:chat-1"] if pending else ["dashboard:chat-2"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopping", [False, True], ids=["start", "stop-during-the-read"])
+async def test_the_start_marks_the_saved_jobs_unread_until_it_has_read_them(monkeypatch, stopping):
+    """The file is read off the loop and the record takes it on the loop, the loop
+    being the record's only writer; until then a stop keeps the file."""
+    import threading
+
+    from kiro_crew.dashboard import kas_workflow_triggers
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.dashboard.server_runtime import workflow_startup
+    from kiro_crew.kas_workflows import router
+
+    loop_thread = threading.get_ident()
+    state = SimpleNamespace(workflow_startup_stopping=stopping)
+    reads: list[bool] = []
+    loads: list[tuple[Any, bool]] = []
+
+    def read() -> Any:
+        reads.append(state._interrupted_restore_pending)
+        return {"dashboard:chat-1": []}
+
+    def load(saved: Any = None) -> int:
+        loads.append((saved, threading.get_ident() == loop_thread))
+        return 0
+
+    monkeypatch.setattr(dash_bt, "read_interrupted", read)
+    monkeypatch.setattr(dash_bt, "load_interrupted", load)
+    monkeypatch.setattr(dash_bt, "install", lambda _s: None)
+    monkeypatch.setattr(kas_workflows, "observe_turn_starter", lambda _s: None)
+    monkeypatch.setattr(kas_workflows, "start_kas_boot_recovery", lambda _s: None)
+    monkeypatch.setattr(kas_workflow_triggers, "install_kas_workflow_triggers", lambda _s: None)
+    monkeypatch.setattr(router, "install_turn_starter", lambda _f: None)
+    await workflow_startup._install_kas_workflow_hooks(state)
+    assert reads == [True]
+    if stopping:
+        assert loads == [] and state._interrupted_restore_pending is True
+    else:
+        assert loads == [({"dashboard:chat-1": []}, True)]
+        assert state._interrupted_restore_pending is False
+
+
+@pytest.mark.parametrize("restored_first", [True, False], ids=["restore-then-load", "load-first"])
+def test_a_restored_job_its_session_loads_again_stays_that_sessions(restored_first):
+    """Once a session of the chat names the job, the restored row is gone for good:
+    forgetting that session later does not bring back its old ``outcome_unknown``."""
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    store = bt.BackgroundTaskStore()
+    if restored_first:
+        store.restore_interrupted({"dashboard:chat-1": [row]})
+    store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_COMPLETED)
+    store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
+    if not restored_first:
+        assert store.restore_interrupted({"dashboard:chat-1": [row]}) == 0
+    assert store.interrupted("dashboard:chat-1") == []
+    store.forget("sid-1")  # a reset conversation, or the session evicted
+    assert store.interrupted("dashboard:chat-1") == []
+    assert "dashboard:chat-1" not in store.interrupted_snapshot()
+    # A job the session names after it was bound settles the row too.
+    store.restore_interrupted({"dashboard:chat-1": [dict(row, id="k")]})
+    store.bind("sid-2", "dashboard:chat-1", lambda _sid, _task: None)
+    store.upsert("sid-2", bt.BACKEND_KAS, "k", status=bt.STATUS_COMPLETED)
+    assert store.interrupted("dashboard:chat-1") == []
+
+
+def test_the_jobs_and_chats_the_bounds_leave_out_are_counted_across_restarts():
+    store = bt.BackgroundTaskStore()
+    store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
+    for n in range(bt.INTERRUPTED_PER_CHAT + 1):
+        store.upsert("sid-1", bt.BACKEND_CLAUDE, f"t{n}", status=bt.STATUS_OUTCOME_UNKNOWN)
+    saved = store.interrupted_snapshot()
+    assert len(saved["dashboard:chat-1"]) == bt.INTERRUPTED_PER_CHAT
+    assert saved[bt.OMITTED_KEY] == {"chats": {"dashboard:chat-1": 1}, "dropped_chats": 0}
+    # The next start, and the stop after it, keep the count.
+    after = bt.BackgroundTaskStore()
+    assert after.restore_interrupted(saved) == bt.INTERRUPTED_PER_CHAT
+    assert after.interrupted_omitted("dashboard:chat-1") == 1
+    assert after.interrupted_snapshot()[bt.OMITTED_KEY]["chats"] == {"dashboard:chat-1": 1}
+    # Chats past the chat bound are counted too.
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    many = {f"dashboard:c{n}": [row] for n in range(bt.INTERRUPTED_CHATS + 2)}
+    wide = bt.BackgroundTaskStore()
+    assert wide.restore_interrupted(many) == bt.INTERRUPTED_CHATS
+    assert wide.interrupted_snapshot()[bt.OMITTED_KEY]["dropped_chats"] == 2
+    # Nothing left out: no entry.
+    assert bt.OMITTED_KEY not in bt.BackgroundTaskStore().interrupted_snapshot()
+
+
+def test_saving_or_restoring_past_a_bound_says_so_in_the_log(
+    monkeypatch, tmp_path, caplog, _fresh_store
+):
+    import logging
+
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: tmp_path / "state" / "i.json")
+    caplog.set_level(logging.WARNING, logger=dash_bt.logger.name)
+    left_out = {"chats": {"dashboard:chat-1": 2}, "dropped_chats": 1}
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+
+    def warned() -> list[str]:
+        found = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.name == dash_bt.logger.name
+        ]
+        caplog.clear()
+        return found
+
+    dash_bt.save_interrupted({"dashboard:chat-1": [row]})  # nothing left out: no warning
+    assert warned() == []
+    dash_bt.save_interrupted({"dashboard:chat-1": [row], bt.OMITTED_KEY: left_out})
+    [saved] = warned()
+    assert "saved" in saved and "2 job(s)" in saved and "1 chat(s)" in saved
+    assert dash_bt.load_interrupted() == 1
+    [restored] = warned()
+    assert "restored" in restored and "2 job(s)" in restored
+
+
+def test_chats_with_nothing_interrupted_do_not_push_a_saved_row_out():
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    store = bt.BackgroundTaskStore()
+    store.restore_interrupted({"dashboard:chat-1": [row]})
+    for n in range(bt.INTERRUPTED_CHATS + 5):  # chats used since, none interrupted
+        store.bind(f"sid-{n}", f"dashboard:other-{n}", lambda _sid, _task: None)
+    assert [r["id"] for r in store.interrupted_snapshot()["dashboard:chat-1"]] == ["j"]
+
+
+def test_a_saved_interrupted_row_that_is_not_one_is_dropped():
+    store = bt.BackgroundTaskStore()
+    saved = {
+        "dashboard:chat-1": [
+            {"id": "ok", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL},
+            {"id": "x", "backend": "other", "kind": bt.KIND_SHELL},
+            {"id": "y\nz", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL},
+            "not a row",
+        ],
+        "": [{"id": "k", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}],
+    }
+    assert store.restore_interrupted(saved) == 1
+    assert [t.id for t in store.interrupted("dashboard:chat-1")] == ["ok"]
+    assert store.restore_interrupted("garbage") == 0
+
+
+def test_a_job_interrupted_twice_is_kept_once(_fresh_store):
+    """A restored job its chat's session loads again is that session's: the next stop
+    keeps it once, and a file that already holds it twice loads it once."""
+    row = {"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}
+    store = bt.BackgroundTaskStore()
+    assert store.restore_interrupted({"dashboard:chat-1": [row, dict(row), dict(row, id="k")]}) == 2
+    assert [t.id for t in store.interrupted("dashboard:chat-1")] == ["j", "k"]
+    # The chat's session loads and KAS's card names j again; the gateway stops.
+    store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
+    store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_OUTCOME_UNKNOWN)
+    snapshot = store.interrupted_snapshot()
+    assert [r["id"] for r in snapshot["dashboard:chat-1"]] == ["k", "j"]
+    # Loaded again and ended at that load: its session's own row, not an interrupted one.
+    store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_COMPLETED)
+    assert [r["id"] for r in store.interrupted_snapshot()["dashboard:chat-1"]] == ["k"]
+
+
+def test_a_gateway_stop_with_no_interrupted_job_writes_nothing(monkeypatch, tmp_path, _fresh_store):
+    path = tmp_path / "state" / "interrupted.json"
+    monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: path)
+    dash_bt.save_interrupted({})
+    assert not path.parent.exists()
+    dash_bt.save_interrupted({"dashboard:chat-1": [{"id": "j"}]})
+    assert path.is_file()
+    if os.name == "posix":  # Windows reports no POSIX permission bits
+        assert (path.parent.stat().st_mode & 0o077) == 0
+    dash_bt.save_interrupted({})
+    assert not path.exists()

@@ -139,20 +139,47 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     record carries so the dashboard can say "Runs once" with the local time.
     """
     from datetime import datetime
+    from datetime import timezone as dt_timezone
+    from datetime import tzinfo
     from zoneinfo import ZoneInfo
 
     from kiro_crew.cron_service.schedule import (
         _wall_clock_resolution_error,
         get_local_tz,
+        is_local_timezone,
         is_valid_timezone,
         resolve_timezone_name,
     )
 
+    def _zone_data_available() -> bool:
+        # UTC loads wherever any zone data exists.
+        try:
+            ZoneInfo("UTC")
+        except Exception:
+            return False
+        return True
+
+    follows_default = not timezone or timezone == "UTC" or is_local_timezone(timezone)
     tz = timezone or get_local_tz()[0]
-    if not is_valid_timezone(tz):
+    zone: tzinfo | None = None
+    if is_valid_timezone(tz):
+        tz = resolve_timezone_name(tz) or "UTC"
+        try:
+            zone = ZoneInfo(tz)
+        except Exception:
+            zone = None
+    if zone is None and _zone_data_available():
         raise catalog.CardCatalogError("invalid_timezone", f"unknown timezone '{tz[:64]}'")
-    tz = resolve_timezone_name(tz) or "UTC"
-    zone = ZoneInfo(tz)
+    if zone is None and follows_default:
+        # No zone data on this host (no system tree, no ``tzdata``): no zone
+        # loads, UTC included. The default and the host's zone are read in fixed
+        # UTC, as ``get_local_tz`` reads them; a named zone cannot be read.
+        tz, zone = "UTC", dt_timezone.utc
+    if zone is None:
+        raise catalog.CardCatalogError(
+            "invalid_timezone",
+            f"cannot read timezone '{tz[:64]}': this host has no time-zone data for it",
+        )
     local = datetime.fromisoformat(at).replace(tzinfo=zone)
     skipped = _wall_clock_resolution_error(local, zone, tz)
     if skipped is not None:
@@ -160,13 +187,18 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     at_ts = local.timestamp()
     if at_ts <= time.time():
         raise catalog.CardCatalogError("at_in_past", "that time has already passed")
-    return {
+    ctx = {
         "next_run_at": at_ts,
         "timezone": tz,
         "once": True,
         "run_at_local": at,
         "at_ts": at_ts,
     }
+    if zone is dt_timezone.utc:
+        # ``POST /api/crons`` refuses the name "UTC" on such a host, so the plan
+        # sends no zone: the route then stores the default, which is UTC here.
+        ctx["fixed_utc"] = True
+    return ctx
 
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:

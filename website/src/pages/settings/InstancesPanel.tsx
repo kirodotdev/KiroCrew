@@ -32,7 +32,7 @@ import { WARM_SET_CAP_AUTO_CEILING, usesSsmTransport } from '../../utils/remoteC
 import { Card, Btn } from '../../components/ui'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 
@@ -156,6 +156,7 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
 
   // Adding writes to the gateway, so it is refused while the dashboard is offline.
   const online = useConnected()
+  const connecting = useGatewayConnecting()
   const addMutation = useMutation({
     mutationFn: () => api.addInstance(form.body()),
     onSuccess: () => {
@@ -199,7 +200,7 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
       />
       <div className="mt-3">
         <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid || !online}
-          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'))}>
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'), connecting)}>
           {addMutation.isPending ? i18nT('pages.settings.instancesPanel.adding') : i18nT('pages.settings.instancesPanel.add_remote_crew')}
         </Btn>
       </div>

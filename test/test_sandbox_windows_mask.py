@@ -828,7 +828,7 @@ def test_a_live_launcher_keeps_its_plan_out_of_the_run_folder_sweep(monkeypatch,
     assert own.stat().st_mtime == stale, "the plan was stamped before its interval"
     mask._clock.now += launcher.PLAN_REFRESH_S
     assert mask.keep() is False
-    sandbox_argv.cleanup_stale_sandbox_profiles(
+    sandbox.cleanup_stale_sandbox_profiles(
         data_home=tmp_path / "data", legacy_dir=str(tmp_path / "no-legacy")
     )
     assert own.exists(), "a live session's plan was swept"

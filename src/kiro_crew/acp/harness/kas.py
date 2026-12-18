@@ -424,6 +424,7 @@ class KasHarness(MembershipHarness):
             LOCAL_AGENT_UNAVAILABLE,
             stored_sign_in_registered,
         )
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         self.spawn_sandbox_mode = ctx.sandbox_mode
         # Before any route is chosen: a sign-in on an edition's own start URL
@@ -610,6 +611,7 @@ class KasHarness(MembershipHarness):
                 crew_auth=bool(host_auth),
             )
         kas_route_mod.note_spawn_route(relay)
+        note_kiro_cli_session_started()
         self.spawn_route = relay
         # From the floor release an omitted --auth-method means cli, so a
         # Crew-owned spawn names client there and when the version is unknown.

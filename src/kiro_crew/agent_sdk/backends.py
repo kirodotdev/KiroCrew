@@ -278,6 +278,10 @@ with no row here.
      - driver-internal (whether ``AcpClient`` carries a native compaction's
        summary, streamed or on its ``completed`` update, on the compaction event
        the dashboard's compaction card folds)
+   * - ``ACP_BACKENDS_SETTLED_TOOL_CALL``
+     - driver-internal (whether ``AcpClient`` and the shared ``parse_session_update``
+       read a ``tool_call`` that already carries a terminal status as the call's
+       result)
    * - ``ACP_BACKENDS_TOOL_TITLE_REFINEMENT``
      - semantic question (``SessionCapabilities.refines_tool_call_titles``: whether
        a Crew-spawned subagent's card, or a channel turn's task card, takes a
@@ -1464,11 +1468,18 @@ from kiro_crew.agent_sdk.backends_launch import (  # noqa: E402,F401 - re-export
     ACP_BACKENDS_POD_HOME_REMAP,
     ACP_BACKENDS_RELAY_INTERNAL_SANDBOX,
     ACP_BACKENDS_SELF_SERVED_ACP,
+    CODEX_ACP_TESTED_INSTALL,
+    CODEX_ACP_TESTED_RANGE,
+    CODEX_ACP_TESTED_VERSION,
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
     COPILOT_VERIFIED_VERSION,
+    GOOSE_TESTED_RANGE,
+    GOOSE_TESTED_VERSION,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    PI_ACP_TESTED_RANGE,
+    PI_ACP_TESTED_VERSION,
     STRANDS_AGENTS_REQUIREMENT,
     STRANDS_NODE_FLOOR,
     STRANDS_PYTHON_CRT_REQUIREMENT,
@@ -1641,6 +1652,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_READ_PATH_ARG,
     ACP_BACKENDS_REPORT_USAGE,
     ACP_BACKENDS_SENT_IMAGE_RECORD,
+    ACP_BACKENDS_SETTLED_TOOL_CALL,
     ACP_BACKENDS_STEER,
     ACP_BACKENDS_STEER_CONCURRENT_PROMPT,
     ACP_BACKENDS_STEER_RETRACT,

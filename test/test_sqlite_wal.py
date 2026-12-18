@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import functools
 import sqlite3 as stdlib_sqlite3
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,6 +23,7 @@ from kiro_crew import sqlite_wal
 # The library the stores open their files with: a second SQLite library in this
 # process keeps its own lock table, so its locks would be invisible to the store.
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import VectorMemoryStore, create_member_database, open_member_database
 
 
@@ -440,3 +443,45 @@ def test_a_busy_checkpoint_is_not_reported_as_truncated() -> None:
     assert sqlite_wal.wal_truncated(_BusyConn(), sleep=pauses.append) is False
     assert len(calls) == sqlite_wal.WAL_TRUNCATE_ATTEMPTS
     assert len(pauses) == sqlite_wal.WAL_TRUNCATE_ATTEMPTS - 1
+
+
+def test_a_pysqlite3_process_does_not_load_the_stdlib_driver(tmp_path: Path) -> None:
+    """Importing ``sqlite_wal`` and ``sqlite_quarantine`` maps no second SQLite library."""
+    try:
+        import pysqlite3
+    except ImportError:
+        pytest.skip("pysqlite3 is not importable")
+    if not hasattr(pysqlite3, "connect"):
+        pytest.skip("pysqlite3 has no connect")
+
+    probe = (
+        "import sys\n"
+        "from kiro_crew._sqlite_compat import sqlite3\n"
+        "import kiro_crew.sqlite_quarantine, kiro_crew.sqlite_wal\n"
+        "print(sqlite3.__name__, 'sqlite3' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    driver, stdlib_loaded = done.stdout.split()
+    assert driver == "pysqlite3"
+    assert stdlib_loaded == "False"
+
+
+def test_errors_of_a_loaded_stdlib_driver_are_still_caught() -> None:
+    """With the stdlib driver imported (this module does), its errors count too."""
+    assert stdlib_sqlite3.OperationalError in sqlite_wal._errors("OperationalError")
+    assert sqlite3.OperationalError in sqlite_wal._errors("OperationalError")
+    from kiro_crew.sqlite_quarantine import is_damaged_database_error
+
+    assert is_damaged_database_error(
+        stdlib_sqlite3.DatabaseError("database disk image is malformed")
+    )
+    assert is_damaged_database_error(sqlite3.DatabaseError("database disk image is malformed"))

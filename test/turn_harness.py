@@ -180,6 +180,10 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
     def __init__(self, clock: VirtualClock) -> None:
         self._clock = clock
         super().__init__(selector=_VirtualSelector(clock))
+        # asyncio runs every timer due within this of the loop's time. The base
+        # class copies the real clock's (15.6 ms on Windows); virtual time is
+        # exact. Not 0: asyncio would then never see a timer as due.
+        self._clock_resolution = 1e-9
         _OffloadCount.acquire()
         self._counting = True
 

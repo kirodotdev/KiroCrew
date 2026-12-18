@@ -35,9 +35,13 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
-from kiro_crew import platform_compat
+from kiro_crew import inherited_signal_ignores, platform_compat
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_resolution
+from kiro_crew.kas_env_shim import (
+    _child_exit_status,
+    windows_bind_children_to_self,
+    windows_child_resolution,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.stub_bridge import StubSession, logger
@@ -102,7 +106,11 @@ def log_fallback(
         # The log is always under the stub's own data home (_crew_home), so it is
         # owner-only unconditionally: no lexical home test, which would compare
         # a raw KIROCREW_HOME against the resolved one and import config.paths.
-        from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+        from kiro_crew.owner_only_files import (
+            mkdirs_owner_only,
+            open_append_only,
+            owner_only_opener,
+        )
 
         log_path = _fallback_log_path()
         mkdirs_owner_only(log_path.parent)
@@ -130,7 +138,11 @@ def log_fallback(
         from kiro_crew.jsonl_util import rotate_jsonl_at
 
         rotate_jsonl_at(log_path, _FALLBACK_LOG_MAX_BYTES)
-        with open(log_path, "a", encoding="utf-8", opener=owner_only_opener) as f:
+        # Windows: append-only access, so stubs recording at once keep every line.
+        fh = open_append_only(log_path, "a", encoding="utf-8")
+        if fh is None:
+            fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)
+        with fh as f:
             f.write(json.dumps(record, separators=(",", ":")) + "\n")
     except OSError:
         pass
@@ -243,30 +255,6 @@ def _inherited_std_fd(stream: Any, default: int) -> int:
     except (AttributeError, OSError, ValueError):
         return default
     return fd if isinstance(fd, int) and fd >= 0 else default
-
-
-def _child_exit_status(rc: object) -> int:
-    """The status to exit with after relaying a Windows child's own.
-
-    Windows reports an exit code as an unsigned ``DWORD``, and a crash lands far
-    above ``INT_MAX``: an access violation is ``0xC0000005``, i.e. 3221225477.
-    ``os._exit`` parses its argument as a C ``int``, so handing that straight
-    over raises ``OverflowError`` -- the stub would die on an exception instead
-    of relaying the status, which is the one thing this function exists to do,
-    and it would do so on the ordinary signature of a crashing backend rather
-    than in some corner.
-
-    Reinterpret such a value as signed 32-bit instead of clamping it. The OS
-    reads the low 32 bits back out, so the code kiro-cli observes is the exact
-    ``DWORD`` the backend exited with -- a clamp would silently rewrite a crash
-    into some unrelated status. Anything still outside a C ``int``, or not an
-    int at all, becomes 1: unrepresentable, so report plain failure.
-    """
-    if not isinstance(rc, int):
-        return 1
-    if rc > 0x7FFFFFFF:
-        rc -= 0x100000000
-    return rc if -0x80000000 <= rc <= 0x7FFFFFFF else 1
 
 
 def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn:
@@ -648,6 +636,7 @@ def fallback_exec(args: argparse.Namespace) -> None:
         _fallback_filtered_child(argv, exec_env, granted_tools)
     if platform_compat.IS_WINDOWS:
         _fallback_spawn_child(argv, exec_env)
+    inherited_signal_ignores.default_interpreter_ignores()
     # exec IS this fallback stub's whole purpose: when the gateway is
     # unavailable, replace this process with the operator's real MCP backend.
     # argv (target_command / target_args) and exec_env (the server's declared

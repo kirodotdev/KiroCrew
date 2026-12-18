@@ -1264,7 +1264,11 @@ started in a new process, runs on whatever account the vault holds then.
   `portal_host` or `email` in `kiro_cli`, starts no `whoami` read, and leaves both
   `name_pending` and `name_unreadable` false. The notice uses its unnamed
   body, and the header does not take an account name from the `kiro-usage` cache
-  when sources names none. The KAS path keeps its existing name and usage reads.
+  when sources names none. The KAS path keeps its existing name and usage reads,
+  except where nothing runs kiro-cli (`crewmate_harness.kiro_cli_outside_installation`,
+  [acp-client.md](acp-client.md) § KAS bundle route): there no session runs on
+  kiro-cli's sign-in, so the stored one is reported by presence only, with no
+  `whoami` read and both `name_pending` and `name_unreadable` false.
   The relay check still runs on every harness and the answer reports it as
   `relay_runs_on_kiro_cli`: the Kiro Agent row on Agent Harness says "Using your Kiro
   CLI sign-in" on the Kiro CLI harness only when that is true (a configured bundle,

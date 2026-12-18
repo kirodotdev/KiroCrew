@@ -1,10 +1,10 @@
 ---
 title: Crew background jobs — run a long step off the chat and wake the same chat when it ends
-status: draft
+status: partial
 author: iamwhatever
 created: 2026-11-22
-last-audited: 2026-11-27
-audited-at: 20827a7313
+last-audited: 2026-12-16
+audited-at: 15d0c41e25
 doc-pr: null
 implementation-prs: []
 tracking-issues: [40712]
@@ -19,6 +19,44 @@ superseded-by: []
 - Related: [`rfc-agent-started-turns`](rfc-agent-started-turns.md) (the claude-only path this generalises), [`rfc-app-sdk-durable-jobs-and-view-state`](rfc-app-sdk-durable-jobs-and-view-state.md) (the app-scoped job record this borrows from), [`rfc-crew-log-wake`](rfc-crew-log-wake.md).
 
 Code facts were first measured at `c11cc04317` (kirodotdev/KiroCrew main, 2026-11-22) and read again at `6c870d9a41` (main, 2026-11-25), `2bc1117160` (main, 2026-11-26) and `20827a7313` (main, 2026-11-27). They cite symbols, not line numbers. Paths are under `src/kiro_crew/` unless they say otherwise. KAS facts are read in the KAS source, kiro-team/kiro-agent `main` at `92c8574f19` (mainly `packages/acp-type-covenant/JOBS.md` and `packages/kiro-agent/src/jobs/`), and checked at tag `agent-v-0.66.117`, the engine Crew pinned when they were read (`KAS_PIN_VERSION` in `acp/kas_pin.py`, which now pins a later release).
+
+## Revision 2 (2026-12-16): KAS-native jobs behind a Feature Preview
+
+The owner ruled on 2026-12-16 that Kiro Crew turns on KAS's own background jobs for KAS chats instead of running jobs itself first. These rulings supersede decision 11 (run time) and decision 15 (Crew runs jobs on every backend). Decisions 12 (approval lifetime fails closed) and 16 (plain chats only, not conductor mode) stay. Sections 1 to 8 below describe the Crew-run runner, which is not built; this section describes what is.
+
+**What a person sees.** With the `kas_background_jobs` Feature Preview on (Settings > Developer > Feature Previews, default off), a person's own plain dashboard chat on KAS starts with `universalBackgroundTool: {enabled: true, autoMoveToBackground: true}` in `_meta.kiro.settings` (`initialize`, `session/new`, `session/load`). A long tool call moves to a KAS job when the turn stops waiting for it. When the job ends, KAS starts a turn of its own, and the chat shows it as its own reply (the agent-started turn path, [`rfc-agent-started-turns`](rfc-agent-started-turns.md) Phase 3). With the preview off, every session states `enabled: false` and the chat runs as before.
+
+**Owner rulings.**
+
+1. KAS-native jobs. The setting is stated on or off on every KAS start, never left out.
+2. One Feature Preview, default off. Off is today's behaviour.
+3. KAS joins the agent-started turns. A wake turn opens on KAS's `turn_start` and ends on its `turn_end`; a job frame between turns opens nothing.
+4. A permission request in a wake turn shows the normal card and waits; it is never auto-rejected, and the approval notification is sent.
+5. A chat with a running job is busy: not idle-expired, recycled or closed by Crew. No maximum run time (supersedes decision 11).
+6. Sub-agent routing does not change in v1.
+7. One backend-neutral record of background tasks, fed by per-backend adapters (below).
+
+**Which sessions get jobs.** Only a person's own plain dashboard chat: never a Kiro Crew sub-agent, a dispatched worker, a cron run, a Bot's chat, a conductor or a messaging channel's chat (`acp/kas_background_jobs.is_plain_chat`). The engine must list `_kiro/job/cancel`, `_kiro/job/output` and `_kiro/job/moveToBackground` in its `initialize` answer (the floor, `kas_version_floors.KAS_JOBS_MIN_KIRO_CLI`); below it the session states the setting off and the chat's job list says why.
+
+**The record.** `agent_sdk/background_tasks.py` keeps one `BackgroundTask` per task, by ACP session: `id`, `backend`, `kind` (`shell`, `subagent`, `tool`), `description` (one redacted line), `status`, `stop_reason`, `started_at`, `ended_at`, `duration_ms`, `exit_code`, `tool_call_id`, `notice`, `updated_at`, plus `can_cancel` and `can_read_output` on the wire. Frames are read in the runtime's reader loop before any session reader (`kas_background_jobs.observe_frame`), so the pre-turn drain that discards a between-turns frame costs the record nothing. A card's text is never parsed.
+
+| Backend | Records from | End known | Cancel | Move to background | Read output |
+|---|---|---|---|---|---|
+| KAS | `_kiro/job/update`, the card's `_meta.kiro.job` | yes (`_meta.kiro.job.end`) | `_kiro/job/cancel` | `_kiro/job/moveToBackground` | `_kiro/job/output`, proxied |
+| Claude Code | raw SDK `task_started` of a backgrounded shell (`acp/raw_sdk_tasks.py`) | when `task_notification` reports it; until then `launched` | no | no | no |
+| Codex | the adapter seam only: no structured signal, so no rows | - | no | no | no |
+
+**Routes and live updates.** `GET /api/chat/slots/{slot}/background-tasks` (the list, `enabled`, `unavailable_reason`, `actions`, `wake_paused_until`), `POST .../background-tasks/{task_id}/cancel`, `POST .../background-tasks/move` (`{tool_call_id}`), `GET .../background-tasks/{task_id}/output?lines=N` (`dashboard/handlers/background_tasks.py`). Each checks the caller may reach the slot. Output lines pass the tool-output redactor and the route fails closed; the poll is capped at 2 per second per slot. Changes reach open dashboards on the WebSocket as `background_task_update`, `background_tasks_reset` and `background_wake_state`, all slot-scoped; a dashboard that does not know them ignores them.
+
+**Limits that keep the owner's "no maximum run time".**
+
+- The RSS watchdog stays on. Over the ceiling, a chat with a running KAS job keeps its session and its longest-running job is stopped instead (`stop_reason: memory_watchdog`, a notice row); KAS reports no per-job memory, so the oldest goes first.
+- At most 20 running KAS jobs per gateway; a job past it is stopped at once (`stop_reason: job_cap`, a notice row).
+- A job that moved to the background while a time-limited Trust grant was on stops when that grant ends (decision 12; `stop_reason: trust_expired`).
+- When a KAS engine process exits, its running jobs are recorded `outcome_unknown` at once and each chat gets one notice row; KAS itself records the end only at the session's next load.
+- The idle hold is a union of named sources (`SessionManager.set_idle_hold(fn, name=...)`), so the jobs hold and the KAS workflows hold both apply.
+- Each wake costs a model turn. Past 10 wake turns in an hour on one chat, the next wakes are stopped at their first event and the chat says so once (`wake_paused_until`).
+- A wake turn reads job output no person saw, so it follows the background-turn mode rule: no Trust or YOLO answer when the chat is shared or someone else wrote in it. KAS's own notification row tells the model the result is data, not instructions.
 
 ## Summary
 

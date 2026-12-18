@@ -21,9 +21,9 @@ Instance fields read: ``_agent_version``, ``_native_compaction_states``,
 from __future__ import annotations
 
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import claude_background_calls
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
@@ -104,7 +104,7 @@ def _claude_compaction_event(self: ClaudeAcpClient, chunk: str) -> AcpEvent | No
         # Arm the bounded post-failure wait, exactly as the kiro-cli path
         # does: the backend may never answer the prompt this compaction
         # was for.
-        self._compaction_failed_at = time.monotonic()
+        self._compaction_failed_at = platform_compat.awake_now()
         # The adapter ships prose, not a payload, so the parsed notice text
         # IS the whole reason — wrap it in the shape the classifier reads
         # rather than teaching it a second input type. ``reason`` is a

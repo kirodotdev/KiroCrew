@@ -15,7 +15,7 @@
  *  top of the list, and no bylines. */
 import { isRelayHostOffline } from '../../utils/relayHostOffline'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { capabilityUsable, isUnknownPrincipal, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined, type PeopleRow } from '../../api/sharedCrewUi'
 import { isPermissionRefusal } from '../../api/apiError'
@@ -149,12 +149,15 @@ export function SharedCrewReadNotices() {
   ].filter(({ enabled, query }, i) => enabled && failed[i] && !isRelayHostOffline(query.error))
   return (
     <>
-      {failures.map(({ query, testId, fallback }) => (
-        <div className="mx-2 mb-1 min-w-0" key={testId} data-testid={testId === 'creator-filter-mode-error-notice' ? 'creator-filter-mode-error' : undefined}>
-          <ErrorNotice message={query.error instanceof Error ? query.error.message : fallback} variant="inline" askAgent testId={testId} />
-          <Btn onClick={() => { void query.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
-        </div>
-      ))}
+      {failures.map(({ query, testId, fallback }) => {
+        const message = query.error instanceof Error ? query.error.message : fallback
+        return (
+          <div className="mx-2 mb-1 min-w-0" key={testId} data-testid={testId === 'creator-filter-mode-error-notice' ? 'creator-filter-mode-error' : undefined}>
+            <ErrorNotice message={message} variant="inline" askAgent testId={testId} />
+            <HiddenWhileWaiting message={message}><Btn onClick={() => { void query.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn></HiddenWhileWaiting>
+          </div>
+        )
+      })}
     </>
   )
 }

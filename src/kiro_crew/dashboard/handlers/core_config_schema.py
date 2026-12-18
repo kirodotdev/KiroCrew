@@ -285,6 +285,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # A Bot chat's turns that no person sent; effort-only, so no role_models row.
+    "agent.role_efforts.bot_background": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # The task-kind roles' efforts, paired with their model rows.
     **{
         f"agent.role_efforts.subagent_{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}

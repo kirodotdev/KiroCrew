@@ -474,6 +474,9 @@ class DashboardState:
         self.workflow_service: Any = None  # published only after complete recovery
         self.workflow_startup_status = "pending"
         self.workflow_startup_stopping = False
+        # True while the start reads the last stop's interrupted background jobs; a
+        # stop then keeps that file (``slack/gateway_runtime/exit_path.py``).
+        self._interrupted_restore_pending = False
         self.workflow_startup_task: asyncio.Task[None] | None = None
         self.kas_workflow_hooks_task: asyncio.Task[None] | None = None
         self.context_builder = context_builder
@@ -1004,8 +1007,10 @@ class DashboardState:
         self._prevent_sleep_task: asyncio.Task | None = None  # type: ignore[type-arg]
         # Drops the inhibitor's pre-exec stop; run by the cleanup hook.
         self._prevent_sleep_unregister: Callable[[], None] | None = None
-        # Drops the Browser Harness supervisor's pre-exec stop; run by its cleanup hook.
+        # Drop the Browser Harness supervisor's and install job's pre-exec stops;
+        # run by their cleanup hook.
         self._browser_harness_unregister: Callable[[], None] | None = None
+        self._browser_harness_install_unregister: Callable[[], None] | None = None
 
         # Knowledge Library
         self._knowledge_store: "KnowledgeStore | None" = None  # Lazy-initialized on first access

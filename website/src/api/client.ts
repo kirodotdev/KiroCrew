@@ -43,6 +43,7 @@ import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
+import { sendResendable } from './readResend'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
@@ -1560,7 +1561,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     if (hold && 'held' in hold) { sent.held = true; return hold.held }
     sent.probe = hold
     sent.at = Date.now()
-    return init === undefined ? send(input) : send(input, init)
+    return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
   // A read takes its turn among the reads that are out, so they cannot hold every
   // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.

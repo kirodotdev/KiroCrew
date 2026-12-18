@@ -645,7 +645,12 @@ def _kept_apart(texts: list[str]) -> list[str]:
             first = i if first < 0 else first
             continue
         held = getattr(text, "held", "")
-        start = first if first >= 0 else i if held else -1  # a separator moved alone
+        if first >= 0:
+            start = first
+        elif held:
+            start = i  # a separator moved alone
+        else:
+            start = -1
         joins = start > 0 and texts[start - 1][-1:].strip() and text[:1].strip()
         if joins and not getattr(text, "breaks", ()):
             out[start:i] = [LaidText(t, getattr(t, "breaks", ())) for t in texts[start:i]]

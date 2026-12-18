@@ -23,6 +23,7 @@ from .argv_floor_ssh import (
     _EMPTY_EXPANSION_RE,
     _HEREDOC_RESET,
     _MAIN_READING,
+    _case_pattern_globs,
     _function_call_binds_self,
     _is_ssh_to_self,
     _may_name_ssh_verb,
@@ -282,32 +283,55 @@ def _reaches_self_over_ssh(
     # takes it with, so a payload written in a body no program runs is not read.
     if "\n" in text_lower:
         cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
-        view = text_lower
-        if (
-            cased is not None
-            and "\r" not in text_lower
-            and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
-        ):
-            view = _heredoc_data_view(cased, python_programs=True).lower()
-        # Body bounds are found on the words as written (bash closes a heredoc only on its
-        # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
         same = cased if cased is not None and len(cased) == len(text_lower) else None
-        spans = _double_quoted_substitution_spans(same) if same else []
-        message = bool(spans) and _is_message_line(text_lower, [(a, e) for a, e, _p in spans])
-        bounds = {a + 2: e - p for a, e, p in spans if message}
-        for source in _shell_payload_sources(view):
-            if source == view or "\n" not in source:
-                continue
-            at = len(text_lower) - len(source)
-            body = text_lower[at : bounds.get(at, at)] if text_lower.endswith(source) else ""
-            if _without_quoted_heredoc_text(body, True) != _without_quoted_heredoc_text(body):
-                source = body
-            payload_cased = _cased_payload(cased, text_lower, source)
-            if payload_cased is not None:
-                payload_cased = _without_quoted_heredoc_text(payload_cased)
-            payload = _without_quoted_heredoc_text(source)
-            if _is_ssh_to_self(payload, raw_text=payload_cased):
-                return True
+        readings = [(text_lower, cased, same)]
+        # A second reading has each unquoted ``*`` and ``?`` in a plainly written case's
+        # patterns as a letter (``_case_pattern_globs``): bash matches a pattern and never
+        # runs it. The pass refuses only when both readings find an ssh, and the second
+        # runs only after the first found one, so it refuses nothing main's reading allows.
+        globs = _case_pattern_globs(same) if same else set()
+        if same and globs:
+            letters = "".join("x" if i in globs else c for i, c in enumerate(same))
+            readings.append(
+                (
+                    "".join("x" if i in globs else c for i, c in enumerate(text_lower)),
+                    letters,
+                    letters,
+                )
+            )
+        found = False
+        for lower, cased, same in readings:
+            found = False
+            view = lower
+            if (
+                cased is not None
+                and "\r" not in lower
+                and not any("<<" in ln and ln.endswith("\\") for ln in lower.split("\n"))
+            ):
+                view = _heredoc_data_view(cased, python_programs=True).lower()
+            # Body bounds are found on the words as written (bash closes a heredoc only on its
+            # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
+            spans = _double_quoted_substitution_spans(same) if same else []
+            message = bool(spans) and _is_message_line(lower, [(a, e) for a, e, _p in spans])
+            bounds = {a + 2: e - p for a, e, p in spans if message}
+            for source in _shell_payload_sources(view):
+                if source == view or "\n" not in source:
+                    continue
+                at = len(lower) - len(source)
+                body = lower[at : bounds.get(at, at)] if lower.endswith(source) else ""
+                if _without_quoted_heredoc_text(body, True) != _without_quoted_heredoc_text(body):
+                    source = body
+                payload_cased = _cased_payload(cased, lower, source)
+                if payload_cased is not None:
+                    payload_cased = _without_quoted_heredoc_text(payload_cased)
+                payload = _without_quoted_heredoc_text(source)
+                if _is_ssh_to_self(payload, raw_text=payload_cased):
+                    found = True
+                    break
+            if not found:
+                break
+        if found:
+            return True
     token = _MAIN_READING.set(True)
     try:
         if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(

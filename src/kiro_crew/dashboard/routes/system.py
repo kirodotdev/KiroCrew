@@ -271,6 +271,12 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
     )
+    # System Settings' window frame for the permission guide, under the same gate
+    # (``handlers/computer_use_settings_window.py``).
+    app.router.add_get(
+        "/api/computer-use/desktop-agent/settings-window",
+        handlers.api_desktop_agent_settings_window,
+    )
     handlers.bind_desktop_agent(app)
 
     # Paid-AWS-service consent (Settings > Voice). Browser-called and

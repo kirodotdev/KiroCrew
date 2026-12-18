@@ -1470,19 +1470,9 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
   // Repeated headings get GitHub's -1/-2 suffixes so each `#` link has one target.
   // `ids` remembers each heading's [own slug, id written here]: an id that still
   // equals what we wrote keeps its slug; anything else is React's fresh slug.
+  // The pass itself runs below, once the values that decide the rendered tree exist.
   const rootRef = useRef<HTMLDivElement>(null)
   const ids = useRef(new WeakMap<Element, [string, string]>())
-  useLayoutEffect(() => {
-    const seen = new Map<string, number>()
-    rootRef.current?.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').forEach(h => {
-      const prev = ids.current.get(h)
-      const slug = prev && prev[1] === h.id ? prev[0] : h.id
-      const n = seen.get(slug) ?? 0
-      seen.set(slug, n + 1)
-      h.id = n ? `${slug}-${n}` : slug
-      ids.current.set(h, [slug, h.id])
-    })
-  })
 
   /** Stable identity so every chip in a long transcript doesn't re-render when
    *  this component does. */
@@ -1597,6 +1587,34 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
       return m
     })
   }, [blocks, credentialOrdinals, ownBlocked, heldDomains, credentialMap, streaming])
+
+  // The heading-id pass declared above. It is keyed on what can move a
+  // heading's id, because the scan is one full-document `querySelectorAll` plus
+  // one write per heading (571 of them on a 200 KB document) and a render that
+  // cannot have changed a heading has nothing for it to redo: React writes an
+  // `id` attribute only when its OWN slug prop changes, so the suffixes written
+  // here survive any commit that leaves the markdown alone.
+  // Two values cover every re-parse this component drives. `blockMarkers` moves
+  // with the block list — so with `content`, `streaming` and the streaming
+  // split — and with the redaction records. `textPatternGen` moves with an
+  // app's text patterns, which re-parse through `TextPreviewsCtx` and can
+  // change a heading's own text. A late KaTeX or Mermaid parse is outside both:
+  // `ParsedMarkdown` holds that subscription, so it re-renders inside a
+  // memoized block without re-rendering this component at all. `rawMode`
+  // swaps the rendered tree for the source and back, and the tree that
+  // mounts again carries only React's own slugs, so a return to the
+  // rendered view needs the pass too.
+  useLayoutEffect(() => {
+    const seen = new Map<string, number>()
+    rootRef.current?.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').forEach(h => {
+      const prev = ids.current.get(h)
+      const slug = prev && prev[1] === h.id ? prev[0] : h.id
+      const n = seen.get(slug) ?? 0
+      seen.set(slug, n + 1)
+      h.id = n ? `${slug}-${n}` : slug
+      ids.current.set(h, [slug, h.id])
+    })
+  }, [blockMarkers, textPatternGen, rawMode])
 
   // Settle the reveal edge once the content stops changing, and NEVER un-settle
   // it. One-way is the whole point: `.ft-word` spans persist across chunks

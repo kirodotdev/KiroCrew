@@ -8,6 +8,8 @@
 // Main-process text is English-only, like the other main-process notices
 // (website/docs/i18n-catalog.md, "Scope").
 
+const { hasTray } = require("./minimize-to-tray");
+
 /** electron-store key set once the first close-to-background notice was shown. */
 const CLOSE_HIDE_NOTICE_KEY = "closeHideNoticeShown";
 
@@ -64,19 +66,22 @@ function trayMenuTemplate({ appName, stopsGateway, onShow, onNewConnection, onOp
  * way there does not depend on the notification being clickable (some Linux
  * notification servers offer no click action).
  *
- * @param {{appName: string, isMac: boolean, stopsGateway: boolean}} o
+ * @param {{appName: string, isMac: boolean, stopsGateway: boolean, trayHost?: boolean}} o
+ *   `trayHost` false: the desktop draws no tray icon (Linux with no
+ *   StatusNotifier host, such as stock GNOME).
  * @returns {{title: string, body: string}}
  */
-function closeHideNotice({ appName, isMac, stopsGateway }) {
+function closeHideNotice({ appName, isMac, stopsGateway, trayHost = true }) {
   // On macOS the menu bar icon can be turned off; the Dock is always there.
-  const where = isMac ? "the Dock or the menu bar icon" : "the tray icon";
+  // With no tray icon, a relaunch shows the window, whose File menu quits.
+  let quit = "Quit it from the tray icon.";
+  if (isMac) quit = "Quit it from the Dock or the menu bar icon.";
+  else if (!trayHost) quit = "Open it again from your app launcher and choose File → Quit.";
   return {
     title: stopsGateway
       ? `${appName} and its background sessions are still running`
       : `${appName} is still running`,
-    body:
-      `Quit it from ${where}. To make the close button quit, click here or open ` +
-      "Settings → General → Desktop app.",
+    body: `${quit} To make the close button quit, click here or open Settings → General → Desktop app.`,
   };
 }
 
@@ -162,7 +167,8 @@ function createCloseHideNotice({ store, Notification, platform, log = () => {} }
  * @param {Function} deps.onQuit
  * @param {() => object[]} [deps.trayExtraItems] another owner's tray items,
  *   read on every rebuild; a throw or a non-array adds none
- * @returns {{noticeOnHide: () => boolean, refreshTrayMenu: () => void,
+ * @param {() => Promise<boolean>} [deps.trayAvailable]  whether the desktop draws a tray icon
+ * @returns {{noticeOnHide: () => Promise<boolean>, refreshTrayMenu: () => void,
  *   navigation: {navigateReady: () => void, navigationStarted: () => void}}}
  *   `navigation` takes the main dashboard's `navigate-ready` acks (main.js
  *   feeds it through installNavigateReady, as for deep links).
@@ -171,9 +177,13 @@ function createCloseHideWiring({
   app, Menu, Notification, store, platform, log = () => {}, stopsGatewayOnQuit,
   getMainWindow, getTray, showMainWindow, onShow, onNewConnection, onOpenConfig, onQuit,
   trayExtraItems = () => [],
+  trayAvailable = () => hasTray(platform),
 }) {
   const stopsGateway = () => stopsGatewayOnQuit() === true;
   const showNotice = createCloseHideNotice({ store, Notification, platform, log });
+  // Asked at the first close and kept: on Linux the answer is a dbus-send
+  // round trip, and a launch that never hides the window needs none.
+  let trayHost = null;
 
   // Whether the main dashboard document has mounted its `navigate` listener, and
   // whether a click is waiting for it. A click while the window still shows the
@@ -205,10 +215,15 @@ function createCloseHideWiring({
       navigationStarted() { ready = false; },
     },
     // Once per install: say the app is still running and how to change that.
-    noticeOnHide: () => showNotice({
-      notice: closeHideNotice({ appName: app.name, isMac: platform === "darwin", stopsGateway: stopsGateway() }),
-      onClick: openCloseActionSetting,
-    }),
+    noticeOnHide() {
+      if (!trayHost) trayHost = trayAvailable();
+      return trayHost.then((available) => showNotice({
+        notice: closeHideNotice({
+          appName: app.name, isMac: platform === "darwin", stopsGateway: stopsGateway(), trayHost: available,
+        }),
+        onClick: openCloseActionSetting,
+      }));
+    },
     // Rebuilt, not built once: the quit label follows whether the app runs its
     // own gateway, and main.js calls this whenever the supervisor's child changes.
     refreshTrayMenu() {

@@ -28,6 +28,7 @@ import { useDndSensors } from '../hooks/useDndSensors'
 import { useSessionPalette } from '../hooks/useSessionPalette'
 import { setCrewEnabled } from '../lib/crewEnabled'
 import { crewModeView, crewRootOf, slackRowHidden } from '../lib/crewMode'
+import { creatorParent } from '../lib/creatorParent'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useSessionActions } from '../hooks/useSessionActions'
 import { useChatPopouts } from '../hooks/useChatPopouts'
@@ -787,7 +788,7 @@ function ChatSidebarBody({
     expandConductorAncestors(identity)
     // The folder view folds a Slack code channel conductor's workers under its
     // row: a reveal aimed at one of them opens that fold (codeChannelCrew.ts).
-    const cited = row && !isPeerRow(row) ? row.parent?.key : undefined
+    const cited = row && !isPeerRow(row) ? creatorParent(row.parent)?.key : undefined
     const creator = cited ? allRows.find(s => !isPeerRow(s) && s.key === cited && s.code_channel
       // The fold only holds workers filed beside their conductor, as the fold
       // itself resolves folders.
