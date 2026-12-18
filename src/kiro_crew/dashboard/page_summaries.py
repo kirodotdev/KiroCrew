@@ -152,6 +152,11 @@ def due(
             shown = latest.get(summary["name"])
             if isinstance(shown, dict) and shown.get("writer") == WRITER:
                 continue
+        # Inputs too large for one prompt say so at once: that note spends no model
+        # call, so the floor does not hold it back.
+        if _input_chars(inputs) > MAX_INPUT_CHARS:
+            out.append((summary, inputs, digest))
+            continue
         # The floor counts ATTEMPTS, so a failing model call or write is not retried
         # on every refresh tick.
         at = last.get("tried")  # model calls only: a write-back or a note spends none
@@ -241,12 +246,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 text = await _summarize(state, summary, inputs, slot)
             if not text:
                 continue
-            # The page may have changed during the model call (a new prompt, or the
-            # name reused as a refresh type): a result for a definition not in
-            # force is dropped, never written over the new page's record.
-            if summary not in await asyncio.to_thread(applied_summaries, slug):
-                continue
-            if not await asyncio.to_thread(_record, slot, slug, member, summary["name"], text):
+            if not await asyncio.to_thread(_record_if_current, slot, slug, member, summary, text):
                 continue
             await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), names)
             ran += 1
@@ -340,6 +340,25 @@ def _clean(text: str) -> str:
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
     return redact_credentials(redact_exfiltration_urls(text)[0])[0][:MAX_TEXT_CHARS]
+
+
+def _record_if_current(
+    slot: str, slug: str, member: str, summary: dict[str, Any], text: str
+) -> bool:
+    """:func:`_record` *text* for *summary* only while that definition is in force.
+
+    The page may have changed during the model call (a new prompt, or the name reused
+    as a refresh type): a result for a definition not in force is dropped, never
+    written over the new page's record. The check and the append run in one step on
+    one thread, with no hop between them. Blocking.
+
+    shortcut: an apply that commits between the check and the append still gets the
+    old answer once, until its own script's next record; serializing with the page
+    store's apply would close it, if that ever shows up.
+    """
+    if summary not in applied_summaries(slug):
+        return False
+    return _record(slot, slug, member, str(summary["name"]), text)
 
 
 def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
