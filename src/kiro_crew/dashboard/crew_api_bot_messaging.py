@@ -393,8 +393,11 @@ async def _status(request: web.Request) -> web.Response:
             seq = int((await chat.call("chat_status", {}))["last_seq"])
         except Exception as exc:  # noqa: BLE001 - the status still answers, with the error
             out["last_error"] = out["last_error"] or type(exc).__name__
+    # The Bot ids are copied here, on the loop: a membership call can add a Bot
+    # (ensure_bot) while the thread reads, and a dict changed mid-iteration raises.
+    bots = list(chat.bots)
     members: dict[str, list[str]] = await asyncio.to_thread(
-        lambda: {b: bot_messaging.channels_of(chat.state_root, b) for b in chat.bots}
+        lambda: {b: bot_messaging.channels_of(chat.state_root, b) for b in bots}
     )
     return web.json_response(
         {

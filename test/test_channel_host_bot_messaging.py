@@ -1414,6 +1414,21 @@ class TestRoutes:
         assert r.status == 201 and (await r.json())["id"] == "launch"
 
     @pytest.mark.asyncio
+    async def test_a_bot_added_while_the_status_reads_does_not_break_it(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ensure_bot adds to chat.bots while the status thread reads each Bot's
+        # channels; the read must not iterate the live dict.
+        def channels_of(root: Any, bot: str) -> list[str]:
+            client.chat.bots.setdefault("newbie", "Newbie")
+            return ["launch"] if bot == "momo" else []
+
+        monkeypatch.setattr(bot_messaging, "channels_of", channels_of)
+        r = await client.get("/v1/crew/bot-messaging/status")
+        assert r.status == 200
+        assert (await r.json())["bots"] == {"momo": ["launch"]}
+
+    @pytest.mark.asyncio
     async def test_a_listen_mode_that_is_not_a_string_is_a_400(self, client: Any) -> None:
         for mode in ([], {}, 3, "loud"):
             r = await client.put(
