@@ -1,8 +1,8 @@
 """A script cron that names its digest runs the bytes it verified, never a later swap.
 
 ``run_script_sandboxed(expected_sha256=...)`` reads the file once, checks the digest
-on those bytes and runs a private copy (``cron_script_verified``): a Bot page's
-refresh script is approved for the bytes its file name hashes.
+on those bytes and sends them to the child over stdin (``cron_script_verified``): a
+Bot page's refresh script is approved for the bytes its file name hashes.
 """
 
 from __future__ import annotations
@@ -64,14 +64,14 @@ def _digest(body: str) -> str:
 
 def test_a_swap_after_the_check_runs_the_verified_bytes(monkeypatch, spawned) -> None:
     path = _script(_GOOD)
-    real = cron_script.stage_verified_body
+    real = cron_script.verified_body
 
     def check_then_swap(*args, **kwargs):
         staged = real(*args, **kwargs)
         path.write_text(_SWAP)  # the live file changes between the check and the launch
         return staged
 
-    monkeypatch.setattr(cron_script, "stage_verified_body", check_then_swap)
+    monkeypatch.setattr(cron_script, "verified_body", check_then_swap)
     result = run_script_sandboxed(
         f"{path}:run", "job1", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
     )
@@ -94,22 +94,20 @@ def test_a_job_naming_no_digest_runs_the_live_file(spawned) -> None:
     assert result["status"] == "done" and result["message"] == "approved", result
 
 
-def test_the_private_copy_is_owner_only_and_removed_after_the_run(monkeypatch, spawned) -> None:
+def test_no_file_is_reopened_after_the_check(monkeypatch, spawned) -> None:
     path = _script(_GOOD)
-    real = cron_script.stage_verified_body
-    copies: list[str] = []
+    real = cron_script.verified_body
 
-    def record(*args, **kwargs):
-        copy, err = real(*args, **kwargs)
-        assert copy and os.stat(copy).st_mode & 0o777 == 0o600
-        copies.append(copy)
-        return copy, err
+    def check_then_delete(*args, **kwargs):
+        checked = real(*args, **kwargs)
+        path.unlink()  # nothing is left on disk for the child to read
+        return checked
 
-    monkeypatch.setattr(cron_script, "stage_verified_body", record)
-    run_script_sandboxed(
+    monkeypatch.setattr(cron_script, "verified_body", check_then_delete)
+    result = run_script_sandboxed(
         f"{path}:run", "job4", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
     )
-    assert copies and not Path(copies[0]).parent.exists()
+    assert result["status"] == "done" and result["message"] == "approved", result
 
 
 _IMPORTS = (

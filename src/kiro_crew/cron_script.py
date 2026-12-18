@@ -79,8 +79,7 @@ from kiro_crew.cron_script_redaction import (
     _output_tail,
     _safe_tail_redaction_window,
 )
-from kiro_crew.cron_script_verified import discard as discard_verified_body
-from kiro_crew.cron_script_verified import stage_verified_body
+from kiro_crew.cron_script_verified import verified_body
 from kiro_crew.github_runner import prevalidated_gh_env
 from kiro_crew.mcp_gateway.backend_tmp import tmp_env
 from kiro_crew.sandbox import (
@@ -217,7 +216,7 @@ def run_script_sandboxed(
     """Run a cron script in a sandboxed subprocess via wrap_argv().
 
     ``expected_sha256`` names the bytes the job was approved for: they are read
-    once, checked and run from a private copy (``cron_script_verified``).
+    once, checked and sent to the child over stdin (``cron_script_verified``).
 
     Returns: {"status": "ok"|"skip"|"done"|"error", "message": "...", "error": "..."}
 
@@ -288,13 +287,16 @@ def run_script_sandboxed(
         pinned_dir = tempfile.mkdtemp(prefix="kirocrew_cron_pin_")
         import_dir_str = pinned_dir
 
-    verified_copy, verify_err = stage_verified_body(file_path_str, expected_sha256, script_body)
+    checked_body, verify_err = verified_body(file_path_str, expected_sha256, script_body)
     if verify_err:
         if pinned_dir:
             shutil.rmtree(pinned_dir, ignore_errors=True)
         return {"status": "error", "error": verify_err}
-    if verified_copy:  # its private folder, never the live crons/ one, is imported from
-        import_dir_str = os.path.dirname(verified_copy)
+    # The checked bytes travel over stdin and nothing is imported from a folder: the
+    # live crons/ one is agent-writable, and any copy would be reopened by path.
+    body_stdin: bytes | None = (
+        base64.b64encode(checked_body) + b"\n" if checked_body is not None else None
+    )
     stdin_payload: str | None = None
     if resolved_secret_env:
 
@@ -350,6 +352,8 @@ def run_script_sandboxed(
             "sys.path[:] = [p for p in sys.path if p not in ('', sys.path[0])]\n"
             "import base64, json, os, types\n"
         )
+    # A run of checked bytes imports from no folder: see ``body_stdin`` above.
+    import_path_line = f"sys.path.insert(0, {import_dir_str!r})\n" if body_stdin is None else ""
     launcher = prelude + (
         # The child's own clock, read before anything slow: a local MCP call must be
         # answered within ``_local_call_window`` of here, inside the parent's kill.
@@ -386,7 +390,7 @@ def run_script_sandboxed(
         "if _payload:\n"
         "    import kiro_crew.cron_script as _kcs\n"
         "    _kcs._GRANTED_ENV_KEYS.update(_payload['secrets'])\n"
-        f"sys.path.insert(0, {import_dir_str!r})\n"
+        f"{import_path_line}"
         f"mod = types.ModuleType('_cron_script')\n"
         f"mod.__file__ = {file_path_str!r}\n"
         # Registered before exec: dataclasses, typing.get_type_hints and pickle
@@ -397,8 +401,10 @@ def run_script_sandboxed(
         # file the operator knows.
         "if _payload:\n"
         f"    _src = base64.b64decode(_payload['body_b64'])\n"
+        f"elif {body_stdin is not None!r}:\n"
+        "    _src = base64.b64decode(sys.stdin.buffer.readline())\n"
         "else:\n"
-        f"    with open({verified_copy or file_path_str!r}, 'rb') as f:\n"
+        f"    with open({file_path_str!r}, 'rb') as f:\n"
         "        _src = f.read()\n"
         # The stream and writer the status envelope goes out on, bound before
         # the script body runs so a body that rebinds ``sys.stdout`` cannot
@@ -666,7 +672,9 @@ def run_script_sandboxed(
             refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
             proc = popen_limited(
                 sandboxed_argv,
-                stdin=subprocess.PIPE if stdin_payload is not None else None,
+                stdin=(
+                    subprocess.PIPE if stdin_payload is not None or body_stdin is not None else None
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
@@ -716,7 +724,7 @@ def run_script_sandboxed(
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
                 raw_stdout, raw_stderr = proc.communicate(
-                    input=(stdin_payload + "\n") if stdin_payload is not None else None,
+                    input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,
                     timeout=timeout,
                 )
                 exited_at = time.monotonic()
@@ -834,7 +842,6 @@ def run_script_sandboxed(
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
-        discard_verified_body(verified_copy)
         for private_dir in filter(None, (secret_dir, pinned_dir)):
             shutil.rmtree(private_dir, ignore_errors=True)
         if not cron_scratch_used:
@@ -1563,7 +1570,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pem_open_label,
         _pem_state_before,
     )
-    from kiro_crew.cron_script_verified import CHANGED_ERROR, discard  # noqa: F401
+    from kiro_crew.cron_script_verified import CHANGED_ERROR  # noqa: F401
     from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows  # noqa: F401
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
