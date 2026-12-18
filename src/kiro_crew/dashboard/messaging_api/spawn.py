@@ -1421,6 +1421,9 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
                     _memory_mode=admitted_mode,
                     **({"_preassigned_id": run_id} if run_id else {}),
                 )
+        except asyncio.CancelledError:  # a gateway stop: taken back as a raise is
+            await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+            raise
         except Exception:
             # The run may have started: spawn_async awaits more after a start. The
             # grant is taken back (least scope, never silently wider). The admitted
