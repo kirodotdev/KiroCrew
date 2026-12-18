@@ -3,7 +3,7 @@
 ``_WorkflowSessionWorker.prepare_reuse`` makes the next step's conversation while no
 task waits on it; ``reset`` then judges it (``judge_step_session``) at the step's
 start, before its first prompt, as the unprepared swap is judged. Main's site scan
-(``test_spawn_backend_guards._call_sites``) keys a site by the name a call is made
+(``test_spawn_backend_positions._call_sites``) keys a site by the name a call is made
 through, so a primitive called through a local alias of ``getattr(x, "<name>")`` is a
 site it cannot see; the files holding the runtime fabric's site rows call each
 primitive by its own name.
@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 import runtime_fabric_backend_sites
-from test_spawn_backend_guards import _PRIMITIVES
+from test_spawn_backend_positions import _PRIMITIVES
 from test_workflow_pool_prepare_ahead import _Sessions
 
 from kiro_crew.workflows import agent_pool
