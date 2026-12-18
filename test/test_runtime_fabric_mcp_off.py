@@ -956,7 +956,7 @@ async def test_an_off_gateways_frames_are_mains(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_another_agent_ignores_handed_stub_names_with_the_fabric_off(
+async def test_handed_stub_names_are_subtracted_with_the_fabric_off(
     fabric, monkeypatch, tmp_path
 ) -> None:
     import json
@@ -988,7 +988,8 @@ async def test_another_agent_ignores_handed_stub_names_with_the_fabric_off(
     monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _build)
     handed = frozenset({"jira"})
     await harness_for("kas").session_extras("a", work_dir=str(tmp_path), worker_stub_names=handed)
-    assert subtracted == [handed if fabric else frozenset({"by-name"})]
+    # main subtracts the names a session is handed for every agent, so off and on agree.
+    assert subtracted == [handed]
 
 
 def test_an_off_withdrawal_removes_a_vouch_an_on_run_wrote(monkeypatch) -> None:
