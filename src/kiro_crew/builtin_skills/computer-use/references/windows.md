@@ -3,7 +3,8 @@
 When the tree is not the window you meant (a tiny helper, a palette, the wrong
 document), list the app's windows. `computer_get_state` walks the app's default
 window; `computer_list_windows` shows the app's other on-screen windows too, with
-each one's title and screen rect, front to back. Windows the target policy blocks are
+each one's title and screen rect, front to back. On a Wayland desktop the order is
+not the stacking order and there is no rect. Windows the target policy blocks are
 left out, and the listing ends with a note that says so. A listing that could not
 read every window adds a note that some may be missing:
 

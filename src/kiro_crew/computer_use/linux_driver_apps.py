@@ -34,6 +34,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     DriverResult,
     LaunchIdentity,
+    WindowRef,
 )
 
 if TYPE_CHECKING:
@@ -171,6 +172,51 @@ def resolve_app(self: LinuxBackend, query: str) -> DriverResult:
         return DriverResult(ok=True, app=found)
 
     return _guarded("resolve_app", _named("resolve_app", run))
+
+
+def list_windows(self: LinuxBackend, app: AppRef) -> DriverResult:
+    """Every listed window *app*'s process owns, each with its own identity.
+
+    The same windows :func:`_apps` groups by pid before it picks one per process, read
+    on the same route, so the two lists agree on what an addressable window is. Only
+    the X route reports a rect and the stacking order (topmost first); a window read
+    as an AT-SPI frame (routes ``wa`` and ``wx``) is listed without a rect, in the
+    frame listing's order (the active frame, then titled ones). When that listing
+    could not read the process in full (``Listing.cut_pids``), the result's text is
+    :data:`_NOTE_WINDOWS_CUT`, so a short list never reads as every window it has.
+    """
+    from kiro_crew.computer_use import linux_session
+
+    def run() -> DriverResult:
+        deadline = self._deadline()
+        if self._frames_lane():
+            listing = self._listed_frames(deadline)
+        else:
+            with self._session(deadline) as sess:
+                if sess.route == linux_session.ROUTE_X:
+                    return DriverResult(
+                        ok=True,
+                        windows=tuple(
+                            WindowRef(
+                                window_id=win.xid,
+                                title=win.title,
+                                bounds=_bounds(win),
+                                app=_app_ref(win),
+                            )
+                            for win in self._list(sess)
+                            if win.pid == app.pid
+                        ),
+                    )
+                listing = self._observed(sess, deadline)
+        windows = tuple(
+            WindowRef(window_id=listed.app.window_id, title=listed.app.window_title, app=listed.app)
+            for listed in listing.windows
+            if listed.app.pid == app.pid
+        )
+        note = _NOTE_WINDOWS_CUT.format(count=1) if app.pid in listing.cut_pids else ""
+        return DriverResult(ok=True, windows=windows, text=note)
+
+    return _guarded("list_windows", _named("list_windows", run))
 
 
 def _find_launched(

@@ -8,6 +8,7 @@ maps each verb onto the closed allowlist the supervisor enforces:
 our verb               upstream call
 =====================  ===============================================
 list_apps/resolve      ``list_windows`` (on-screen), grouped by pid
+list_windows           ``list_windows`` (on-screen), narrowed to one app
 snapshot               ``get_window_state`` ``tree_format: "elements"``
 click (element)        ``click`` by ``element_token``
 click (point)          ``get_window_state`` screenshot read, then ``click`` x/y
@@ -82,6 +83,7 @@ from kiro_crew.computer_use.types import (
     PermissionProbe,
     Snapshot,
     SnapshotRequest,
+    WindowRef,
 )
 
 logger = logging.getLogger(__name__)
@@ -513,11 +515,15 @@ class CuaBackend(ComputerUseBackend):
     # ── windows ──
 
     def _windows(self) -> "list[AppRef]":
+        return [ref for ref, _rect in self._listed()]
+
+    def _listed(self) -> "list[tuple[AppRef, tuple[float, float, float, float] | None]]":
+        """Each on-screen window as a ref, with the screen rect this read reported."""
         result = self._call("list_windows", {"on_screen_only": True}, timeout=15.0, idempotent=True)
         if result.get("isError"):
             raise ComputerUseError(_text_of(result) or "the driver could not list windows")
         records = (result.get("structuredContent") or {}).get("windows") or []
-        refs: list[AppRef] = []
+        refs: list[tuple[AppRef, tuple[float, float, float, float] | None]] = []
         for rec in records:
             if not isinstance(rec, Mapping):
                 continue
@@ -541,7 +547,7 @@ class CuaBackend(ComputerUseBackend):
             if bounds is not None:
                 with self._lock:
                     _remember(self._bounds, (pid, wid), bounds)
-            refs.append(ref)
+            refs.append((ref, bounds))
         return refs
 
     def _per_process(self, windows: "list[AppRef]") -> "list[AppRef]":
@@ -639,6 +645,28 @@ class CuaBackend(ComputerUseBackend):
             return DriverResult(ok=True, app=found)
 
         return self._guard("resolve_app", run)
+
+    def list_windows(self, app: AppRef) -> DriverResult:
+        """The on-screen windows of *app*, in the order the driver lists them.
+
+        The windows :meth:`list_apps` would group into *app*: on Linux every window of
+        its pid; on Windows, where each window is its own target, the windows of its pid
+        that carry the same name and bundle id, so an unrelated app behind one broker
+        process is not listed as one of *app*'s windows.
+        """
+
+        def run() -> DriverResult:
+            windows = tuple(
+                WindowRef(window_id=ref.window_id, title=ref.window_title, bounds=rect, app=ref)
+                for ref, rect in self._listed()
+                if ref.pid == app.pid
+                and (
+                    self._os != OS_WINDOWS or (ref.name, ref.bundle_id) == (app.name, app.bundle_id)
+                )
+            )
+            return DriverResult(ok=True, windows=windows)
+
+        return self._guard("list_windows", run)
 
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         with self._lock:
