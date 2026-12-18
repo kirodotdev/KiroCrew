@@ -245,13 +245,10 @@ def _drive(rt, monkeypatch) -> tuple[list[tuple[str, dict]], list[dict]]:
 
 
 def _assert_projection_told(kwargs: dict, spec_side: frozenset[str]) -> None:
-    """The projection withholds exactly the stubs injected: their names, when Crew's
-    own servers stay in the spec; otherwise nothing is handed and it asks the overlay
-    as before."""
-    if spec_side:
-        assert kwargs["worker_stub_names"] == _names(_overlay_stubs()) - spec_side
-    else:
-        assert "worker_stub_names" not in kwargs
+    """The projection withholds exactly the stubs injected: every KAS session hands
+    their names, from the same lookup as the session array, so Crew's own servers
+    kept in the spec are never among them."""
+    assert kwargs["worker_stub_names"] == _names(_overlay_stubs()) - spec_side
 
 
 def _session_array(sent, method: str) -> frozenset[str]:
