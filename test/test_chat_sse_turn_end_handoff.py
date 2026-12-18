@@ -224,6 +224,69 @@ async def test_next_send_does_not_take_the_open_streams_turn_end(
 
 
 @pytest.mark.asyncio
+async def test_a_send_that_delivers_a_held_note_keeps_the_open_streams_tail(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+
+    first_chunk_written = asyncio.Event()
+    release_first_reader = asyncio.Event()
+    second_turn_ended = asyncio.Event()
+
+    from kiro_crew.dashboard import chat_handlers
+
+    real_write = chat_handlers.write_sse_or_abort
+
+    async def held_write(request, resp, data):
+        # The first stream's first chunk write waits until the second turn has
+        # ended, so the rest of its own turn is still unread when that send runs.
+        if b"first answer" in data and not first_chunk_written.is_set():
+            first_chunk_written.set()
+            await await_until(release_first_reader)
+        await real_write(request, resp, data)
+
+    async def fake_run_chat(st, sl, msg, **_kwargs):
+        sl.append("chunk", f"{msg} answer", "chunk")
+        if msg == "first":
+            await await_until(first_chunk_written)
+            # Written while its stream is blocked on the chunk before it.
+            sl.append("chunk", "first tail", "chunk")
+            # A note that waits for its durable write stays held past the turn.
+            sl._deferred_notes.append(
+                {"id": "n1", "content": "note", slot_buffers.AWAITING_DURABLE_WRITE: True}
+            )
+        sl.append("done", "", "done")
+        sl.task = None
+        if msg == "second":
+            second_turn_ended.set()
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.write_sse_or_abort", held_write)
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        first = await client.post("/api/chat", json={"message": "first", "slot": "s1"})
+        first_body = asyncio.ensure_future(first.read())
+        await await_until(first_chunk_written)
+        await async_wait_until(
+            lambda: slot.task is None or slot.task.done(),
+            describe=lambda: f"task={slot.task!r}",
+        )
+        assert slot._deferred_notes
+
+        second = await client.post("/api/chat?ws=1", json={"message": "second", "slot": "s1"})
+        assert second.status == 200
+        await await_until(second_turn_ended)
+        release_first_reader.set()
+        first_data = await await_until(first_body)
+
+    # The send went through the held-note branch and the first stream still read
+    # the rest of its own turn, not an end made up for it.
+    assert b"first tail" in first_data
+    assert b"second answer" not in first_data
+    assert first_data.endswith(b"data: [DONE]\n\n")
+
+
+@pytest.mark.asyncio
 async def test_a_stream_that_fails_to_open_leaves_no_entry(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)

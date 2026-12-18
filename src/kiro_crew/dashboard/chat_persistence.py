@@ -86,6 +86,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_transcript_key,
     with_bounded_redaction_records,
 )
+from kiro_crew.dashboard.crew_api_work_chat_terms import LABEL_KEY  # noqa: F401
 from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     committed_filtered_note_ids,
     drop_committed_restored_notes,
@@ -93,6 +94,7 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     serialize_deferred_notes,
     union_deferred_notes,
 )
+from kiro_crew.dashboard.slot_metadata_readers import _read_crew_chat_app  # noqa: F401
 from kiro_crew.dashboard.slot_queue_repository import (  # noqa: F401
     queue_persist_signature,
     sanitize_restored_queue,

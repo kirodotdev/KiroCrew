@@ -21,7 +21,10 @@ What these routes serve:
   Crew API conversation. Its ``conversation`` is that conversation's ``conv_`` id
   and its ``response`` the turn's ``resp_`` id. The turn is found from the session
   the prompt was raised in, which the turn route names after the turn; the
-  conversation is read from the running turn, else from the turn's kept record. An
+  conversation is read from the running turn, else from the turn's kept record. A
+  chat an app opened with ``crew.chat`` runs every turn in one session named after
+  its conversation, so an approval announced by the app's running turn is listed
+  while that turn runs, and one of an earlier turn or the owner's is not. An
   approval raised anywhere else (a dashboard chat, a cron job, a subagent, also one
   a turn started) is not listed and reads ``404 not_found`` here; the owner reads
   those from ``GET /v1/crew/owner/approvals``.
@@ -79,9 +82,11 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     ResponseStore,
     belongs_to,
+    entry_task,
     is_conversation_id,
     is_response_id,
 )
+from kiro_crew.dashboard.crew_api_work_chat_terms import SLOT_PREFIX as CHAT_SLOT_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -107,9 +112,35 @@ def _bad(request: web.Request, message: str) -> web.Response:
     return contract_error(400, "invalid_request", message, request_id_for(request))
 
 
-def _turn_of(record: dict[str, Any]) -> str | None:
+def running_chat_turns(store: ResponseStore) -> dict[str, tuple[str, frozenset[str]]]:
+    """Session name -> ``(resp_ id, announced approval ids)`` of each running app
+    chat turn with a stream, the map :func:`_turn_of` reads.
+
+    Only a turn that still holds its chat (``entry_task``): one that ended and is
+    being kept stays live, while the owner's next turn there raises its own prompts.
+    """
+    return {
+        str(turn["slot"].key): (response_id, frozenset(stream._announced))
+        for response_id, turn in store.live.items()
+        if "turn" in turn
+        and (task := entry_task(turn)) is not None
+        and not task.done()
+        and (stream := turn.get("stream")) is not None
+    }
+
+
+def _turn_of(
+    record: dict[str, Any], chat_turns: dict[str, tuple[str, frozenset[str]]]
+) -> str | None:
     """The ``resp_`` id of the turn that raised *record* as its own tool prompt, or
     ``None``.
+
+    A chat an app opened (``crew_api_chat_conversations``) runs all its turns in one
+    session, whose name is the conversation's: its turn is the one *chat_turns*
+    (session name -> running ``resp_`` id and its announced approval ids) says runs
+    there now, and only when that turn announced the record's id. The stream matches
+    the turn's permission frames by exact request id and instance. An earlier turn's
+    or owner's prompt that it did not announce is not listed, regardless of time.
 
     The session name alone does not say so: a background request (a subagent's)
     is shown in its parent's session and carries that session's name. Only a
@@ -117,8 +148,17 @@ def _turn_of(record: dict[str, Any]) -> str | None:
     known for this gateway process's requests alone.
     """
     slot = record["slot"]
+    if record["origin"] != "native":
+        return None
+    if slot.startswith(CHAT_SLOT_PREFIX):
+        # shortcut: only a running turn's announced approvals are listed; persist the
+        # exact turn association if apps need to read approvals after a chat turn ends.
+        running = chat_turns.get(slot)
+        if running is None or record["id"] not in running[1]:
+            return None
+        return running[0]
     prefix = next((p for p in _SESSION_PREFIXES if slot.startswith(p)), None)
-    if record["origin"] != "native" or prefix is None:
+    if prefix is None:
         return None
     response_id = "resp_" + slot.removeprefix(prefix)
     return response_id if is_response_id(response_id) else None
@@ -160,13 +200,14 @@ async def _approvals(
     if not await _file_step(index.load, "read"):
         return _unavailable(request)
     _, records = _records(state)
+    store: ResponseStore = request.app[STORE_KEY]
+    chat_turns = running_chat_turns(store)
     # Copied in this step, with the running turns: both change while the disk is read.
     turns = [
         (dict(record), response_id)
         for record in records.values()
-        if wanted(record) and (response_id := _turn_of(record)) is not None
+        if wanted(record) and (response_id := _turn_of(record, chat_turns)) is not None
     ]
-    store: ResponseStore = request.app[STORE_KEY]
     # Another caller's running turn is left out here and its kept record is refused
     # below, so its approval reads as one of no conversation.
     running = {

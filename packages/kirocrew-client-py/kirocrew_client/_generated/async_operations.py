@@ -55,7 +55,7 @@ async def create_conversation(
 ) -> m.Conversation:
     """Create a conversation
 
-    The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit.
+    The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. An open chat keeps its grant-to-chat binding only for archive and delete. Reads, lists, items, metadata writes, events and turns still treat the expired conversation as absent; History resume restores no app authority from it. Ordinary reads do not write the retained record. The retention sweep and binding reads clear metadata, turn ids, model and conversation events. Expired responses and their input items remain unreadable. Archive or delete removes an expired binding after closing the slot. After an owner closes the chat, the next gateway read or sweep removes its expired binding; a close still in flight or slot construction retains the binding until it finishes. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit. Chat conversation amendments, 2026-12-15, proposed: (1) An app credential whose grant holds chats:write may send crew.chat (title, folder, tags) while the installed_app_crew_api feature preview is on. The conversation is then also one chat in the owner's dashboard, listed in the sidebar from the moment it is made and marked with the app's name. With the preview off, crew.chat is ignored as any unknown key is, and the answer carries no crew.chat. Without chats:write it is 403 insufficient_scope; from the machine owner it is 400 invalid_request. (2) Each turn of such a conversation runs in that chat, one at a time. A turn while one runs, the owner's own included, is 409 response_in_progress; nothing is queued. A turn while a question card in the chat waits on the owner's answer is 409 response_in_progress too, and leaves the card open. A turn that names another Bot than the chat runs now (its last turn's, or the one the owner picked or switched it to) is 409 chat_bot_fixed, and one after the owner closed the chat is 409 chat_closed. (3) POST /v1/conversations/{conversation_id}/archive closes the chat and keeps the conversation; DELETE closes the chat before it removes the records, and the owner's History keeps the chat either way. (4) The folder is the one this grant made under that name, made when there is none; the owner's own folders are never used. A tag must be in the owner's tag list and allowed to an app by the owner's tag rules, or the request is 400 invalid_request. (5) The chat belongs to the grant: tool calls wait for the owner, except calls the owner lets this app run unattended, whoever typed the message. The app reads everything said in it, what the owner types included. (6) Opening a chat counts against the grant's budget for new sessions, and past it is 429 rate_limited. This amends amendment (2), 2026-11-26: "it is not shown in the dashboard" reads "it is not shown in the dashboard unless an app created it with crew.chat".
     """
     result: m.Conversation = await t.call(
         "POST",
@@ -94,7 +94,7 @@ async def get_conversation(
 ) -> m.Conversation:
     """Read a conversation
 
-    Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise; needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq` is absent. (2) A conversation whose retention is over, and an id that names none, are the same 404 not_found.
+    Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise; for a chat-backed conversation, this includes an owner turn in its live chat slot. needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq` is absent. (2) A conversation whose retention is over, and an id that names none, are the same 404 not_found.
     """
     result: m.Conversation = await t.call(
         "GET",
@@ -179,6 +179,47 @@ async def delete_conversation(
             403: m.Error,
             404: m.Error,
             409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def archive_conversation(
+    t: AsyncTransport,
+    conversation_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.Conversation:
+    """Close the chat of a conversation this grant opened with crew.chat
+
+    Proposed amendment, 2026-12-15 (chat conversations, (3)): closes the chat of a conversation this grant created with crew.chat, as the close button of its tab does. The owner's History keeps the chat. The conversation stays readable with crew.chat.state archived, and a later turn in it is 409 chat_archived. 409 response_in_progress while a turn runs in the chat, the owner's own included; the chat is then left open. A conversation without crew.chat, and one of another grant, is 404 not_found. The machine owner is served too, and finds no chat here: only an app opens one with crew.chat, and the owner closes chats in the dashboard. This operation takes no request body. A retry with the same Idempotency-Key replays the first successful answer without closing a chat the owner reopened from History.
+    """
+    result: m.Conversation = await t.call(
+        "POST",
+        "/v1/conversations/{conversation_id}/archive",
+        path_params={"conversation_id": conversation_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.Conversation},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            422: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

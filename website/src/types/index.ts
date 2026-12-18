@@ -110,6 +110,7 @@ export type {
   CrewPause,
   CrewWorkFacts,
   CrewWorkItemFacts,
+  CrewChatApp,
   ConductorModeRun,
   CrewTimeline,
   CrewTimelineHandoff,

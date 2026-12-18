@@ -356,6 +356,28 @@ def belongs_to(turn: dict[str, Any], grant: str | None) -> bool:
     return owner == grant
 
 
+def turn_task(slot: Any, turn: int | None) -> Any:
+    """The task that runs turn *turn* in *slot* now, or ``None`` when another turn or
+    none holds the slot.
+
+    *turn* is the slot's lineage generation (``_turn_lineage_generation``) read when
+    the turn's first task took the slot: a recovery the turn queued for itself keeps
+    it, and every later turn in the slot, the owner's included, gets a new one. It is
+    set for a turn in a chat an app opened, a session other turns run in too. ``None``
+    is a turn in a session of its own (a request's, a wake's): whatever task holds
+    that session runs it.
+    """
+    task = slot.task
+    if turn is not None and (task is None or slot._turn_lineage_generation() != turn):
+        return None
+    return task
+
+
+def entry_task(entry: dict[str, Any]) -> Any:
+    """:func:`turn_task` of a :attr:`ResponseStore.live` entry: its ``slot`` and ``turn``."""
+    return turn_task(entry["slot"], entry.get("turn"))
+
+
 @dataclass
 class ResponseStore:
     """One gateway's response records, and the turns it is running now.

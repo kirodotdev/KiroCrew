@@ -104,6 +104,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: the request's model field names an agent or Bot (slot.agent); "
         "slot.model is never written here, and the session is removed when the request returns"
     ),
+    ("dashboard/crew_api_chat_conversations.py", "open_chat"): (
+        "excluded: app=claim at birth, the grant's local-grant:<grant id> claim, non-empty "
+        "because the prefix is a constant"
+    ),
     ("dashboard/crew_api_bot_wake.py", "_new_slot"): (
         "excluded: app: a grant's wake session carries the grant's claim; the owner's names "
         "the Bot as slot.agent, writes no slot.model, and is removed when its turn ends"
