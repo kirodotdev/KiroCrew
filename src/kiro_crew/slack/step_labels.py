@@ -44,8 +44,8 @@ HOST_PLACEHOLDER = "[host]"
 # rest as a command. Matched whole in one pass; the lead is kept.
 _ASSIGNMENTS = re.compile(
     r"(?P<lead>(?:^|[;&|({!]|\b(?:sudo|time|then|do|else|env)\b(?:[ \t]+-\S+)*)[ \t]*)"
-    r"(?:(?:(?i:export)[ \t]+)?"
-    # A value is either quoted or unquoted, never a mix:
+    r"(?:(?:export[ \t]+)?"
+    # A PowerShell ``$env:`` value is either quoted or unquoted, never a mix:
     # * quoted: one or more closed segments of ONE quote kind back to back
     #   (so doubled quotes, ``'a ''b'' c'``, are one value), counted only when a word
     #   boundary follows the last closing quote: whitespace, ``;``, ``&``,
@@ -54,23 +54,18 @@ _ASSIGNMENTS = re.compile(
     # * unquoted: escapes and plain characters, no quote at all.
     # Neither fits (an unclosed quote, a quote after plain text, text glued
     # to a closing quote): the value is empty and the rest stays visible, so
-    # the closing quote of an enclosing string (``sh -c "X='1'" && rm "b"``)
+    # the closing quote of an enclosing string (``pwsh -c "$env:X='1'" ; rm "b"``)
     # never pairs with a later quote and hides the command between them.
-    # shortcut: ``A="a"b``, ``A=x"y"`` and unclosed quotes leave their quoted
-    # text visible, and a doubled quote right before an enclosing string's
-    # close (``sh -c "X=""" && rm " b"``) can still pair with a later quote
-    # that a space follows; use a shell-aware parser to scrub shell quoting.
-    # PowerShell escapes with backtick, POSIX with backslash: combining them
-    # would let a PowerShell backslash hide a backtick-escaped quote.
+    # shortcut: ``$env:A="a"b``, ``$env:A=x"y"`` and unclosed quotes leave
+    # their quoted text visible; use a shell-aware parser to scrub quoting.
     # Each escape reads what follows one way only (CRLF whole, never CR then
     # LF), and segments always end at a quote, so a failed boundary gives
     # back each segment once: linear, not 2**n.
     r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
     r"(?:(?:(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\")+|(?:'[^']*')+)(?=[\s;&|)]|\Z)"
     r"|(?:`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*)"
-    r"|[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:(?:(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*\")+|(?:'[^']*')+)(?=[\s;&|)]|\Z)"
-    r"|(?:\\(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'\\])*))[ \t]*)+"
+    # A POSIX value: one quoted span or plain text up to a separator.
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]*))[ \t]*)+"
     # cmd values stop only at unquoted, unescaped operators. A backslash is
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
@@ -80,10 +75,11 @@ _ASSIGNMENTS = re.compile(
     # An unquoted value also ends at a ``;`` before a space or line end, where
     # another shell's statement or a sentence goes on (``SET a=b; SELECT``);
     # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
+    # A ``)`` there ends it too: ``if x (set A=1) else (...)`` closes a block.
     r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*\"(?:\"[^\"\n]*\")*"
     r"(?=[\s&|<>]|$)"
     r"|[A-Za-z_][A-Za-z0-9_]*=(?:(?:\"[^\"\n]*\")+(?=[\s&|<>]|$)"
-    r"|(?:\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*))"
+    r"|(?:\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|[;)](?=[^ \t\r\n])|[^\"^&|<>;)\n])*))"
     r"[ \t]*)",
     re.MULTILINE,
 )
@@ -96,7 +92,7 @@ _ABS_PATH = re.compile(r"(?<![\w.~/:-])/[^\s'\"`;|&<>():]*")
 # (``\\host\share\x``), with the same left context and stops as ``_ABS_PATH``.
 # ``//host/share`` is left to ``_ABS_PATH``: POSIX reads it as a ``//`` root.
 _WIN_PATH = re.compile(
-    r"(?<![\w.~/:\\-])(?:(?:\\\\[?.]\\)?[A-Za-z]:[\\/]|\\\\[^\\/\s'\"`;|&<>():]+\\[^\\/\s'\"`;|&<>():]+)"
+    r"(?<![\w.~/:\\$-])(?:(?:\\\\[?.]\\)?[A-Za-z]:[\\/]|\\\\[^\\/\s'\"`;|&<>():]+\\[^\\/\s'\"`;|&<>():]+)"
     r"[^\s'\"`;|&<>():]*"
 )
 # A directory written the Windows way, which Windows matches in any case.

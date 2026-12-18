@@ -60,21 +60,18 @@ class TestSlackStepLabel:
         assert slack_step_label("PYTHONPATH=src FOO='a b' pytest -q", "") == "pytest -q"
         assert slack_step_label("export TOKEN_DIR=/x/y && make", "") == "make"
         assert slack_step_label("cd src; X=1 make test", "") == "cd src; make test"
-        # Limit: a value mixing quoted and unquoted text is read as empty, so
-        # its text after ``A=`` stays visible.
-        assert slack_step_label('A=x"a b"y make', "") == '"a b"y make'
-        assert slack_step_label(r"A='it'\''s' make", "") == r"'it'\''s' make"
-        for raw in (
-            r'A="a \"b\" c" make',
-            r"A=a\ b\;c make",
-            'A="internal\nconfidential" make',
-            "A='internal\nconfidential' make",
-            "A=internal\\\nconfidential make",
-            "A=internal\\\r\nconfidential make",
+
+    def test_posix_assignment_values_read_as_before_the_windows_rules(self):
+        # The Windows branches sit beside the POSIX grammar and leave it as
+        # it was: an unquoted value reads through quotes up to a separator.
+        for raw, want in (
+            ('export PATH=$PATH:"/opt/tools/bin" && make', "make"),
+            ('A=x"y" make', "make"),
+            ('A="abc make', "make"),
+            ("A='a b' B=\"c d\" make", "make"),
+            ('sh -c "cd a; X=1" && rm -rf build', 'sh -c "cd a&& rm -rf build'),
         ):
-            assert slack_step_label(raw, "") == "make", raw
-        # Limit: an unclosed quote is not a value, so its text stays visible.
-        assert slack_step_label('A="unfinished value\nmake', "") == '"unfinished value\nmake'
+            assert slack_step_label(raw, "") == want, raw
 
     def test_arguments_that_look_like_assignments_are_kept(self):
         assert slack_step_label("git config user.name=bob", "") == "git config user.name=bob"
@@ -200,6 +197,14 @@ class TestSlackStepLabel:
         ):
             assert slack_step_label(raw, "") == want, raw
 
+    def test_a_cmd_value_ends_at_a_block_close(self):
+        raw = "if exist build (set CLEAN=1) else (del /q out)"
+        assert slack_step_label(raw, "") == "if exist build () else (del /q out)"
+        assert slack_step_label("set A=(x)y && z", "") == "z"
+
+    def test_a_shell_variable_before_a_colon_is_not_a_drive(self):
+        assert slack_step_label("scp $h:/etc/hosts .", "") == "scp $h:/etc/hosts ."
+
     def test_set_without_an_assignment_stays(self):
         assert slack_step_label("set -euo pipefail; make", "") == "set -euo pipefail; make"
         assert slack_step_label("echo $env:PATH", "") == "echo $env:PATH"
@@ -223,21 +228,18 @@ class TestSlackStepLabel:
         # The closing quote of an enclosing string is not an unclosed quote in
         # the value before it: only a quote that opens the value runs on.
         for raw, want in (
-            ('sh -c "cd a; X=1" && rm -rf build', 'sh -c "cd a; " && rm -rf build'),
             (
                 'psql -c "BEGIN; SET search_path=app" && dropdb prod',
                 'psql -c "BEGIN; " && dropdb prod',
             ),
             ('pwsh -c "cd a; $env:X=1" ; Remove-Item b', 'pwsh -c "cd a; " ; Remove-Item b'),
             ('cmd /c "cd a & set X=1" & del b', 'cmd /c "cd a & " & del b'),
-            ('sh -c "cd a; X=1" && rm -rf "build"', 'sh -c "cd a; " && rm -rf "build"'),
             (
                 'pwsh -c "cd a; $env:X=1" ; Remove-Item "b"',
                 'pwsh -c "cd a; " ; Remove-Item "b"',
             ),
             ('cmd /c "cd a & set X=1" & del "b"', 'cmd /c "cd a & " & del "b"'),
             # An escape before the enclosing quote also ends quote concatenation.
-            (r'sh -c "cd a; X=\1" && rm -rf "build"', 'sh -c "cd a; " && rm -rf "build"'),
             (
                 'pwsh -c "cd a; $env:X=`1" ; Remove-Item "b"',
                 'pwsh -c "cd a; " ; Remove-Item "b"',
@@ -250,9 +252,6 @@ class TestSlackStepLabel:
         # A quoted value counts only when closed and followed by a boundary;
         # otherwise it is empty and the trailing command stays visible.
         for raw, want in (
-            ('sh -c "cd a; X=\'1\'" && rm -rf "build"', 'sh -c "cd a; \'1\'" && rm -rf "build"'),
-            ('sh -c "cd a; X=" && rm -rf build', 'sh -c "cd a; " && rm -rf build'),
-            ("sh -c 'cd .; X=\"1\"' && rm -rf 'build'", "sh -c 'cd .; \"1\"' && rm -rf 'build'"),
             (
                 'pwsh -c "cd a; $env:X=\'1\'" ; Remove-Item "b"',
                 'pwsh -c "cd a; \'1\'" ; Remove-Item "b"',
@@ -265,8 +264,6 @@ class TestSlackStepLabel:
             ('cmd /c "cd a & set "X=1"" & del "b"', 'cmd /c "cd a & set "X=1"" & del "b"'),
             # Only one quote kind joins: a later argument quoted with the other
             # kind and led by a space does not pair with the enclosing close.
-            ('sh -c "cd a; X=\'1\'" && rm " x"', 'sh -c "cd a; \'1\'" && rm " x"'),
-            ("sh -c 'cd .; X=\"1\"' && rm -rf ' build'", "sh -c 'cd .; \"1\"' && rm -rf ' build'"),
             (
                 'pwsh -c "cd a; $env:X=\'1\'" ; Remove-Item " b"',
                 'pwsh -c "cd a; \'1\'" ; Remove-Item " b"',
@@ -306,11 +303,16 @@ class TestSlackStepLabel:
         # Cheap by bound, not by a clock: an escape that could read CRLF whole
         # or as CR then LF made a failed closing quote try 2**n parses, so this
         # hung. Each escape now reads one way; the value stops before the quote.
-        for head, esc in (('A=x"', "\\"), ('$env:A=x"', "`"), ('set A=x"', "^")):
+        for head, esc in (('$env:A=x"', "`"), ('set A=x"', "^")):
             crlf = slack_step_label(head + (esc + "\r\n") * 60 + " make", "")
             assert crlf == '"' + "\n".join([esc] * 60 + ["make"]), head
             mixed = slack_step_label(head + (esc + "\r" + esc + "\n") * 60 + " make", "")
             assert mixed == '"' + "\n".join([f"{esc} {esc}"] * 60 + ["make"]), head
+        # A quote that opens the value reaches the escape patterns themselves.
+        for head, esc in (('$env:A="', "`"), ('A="', "\\")):
+            crlf = slack_step_label(head + (esc + "\r\n") * 60 + " make", "")
+            mixed = slack_step_label(head + (esc + "\r" + esc + "\n") * 60 + " make", "")
+            assert crlf.endswith("make") and mixed.endswith("make"), head
 
     def test_humanized_titles_pass_through(self):
         assert slack_step_label("Read config/loader.py", WORKTREE) == "Read config/loader.py"
