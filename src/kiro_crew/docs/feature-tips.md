@@ -1,20 +1,21 @@
 # Feature Tips
 
-Kiro Crew surfaces a compact feature tip above the chat composer while a turn is running, pointing at a feature you have not used yet. Tips are personalized from local preferences, active projects, and up to two days of recent history.
+Kiro Crew can surface a compact feature tip while a chat turn is running, either beside "Thinking…" or above the composer, pointing at a feature you have not used yet. Composer cards are personalized from local preferences, active projects, and up to two days of recent history.
 
 ## How It Works
 
-- The client waits 10 seconds into a running turn before requesting a tip and shows at most one tip per turn.
-- A tip is an in-flow card in the composer's width wrapper: it takes real layout space and pushes the conversation upward instead of covering chat content.
-- Tips do not fetch or display in temporary sessions, split view, or the embedded sessions view, and they yield to functional above-composer surfaces such as question cards, queued messages, folder suggestions, and active subagent or workflow progress.
-- Candidates include hand-authored actionable tips, generated tips, and a catalog fallback built from allowlisted feature docs. A background model call uses the local context to generate candidates; selection blends random exploration with weighted, newer-biased selection.
+- The Thinking placement tries after 3 seconds; the composer placement requests a tip after 10 seconds. The first one that can actually render wins, so Thinking normally wins and the composer is the fallback. At most one placement shows in a turn, even after its tip is dismissed or hidden.
+- This one-per-turn choice is a frontend latch scoped by the slot key, slot incarnation when present, and raw `{turn_gen}:{turn}` identity. A non-provisional run becomes eligible only after the dashboard row confirms it is running. If that confirmed run starts without a raw identity, the frontend creates one stable fallback; the first raw identity aliases to it, a later changed identity opens a new scope, and a previously seen identity maps back to its already-used scope. Only an authoritative idle observation resets the slot instance. The latch adds no wire field and is not persisted across page loads.
+- The composer tip is an in-flow card in the composer's width wrapper: it takes real layout space and pushes the conversation upward instead of covering chat content.
+- The composer card does not fetch or display in temporary sessions, split view, or the embedded sessions view, and it yields to functional above-composer surfaces such as question cards, queued messages, folder suggestions, and active subagent or workflow progress.
+- Composer candidates include hand-authored actionable tips, generated tips, and a catalog fallback built from allowlisted feature docs. A background model call uses the local context to generate candidates; selection blends random exploration with weighted, newer-biased selection.
 - Hand-authored tips show in the dashboard's language: the tip card and the Settings tip list look up each tip's title, body and button label in the language catalog by tip id. A tip whose served text differs from the catalog's English shows as served.
-- At most one tip is offered at a time. The same offered tip is returned until feedback clears it.
-- Displaying, acknowledging, dismissing, or snoozing a tip starts the cadence gate; the default minimum gap is six hours. The client also applies a 20-minute local display gate unless a shorter configured cadence applies.
+- At most one composer tip is offered at a time. The same offered tip is returned until feedback clears it.
+- Displaying, acknowledging, dismissing, or snoozing a composer tip starts the card's cadence gate; the default minimum gap is six hours. The client also applies a 20-minute local display gate unless a shorter configured cadence applies.
 
 ## Tips beside Thinking
 
-While a turn runs, the "Thinking…" line can also show one short tip about a dashboard control, such as Split View, Side Chat, or the Command Bar. These tips come from their own hand-written list and never appear in the card above the composer.
+While a turn runs, the "Thinking…" line can also show one short tip about a dashboard control, such as Split View, Side Chat, or the Command Bar. These tips come from their own hand-written list and never appear in the card above the composer. If this line wins the turn's shared frontend latch, the composer card stays absent for that turn.
 
 - One tip is picked at random when the turn starts and stays until the turn ends. It does not change mid-turn.
 - A tip shows only when its control works where you are: for example, the microphone tip needs a browser that can record, and the terminal tips need Terminal turned on.
@@ -27,7 +28,7 @@ While a turn runs, the "Thinking…" line can also show one short tip about a da
 
 | Action | Effect |
 |--------|--------|
-| Click the X on a tip | Permanently dismisses that tip and its associated feature documentation when available. |
+| Click the X on a tip | Permanently dismisses that tip. For a composer card, its associated feature documentation is also dismissed when available. |
 | Settings → Chat → Discovery → Feature Tips | Turns Feature Tips off or back on. The toggle is disabled with an instance-config hint when `dashboard.tips_enabled` is false. |
 | Settings → Chat → Discovery → All tips | Lists every hand-written tip, including ones you dismissed, each with its own button to open its setting. Browsing it does not change which tip appears next. Empty when `dashboard.tips_enabled` is false. |
 | `dashboard.tips_enabled: false` in config | Instance-wide kill switch. |

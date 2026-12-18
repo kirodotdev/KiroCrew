@@ -65,7 +65,7 @@ def test_the_captures_are_the_measured_engines():
 def test_the_old_capture_names_the_binary_and_the_step_that_updates_it():
     issue = kas_harness.kas_agent_prompt_issue(OLD, PINNED, {})
     assert issue == (
-        "This chat runs without its agent's own prompt: "
+        "This kiro-cli does not apply an agent's own prompt: "
         f"kiro-cli 2.32.0 at {PINNED} is older than 2.33.1. "
         "To update that copy, run this, then restart Kiro Crew:\n"
         f"{PINNED} update"
@@ -175,7 +175,38 @@ async def test_the_agent_prompt_notice_reads_the_spawned_binary_not_the_pin(monk
     _relay(monkeypatch, tmp_path, OLD)
     monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: NEW)
     await harness.resolve_spawn(_ctx(tmp_path))
-    assert "kiro-cli 2.32.0 at " in harness.agent_prompt_notice
+    assert f"kiro-cli 2.32.0 at {tmp_path / 'kiro-cli'} " in harness.agent_prompt_notice
+    # The notice and the first-message fallback read the same version.
+    assert not harness.agent_prompt_applied
+    assert not harness.session_head_sent
+
+
+@pytest.mark.asyncio
+async def test_a_new_spawned_kiro_cli_applies_the_prompt_whatever_the_pin_reads(
+    monkeypatch, tmp_path
+):
+    """An old pin beside a newer spawned kiro-cli: the running one decides."""
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, (3, 11, 1))
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: OLD)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.agent_prompt_notice == ""
+    assert harness.agent_prompt_applied
+    assert harness.session_head_sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pin", "applied"), [(NEW, True), (OLD, False), (None, False)])
+async def test_an_unknown_spawned_version_is_judged_by_the_pin(monkeypatch, tmp_path, pin, applied):
+    """No version read yet for the running kiro-cli (a cold PATH probe): no notice,
+    and the pin decides, so a prompt the engine applies is not sent twice."""
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: pin)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.agent_prompt_notice == ""
+    assert harness.agent_prompt_applied is applied
+    assert harness.session_head_sent is applied
 
 
 def _bundle(monkeypatch, tmp_path, version="0.66.33"):

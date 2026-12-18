@@ -445,7 +445,7 @@ async def test_reconcile_runs_a_shim_only_where_the_table_says(
     monkeypatch.setattr(
         auto_boot,
         "kit_servers",
-        lambda key, agent, kind, wd=None: {"gh": dict(_STDIO), "other": {}},
+        lambda key, agent, kind, wd=None, project="": {"gh": dict(_STDIO), "other": {}},
     )
 
     async def probe(name: str, entry: dict[str, Any], **kw: Any) -> auto_detect.ServerEvents:
@@ -548,7 +548,9 @@ async def test_a_changed_launch_entry_replaces_the_shim(monkeypatch: Any, tmp_pa
     )
     entry = {"gh": dict(_STDIO)}
     monkeypatch.setattr(
-        auto_boot, "kit_servers", lambda key, agent, kind, wd=None: {"gh": dict(entry["gh"])}
+        auto_boot,
+        "kit_servers",
+        lambda key, agent, kind, wd=None, project="": {"gh": dict(entry["gh"])},
     )
 
     async def probe(name: str, e: dict[str, Any], **kw: Any) -> auto_detect.ServerEvents:
@@ -1044,7 +1046,7 @@ def _supervisor(monkeypatch: Any, tmp_path: Path, slots: dict[str, Any] | None =
         lambda state, key: auto_detect.HarnessEvents(False, ""),
     )
     monkeypatch.setattr(
-        auto_boot, "kit_servers", lambda key, agent, kind, wd=None: {"gh": dict(_STDIO)}
+        auto_boot, "kit_servers", lambda key, agent, kind, wd=None, project="": {"gh": dict(_STDIO)}
     )
     monkeypatch.setattr(auto_boot, "_work_dir", lambda key, project="": str(tmp_path))
 
@@ -1243,7 +1245,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
     allowed = {"gh": True}
     audited: list[bool] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False) -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
         if audit:
             audited.append(allowed[server])
         return allowed[server]
@@ -1256,6 +1258,27 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
     await sup.reconcile()
     assert audited == [True, False]
     await _drop(sup)
+
+
+@pytest.mark.asyncio
+async def test_a_rebound_chat_gets_its_own_first_audit(monkeypatch: Any, tmp_path: Path) -> None:
+    audited: list[tuple[str, str]] = []
+
+    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+        if audit:
+            audited.append((agent, app))
+        return True
+
+    monkeypatch.setattr(auto_boot, "mcp_server_permitted", permitted)
+    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=None), {}, [], tmp_path)
+    assert await sup._permitted_now("dashboard:bot", "a", "gh")
+    assert await sup._permitted_now("dashboard:bot", "a", "gh")
+    assert await sup._permitted_now("dashboard:bot", "b", "gh")
+    assert await sup._permitted_now("dashboard:bot", "b", "gh", "my-app")
+    assert audited == [("a", ""), ("b", ""), ("b", "my-app")]
+    # Back to the first binding: the trail's latest record must be this answer.
+    assert await sup._permitted_now("dashboard:bot", "a", "gh")
+    assert audited[-1] == ("a", "")
 
 
 def test_the_permission_check_writes_its_sel_record(monkeypatch: Any) -> None:
@@ -1271,6 +1294,40 @@ def test_the_permission_check_writes_its_sel_record(monkeypatch: Any) -> None:
     assert auto_boot.mcp_server_permitted("dashboard:bot", "ghbot", "gh", audit=True) is False
     assert asked[0]["scope"] == "mcp" and asked[0]["item"] == "@gh"
     assert asked[0]["fail_closed"] is True and asked[0]["tool_name"] == "auto_events_shim"
+
+
+def test_the_sel_record_names_the_app_whose_profile_decided(monkeypatch: Any) -> None:
+    import kiro_crew.platform.governance_profiles as governance_profiles
+    import kiro_crew.sel as sel_module
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        governance_profiles,
+        "governance_permits",
+        lambda *a, **k: SimpleNamespace(permitted=True, rule="", layer="", reason=""),
+    )
+    monkeypatch.setattr(
+        sel_module,
+        "sel",
+        lambda: SimpleNamespace(log_governance_decision=lambda **kw: rows.append(kw)),
+    )
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "a", "gh", audit=True, app="my-app")
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "a", "gh", audit=True)
+    assert rows[0]["app"] == "my-app" and rows[1]["app"] == ""
+
+
+def test_a_governance_row_carries_its_app_in_metadata(monkeypatch: Any) -> None:
+    import kiro_crew.sel as sel_module
+
+    events: list[Any] = []
+    log = sel_module.SecurityEventLog.__new__(sel_module.SecurityEventLog)
+    monkeypatch.setattr(
+        log, "log", lambda event, critical=False: events.append(event), raising=False
+    )
+    kw = {"session_key": "dashboard:bot", "tool_name": "t", "outcome": "allowed"}
+    sel_module.SecurityEventLog.log_governance_decision(log, redact=lambda s: s, app="x", **kw)
+    sel_module.SecurityEventLog.log_governance_decision(log, redact=lambda s: s, **kw)
+    assert events[0].metadata["app"] == "x" and "app" not in events[1].metadata
 
 
 @pytest.mark.asyncio
@@ -1366,7 +1423,10 @@ async def test_a_denied_server_stops_before_the_next_probe(
     monkeypatch.setattr(
         auto_boot,
         "kit_servers",
-        lambda key, agent, kind, wd=None: {"gh": dict(_STDIO), "other": {**_STDIO, "args": ["-o"]}},
+        lambda key, agent, kind, wd=None, project="": {
+            "gh": dict(_STDIO),
+            "other": {**_STDIO, "args": ["-o"]},
+        },
     )
     sup.subscriptions["other"] = sup.subscriptions["gh"]
     await sup.reconcile()
@@ -1397,7 +1457,10 @@ async def test_a_revoked_shim_stops_before_any_probe(monkeypatch: Any, tmp_path:
     monkeypatch.setattr(
         auto_boot,
         "kit_servers",
-        lambda key, agent, kind, wd=None: {"first": {**_STDIO, "args": ["-f"]}, "gh": dict(_STDIO)},
+        lambda key, agent, kind, wd=None, project="": {
+            "first": {**_STDIO, "args": ["-f"]},
+            "gh": dict(_STDIO),
+        },
     )
     sup.subscriptions["first"] = sup.subscriptions["gh"]
     seen: list[bool] = []
@@ -1424,7 +1487,7 @@ async def test_an_invalid_next_cursor_is_not_progress(tmp_path: Path) -> None:
 
     class _Client:
         async def request(self, method: str, params: dict[str, Any], timeout: float) -> Any:
-            return {"events": [], "cursor": "not a cursor", "hasMore": True}
+            return {"events": [], "cursor": "bad\ncursor", "hasMore": True}
 
     await spec._poll(_Client(), "github.changed", "c-1", 0)
     assert spec._wait == shim.SPEC_POLL_MIN_SECS
@@ -1448,7 +1511,7 @@ async def test_the_request_deadline_covers_the_write() -> None:
 @pytest.mark.asyncio
 async def test_the_audited_answer_is_the_one_acted_on(monkeypatch: Any, tmp_path: Path) -> None:
     # The ceiling denies between the plain read and the audited one.
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False) -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
         return not audit
 
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", permitted)
@@ -1463,14 +1526,19 @@ async def test_each_event_asks_the_ceiling_before_it_wakes_the_bot(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+        st = get_state()
+        slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
+        if admit is not None and slot is not None and not admit(slot):
+            return False
         woke.append(text)
         return True
 
     allowed = [True]
     monkeypatch.setattr(deliver, "deliver_to_session", wake)
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", lambda *a, **k: allowed[0])
-    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=None), {}, [], tmp_path)
+    state = SimpleNamespace(_slots=_open_bot())
+    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=state), {}, ["bot"], tmp_path)
     take = sup._shim("dashboard:bot", "gh", dict(_STDIO), auto_boot.Subscription("e", {})).deliver
     assert await take(_event(1)) is True
     allowed[0] = False
@@ -1519,7 +1587,11 @@ async def test_an_agent_switch_replaces_the_shim_and_holds_events_meanwhile(
 ) -> None:
     woke: list[str] = []
 
-    async def wake(get_state: Any, key: str, text: str) -> bool:
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+        st = get_state()
+        slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
+        if admit is not None and slot is not None and not admit(slot):
+            return False
         woke.append(text)
         return True
 
@@ -1565,3 +1637,359 @@ def test_a_fifo_at_the_log_path_never_blocks_the_open(tmp_path: Path) -> None:
     os.mkfifo(fifo)
     with pytest.raises((OSError, mcp_stdio.ChannelServerError)):
         mcp_stdio._open_log(fifo)
+
+
+def test_the_mcp_check_carries_the_chats_app(monkeypatch: Any) -> None:
+    import kiro_crew.platform.governance_profiles as governance_profiles
+
+    asked: list[dict[str, Any]] = []
+
+    def record(scope: str, item: str, **kw: Any) -> Any:
+        asked.append(kw)
+        return SimpleNamespace(permitted=True)
+
+    monkeypatch.setattr(governance_profiles, "governance_permits", record)
+    monkeypatch.setattr(governance_profiles, "vet_and_audit", record)
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "a", "gh", app="my-app")
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "a", "gh", audit=True, app="my-app")
+    assert [k["app"] for k in asked] == ["my-app", "my-app"]
+    slot = SimpleNamespace(key="bot", agent="a", agent_kind="", project="", _app="my-app")
+    state = SimpleNamespace(_slots={"bot": slot})
+    assert list(auto_boot.bot_sessions(state, ["bot"]).values()) == [("a", "", "", "my-app")]
+
+
+def test_the_kit_resolves_in_the_chats_workspace(monkeypatch: Any, tmp_path: Path) -> None:
+    asked = _kit_spec(tmp_path, monkeypatch)
+    auto_boot.kit_servers("dashboard:member-bot", "bot", "member", "/work/p", "/work/p")
+    # The workspace reaches the binding resolver, as turn admission passes it.
+    assert asked[0][:2] == ("dashboard:member-bot", "bot")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field, value",
+    [("agent", "b"), ("agent_kind", "member"), ("project", "/other"), ("_app", "x")],
+)
+async def test_any_binding_change_holds_events(
+    monkeypatch: Any, tmp_path: Path, field: str, value: str
+) -> None:
+    woke: list[str] = []
+
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+        st = get_state()
+        slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
+        if admit is not None and slot is not None and not admit(slot):
+            return False
+        woke.append(text)
+        return True
+
+    monkeypatch.setattr(deliver, "deliver_to_session", wake)
+    monkeypatch.setattr(auto_boot, "mcp_server_permitted", lambda *a, **k: True)
+    slot = SimpleNamespace(key="bot", agent="a", agent_kind="", project="/p", _app="")
+    state = SimpleNamespace(_slots={"bot": slot})
+    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=state), {}, ["bot"], tmp_path)
+    sub = auto_boot.Subscription("e", {})
+    take = sup._shim("dashboard:bot", "gh", dict(_STDIO), sub, "/p", "a", "/p", "").deliver
+    assert await take(_event(1)) is True
+    setattr(slot, field, value)
+    assert await take(_event(2)) is False and len(woke) == 1
+
+
+def test_a_cursor_may_hold_spaces_but_no_control_characters() -> None:
+    assert shim.SPEC_CURSOR.fullmatch('{"offset": 2}')
+    assert not shim.SPEC_CURSOR.fullmatch("a\nb")
+    assert not shim.SPEC_CURSOR.fullmatch("a\x00b")
+
+
+def test_a_unicode_cursor_is_a_cursor(tmp_path: Path) -> None:
+    assert shim.SPEC_CURSOR.fullmatch("café")
+    assert shim.SPEC_CURSOR.fullmatch("カーソル-2")
+    assert shim.SPEC_CURSOR.fullmatch("é" * 4096)
+    assert not shim.SPEC_CURSOR.fullmatch("é" * 4097)
+    assert not shim.SPEC_CURSOR.fullmatch("a\u200bb")  # a format character
+    assert not shim.SPEC_CURSOR.fullmatch("a\x85b")  # a C1 control
+    assert not shim.SPEC_CURSOR.fullmatch("")
+    store = shim.CursorStore(tmp_path / "c.json", pattern=shim.SPEC_CURSOR, default="")
+    store.save("b", "café")
+    assert store.load("b") == "café"
+
+
+def _idle_slot(monkeypatch: Any, queue: list[dict[str, Any]]) -> tuple[Any, list[Any]]:
+    """An idle open slot holding *queue*, and the origins each delivery was sent with."""
+    import kiro_crew.dashboard.session_deliver as session_deliver
+
+    slot = SimpleNamespace(
+        key="bot", running=False, is_closing=False, _queue=queue, _lock=asyncio.Lock()
+    )
+    sent: list[Any] = []
+
+    async def resolve(st: Any, key: str) -> Any:
+        return slot
+
+    async def start(state: Any, slot: Any, text: str, origin: Any) -> str:
+        sent.append(origin)
+        return session_deliver.DELIVERED_TURN
+
+    monkeypatch.setattr(deliver, "_resolve_slot", resolve)
+    monkeypatch.setattr(deliver, "_slot_trusted", lambda s: False)
+    monkeypatch.setattr(deliver, "_idle_slot_admits_drain", lambda st, s: True)
+    monkeypatch.setattr(session_deliver, "deliver", start)
+    return slot, sent
+
+
+_IDLE_STATE = SimpleNamespace(is_yolo_active=lambda: False, flush_slot_now=lambda s: True)
+
+
+async def _admitted(key: str = "k") -> bool:
+    return await deliver.deliver_to_session(lambda: _IDLE_STATE, key, "x", admit=lambda s: True)
+
+
+@pytest.mark.asyncio
+async def test_an_admitted_message_never_queues_behind_waiting_work(monkeypatch: Any) -> None:
+    _, sent = _idle_slot(monkeypatch, [{"id": "q1"}])
+    assert await _admitted() is False and sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_parked_send_the_startup_drain_accepted_holds_an_admitted_message(
+    monkeypatch: Any,
+) -> None:
+    from kiro_crew.dashboard.slot_queue_repository import (
+        RESTORED_BOOT_ACCEPTED_KEY,
+        RESTORED_QUEUE_KEY,
+    )
+
+    entry = {"id": "r1", RESTORED_QUEUE_KEY: True, RESTORED_BOOT_ACCEPTED_KEY: True}
+    _, sent = _idle_slot(monkeypatch, [entry])
+    assert await _admitted() is False and sent == []
+
+
+@pytest.mark.asyncio
+async def test_an_admitted_message_starts_its_turn_or_waits(monkeypatch: Any) -> None:
+    from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+    slot, sent = _idle_slot(monkeypatch, [{"id": "r1", RESTORED_QUEUE_KEY: True}])
+    # An unsent restored card waits for its person and holds nothing.
+    assert await _admitted() is True
+    assert sent[0].start_only is True and sent[0].untrusted is True
+    await slot._lock.acquire()  # an agent switch holds the slot
+    assert await _admitted() is False and len(sent) == 1
+    slot._lock.release()
+    monkeypatch.setattr(deliver, "_idle_slot_admits_drain", lambda st, s: False)
+    assert await _admitted() is False and len(sent) == 1  # a sign-in or Stop hold
+
+
+def test_startup_memory_preparation_holds_an_admitted_message(monkeypatch: Any) -> None:
+    import kiro_crew.dashboard.chat_runner as chat_runner
+
+    monkeypatch.setattr(chat_runner, "idle_slot_admits_drain", lambda st, s: True)
+    preparing = SimpleNamespace(done=lambda: False)
+    assert not deliver._idle_slot_admits_drain(SimpleNamespace(memory_startup_task=preparing), None)
+    ready = SimpleNamespace(done=lambda: True)
+    assert deliver._idle_slot_admits_drain(SimpleNamespace(memory_startup_task=ready), None)
+
+
+@pytest.mark.asyncio
+async def test_a_start_only_peer_never_queues(monkeypatch: Any) -> None:
+    import kiro_crew.dashboard.session_deliver as session_deliver
+    from kiro_crew import crew_pause
+
+    asked: list[bool] = []
+
+    def enqueue_or_run_prompt(text: str, run: Any, state: Any, **k: Any) -> bool:
+        asked.append(k["behind_waiting"])
+        return True
+
+    slot = SimpleNamespace(
+        running=False, _queue=[{"id": "r1"}], enqueue_or_run_prompt=enqueue_or_run_prompt
+    )
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda s: False)
+    origin = session_deliver.peer(steer=False, untrusted=True, start_only=True)
+    assert await session_deliver.deliver(None, slot, "x", origin) == session_deliver.DELIVERED_TURN
+    assert asked == [False]
+    slot.running = True
+    assert await session_deliver.deliver(None, slot, "x", origin) == session_deliver.NOT_DELIVERED
+    assert asked == [False]
+
+
+def test_a_tab_linked_to_a_channel_session_is_not_bound_as_its_tab() -> None:
+    slot = SimpleNamespace(key="bot", agent="a", agent_kind="", project="/p", _app="")
+    binding = ("a", "", "/p", "")
+    assert auto_boot._slot_bound_as(slot, "dashboard:bot", binding)
+    slot.linked_session_key = "slack:C1:1.2"
+    assert not auto_boot._slot_bound_as(slot, "dashboard:bot", binding)
+
+
+@pytest.mark.asyncio
+async def test_a_shim_replaced_on_the_same_stream_resumes_its_page(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    woke: list[str] = []
+    busy = {"on": False}
+
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+        if busy["on"]:
+            return False
+        woke.append(text)
+        busy["on"] = True  # the first event's turn keeps the Bot busy
+        return True
+
+    monkeypatch.setattr(deliver, "deliver_to_session", wake)
+    monkeypatch.setattr(auto_boot, "mcp_server_permitted", lambda *a, **k: True)
+    slot = SimpleNamespace(key="bot", agent="a", agent_kind="", project="", _app="")
+    state = SimpleNamespace(_slots={"bot": slot})
+    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=state), {}, ["bot"], tmp_path)
+    sub = auto_boot.Subscription("github.changed", {})
+    page = {"events": [_event(1), _event(2)], "cursor": "c-2"}
+    first = sup._shim("dashboard:bot", "gh", dict(_STDIO), sub, "/p", "a", "", "")
+    assert await first._take(page) is False and len(woke) == 1
+    # The owner sets the project to the dir the chat already used: same stream.
+    slot.project = "/p"
+    second = sup._shim("dashboard:bot", "gh", dict(_STDIO), sub, "/p", "a", "/p", "")
+    busy["on"] = False
+    # The server sends the page again from the saved cursor: e1 is not delivered twice.
+    assert await second._take(page) is True
+    assert woke == [
+        deliver.mcp_event_text("gh", _event(1)),
+        deliver.mcp_event_text("gh", _event(2)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_shim_launched_under_a_stale_binding_starts_no_turn(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    woke: list[str] = []
+
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+        st = get_state()
+        slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
+        if admit is not None and slot is not None and not admit(slot):
+            return False
+        woke.append(text)
+        return True
+
+    monkeypatch.setattr(deliver, "deliver_to_session", wake)
+    monkeypatch.setattr(auto_boot, "mcp_server_permitted", lambda *a, **k: True)
+    # The chat moved to another project while the shim for "/p" was starting.
+    slot = SimpleNamespace(key="bot", agent="a", agent_kind="", project="/other", _app="")
+    state = SimpleNamespace(_slots={"bot": slot})
+    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=state), {}, ["bot"], tmp_path)
+    sub = auto_boot.Subscription("e", {})
+    take = sup._shim("dashboard:bot", "gh", dict(_STDIO), sub, "/p", "a", "/p", "").deliver
+    assert await take(_event(1)) is False and woke == []
+
+
+@pytest.mark.asyncio
+async def test_the_launch_helpers_run_off_the_loop(monkeypatch: Any, tmp_path: Path) -> None:
+    import kiro_crew.sandbox_rlimit as sandbox_rlimit
+    import kiro_crew.sandbox_spawn as sandbox_spawn
+    from kiro_crew.channel_host import mcp_stdio
+
+    ran: list[str] = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn: Any, *a: Any, **k: Any) -> Any:
+        ran.append(getattr(fn, "__name__", repr(fn)))
+        return await real(fn, *a, **k)
+
+    async def wrap(argv: Any, **kw: Any) -> Any:
+        launcher = tmp_path / "launcher"
+        launcher.write_text("", encoding="utf-8")
+        return list(argv), dict(kw["env"]), str(launcher)
+
+    async def spawn(*argv: Any, **kw: Any) -> Any:
+        raise OSError("not starting anything in a test")
+
+    monkeypatch.setattr(mcp_stdio.asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(sandbox_spawn, "sandboxed_spawn_argv_async", wrap)
+    monkeypatch.setattr(sandbox_rlimit, "create_subprocess_limited", spawn)
+    # A fully qualified path under tmp_path: no host shell, on any platform.
+    command = str(tmp_path / "srv")
+    client = mcp_stdio.McpStdioClient({"command": command, "env": {"PYTHONPATH": "/x"}})
+    with pytest.raises(OSError):
+        await client._spawn()
+    await client._stop()
+    assert "which" in ran and "unlink" in ran
+
+
+@pytest.mark.asyncio
+async def test_a_binding_change_during_the_ceiling_check_holds_the_event(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    woke: list[str] = []
+
+    async def wake(get_state: Any, key: str, text: str, admit: Any = None) -> bool:
+        st = get_state()
+        slot = (getattr(st, "_slots", None) or {}).get("bot") if st else None
+        if admit is not None and slot is not None and not admit(slot):
+            return False
+        woke.append(text)
+        return True
+
+    slot = SimpleNamespace(key="bot", agent="a", agent_kind="", project="/p", _app="")
+
+    def permitted(*a: Any, **k: Any) -> bool:
+        slot.project = "/other"  # switched while the ceiling was being read
+        return True
+
+    monkeypatch.setattr(deliver, "deliver_to_session", wake)
+    monkeypatch.setattr(auto_boot, "mcp_server_permitted", permitted)
+    state = SimpleNamespace(_slots={"bot": slot})
+    sup = auto_boot.AutoEvents(SimpleNamespace(dashboard_state=state), {}, ["bot"], tmp_path)
+    sub = auto_boot.Subscription("e", {})
+    take = sup._shim("dashboard:bot", "gh", dict(_STDIO), sub, "/p", "a", "/p", "").deliver
+    assert await take(_event(1)) is False and woke == []
+
+
+@pytest.mark.asyncio
+async def test_a_binding_change_during_the_pass_starts_no_stale_shim(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(auto_boot, "mcp_server_permitted", lambda *a, **k: True)
+    sup = _supervisor(monkeypatch, tmp_path)
+    slot = sup.orch.dashboard_state._slots["bot"]
+
+    async def probe(name: str, e: dict[str, Any], **kw: Any) -> auto_detect.ServerEvents:
+        slot.agent = "switched"  # rebound while the pass waited on the probe
+        return auto_detect.ServerEvents(True, ("github.changed",), "")
+
+    monkeypatch.setattr(auto_detect, "probe_server_events", probe)
+    await sup.reconcile()
+    assert sup.tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_the_resolved_slot_is_asked_right_before_the_turn(monkeypatch: Any) -> None:
+    import kiro_crew.dashboard.session_deliver as session_deliver
+
+    started: list[str] = []
+
+    async def start(*a: Any, **k: Any) -> str:
+        started.append("turn")
+        return session_deliver.DELIVERED_TURN
+
+    slot = SimpleNamespace(
+        key="bot", running=False, is_closing=False, project="/p", _queue=[], _lock=asyncio.Lock()
+    )
+    monkeypatch.setattr(deliver, "_idle_slot_admits_drain", lambda st, s: True)
+    state = SimpleNamespace(is_yolo_active=lambda: False)
+
+    async def resolve(st: Any, key: str) -> Any:
+        slot.project = "/other"  # switched while the slot was being resolved
+        return slot
+
+    monkeypatch.setattr(deliver, "_resolve_slot", resolve)
+    monkeypatch.setattr(deliver, "_slot_trusted", lambda s: False)
+    monkeypatch.setattr(session_deliver, "deliver", start)
+    held = await deliver.deliver_to_session(
+        lambda: state, "dashboard:bot", "x", admit=lambda s: s.project == "/p"
+    )
+    assert held is False and started == []
+
+
+def test_a_closed_chat_has_no_binding(tmp_path: Path) -> None:
+    sup = auto_boot.AutoEvents(
+        SimpleNamespace(dashboard_state=SimpleNamespace(_slots={})), {}, [], tmp_path
+    )
+    assert sup._bound_as("dashboard:bot", ("", "", "", "")) is False

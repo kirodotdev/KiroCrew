@@ -226,7 +226,8 @@ class McpStdioClient:
 
         # Off the loop: a vault reference is resolved from disk.
         argv, env, own, inner = await asyncio.to_thread(_entry_argv_env, self.entry, self.cwd)
-        env_tool = shutil.which("env") if inner else None
+        # Off the loop: a PATH search can stall on a slow mount.
+        env_tool = await asyncio.to_thread(shutil.which, "env") if inner else None
         if inner and env_tool:
             # Set inside the sandbox, after confinement, as the harness sets them.
             argv = [env_tool, *[f"{k}={v}" for k, v in inner.items()], *argv]
@@ -296,7 +297,7 @@ class McpStdioClient:
             await asyncio.gather(task, return_exceptions=True)
         if self._cleanup:
             with contextlib.suppress(OSError):
-                Path(self._cleanup).unlink(missing_ok=True)
+                await asyncio.to_thread(Path(self._cleanup).unlink, missing_ok=True)
             self._cleanup = None
 
     async def __aenter__(self) -> "McpStdioClient":

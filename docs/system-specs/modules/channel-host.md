@@ -273,7 +273,7 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   own exclusions withhold whole (`session_kit.mate_kit_entries`,
   `default_crew_servers.withheld_whole`); any
   other session's kit is what the session mounts on the spec its bindings name
-  (`resolve_session_agent_bindings(...).kiro_agent`), in its work dir:
+  (`resolve_session_agent_bindings(...).kiro_agent`, given the chat's workspace as turn admission gives it), in its work dir:
   `agent_sdk.session_kit.session_kit_entries` reads it through
   `session_mcp_projection`, so a trusted project spec, every scope's switch-offs and
   the `tools` allowlist apply as they do to the session. The launch
@@ -287,11 +287,26 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   asked on every reconcile pass, the servers of running shims first, so a server denied
   later loses its running shim at once, before the pass probes any server; asked again
   right before a shim's connection opens, and by the shim before each event can start a
-  turn, under the agent the chat has then (a denied server's event, or one arriving
-  after the chat was rebound to another agent, is held until the next pass stops or
-  replaces the shim; the agent is part of the shim's identity, not its checkpoint's); and
-  an unreadable ceiling permits nothing. Each new or changed answer (permit or deny)
-  is written to the SEL trail through `vet_and_audit` (tool `auto_events_shim`), not
+  turn, under the binding the chat has then (a denied server's event, or one arriving
+  after the chat's agent, agent kind, workspace or app changed, is held until the next
+  pass stops or replaces the shim; the binding is checked again after the pass's waits,
+  before a probe and before a shim starts, and the delivery asks the resolved slot
+  itself right before the turn starts (`deliver_to_session(admit=...)`), so a change or
+  a close during any wait holds or skips it, as does a tab linked to a channel session
+  since (its effective session key is compared too); an admitted event starts its turn
+  now or waits in its source (`peer(start_only=True)` never queues): work a drain may
+  start holds it (`is_held_queue_entry`: an unsent restored card, which waits for its person, does
+  not; a parked send the startup drain accepted does), as does
+  anything a drain would wait for (the slot's lock, held by an agent switch, say, a
+  sign-in or Stop hold, or startup memory still being prepared), so that check is the last before its turn starts, and a shim a
+  pass started
+  under a binding that has since changed only polls: each event it takes is held until
+  the next pass replaces it; the binding is part of the shim's identity, not its
+  checkpoint's). Every check carries the chat's app (`slot._app`), so an app-owned
+  chat's own profile applies, as at the tool gate; and
+  an unreadable ceiling permits nothing. Each new or changed answer (permit or deny), with
+  the agent and app it was for, so a chat rebound to another binding or back to an
+  earlier one is recorded again, is written to the SEL trail through `vet_and_audit` (tool `auto_events_shim`), not
   each pass, and that audited answer is the one the pass acts on. A configured key that names an open slot is
   read as that slot's effective session key, so one Bot never gets two shims. The
   session's own work dir is made before the probe, as a harness start makes it; a
@@ -347,11 +362,14 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   server's `nextPollMs` (10 s to 300 s, the floor `rfc-mcp-events.md` sets) between
   quiet polls; `hasMore` polls again at once only while the page cursor moves to a valid cursor, so a
   server repeating its cursor is waited on like a quiet one. A cursor is any printable
-  string of 1 to 4,096 characters. The cursor is stored
+  string of 1 to 4,096 characters (`str.isprintable`), spaces and non-ASCII letters included; a control or format character is never one. The cursor is stored
   in `<data home>/channel-host/auto-events/<session>.<server>.<subscription>.json` (one file per subscription) only once
   every event of a page was taken, and written before the shim uses it: a failed
   write keeps the old cursor, so the page comes again and the save is retried; an event taken before a held one is skipped by
-  `eventId` when the page comes again. Delivery is `deliver.deliver_to_session`
+  `eventId` when the page comes again. The held page and the taken `eventId`s
+  (`shim.SpecPage`) belong to the checkpoint, not the shim, so a shim replaced on the
+  same stream (a rebind that keeps the entry and dir) resumes there and never
+  delivers an event twice; a pass drops the page of a checkpoint it no longer wants. Delivery is `deliver.deliver_to_session`
   with `deliver.mcp_event_text`
   (`[MCP event, untrusted] [<server> <event>] [event <id>] <data.text or JSON>`):
   held while the session runs, is paused or closed, under YOLO or trusting all

@@ -3003,7 +3003,9 @@ through to `governance_permits` unchanged (a degraded evaluation returns a
 denying Decision instead of raising); exceptions from evaluation propagate
 to the caller so each site keeps its documented degrade posture; SEL write
 failures never raise (best-effort audit must not block or unblock the
-send). **A new governed caller MUST use this seam** — hand-rolling
+send). A decision made with an `app` records it in the row's metadata
+(`metadata.app`, as `governance_degraded` rows carry it), so an app-owned
+chat's rows name the profile that decided. **A new governed caller MUST use this seam** — hand-rolling
 `governance_permits` + SEL at a new outbound-messaging chokepoint (e.g. a
 future notification delivery-routing fanout) reissues the
 record-shape/fail-closed drift this seam exists to prevent.

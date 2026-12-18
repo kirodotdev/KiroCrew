@@ -91,7 +91,8 @@ def kas_agent_prompt_issue(
     """The upgrade notice for a relay-route KAS on the kiro-cli at *binary*, or ``""``.
 
     *version* is read from that same *binary*, the file the relay spawns. Warn,
-    never refuse: the chat still runs, without the agent's own prompt. An unknown
+    never refuse: Crew sends the prompt in the first message instead
+    (``KasHarness.agent_prompt_applied`` reads the same version). An unknown
     version says nothing, as for the steer floor (``steer_version_issue``).
     Blocking: :func:`kiro_cli_update_step` reads the real path.
     """
@@ -99,7 +100,7 @@ def kas_agent_prompt_issue(
     if not below:
         return ""
     step = kiro_cli_update_step(binary, environ)
-    return f"This chat runs without its agent's own prompt: {below}. {step}"
+    return f"This kiro-cli does not apply an agent's own prompt: {below}. {step}"
 
 
 #: Oldest kiro-cli whose bundled KAS names Kiro Crew as the client: 3.4.0 ships KAS
