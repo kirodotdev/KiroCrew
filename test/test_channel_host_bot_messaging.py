@@ -147,6 +147,29 @@ class TestSetting:
         assert orch._bot_messaging_task.done() and bot_messaging.running() is None
 
     @pytest.mark.asyncio
+    async def test_a_start_that_fails_reads_as_failed_not_starting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import crew_api_bot_messaging as api
+
+        async def broken_run(*a: Any) -> None:
+            raise ValueError("routes file is not JSON")
+
+        monkeypatch.setattr(bot_messaging_boot, "_run_bot_messaging", broken_run)
+        cfg = KiroCrewConfig()
+        cfg.dashboard.feature_previews = dict(ON)
+        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
+        await bot_messaging_boot.start_bot_messaging(orch, lambda name: True)
+        await finished(orch._bot_messaging_task, "bot messaging's failed start")
+        chat = bot_messaging.running()
+        assert chat is not None and chat.install.state == bot_messaging.FAILED
+        assert "ValueError" in (chat.status()["last_error"] or "")
+        with pytest.raises(api._Refused) as refused:
+            api._chat()
+        assert "ValueError" in str(refused.value) and "starting" not in str(refused.value)
+        await boot.stop_channel_host(orch)
+
+    @pytest.mark.asyncio
     async def test_a_policy_denial_reads_as_started_on_so_no_restart_is_asked(self) -> None:
         # The switch was read on; the policy refused the server. A restart would
         # change nothing, so /api/status reports the switch, not whether it runs.

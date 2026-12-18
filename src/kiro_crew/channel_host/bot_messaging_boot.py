@@ -56,8 +56,14 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
             await _run_bot_messaging(orch, permitted, chat)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("bot messaging stopped")
+            # Failed, not starting: the routes and the status say so. The kind
+            # only; the gateway log has the rest (it may name local paths).
+            chat.install.state = bot_messaging.FAILED
+            chat.install.error = (
+                f"bot messaging stopped ({type(exc).__name__}); the gateway log says why"
+            )
         finally:
             unregister = getattr(orch, "_bot_messaging_unregister", None)
             if unregister is not None:
