@@ -248,7 +248,10 @@ async def retry_unbound_as(
         why = await write("decide", {"item_id": item_id, "decision": said})
         if why:
             logger.warning("batch dispatch: the decide on item %r was refused: %r", item_id, why)
-    if refused:  # counted and audited as a denied call, nothing queued
+    if refused:  # counted and audited as a denied call, nothing queued; each item says so
+        note, said_on = batch.unstarted_decision(refused), {i.item_id: i.decision for i in items}
+        for item_id in (i for i in retry if said_on.get(i) != note):
+            await write("decide", {"item_id": item_id, "decision": note})
         routes._audit(
             key, "work_dispatch_batch", "denied", resources=f"{label} {len(retry)}", error=refused
         )
@@ -278,6 +281,23 @@ def batch_item_unstarted(key: str, item_id: str) -> bool:
         and not item.worker_session_key
         and not item.retired_bindings
     )
+
+
+def batch_item_bound_to(key: str, item_id: str, worker: str) -> bool:
+    """Whether *item_id* is bound to *worker*; ``False`` when it cannot be read. BLOCKING."""
+    try:
+        item = work_ledger.read_work_item(session_ledger.ledger_key(key), item_id)
+    except (WorkLedgerError, OSError):
+        return False
+    return item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
+
+
+def _landed(key: str, item_id: str) -> bool:
+    """Whether a create of *item_id* landed; ``False`` when it cannot be read. BLOCKING."""
+    try:
+        return batch_item_unstarted(key, item_id)
+    except (WorkLedgerError, OSError):
+        return False
 
 
 def batch_note_start(key: str, item_id: str) -> bool:
@@ -386,10 +406,14 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
                 dispatch=True,
                 guidance=guided.get("guidance"),
             )
+        except Exception as exc:  # noqa: BLE001 - named in the reply; what landed is read below
+            status, payload = 500, {"error": batch._say(exc)}
         finally:
             PRESET_ITEM_ID.reset(preset)
-        item_id = str((payload.get("item") or {}).get("item_id") or "")
-        if status != 200 or not item_id:
+        item_id = str((payload.get("item") or {}).get("item_id") or "") if status == 200 else ""
+        if not item_id and await asyncio.to_thread(_landed, key, minted[index]):
+            item_id = minted[index]  # answered as refused, but the create landed
+        if not item_id:
             not_created.append(
                 {
                     "index": index,
@@ -400,7 +424,10 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             continue
         created[item_id] = spec
     if len(created) < len(minted):  # the stored file keeps only the items that exist
-        await asyncio.to_thread(batch.store_specs, board, batch_id, template, created)
+        try:
+            await asyncio.to_thread(batch.store_specs, board, batch_id, template, created)
+        except OSError:  # the untrimmed plan holds no item that does not exist: harmless
+            logger.warning("batch dispatch: the stored plan was not trimmed", exc_info=True)
     if created:
         session = {k: template[k] for k in batch.SESSION_FIELDS if k in template}
         batch.STARTS.add(key, list(created))

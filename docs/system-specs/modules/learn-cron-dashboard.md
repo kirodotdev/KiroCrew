@@ -711,7 +711,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   function for both), for each conductor whose session has a slot here and a board of
   its own. It runs the work ledger entry gate's session-state calls by key first
   (recognition, restricted mode, the channel and code-channel containment) and the
-  batch route's fence, and a key any of them refuses, or that raises, starts nothing.
+  batch route's fence, and a key any of them refuses, or that raises, starts nothing
+  and is answered like a tool-gate refusal (below).
   An item the conductor meant to leave unstarted is started unless it closed it, and
   an unbound item an earlier failure left with a `decide` is tried once per restart.
   It runs before the conductor's session is loaded, so its writes as the conductor
@@ -724,8 +725,10 @@ land is a miss (below): it is tried again, and the bell rings from the
   person rule (every source a person's turn asks, `soft_confirm` included), the PreToolUse gate under `unattended_turn`, then Trust
   (`tool_approval._slot_is_trusted`, the decider's private check, pinned by
   `test_batch_restart_tool_gate.py`) or a YOLO grant that reaches the slot. Anything
-  else, or a raise, leaves the board's items unstarted with one log line and one
-  denied audit row naming the count; no earlier approval carries over. The pass
+  else, or a raise, leaves the board's items unstarted with one log line, one
+  denied audit row naming the count and, on each item it leaves, one `decide` naming
+  the refusal and `retry_unbound=true` (`unstarted_decision`; an item that already
+  says it is not written again); no earlier approval carries over. The pass
   never runs a script hook and keeps no matcher of its own: it refuses ("hook") when
   any enabled PreToolUse hook is in the Hooks page store, the agent spec's own hooks
   (a crewmate's session spec read by the session key) or the user's hook files,

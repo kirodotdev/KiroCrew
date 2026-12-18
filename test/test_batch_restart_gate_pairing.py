@@ -79,6 +79,8 @@ def started(monkeypatch) -> list[str]:
     async def record(state, key, fence, label, **_kw):
         if _kw.get("dry_run"):
             return 1, 0  # the board has something to start
+        if _kw.get("refused"):
+            return 1, 0  # said on the items, nothing started
         keys.append(key)
         return 0, 0
 

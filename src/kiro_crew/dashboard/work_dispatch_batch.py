@@ -10,10 +10,11 @@ them in the gateway one after another, in the order the dispatch path always use
 open the session, bind the item, then seed it. Nothing of that runs in the MCP lane.
 
 Nothing fails silently. A start that fails is written on its item: a failed
-``session_create`` or ``bind`` records a ``decide`` naming the step and the error (the
-item stays open with no worker, which the board summary lists as ``unbound``), and a
-failed seed files the gateway's ``blocked`` report on the bound item, which wakes the
-conductor. Items still waiting to start are counted as ``starting`` by the summary.
+``note_start``, ``session_create`` or ``bind`` records a ``decide`` naming the step and
+the error (the item stays open with no worker, which the board summary lists as
+``unbound``), and a failed seed files the gateway's ``blocked`` report on the bound
+item, which wakes the conductor. Items still waiting to start are counted as
+``starting`` by the summary.
 When that write is refused too, the reason is kept in memory (``unfinished``).
 A gateway restart drops the queue; its items read ``unbound`` and ``work_dispatch``
 with ``retry_unbound=true`` starts them again from the stored template. Once the gateway
@@ -95,6 +96,14 @@ def spent_decision(limit: int) -> str:
         f"This item was started {limit} times (the conductor's own retries count too), so "
         "the gateway will not start it again after a restart; dispatch it again "
         "(work_dispatch retry_unbound=true) or close it."
+    )
+
+
+def unstarted_decision(why: str) -> str:
+    """The decide on an item the restart pass did not start because *why* refused it."""
+    return (
+        f"The gateway did not start this item after its restart ({why}); start it with "
+        "work_dispatch retry_unbound=true or close it."
     )
 
 
@@ -593,6 +602,7 @@ async def _start_one(
     # Before the create, so a start that takes the gateway down still counts.
     if not await asyncio.to_thread(fabric.batch_note_start, key, item_id):
         logger.warning("batch dispatch: item %r not started: its start was not recorded", item_id)
+        await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
     await sc.prewarm_enabled_check()
     try:
@@ -622,10 +632,18 @@ async def _start_one(
         # The last check before the bind: once the bind commits, the item is started.
         try:
             await sc.close_target(state, caller_session_key=key, target=worker)
-        except Exception:  # noqa: BLE001 - an unbound, unseeded session is left
+        except Exception:  # noqa: BLE001 - an unbound, unseeded session is left: named
             logger.info("batch dispatch: could not close %s while stopping", worker)
+            why = f"the gateway was stopping and its session {worker} could not be closed"
+            await write("decide", _failed("session_create", why))
         return
-    why = await bind(item_id, worker)
+    try:
+        why = await bind(item_id, worker)
+    except Exception as exc:  # noqa: BLE001 - what landed is read below
+        why = _say(exc)
+    # A bind answered as refused (or raised) may still have landed: then it is started.
+    if why and await asyncio.to_thread(fabric.batch_item_bound_to, key, item_id, worker):
+        why = ""
     if why:
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
         try:
@@ -854,13 +872,11 @@ async def restart_unstarted(state: Any) -> int:
             )
             if not todo:
                 continue
-            why = await _session_refusal(state, sk)
+            fence, why = None, await _session_refusal(state, sk)
             if not why:
                 fence, why = await asyncio.to_thread(scope_fence, key)
-            if why:
-                logger.info("batch dispatch: no restart start for a %s conductor", why)
-                continue
-            why = await _restart_gate_refusal(state, slot, sk)
+            if not why:
+                why = await _restart_gate_refusal(state, slot, sk)
             if why:
                 left, _ = await fabric.retry_unbound_as(
                     state, key, fence, "restart", refused=why, max_starts=limit
