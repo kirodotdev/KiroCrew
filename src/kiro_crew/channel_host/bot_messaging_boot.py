@@ -76,7 +76,7 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
 async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: Any) -> None:
     from kiro_crew.channel_host import bot_messaging
     from kiro_crew.channel_host import deliver as deliver_mod
-    from kiro_crew.channel_host.boot import admit, bot_permitted
+    from kiro_crew.channel_host.boot import admit, bot_permitted, workflows_on
     from kiro_crew.channel_host.deliver import deliver_to_session
     from kiro_crew.channel_host.host import ChannelHost
     from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
@@ -130,7 +130,10 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
             return True
         await bot_messaging.settle_channel_seat(state, session_key)
         return await deliver_to_session(
-            lambda: orch.dashboard_state, session_key, bot_messaging.event_text(server, event)
+            lambda: orch.dashboard_state,
+            session_key,
+            bot_messaging.event_text(server, event),
+            hold_under_grants=workflows_on(orch),
         )
 
     async def permitted_now(server: str) -> bool:

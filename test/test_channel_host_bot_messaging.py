@@ -1726,9 +1726,13 @@ async def test_a_membership_change_starts_no_turn(monkeypatch: pytest.MonkeyPatc
     from kiro_crew.channel_host import deliver as deliver_mod
 
     sent: list[str] = []
+    holds: list[bool] = []
 
-    async def harness(get_state: Any, session_key: str, text: str) -> bool:
+    async def harness(
+        get_state: Any, session_key: str, text: str, *, hold_under_grants: bool
+    ) -> bool:
         sent.append(text)
+        holds.append(hold_under_grants)
         return True
 
     async def admitted(*a: Any) -> bool:
@@ -1736,6 +1740,9 @@ async def test_a_membership_change_starts_no_turn(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(deliver_mod, "deliver_to_session", harness)
     monkeypatch.setattr(boot, "admit", admitted)
+    # Kiro Workflows on: a channel message waits out a live Trust or YOLO, as a
+    # configured channel server's does (boot.workflows_on).
+    monkeypatch.setattr(boot, "workflows_on", lambda orch: True)
     captured: dict[str, Any] = {}
 
     class _Host:
@@ -1789,6 +1796,7 @@ async def test_a_membership_change_starts_no_turn(monkeypatch: pytest.MonkeyPatc
     other = {"data": {**msg["data"], "user_id": "rusty"}}
     assert await captured["deliver"]("bot-messaging", "momo", "dashboard:s", other) is True
     assert sent[1].startswith("[Channel message, untrusted]")
+    assert holds == [True, True]
 
 
 def test_a_sender_s_text_reaches_the_bot_as_written() -> None:

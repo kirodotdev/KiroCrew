@@ -578,7 +578,8 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
   hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
   the run, so the host passes `hold_under_grants` for chat messages then
-  (`boot.workflows_on`, read per message from the live config), and
+  (`boot.workflows_on`, read per message from the live config; Kiro bot
+  messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat
   whose session was started with the workflow tools and keeps them after the
   switch is turned off (`deliver._session_has_workflows`, asked by the key the
