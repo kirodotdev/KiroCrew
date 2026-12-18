@@ -129,7 +129,7 @@ def _ms(ts: Any) -> int:
 
 
 def _int_id(value: str) -> int:
-    return int(value) if value.isdigit() else 0
+    return int(value) if value.isascii() and value.isdigit() else 0
 
 
 def conversation(row: dict[str, Any]) -> dict[str, Any]:
@@ -234,7 +234,8 @@ async def _post_message(request: web.Request) -> web.Response:
 
 async def _read(request: web.Request) -> web.Response:
     raw = request.query.get("through", "")
-    if raw and (not raw.isdigit() or len(raw) > 18 or int(raw) < 1):
+    # isascii: str.isdigit() also takes digits int() refuses, such as "²".
+    if raw and (not (raw.isascii() and raw.isdigit()) or len(raw) > 18 or int(raw) < 1):
         raise _Refused(400, "invalid_request", "through must be a message id")
     args: dict[str, Any] = {
         "person": _owner(),

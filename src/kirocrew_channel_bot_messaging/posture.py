@@ -66,8 +66,8 @@ class PostureGate:
             env={**{k: os.environ[k] for k in _BASE_ENV if k in os.environ}, **self.gate["env"]},
         )
 
-    def conversation(self, conversation: str) -> bool:
-        """Blocking: whether this chat may use *conversation*. Run it off the event loop."""
+    def _ask(self, request: dict[str, Any]) -> Any:
+        """Blocking: one request line to the gate and its answer; None when it failed."""
         with self._lock:
             try:
                 stale = time.monotonic() - self._started > REFRESH_S
@@ -79,11 +79,28 @@ class PostureGate:
                     self._proc = self._start()
                     self._started = time.monotonic()
                 assert self._proc.stdin is not None and self._proc.stdout is not None
-                line = json.dumps({"ids": {CONVERSATION_LEAF: conversation}})
-                self._proc.stdin.write(line.encode("utf-8") + b"\n")
+                self._proc.stdin.write(json.dumps(request).encode("utf-8") + b"\n")
                 self._proc.stdin.flush()
-                verdict = json.loads(self._proc.stdout.readline() or b"null")
+                return json.loads(self._proc.stdout.readline() or b"null")
             except (OSError, ValueError):
                 self._proc = None
-                return False
+                return None
+
+    def conversation(self, conversation: str) -> bool:
+        """Blocking: whether this chat may use *conversation*. Run it off the event loop."""
+        verdict = self._ask({"ids": {CONVERSATION_LEAF: conversation}})
         return isinstance(verdict, dict) and verdict.get("ok") is True
+
+    def scrub(self, args: dict[str, Any]) -> dict[str, Any] | None:
+        """Blocking: *args* with every string given Kiro Crew's text scrub, or None.
+
+        The gate answers an ``{"args": ...}`` line with the scrub the facade gives
+        a bot's posts (``channel_host/scrub_gate.py``). None (no answer, a refusal)
+        means nothing may be sent: the caller fails closed.
+        """
+        answer = self._ask({"args": args})
+        if isinstance(answer, dict) and answer.get("ok") is True:
+            scrubbed = answer.get("args")
+            if isinstance(scrubbed, dict):
+                return scrubbed
+        return None

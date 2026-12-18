@@ -44,7 +44,13 @@ KEYS = {
 POSTURE_GATE = (
     "import json, sys\n"
     "for line in sys.stdin:\n"
-    "    conv = json.loads(line)['ids'].get('allowed_channel_ids', '')\n"
+    "    req = json.loads(line)\n"
+    "    if 'args' in req:\n"
+    "        # The text scrub (scrub_gate.py), standing in: SECRET is the credential.\n"
+    "        args = json.loads(json.dumps(req['args']).replace('SECRET', '[redacted]'))\n"
+    "        print(json.dumps({'ok': True, 'args': args}), flush=True)\n"
+    "        continue\n"
+    "    conv = req['ids'].get('allowed_channel_ids', '')\n"
     "    print(json.dumps({'ok': not conv.startswith('closed-')}), flush=True)\n"
 )
 BOT_TOOLS = {
@@ -470,6 +476,18 @@ def test_the_posture_gate_keeps_a_bot_out_of_a_conversation_it_refuses(
     # Nothing was written there.
     status = ui.invoke("channel_status", conversation="closed-room")
     assert status["messages"] == []
+
+
+def test_a_bot_reads_a_person_s_pasted_credential_scrubbed(server: tuple[str, Path]) -> None:
+    # Stored as written, so the history a Bot reads goes through the gate's scrub,
+    # as the delivered turn and the dashboard do.
+    url, _ = server
+    C = "pasted"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="key SECRET-1")
+    history = momo.tools.invoke("read_history", conversation=C)["messages"]
+    assert [m["text"] for m in history] == ["key [redacted]-1"]
 
 
 def test_a_message_past_the_limit_is_refused_not_cut(server: tuple[str, Path]) -> None:

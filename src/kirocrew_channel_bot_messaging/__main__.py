@@ -41,7 +41,7 @@ def main() -> None:
     if port <= 0:
         raise SystemExit("CHANNEL_PORT is not set")
     host_pid = os.environ.get("CHANNEL_HOST_PID", "")
-    exit_with_parent(int(host_pid) if host_pid.isdigit() else None)
+    exit_with_parent(int(host_pid) if host_pid.isascii() and host_pid.isdigit() else None)
     server = create_server(dict(os.environ))
     server.run("streamable-http", host="127.0.0.1", port=port)
 

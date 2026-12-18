@@ -54,7 +54,8 @@ def valid_emoji(value: str) -> str:
 
 
 def message_id(value: str) -> int:
-    if not value.isdigit() or len(value) > 18:
+    # isascii: str.isdigit() also takes digits int() refuses, such as "²".
+    if not (value.isascii() and value.isdigit()) or len(value) > 18:
         raise ToolError(f"no message {value!r}")
     return int(value)
 
@@ -103,10 +104,14 @@ class Writer:
         self, conversation: str, member: str, kind: str, msg: str, emoji: str, add: bool
     ) -> dict[str, Any]:
         mid = message_id(msg)
-        data = {"message_id": mid, "emoji": valid_emoji(emoji)}
-        type_ = "reaction.added" if add else "reaction.removed"
+        name = valid_emoji(emoji)
         check = self.message_check(conversation, member, kind, mid, False)
-        self.append(conversation, type_, member, data, check)
+        try:
+            written = self.store.react(conversation, member, mid, name, add, check)
+        except StoreError as exc:
+            raise ToolError(str(exc)) from None
+        if written:
+            self.wake()
         return {"ok": True}
 
     def post(self, conversation: str, member: str, kind: str, text: str) -> dict[str, Any]:

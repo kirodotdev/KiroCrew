@@ -124,7 +124,12 @@ longer its parent.
   `update_message`, `add_reaction`, `remove_reaction`) check membership against
   the store on every call; `CHANNEL_ALLOW_SENDERS` is not read, so anyone in a
   channel can speak to its Bots. As on the Slack server, a bot's model tools are
-  refused until the host's `set_posting` says yes. A third key, `CHANNEL_UI_KEYS`,
+  refused until the host's `set_posting` says yes. `read_history` hands a Bot its
+  messages through the posture gate's text scrub (`{"args": ...}` lines, cut to
+  256 KiB each), the scrub the delivered turn gets, and refuses when the gate does
+  not answer. A reaction that is already so (a retried call, a Bot reacting twice)
+  writes no event (`Store.react`), so no second turn starts. A message id or
+  cursor is ASCII digits only. A third key, `CHANNEL_UI_KEYS`,
   is the Crew API's: the host mints one per server and holds it
   (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
   `remove_member`, `post_as_person`, `react_as_person`, `set_listen_mode`,

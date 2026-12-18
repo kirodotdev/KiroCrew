@@ -1195,7 +1195,8 @@ class TestRoutes:
         path = "/v1/crew/bot-messaging/conversations/launch/read"
         assert (await client.post(f"{path}?through=7")).status == 204
         assert (await client.post(path)).status == 204
-        for bad in ("0", "x", "-1", "1" * 19):
+        # "%C2%B2" is "²": str.isdigit() takes it, int() does not.
+        for bad in ("0", "x", "-1", "1" * 19, "%C2%B2"):
             r = await client.post(f"{path}?through={bad}")
             assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
         marks = [a for t, a in client.chat.calls if t == "mark_read"]

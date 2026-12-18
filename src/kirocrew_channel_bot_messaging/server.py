@@ -24,7 +24,9 @@ Environment (set by the channel host):
 * ``CHANNEL_POSTURE_GATE``: JSON ``{argv, env}``, the command that asks Kiro Crew's
   ``channels.posture`` ceiling whether a conversation may be used (:mod:`posture`).
   Each bot tool call that names a conversation asks it, and ``list_conversations``
-  shows only the allowed ones. Unset (a test), nothing is asked.
+  shows only the allowed ones. ``read_history``'s messages go through its text
+  scrub (an ``{"args": ...}`` line) before a bot gets them, and are refused when it
+  does not answer. Unset (a test), nothing is asked.
 
 Other ``CHANNEL_*`` values the host passes every server (allowed senders, work
 dirs, the file gate) are not read: membership replaces the sender list, and bot
@@ -71,6 +73,25 @@ INSTRUCTIONS = (
     "start with (reaction) or (member) when they are not a message. There are no "
     "threads, files, search or deletes here."
 )
+
+
+#: The most JSON one scrub request carries: well under the gate's 1 MiB line cap
+#: (``scrub_gate.MAX_REQUEST``), which a full page of long messages would pass.
+SCRUB_BATCH_BYTES = 256 * 1024
+
+
+def _batches(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """*messages* in order, cut into runs of at most :data:`SCRUB_BATCH_BYTES` of JSON."""
+    out: list[list[dict[str, Any]]] = []
+    size = 0
+    for m in messages:
+        n = len(json.dumps(m))
+        if not out or size + n > SCRUB_BATCH_BYTES:
+            out.append([])
+            size = 0
+        out[-1].append(m)
+        size += n
+    return out
 
 
 def _json_env(env: Mapping[str, str], name: str) -> dict[str, Any]:
@@ -132,7 +153,18 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         bot = w.caller(ctx, AUDIENCE_MODEL)
         if store.member_kind(conversation, bot) != "bot":
             raise ToolError(f"{bot} is not a member of {conversation}")
-        return {"messages": store.history(conversation, max(1, min(limit, HISTORY_MAX)))}
+        found = {"messages": store.history(conversation, max(1, min(limit, HISTORY_MAX)))}
+        if gate is None:
+            return found  # a test: no gate, nothing asked
+        # Scrubbed as the delivered turn and the dashboard are: a person's post is
+        # stored as written, so a pasted credential would reach the Bot here.
+        out: list[Any] = []
+        for batch in _batches(found["messages"]):
+            scrubbed = await anyio.to_thread.run_sync(gate.scrub, {"messages": batch})
+            if scrubbed is None or not isinstance(scrubbed.get("messages"), list):
+                raise ToolError("could not check this channel's messages; try again")
+            out.extend(scrubbed["messages"])
+        return {"messages": out}
 
     @mcp.tool(description="Post a message in a channel you are a member of.")
     async def send_message(ctx: Context, conversation: str, text: str) -> dict[str, Any]:
@@ -186,7 +218,8 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         bot = w.caller(ctx, AUDIENCE_HARNESS)
         if names_for(name) is None:
             raise ToolError(f"no event {name!r}")
-        if not (cursor or "0").isdigit() or len(cursor) > 18:
+        given = cursor or "0"
+        if not (given.isascii() and given.isdigit()) or len(cursor) > 18:
             raise ToolError("cursor must be a number")
         wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
         return await feed.poll(bot, name, int(cursor or 0), wait)

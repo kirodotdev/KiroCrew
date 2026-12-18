@@ -7,6 +7,7 @@ the server package directly, as ``test/channel_slack/`` does the Slack server's.
 from __future__ import annotations
 
 import sqlite3
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -23,6 +24,7 @@ from kirocrew_channel_bot_messaging.feed import (
     TYPED_NAMES,
     Feed,
 )
+from kirocrew_channel_bot_messaging.posture import PostureGate
 from kirocrew_channel_bot_messaging.store import Store, StoreError
 
 #: Kiro Crew's events shim (``channel_host/shim.py`` ``_FIELDS``) drops an event
@@ -56,6 +58,29 @@ def test_events_take_insert_only(store: Store) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         s.db.execute("DELETE FROM events")
     assert s.last_seq() == 4
+
+
+def test_a_repeated_reaction_writes_one_event(store: Store) -> None:
+    # A retried PUT, or a Bot reacting twice, would start a second Bot turn.
+    s = store
+    mid = _post(s, "zezhen", "first")
+    before = s.last_seq()
+    assert s.react("c1", "zezhen", mid, "eyes", True) is True
+    assert s.react("c1", "zezhen", mid, "eyes", True) is False
+    assert s.last_seq() == before + 1
+    assert s.react("c1", "zezhen", mid, "eyes", False) is True
+    assert s.react("c1", "zezhen", mid, "eyes", False) is False
+    assert s.react("momo", "zezhen", mid, "tada", False) is False
+    assert s.last_seq() == before + 2
+    [msg] = s.history("c1", 10)
+    assert msg["reactions"] == []
+
+    def refuse() -> None:
+        raise StoreError("no")
+
+    with pytest.raises(StoreError):
+        s.react("c1", "zezhen", mid, "eyes", True, refuse)
+    assert s.last_seq() == before + 2
 
 
 def test_views_fold_members_edits_and_reactions(store: Store) -> None:
@@ -165,3 +190,44 @@ def test_a_page_stops_the_cursor_at_its_last_event(store: Store) -> None:
     evs, last = Feed(s, "a").visible("momo", 4, frozenset({MESSAGE_POSTED}), False)
     assert len(evs) == PAGE
     assert last == int(evs[-1]["cursor"])
+
+
+#: A posture gate that answers a scrub line with Kiro Crew's own scrub
+#: (``channel_host/scrub_gate.py``), as ``posture --serve`` does.
+SCRUB_GATE = (
+    "import json, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from kiro_crew.channel_host import scrub_gate\n"
+    "for line in sys.stdin:\n"
+    "    print(json.dumps(scrub_gate.answer(json.loads(line), len(line))), flush=True)\n"
+)
+
+
+def test_the_posture_gate_scrubs_history_and_fails_closed(tmp_path: Path) -> None:
+    # read_history hands a Bot what people wrote; a pasted credential must not
+    # reach it unscrubbed, as it does not in the delivered turn.
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    script = tmp_path / "gate.py"
+    script.write_text(SCRUB_GATE, encoding="utf-8")
+    gate = PostureGate({"argv": [sys.executable, str(script), src], "env": {}})
+    token = github_classic()
+    try:
+        got = gate.scrub({"messages": [{"user": "zezhen", "text": f"key {token}"}]})
+        assert got is not None
+        [msg] = got["messages"]
+        assert msg["user"] == "zezhen" and token not in msg["text"]
+    finally:
+        if gate._proc is not None:
+            gate._proc.kill()
+            gate._proc.wait()
+    silent = tmp_path / "silent.py"
+    silent.write_text("import sys\nfor line in sys.stdin:\n    print('{}', flush=True)\n")
+    refusing = PostureGate({"argv": [sys.executable, str(silent)], "env": {}})
+    try:
+        assert refusing.scrub({"messages": []}) is None
+    finally:
+        if refusing._proc is not None:
+            refusing._proc.kill()
+            refusing._proc.wait()

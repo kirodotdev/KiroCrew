@@ -143,6 +143,49 @@ class Store:
             raise
         return int(cur.lastrowid or 0)
 
+    def react(
+        self,
+        channel: str,
+        by: str,
+        message_id: int,
+        emoji: str,
+        add: bool,
+        check: Callable[[], None] | None = None,
+    ) -> bool:
+        """Add or remove *by*'s *emoji* on a message; False when it was already so.
+
+        The state is read inside the write's transaction, so a retried or repeated
+        call writes no second event, and the feed starts no second Bot turn.
+        """
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if check is not None:
+                check()
+            there = self.db.execute(
+                "SELECT 1 FROM reactions WHERE channel = ? AND message_id = ? AND user = ? "
+                "AND emoji = ?",
+                (channel, message_id, by, emoji),
+            ).fetchone()
+            if (there is not None) == add:
+                self.db.execute("COMMIT")
+                return False
+            data = {"message_id": message_id, "emoji": emoji}
+            self.db.execute(
+                'INSERT INTO events (channel, ts, type, "by", data) VALUES (?, ?, ?, ?, ?)',
+                (
+                    channel,
+                    time.time(),
+                    "reaction.added" if add else "reaction.removed",
+                    by,
+                    json.dumps(data, separators=(",", ":")),
+                ),
+            )
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return True
+
     def ack(self, member: str, seq: int) -> None:
         self.db.execute(
             "INSERT INTO cursors (member, seq) VALUES (?, ?) "
