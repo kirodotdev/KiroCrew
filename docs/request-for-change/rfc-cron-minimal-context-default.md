@@ -77,7 +77,7 @@ A new config section `cron` with one key:
 |---|---|---|---|
 | `cron.default_minimal_context` | bool | `false` | The starting value of Minimal context for a new agent job |
 
-There is no `cron` section today: the only cron config is `cron_history` (`KiroCrewConfig.cron_history` in `src/kiro_crew/config/loader_config.py`, `CronHistoryConfig` in `src/kiro_crew/config/service_sections.py`). The new section is built and loaded like `cron_history`.
+The `cron` section already exists on main (re-checked at `86d43ec60a`): `KiroCrewConfig.cron` in `src/kiro_crew/config/loader_config.py` holds `CronConfig` from `src/kiro_crew/config/service_sections.py`, whose only field today is `sign_in_notice`. `default_minimal_context` joins `CronConfig` next to `sign_in_notice`; no new section is added and `sign_in_notice` is kept as it is.
 
 A config field's `_meta()` label does not create a Settings control; each Settings panel is hand-written. The control is a toggle written for it, next to the comparable "default for new things" control in Settings > Chat (`DefaultSessionFolderSetting`, rendered by `website/src/pages/settings/ChatPanel.tsx`). Its description says it applies to new jobs only.
 
@@ -116,13 +116,13 @@ The store default (`CronJob.minimal_context`) and the load default (`_job_from_r
 
 This section is proposed. It amends `rfc-crew-lts-edition` and holds only once that RFC's owner agrees.
 
-**Proposed D14. The organisation can set the starting value of Minimal context.** In an LTS build, Crew reads the setting `crew_cron_default_minimal_context` (name pending, Open question 3) from the configuration entries of the governance reply (`body.configuration`), beside D7's `crew_sandbox_min_level`. Its value is a JSON boolean.
+**Proposed D14. The organisation can set the starting value of Minimal context.** In an LTS build, Crew reads the setting `crew_cron_default_minimal_context` (name pending, Open question 3) from the configuration entries of the governance reply (`body.configuration`), beside D7's `crew_sandbox_min_level`. On the wire its value is the string `"true"` or `"false"`: a hashed reply's entries go through `_configuration` in `enterprise_policy_fetch.py`, which refuses the whole reply when any entry field is not a string. The translator turns the string into a JSON boolean in the cached Crew policy document.
 
 | Case | Effect |
 |---|---|
 | Reply declares `manifest.hash` | The entry is shape-checked and covered by the same hash as the policy and the other entries, as D7's are today (`parse_envelope` and `body_digest` in `src/kiro_crew/platform/enterprise_policy_fetch.py`) |
 | No hash | The entry is read leniently (`_lenient_configuration`) |
-| Value is not `true` or `false` | Sets no default and logs a warning, as D7 does for an unknown level. An entry Crew cannot read never refuses the reply |
+| Value is not the string `"true"` or `"false"` | Sets no default and logs a warning, as D7 does for an unknown level. An entry Crew cannot read never refuses the reply |
 | Entry absent | No organisation default; the person's setting applies |
 | `UNCHANGED` reply, refresh, cache-only child | Keeps it: it is part of the translated document that is cached with the policy |
 
@@ -132,7 +132,7 @@ How it lands:
 - `defaults` joins the structural keys the policy parser accepts (`_STRUCTURAL_KEYS` in `src/kiro_crew/platform/governance_parts/parsing.py`). An unknown child under it fails closed, like every other fixed-child namespace, because the policy document is the tamper-evidence surface.
 - `GovernanceCeiling` (`src/kiro_crew/platform/governance_parts/carriers.py`) carries it, beside the existing non-control values `updates`, `yolo_max_seconds` and `mcp_registry_local_control_plane`. One reader returns it and answers "no default" on any error, the same fail-open shape as `active_update_pins`: a governance glitch must not change how a job starts.
 - Across policy tiers it folds like `updates.channel`: the authority's value, else the subordinate's (`_intersect_ceilings` in `src/kiro_crew/platform/governance_parts/tiers.py`).
-- `TRANSLATION_REVISION` in `enterprise_policy_fetch.py` moves from `t6` to `t7`, so a document cached by an older translation is fetched again instead of being kept on `UNCHANGED`.
+- `TRANSLATION_REVISION` in `enterprise_policy_fetch.py` moves from `t7` (its value on main at `86d43ec60a`, set for `embedding_model_use`) to `t8`, so a document cached by an older translation is fetched again instead of being kept on `UNCHANGED`.
 
 **It is not a control.** It does not pass through `_query_level`, is not one of the appendix's 66 controls and is not in the baseline policy. D3's rule that local settings may only narrow a control does not apply to it, because turning Minimal context off for a job widens no access: it only decides how much saved context the job's own agent reads. `capabilities.cron` stays an open control, unchanged.
 
@@ -152,9 +152,9 @@ For any create path, highest first:
 
 Each phase is one pull request, independently shippable and independently abandonable.
 
-1. **User setting and resolver (backend).** The `cron` config section, the resolver, the create paths in section 2, the CLI flag default, the `GET /api/crons` fields, the agent instructions and tool descriptions, and the resolved value in the `cron_add` result. Exit: with the setting unset, a job created by each path is stored with `minimal_context` exactly as on `ba935b4498`; with it `true`, `cron_add` without the argument, `POST /api/crons` without the field and `kirocrew cron add` without the flag store `true` for an agent job and `false` for a script or command job; `--no-minimal-context`, `minimal_context=false` and a body `false` store `false`; `cron_update` and `PATCH` with no value leave the job unchanged; app jobs and Bot check-ins are unchanged; a stored job without the key loads as `false` whatever the setting.
+1. **User setting and resolver (backend).** The `default_minimal_context` field in `CronConfig`, the resolver, the create paths in section 2, the CLI flag default, the `GET /api/crons` fields, the agent instructions and tool descriptions, and the resolved value in the `cron_add` result. Exit: with the setting unset, a job created by each path is stored with `minimal_context` exactly as on `ba935b4498`; with it `true`, `cron_add` without the argument, `POST /api/crons` without the field and `kirocrew cron add` without the flag store `true` for an agent job and `false` for a script or command job; `--no-minimal-context`, `minimal_context=false` and a body `false` store `false`; `cron_update` and `PATCH` with no value leave the job unchanged; app jobs and Bot check-ins are unchanged; a stored job without the key loads as `false` whatever the setting.
 2. **Dashboard.** The Settings toggle, the job form's starting value and source note, the unsaved-changes check against the starting value, and the advisor's `'full-context'` value. Exit: the create form's toggle matches `default_minimal_context`; opening and closing an untouched create form reports no unsaved changes with the setting on; the edit form shows the job's stored value whatever the setting; `adviseCronMode("summarise my memory notes", true)` returns `'full-context'`; screenshots of the form with the default off, on from the setting, and on from the organisation.
-3. **LTS entry.** Blocked on Open questions 1 and 3 and on the LTS RFC owner's agreement. The translator, the `defaults` key, the ceiling field and reader, the tier fold, `t7`, the resolver's `org` source, the Settings toggle's state for an organisation value, and the decision-log pointer. Exit: a hashed reply with the entry `true` makes a new agent job start on, and the same reply with a changed entry value fails the hash; an unhashed reply with `"yes"` sets no default, logs one warning and does not refuse the reply; an `UNCHANGED` reply keeps the value; a `t6` etag is not sent as a cached version; a job created with an explicit `false` stays `false` under an organisation `true`; no governance query or control changes.
+3. **LTS entry.** Blocked on Open questions 1 and 3 and on the LTS RFC owner's agreement. The translator, the `defaults` key, the ceiling field and reader, the tier fold, `t8`, the resolver's `org` source, the Settings toggle's state for an organisation value, and the decision-log pointer. Exit: a hashed reply with the entry `"true"` makes a new agent job start on, and the same reply with a changed entry value fails the hash; an unhashed reply with `"yes"` sets no default, logs one warning and does not refuse the reply; an `UNCHANGED` reply keeps the value; a `t7` etag is not sent as a cached version; a job created with an explicit `false` stays `false` under an organisation `true`; no governance query or control changes.
 
 ## Backward compatibility
 
