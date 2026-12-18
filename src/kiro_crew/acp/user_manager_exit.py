@@ -90,7 +90,7 @@ def _expire_probe() -> None:
 
 async def settle(
     *,
-    state: Callable[[], str] = manager_state,
+    state: Callable[[], str] | None = None,
     expire: Callable[[], None] = _expire_probe,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
@@ -109,11 +109,12 @@ async def settle(
     or that the next one runs, even when it was gone before the first read.
     """
     outcome = NOT_EXITING
-    if await asyncio.to_thread(state) == "stopping":
+    read = state or manager_state
+    if await asyncio.to_thread(read) == "stopping":
         began, outcome = clock(), BOUND
         while clock() - began < bound_s:
             await sleep(_SETTLE_POLL_S)
-            if await asyncio.to_thread(state) != "stopping":
+            if await asyncio.to_thread(read) != "stopping":
                 outcome = SETTLED
                 break
     # Off the loop: the expiry takes the probe's lock, which a probe refresh holds.
