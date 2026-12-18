@@ -274,6 +274,7 @@ class TestGrantIsOnTheKeystoneFloor:
         propagates and the previous store survives byte-identical."""
         import tempfile
 
+        from kiro_crew import atomic_write
         from kiro_crew.config.loader import aws_consent_path
 
         _grant()  # a healthy, locked-down store exists
@@ -283,6 +284,8 @@ class TestGrantIsOnTheKeystoneFloor:
             raise OSError("no space left on device")
 
         monkeypatch.setattr(tempfile, "mkstemp", _no_space)
+        # Windows stages through this instead of mkstemp.
+        monkeypatch.setattr(atomic_write, "_mkstemp_by_name", _no_space)
 
         with pytest.raises(OSError):
             _grant(aws_consent.SERVICE_TRANSCRIBE)
