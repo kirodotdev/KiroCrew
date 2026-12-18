@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew import platform_compat_identity
 from kiro_crew.service import linger_keep
 
 _SYSTEM = "0::/system.slice/kirocrew.service\n"
@@ -185,7 +186,7 @@ def test_a_home_two_hosts_share_keeps_one_record_per_host(
 ) -> None:
     machine_id = tmp_path / "machine-id"
     monkeypatch.setattr(linger_keep, "record_path", _REAL_RECORD_PATH)
-    monkeypatch.setattr(linger_keep, "_MACHINE_ID_PATH", str(machine_id), raising=False)
+    monkeypatch.setattr(platform_compat_identity, "MACHINE_ID_PATH", str(machine_id), raising=False)
     machine_id.write_text("aaaa1111\n")
     assert linger_keep.catch_up_once() == linger_keep.TURNED_ON
 
@@ -204,10 +205,10 @@ def test_a_host_with_no_machine_id_uses_its_host_name(
 
     machine_id = tmp_path / "machine-id"
     machine_id.write_text(text)
-    monkeypatch.setattr(linger_keep, "_MACHINE_ID_PATH", str(machine_id))
+    monkeypatch.setattr(platform_compat_identity, "MACHINE_ID_PATH", str(machine_id))
     monkeypatch.setattr(socket, "gethostname", lambda: "box 1/x")
     assert linger_keep._host_key() == "box_1_x"
-    monkeypatch.setattr(linger_keep, "_MACHINE_ID_PATH", str(tmp_path / "absent"))
+    monkeypatch.setattr(platform_compat_identity, "MACHINE_ID_PATH", str(tmp_path / "absent"))
     assert linger_keep._host_key() == "box_1_x"
 
 

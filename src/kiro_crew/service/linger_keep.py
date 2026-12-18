@@ -28,7 +28,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kiro_crew.platform_compat import effective_uid, trusted_system_bin
+from kiro_crew.platform_compat import effective_uid, machine_id, trusted_system_bin
 from kiro_crew.service.common import SERVICE_NAME
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -52,9 +52,6 @@ STEP_SHIPPED_AT = datetime.datetime(2026, 11, 20, 2, 6, 47, tzinfo=datetime.time
 _LOGINCTL_TIMEOUT_SECS = 10
 
 _RECORD_STEM = "service-linger-step"
-
-#: Where systemd keeps the host's own id; the record is named after it.
-_MACHINE_ID_PATH = "/etc/machine-id"
 
 #: The home the record lives under instead of the account's real one. The test
 #: suite's floor sets it for every test, so an install a test drives never writes
@@ -93,11 +90,7 @@ def _host_key() -> str:
     A home can be shared by several hosts (an NFS home), and linger is set per host,
     so each host keeps its own record there.
     """
-    try:
-        with open(_MACHINE_ID_PATH, encoding="ascii") as fh:
-            key = fh.read().strip()
-    except (OSError, UnicodeDecodeError):
-        key = ""
+    key = machine_id()
     if not key:
         import socket
 
