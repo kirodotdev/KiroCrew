@@ -112,6 +112,8 @@ import { renderBulkModelPanel, useBulkModelSwitch } from './chat-sidebar/bulkMod
 import BroadcastPanel from './chat-sidebar/BroadcastPanel'
 import { makeKindOf, type KindSections } from './chat-sidebar/kindSections'
 import type { Slot } from './chat-sidebar/types'
+export type { Slot } from './chat-sidebar/types'
+export { useInterruptedRowLabel } from './chat-sidebar/interruptedRowLabel'
 import { foldersForSessionList } from '../utils/mateFolders'
 import type { MemorySourceRow } from '../lib/agentMemorySource'
 import { useResumeAll } from './chat-sidebar/resumeAll'
