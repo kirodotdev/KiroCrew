@@ -158,6 +158,20 @@ def test_a_shard_over_the_size_cap_stops_the_run_instead_of_reporting_no_match(
     assert "Error: cannot read spans-2026-11-14-100.jsonl: larger than" in captured.err
 
 
+def test_an_oversized_older_shard_still_lets_a_readable_shard_show_the_key(
+    _traces_dir, _floor_monkeypatch, capsys
+):
+    _write(_traces_dir, _turn())
+    readable = _traces_dir / "spans-2026-11-14-100.jsonl"
+    old = _traces_dir / "spans-2026-11-13-100.jsonl"
+    old.write_text("x" * (readable.stat().st_size + 1), encoding="utf-8")
+    _floor_monkeypatch.setattr(render, "MAX_SHARD_BYTES", readable.stat().st_size)
+    rows, err = _show(capsys, TURN_A)
+    assert rows[0].startswith(f"trace {TRACE_A}  5 spans")
+    assert err.count("Warning:") == 1 and "skipped spans-2026-11-13-100.jsonl: larger than" in err
+    assert "Error:" not in err
+
+
 def test_the_span_count_is_bounded_and_the_newest_shards_are_read_first(
     _traces_dir, _floor_monkeypatch, capsys
 ):

@@ -9,9 +9,10 @@ gateway and no OpenTelemetry SDK, and print only the span name, its timing and t
 never hold prompt or tool content, and every name still passes
 ``safe_terminal_line`` because the file is data, not our own output.
 
-Reads are bounded: a shard over :data:`MAX_SHARD_BYTES` is a hard error, so a
-lookup never reports "nothing matched" for data it could not read (the sink
-rotates at the same cap), a line over :data:`MAX_LINE_CHARS` or one that is not a
+Reads are bounded: a shard over :data:`MAX_SHARD_BYTES` is skipped with a warning
+naming it (the sink rotates at the same cap, so only an older build's shard is that
+large), and ``trace show`` exits 1 rather than report "nothing matched" when such a
+shard was skipped and no other shard holds the key; a line over :data:`MAX_LINE_CHARS` or one that is not a
 span counts toward ONE warning per shard, and :data:`MAX_SPANS` spans (newest
 shards first) are kept in all.
 """
@@ -105,12 +106,13 @@ def _warn(text: str) -> None:
     print(f"Warning: {safe_terminal_line(text)}", file=sys.stderr)
 
 
-def read_spans(directory: Path) -> list[Span]:
+def read_spans(directory: Path, oversized: list[str] | None = None) -> list[Span]:
     """Every span in the shards under *directory*, newest shards first, bounded.
 
-    A missing directory is no spans. An unreadable shard (including one past
-    ``MAX_SHARD_BYTES``) stops the run, so a lookup never answers "nothing
-    matched" for data it could not read.
+    A missing directory is no spans. An unreadable shard stops the run, so a
+    lookup never answers "nothing matched" for data it could not read. A shard
+    past ``MAX_SHARD_BYTES`` is skipped with a warning, and its name is appended
+    to *oversized* so the caller can tell a miss from data it did not read.
     """
     from kiro_crew.hooks import safe_read_file
     from kiro_crew.metrics.local_exporter import shard_name_re
@@ -132,12 +134,10 @@ def read_spans(directory: Path) -> list[Span]:
             continue
         try:
             if path.stat().st_size > MAX_SHARD_BYTES:
-                print(
-                    f"Error: cannot read {safe_terminal_line(path.name)}: "
-                    f"larger than {MAX_SHARD_BYTES // 2**20} MB",
-                    file=sys.stderr,
-                )
-                raise SystemExit(1) from None
+                _warn(f"skipped {path.name}: larger than {MAX_SHARD_BYTES // 2**20} MB")
+                if oversized is not None:
+                    oversized.append(path.name)
+                continue
             text = safe_read_file(str(path))
         except FileNotFoundError:
             continue  # pruned between the listing and the read
@@ -278,7 +278,15 @@ def trace_show(args: Any) -> None:
     from kiro_crew.tracing.provider import traces_dir
 
     directory = traces_dir()
-    spans, others = pick_trace(read_spans(directory), str(args.key))
+    oversized: list[str] = []
+    spans, others = pick_trace(read_spans(directory, oversized), str(args.key))
+    if not spans and oversized:
+        print(
+            f"Error: cannot read {safe_terminal_line(', '.join(oversized))}: "
+            f"larger than {MAX_SHARD_BYTES // 2**20} MB; the key may be there",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
     if not spans:
         print(f"No trace matches {safe_terminal_line(str(args.key)[:MAX_KEY_CHARS])}.")
         return
