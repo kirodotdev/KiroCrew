@@ -745,9 +745,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "cloud/source.py::_tracked_tree_is_dirty",
         "cloud/source.py::_use_git_archive",
         # Release-tag probe before a packaged install's cloud launch: `<trusted
-        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>`, a fixed
-        # argv with no shell. The binary comes from
-        # `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
+        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>` (on Windows
+        # with `-c http.sslBackend=schannel` first), a fixed argv with no shell.
+        # The binary comes from `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
         # `release_channel.release_refs` from this build's own `__version__`
         # through a `\d+\.\d+\.\d+` regex, and `repo` is the template's public
         # URL or a caller argument `ec2.deploy` charset-validates -- neither is
