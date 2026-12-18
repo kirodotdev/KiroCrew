@@ -1362,7 +1362,15 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
    between often can be PINNED beside the trigger as chips, so the switch costs no
    dropdown click — see [Pinned crew chips](#pinned-crew-chips). While a crew's
    pane fills the page, the browser tab is titled with that crew's name instead
-   of the hidden local page.
+   of the hidden local page. A switch also moves the keyboard, as a relay
+   Crew's pane does: the pane in front gets focus while the window is active,
+   or once it is active again (its own last-focused element comes back), a
+   pane still loading gets it once it is ready, a pane under a menu or dialog
+   of this window gets it once that closes, and a pane that goes behind or
+   under the connecting or error panel gives it up. So a shortcut typed right after a switch reaches the crew on
+   screen. While a crew covers Local, the local chat shortcuts (next and
+   previous chat, chat jumps, recent chat) do nothing, so they cannot change the
+   hidden local chat (`useFrontPaneKeyboard`, `useKeyboardShortcuts`).
 6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** it, from
    its row's details. A row shows one main action for its state; **Diagnose**,
    **Edit settings**, **Remove** and the rest sit behind the row's chevron, so
