@@ -2893,7 +2893,9 @@ not touched. After a clean cancel every named run is done, so it closes
 nothing. It exists because the runtime release that backs the cancel up is
 refused while another chat still holds the process, and a run whose cancel
 raised or hung would otherwise keep its session, its copy of the user servers
-and its seat until `agent.subagent_timeout_secs`. The rule: on a process
+and its seat until the run ends, its parent or a person stops it, its credit
+budget (`agent.subagent_max_credits`) stops it, or `agent.subagent_timeout_secs`
+when one is set. The rule: on a process
 several chats hold, a leaving chat's children are ended by session, never by
 process. Tests: `test/test_pooled_chat_subagents.py` (a cancel that raises,
 a cancel past the bound).
