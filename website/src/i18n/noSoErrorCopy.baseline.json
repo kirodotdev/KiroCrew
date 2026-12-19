@@ -73,7 +73,6 @@
   "pages.artifactsPage.add_artifact_error_redacted",
   "pages.artifactsPage.scope_chat_folder_load_failed",
   "pages.chat.dashboardPreviewPanel.roster_failed",
-  "pages.chat.share.sites_unavailable",
   "pages.chatPage.could_not_delete_closed_sessions_cron_store_unreadable",
   "pages.chatPage.could_not_delete_cron_ownership_unknown",
   "pages.chatPage.could_not_delete_cron_store_busy",
