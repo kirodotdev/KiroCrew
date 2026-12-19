@@ -45,6 +45,7 @@ import { useImeGuard } from '../../hooks/useImeGuard'
 import { editableEventTarget } from '../../utils/editableTarget'
 import { useRovingTabs } from '../../components/Tablist'
 import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { openModalDialog } from '../../guide/openModalDialog'
 import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHandlers'
 const KnowledgeGraph = lazy(() => import('./KnowledgeGraph'))
@@ -299,6 +300,40 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const audienceDraft = useRef<AddAudienceDraft>({ open: false })
   // Whether SourcesList's Add Source form is open, for the notices out here.
   const [addOpen, setAddOpen] = useState(false)
+  // Whether the open document's tag field holds an unsaved draft.
+  const [tagDraft, setTagDraft] = useState(false)
+  // A hand-off to the chat unmounts the page and would discard either draft.
+  const busyEditing = addOpen || tagDraft
+  const { confirm: confirmLeave, confirmDialog: leaveDialog, confirmOpen: leaveAsking } = useConfirm()
+  const askDiscardTags = () => confirmLeave({
+    title: i18nT('pages.overview.promptsTab.discard_unsaved_changes'),
+    confirmLabel: i18nT('pages.overview.mcpTab.discard'),
+  })
+  // Every exit that leaves the open document runs through here: with a tag
+  // draft it asks first, and Cancel keeps the document and the draft.
+  const leaveDoc = (go: () => void) => {
+    if (!tagDraft) { go(); return }
+    if (leaveAsking) return
+    void askDiscardTags().then(ok => { if (ok) go() })
+  }
+  // The Customize rail, the app's sidebar and Back leave the page the same way.
+  useSidePanelLeaveGuard(proceed => {
+    if (!tagDraft) return true
+    if (leaveAsking) return false
+    void askDiscardTags().then(ok => {
+      if (!ok) return
+      setSelectedId(null)
+      proceed?.()
+    })
+    return false
+  }, tagDraft, true)
+  // A reload or a tab close destroys the same draft; beforeunload is all the platform offers.
+  useEffect(() => {
+    if (!tagDraft) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [tagDraft])
   // Whose documents the page shows and adds: '' every source, 'global', or a
   // bot's name. The Memory page links here with ?audience=<bot>.
   const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
@@ -307,7 +342,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const audienceFilters = tab === 'list' || tab === 'sources'
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
-  const selectTab = (t: Tab) => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) }
+  const selectTab = (t: Tab) => leaveDoc(() => { setTab(t); setSelectedId(null); setSelectedItems(new Set()) })
   const rovingTab = useRovingTabs(ROVING_TABS, tab, selectTab)
   // find_ui's guide to Add Source steps through the Sources tab until this reads open.
   useGuideRevealScope('open:knowledge.sources-tab', tab === 'sources')
@@ -566,7 +601,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   }, e => {
     const editable = editableEventTarget(e)
     if (editable) editable.blur()
-    else if (selectedId) setSelectedId(null)
+    else if (selectedId) leaveDoc(() => setSelectedId(null))
     else setSelectedItems(new Set())
   })
 
@@ -698,6 +733,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
   return (
     <div className="flex flex-col h-full">
+      {leaveDialog}
       {!embedded && (
         <div className="flex items-start sm:items-end justify-between gap-3 sm:gap-4 px-4 md:px-6 pt-2 pb-3">
           <div className="min-w-0">
@@ -785,25 +821,32 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
             <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
             <AudiencePicker value={audience} bots={audienceBots}
               onChange={v => {
-                setAudience(v); setPage(1); setSelectedItems(new Set())
                 // Keep an open document the new filter still shows, so an
                 // unsaved tag edit in it survives; close one it hides, or one
-                // not loaded yet, or any while the sources are not loaded.
+                // not loaded yet, or any while the sources are not loaded,
+                // asking first when that would discard a tag draft.
                 const open = selectedId ? queryClient.getQueryData<KnowledgeItem>(['knowledge-item', selectedId]) : undefined
-                if (!open || (v && !sources.length) || !itemInAudience(open, sources, v)) setSelectedId(null)
+                const closes = !!selectedId && (!open || (!!v && !sources.length) || !itemInAudience(open, sources, v))
+                const apply = () => {
+                  setAudience(v); setPage(1); setSelectedItems(new Set())
+                  if (closes) setSelectedId(null)
+                }
+                if (closes) leaveDoc(apply)
+                else apply()
               }} />
           </div>
         )}
         {audienceFilters && audienceBotsError ? (
           <div className="pb-3">
-            {/* No hand-off while the Add Source form is open: navigating to the
-                chat would discard its unsaved name, path, link and KB drafts. */}
-            <ErrorNotice askAgent={!addOpen} testId="knowledge-audience-bots-error"
+            {/* No hand-off while the Add Source form is open or the open
+                document's tag field holds a draft: navigating to the chat would
+                discard its unsaved name, path, link and KB drafts, or the tags. */}
+            <ErrorNotice askAgent={!busyEditing} testId="knowledge-audience-bots-error"
               title={i18nT('pages.knowledge.audience.bots_failed')}
               message={errMessage(audienceBotsError)} />
           </div>
         ) : null}
-        <EmbeddingStatus handOff={!addOpen} />
+        <EmbeddingStatus handOff={!busyEditing} />
         {/* A document picked elsewhere (the Graph) shows its detail even when
             the picked audience has none of its own. */}
         {isEmpty && tab === 'list' && !selectedId ? (
@@ -817,7 +860,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
             </div>
           </>
         ) : tab === 'list' ? (
-          selectedId ? <DetailView itemId={selectedId} onBack={() => setSelectedId(null)} onEntityClick={handleEntitySelect} audience={audience} /> : (
+          selectedId ? <DetailView itemId={selectedId} onBack={() => setSelectedId(null)} onEntityClick={handleEntitySelect} audience={audience} onTagDraftChange={setTagDraft} leave={leaveDoc} /> : (
             <>
               {listFilterBar}
 

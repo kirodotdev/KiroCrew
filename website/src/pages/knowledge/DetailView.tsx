@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, Copy, Download, Archive, X, RefreshCw, Link2, ArrowUpRight, Tag } from 'lucide-react'
@@ -32,7 +32,7 @@ function failureText(error: unknown): string {
   return errMessage(error) || i18nT('pages.knowledge.detailView.error_no_reason')
 }
 
-function RelatedItems({ itemId, entities, audience = '' }: { itemId: string; entities: Entity[]; audience?: string }) {
+function RelatedItems({ itemId, entities, audience = '', handOff }: { itemId: string; entities: Entity[]; audience?: string; handOff: boolean }) {
   const { data: related = [], isError, error } = useQuery({
     queryKey: ['knowledge-related', itemId, audience],
     // The page's audience picker narrows related items as it narrows the list.
@@ -44,8 +44,9 @@ function RelatedItems({ itemId, entities, audience = '' }: { itemId: string; ent
   // A failed read is not "no related items": say so instead of hiding the card,
   // and over a list from an earlier read, say the list may be out of date.
   const notice = (
+    // No hand-off while the tag field holds an unsaved draft.
     <ErrorNotice
-      askAgent
+      askAgent={handOff}
       className="mb-3"
       testId="knowledge-related-error"
       title={i18nT('pages.knowledge.detailView.related_load_failed')}
@@ -87,7 +88,7 @@ function dropItemFrom(itemId: string) {
   }
 }
 
-function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: string }) {
+function TagEditor({ itemId, currentTags, onDirtyChange }: { itemId: string; currentTags: string; onDirtyChange: (dirty: boolean) => void }) {
   const ime = useImeGuard()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -97,6 +98,11 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
   // the store keeps as a JSON array, so every tag keeps its own boundary.
   const prefill = tagsToField(tags)
   const [value, setValue] = useState(currentTags)
+  // An open field whose text differs from the saved tags holds a draft the page
+  // must not discard: its hand-offs stay off and its exits ask first.
+  const dirty = editing && value !== prefill
+  useEffect(() => { onDirtyChange(dirty) }, [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange])
   // Saving the field as it opened writes nothing.
   const save = () => {
     if (value === prefill) close()
@@ -183,8 +189,17 @@ function isMarkdownContent(item: KnowledgeItem): boolean {
   return itemTags(item.tags).some(t => t === 'content_type:markdown')
 }
 
-export default function DetailView({ itemId, onBack, onEntityClick, audience = '' }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void; audience?: string }) {
+export default function DetailView({ itemId, onBack, onEntityClick, audience = '', onTagDraftChange, leave = go => go() }: {
+  itemId: string; onBack: () => void; onEntityClick?: (name: string) => void; audience?: string
+  /** Whether the tag field holds an unsaved draft. */
+  onTagDraftChange?: (dirty: boolean) => void
+  /** Runs an exit that would discard that draft, after the page has asked. */
+  leave?: (go: () => void) => void
+}) {
   const queryClient = useQueryClient()
+  const [tagDraft, setTagDraft] = useState(false)
+  const reportTagDraft = useCallback((dirty: boolean) => { setTagDraft(dirty); onTagDraftChange?.(dirty) }, [onTagDraftChange])
+  const openEntity = (name: string) => leave(() => onEntityClick?.(name))
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   // The archive or delete can finish after this view moved to another item or
   // unmounted; only the view still showing that item navigates back.
@@ -279,10 +294,11 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
   return (
     <div className="animate-rise">
       {confirmDialog}
-      <button onClick={onBack} className="flex items-center gap-1 text-muted hover:text-text text-[13px] mb-3 bg-transparent border-none cursor-pointer"><ChevronLeft size={14} /> {i18nT('pages.knowledge.detailView.back_to_list')}</button>
-      {/* A failed refresh over the cached item: what is below may be out of date. */}
+      <button onClick={() => leave(onBack)} className="flex items-center gap-1 text-muted hover:text-text text-[13px] mb-3 bg-transparent border-none cursor-pointer"><ChevronLeft size={14} /> {i18nT('pages.knowledge.detailView.back_to_list')}</button>
+      {/* A failed refresh over the cached item: what is below may be out of date.
+          No hand-off while the tag field holds an unsaved draft. */}
       <ErrorNotice
-        askAgent
+        askAgent={!tagDraft}
         className="mb-3"
         testId="knowledge-item-load-error"
         title={i18nT('pages.knowledge.detailView.load_failed')}
@@ -297,7 +313,7 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
       </div>
 
       <div className="mb-4">
-        <TagEditor itemId={item.id} currentTags={item.tags || ''} />
+        <TagEditor itemId={item.id} currentTags={item.tags || ''} onDirtyChange={reportTagDraft} />
       </div>
 
       {item.summary && (
@@ -317,7 +333,7 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
           <div className="text-[13px] font-semibold text-text-strong mb-2">{i18nT('pages.knowledge.detailView.entities_count', { count: item.entities.length })}</div>
           <div className="flex flex-wrap gap-1.5">
             {item.entities.map(e => (
-              <Clickable key={e.id} onClick={() => onEntityClick?.(e.name)}
+              <Clickable key={e.id} onClick={() => openEntity(e.name)}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-elevated border border-border text-[12px] text-text cursor-pointer hover:border-accent">
                 <span className="text-accent">{e.entity_type}</span> {e.name}
               </Clickable>
@@ -333,16 +349,16 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
             {item.relations.map(r => (
               <div key={r.id} className="text-[12px] text-muted flex items-center gap-1">
                 <Link2 size={10} className="text-accent" />
-                <Clickable className="text-accent hover:underline cursor-pointer" onClick={() => onEntityClick?.(r.source_name || r.source_id)}>{r.source_name || r.source_id}</Clickable>
+                <Clickable className="text-accent hover:underline cursor-pointer" onClick={() => openEntity(r.source_name || r.source_id)}>{r.source_name || r.source_id}</Clickable>
                 <span className="text-text">{r.relation_type}</span>
-                <Clickable className="text-accent hover:underline cursor-pointer" onClick={() => onEntityClick?.(r.target_name || r.target_id)}>{r.target_name || r.target_id}</Clickable>
+                <Clickable className="text-accent hover:underline cursor-pointer" onClick={() => openEntity(r.target_name || r.target_id)}>{r.target_name || r.target_id}</Clickable>
               </div>
             ))}
           </div>
         </Card>
       )}
 
-      <RelatedItems itemId={item.id} entities={item.entities || []} audience={audience} />
+      <RelatedItems itemId={item.id} entities={item.entities || []} audience={audience} handOff={!tagDraft} />
 
       <Card className="!mb-3">
         <div className="text-[13px] font-semibold text-text-strong mb-1">{i18nT('pages.knowledge.detailView.content')}</div>
@@ -354,13 +370,13 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
             <MarkdownRenderer content={item.content || ''} />
           </div>
         ) : (
-          <pre className="text-[12px] text-text whitespace-pre-wrap max-h-96 overflow-y-auto font-mono bg-bg-elevated rounded p-3">{highlightEntities(item.content || '', item.entities || [], onEntityClick)}</pre>
+          <pre className="text-[12px] text-text whitespace-pre-wrap max-h-96 overflow-y-auto font-mono bg-bg-elevated rounded p-3">{highlightEntities(item.content || '', item.entities || [], openEntity)}</pre>
         )}
         {isMarkdownContent(item) && !!item.entities?.length && (
           <div className="mt-2 flex flex-wrap gap-1 border-t border-border pt-2">
             <span className="text-[11px] text-muted mr-1">{i18nT('pages.knowledge.detailView.entities_in_this_chunk')}</span>
             {item.entities.map(e => (
-              <Clickable key={e.id} onClick={() => onEntityClick?.(e.name)}
+              <Clickable key={e.id} onClick={() => openEntity(e.name)}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-accent/10 text-accent text-[11px] cursor-pointer hover:bg-accent/20">
                 {e.name}
               </Clickable>
@@ -381,13 +397,14 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
         {/* `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
             order and drops a keyboard user's focus while the request runs. */}
         {item.status === 'archived'
-          ? <Btn aria-disabled={archiveMutation.isPending || undefined} aria-busy={archiveMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { if (!archiveMutation.isPending) archiveMutation.mutate({ id: item.id, status: 'active' }) }}><RefreshCw size={12} /> {i18nT('pages.knowledge.detailView.unarchive')}</Btn>
-          : <Btn aria-disabled={archiveMutation.isPending || undefined} aria-busy={archiveMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { if (!archiveMutation.isPending) archiveMutation.mutate({ id: item.id, status: 'archived' }) }}><Archive size={12} /> {i18nT('pages.knowledge.detailView.archive')}</Btn>}
+          ? <Btn aria-disabled={archiveMutation.isPending || undefined} aria-busy={archiveMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { if (!archiveMutation.isPending) leave(() => archiveMutation.mutate({ id: item.id, status: 'active' })) }}><RefreshCw size={12} /> {i18nT('pages.knowledge.detailView.unarchive')}</Btn>
+          : <Btn aria-disabled={archiveMutation.isPending || undefined} aria-busy={archiveMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { if (!archiveMutation.isPending) leave(() => archiveMutation.mutate({ id: item.id, status: 'archived' })) }}><Archive size={12} /> {i18nT('pages.knowledge.detailView.archive')}</Btn>}
         <Btn aria-disabled={deleteMutation.isPending || undefined} aria-busy={deleteMutation.isPending || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => { void handleDelete() }}><X size={12} /> {i18nT('pages.knowledge.detailView.delete')}</Btn>
       </div>
+      {/* No hand-off while the tag field holds an unsaved draft. */}
       {actionError != null && (
         <ErrorNotice
-          askAgent
+          askAgent={!tagDraft}
           className="mt-2"
           variant="inline"
           message={(actionError instanceof Error ? actionError.message : '') || i18nT('pages.knowledge.detailView.action_failed')}
