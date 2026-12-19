@@ -83,7 +83,41 @@ function createShutdown({
   // `userStop` is true only for a Quit the user chose: the gateway then ends the
   // YOLO and chat trust it keeps across every other exit (an update, a restart).
   // `restart` is true when the app relaunches right after this stop.
-  async function stopGatewayGracefully({ timeoutMs = 15000, userStop = false, restart = false } = {}) {
+  //
+  // A call made while a stop runs joins it and returns its promise, so an update
+  // on quit (main.js's quit listener and the update lane's stop) sends one
+  // /api/shutdown. A joining Quit still leaves its user-stop mark, under the
+  // same ownership test as the gone-child branch below. A joining relaunch
+  // whose running stop did not say `restart` sends one more request with only
+  // that flag, while the child this app spawned is still live, and awaits both.
+  let stopInFlight = null;
+  let restartSent = false;
+  async function stopGatewayGracefully(options = {}) {
+    if (stopInFlight) {
+      if (options.userStop && getGatewayOwnership() === "spawned") {
+        markUserStop({ kirocrewHome: path.dirname(secretCandidates()[0]), fsMod: fs, pathMod: path });
+      }
+      const gateway = getGatewayProcess();
+      if (options.restart && !restartSent && gateway && gateway.exitCode === null) {
+        restartSent = true;
+        const told = postShutdown({
+          backendUrl: BACKEND_URL,
+          kirocrewHome: path.dirname(secretCandidates()[0]),
+          httpMod: http,
+          fsMod: fs,
+          pathMod: path,
+          restart: true,
+        });
+        return Promise.all([stopInFlight, told.catch(() => false)]).then(() => {});
+      }
+      return stopInFlight;
+    }
+    restartSent = Boolean(options.restart);
+    stopInFlight = stopGatewayOnce(options).finally(() => { stopInFlight = null; });
+    return stopInFlight;
+  }
+
+  async function stopGatewayOnce({ timeoutMs = 15000, userStop = false, restart = false } = {}) {
     const gateway = getGatewayProcess();
     if (!gateway || gateway.exitCode !== null) {
       // The gateway this app spawned is already gone (a crash not yet relaunched,
