@@ -448,7 +448,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
         "You are a planning agent. A task in the pipeline failed.\n"
         "Re-plan ONLY the remaining work. Do not repeat completed tasks.\n"
         "Address the failure cause in your new plan.\n\n"
-        f"## Original Specification\n\n{run.spec_content}\n\n"
+        f"## Original Specification\n\n{run.spec_content or run.original_input}\n\n"
         f"## Completed Tasks\n{completed_summary}\n\n"
         f"## Failed Task\n- Error: {failed_task.title}: {err_detail}\n{may_have_run}\n"
         f"{memory_ctx}\n\nRe-plan the REMAINING work."

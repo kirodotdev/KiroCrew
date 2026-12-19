@@ -85,7 +85,8 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     }
 
     updateViewBounds();
-    win.on("resize", updateViewBounds);
+    // A single resize can report the old bounds on X11 (resize-settle.js).
+    (0, deps.onResizeSettled)(win, updateViewBounds);
 
     // `menuBarOverlap` tells the renderer whether to keep its menu-bar band
     // clear: false when macOS already placed the fullscreen window below the

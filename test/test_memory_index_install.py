@@ -11,6 +11,7 @@ import pytest
 
 from kiro_crew import extras
 from kiro_crew.dashboard import memory_index_install as mii
+from kiro_crew.dashboard.handlers.memory import _redact_pip_stderr
 from kiro_crew.memory_index import store_index
 from kiro_crew.testing.synthetic_credentials import B64, synth
 
@@ -363,9 +364,9 @@ def test_the_verdict_is_still_redacted(monkeypatch) -> None:
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 def test_a_key_begun_on_a_warning_line_is_still_masked(monkeypatch, newline) -> None:
     # The redaction reads the whole stderr before pip's warnings are set aside, so a
-    # key whose header is on a warning line is masked where its body goes on.
+    # key whose header is on a retry warning line is masked where its body goes on.
     body = synth(64, B64, seed=198)
-    header = "WARNING: -----BEGIN " + "PRIVATE KEY-----"
+    header = "WARNING: Retrying -----BEGIN " + "PRIVATE KEY-----"
     stderr = f"{header}{newline}{body}{newline}"
     _failing_pip(monkeypatch, stderr)
 
@@ -373,5 +374,5 @@ def test_a_key_begun_on_a_warning_line_is_still_masked(monkeypatch, newline) -> 
 
     assert body not in reason and reason == "[REDACTED: credential]"
     # The second pass, in _redact_pip_stderr, leaves main's mask as it is.
-    masked = mii._redact_pip_stderr(stderr.encode()).splitlines(keepends=True)
+    masked = _redact_pip_stderr(stderr.encode()).splitlines(keepends=True)
     assert mii._pip_verdict(stderr.encode()) == "".join(masked[1:])

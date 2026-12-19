@@ -8,7 +8,8 @@ These tests pin that a ``~/.kiro/hooks`` or ``.kiro/hooks`` file's such hook loa
 regex mode on a tool trigger only, meets the one tool id the call states, treats a
 pattern it cannot evaluate as no match, is numbered and capped after its file's other
 hooks, gates auto-approval and asks a turned-on folder again; agent-spec hooks keep
-today's drop.
+today's drop. A dashboard chat names a hook-file hook dropped for its matcher, and a
+hook whose regex could not be evaluated for a call, once each.
 """
 
 from __future__ import annotations
@@ -443,3 +444,244 @@ def test_a_folder_whose_regex_matcher_is_still_dropped_keeps_its_on(checkout, tr
 def test_a_folder_with_glob_hook_files_only_keeps_its_on(checkout):
     _turned_on_before(checkout, [_doc("PreToolUse", "fs_*"), _doc("PostToolUse", "execute_bash")])
     assert consent.crew_choice(checkout) == consent.ON
+
+
+# -- the chat says which hooks do not run --------------------------------------------------
+
+#: A hook file whose first hook's matcher is a JavaScript-only named group.
+_UNREAD_DOCS = [
+    _doc("PreToolUse", "(?<n>fs_write)", "echo js"),
+    _doc("PreToolUse", GUARD, "echo guard"),
+    {**_doc("PreToolUse", "(?<n>x)", "echo off"), "enabled": False},
+    _doc("UserPromptSubmit", "^x", "echo prompt"),
+]
+_UNREAD = [
+    ("aidlc.json", "PreToolUse", "(?<n>fs_write)"),
+    ("aidlc.json", "UserPromptSubmit", "^x"),
+]
+
+
+@pytest.fixture
+def unread_file(tmp_path, monkeypatch):
+    """``~/.kiro/hooks/aidlc.json`` holding :data:`_UNREAD_DOCS`."""
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "aidlc.json").write_text(
+        json.dumps({"version": "v1", "hooks": _UNREAD_DOCS}), encoding="utf-8"
+    )
+    monkeypatch.setattr(spec_hooks, "_user_hooks_dir", lambda: hooks_dir)
+    monkeypatch.setattr(agent_mod, "_sel_hook_rejected", lambda *a, **k: None)
+    spec_hooks._user_file_cache.clear()
+    return hooks_dir
+
+
+def _collected(load) -> tuple[list[str], list[tuple[str, str, str]]]:
+    from kiro_crew.agent_sdk.hook_file_conversion import unread_hook_file_matchers
+
+    unread: list[tuple[str, str, str]] = []
+    previous = unread_hook_file_matchers.get()
+    unread_hook_file_matchers.set(unread)
+    try:
+        return [h.command for h in load()], unread
+    finally:
+        unread_hook_file_matchers.set(previous)
+
+
+def test_each_load_names_the_enabled_documents_dropped_for_their_matcher(unread_file):
+    # Converted on the first load and read from the cache on the second: both name them.
+    for _ in range(2):
+        assert _collected(spec_hooks.user_hook_files) == (["echo guard"], _UNREAD)
+    # Outside a chat's turn nothing is collected and the hooks are the same.
+    assert [h.command for h in spec_hooks.user_hook_files()] == ["echo guard"]
+
+
+def test_a_folders_file_is_named_by_its_file_name():
+    files = [(".kiro/hooks/aidlc.json", _UNREAD_DOCS)]
+    _, unread = _collected(lambda: project_hook_files._converted("/repo:x", files))
+    assert unread == _UNREAD
+
+
+def test_only_the_read_documents_count_and_each_matcher_is_kept_to_the_regex_cap():
+    from kiro_crew.agent_sdk.hook_file_conversion import _unread_matchers
+
+    long = "(?<n>" + "x" * 600 + ")"
+    assert _unread_matchers([_doc("PreToolUse", long)]) == (
+        ("PreToolUse", long[: validation._PATTERN_MAX_LEN]),
+    )
+    many = [_doc("PreToolUse", "(?<n>x)")] * (agent_mod._MAX_SPEC_HOOK_DOCUMENTS + 5)
+    assert len(_unread_matchers(many)) == agent_mod._MAX_SPEC_HOOK_DOCUMENTS
+
+
+def _kas_turn_notices(monkeypatch, tmp_path, slot) -> list[str]:
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.dashboard import chat_runner
+
+    agents = tmp_path / "agents"
+    agents.mkdir(exist_ok=True)
+    (agents / "a1.json").write_text(json.dumps({"name": "a1", "prompt": "p"}), encoding="utf-8")
+    monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: agents)
+    notices: list[str] = []
+    monkeypatch.setattr(
+        chat_runner,
+        "append_and_surface",
+        lambda _s, _sl, role, text, cls, **kw: notices.append(text),
+    )
+    client = SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd="")
+    for is_new in (True, False):
+        asyncio.run(
+            chat_runner._prepare_spec_hooks(SimpleNamespace(), slot, client, "a1", is_new=is_new)
+        )
+    return [n for n in notices if "hook files" in n]
+
+
+def test_a_kas_chat_names_the_dropped_hooks_once(unread_file, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    notices = _kas_turn_notices(monkeypatch, tmp_path, SimpleNamespace(_session_notice_marks=[]))
+    assert len(notices) == 1, notices
+    notice = notices[0]
+    assert notice.startswith("ℹ 2 hooks in your hook files do not run because")
+    assert "aidlc.json (PreToolUse, matcher (?<n>fs_write))" in notice
+    assert "aidlc.json (UserPromptSubmit, matcher ^x)" in notice
+    assert "echo" not in notice
+
+
+def test_a_kas_chat_whose_files_read_says_nothing(unread_file, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    (unread_file / "aidlc.json").write_text(
+        json.dumps({"version": "v1", "hooks": [_doc("PreToolUse", GUARD)]}), encoding="utf-8"
+    )
+    slot = SimpleNamespace(_session_notice_marks=[])
+    assert _kas_turn_notices(monkeypatch, tmp_path, slot) == []
+
+
+def test_a_load_notice_that_fails_does_not_fail_the_turn(unread_file, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import chat_runner
+
+    def notice(_unread):
+        raise RuntimeError("no notice")
+
+    monkeypatch.setattr(chat_runner, "_unread_hook_file_matchers_notice", notice)
+    slot = SimpleNamespace(_session_notice_marks=[])
+    assert _kas_turn_notices(monkeypatch, tmp_path, slot) == []
+
+
+def _chat_turn(store: ScriptHookStore, hooks: list[ScriptHook]):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        session_key="sk",
+        slot=SimpleNamespace(key="slot", messages=[], _session_notice_marks=[]),
+        state=SimpleNamespace(_hook_store=store, broadcast_ws=lambda *_a, **_k: None),
+        _spec_hooks_unreadable=False,
+        _spec_hooks=hooks,
+        _spec_hooks_cwd=None,
+        client=None,
+        has_assistant_text=False,
+        _held_harness_notices=[],
+        _held_harness_notices_dropped=0,
+    )
+
+
+def test_a_chat_says_once_per_hook_that_its_matcher_could_not_be_evaluated(monkeypatch, tmp_path):
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+
+    _searches(monkeypatch, stall=True)
+    started: list[str] = []
+
+    async def run_script_hook(h, _context, _payload, **_kw):
+        started.append(h.id)
+        return ScriptHookResult(h.id, h.name, h.event, exit_code=0)
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run_script_hook)
+    rows: list[str] = []
+    monkeypatch.setattr(
+        chat_runner, "append_and_surface", lambda _s, _sl, role, text, cls, **kw: rows.append(text)
+    )
+    glob, guard = _file_hooks(_doc("PreToolUse", GUARD), _doc("PreToolUse", "fs_*"))
+    assert glob.matcher_mode == "glob"
+    # A PostToolUse hook with the same pattern is not tried on a PreToolUse call.
+    (post,) = _file_hooks(_doc("PostToolUse", GUARD))
+    turn = _chat_turn(ScriptHookStore(tmp_path, load=False), [glob, guard, post])
+    for tool_id in ("fs_write", "execute_bash"):
+        asyncio.run(_fire(turn, HOOK_EVENT_PRE_TOOL_USE, tool_name="Tool", tool_id=tool_id))
+    assert started == [glob.id]
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert row.startswith(f"ℹ Hook {guard.name} did not run for a tool call:")
+    assert GUARD[:64] in row and glob.name not in row and post.name not in row
+    # Off a dashboard chat the log line stays the only record.
+    assert not hooks_mod._hook_tool_regex_matches(GUARD, "fs_write")
+    assert len(rows) == 1
+
+
+def test_a_held_row_waits_for_the_open_reply_segment(monkeypatch, tmp_path):
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+
+    _searches(monkeypatch, stall=True)
+    rows: list[str] = []
+    monkeypatch.setattr(
+        chat_runner, "append_and_surface", lambda _s, _sl, role, text, cls, **kw: rows.append(text)
+    )
+    (guard,) = _file_hooks(_doc("PreToolUse", GUARD))
+    turn = _chat_turn(ScriptHookStore(tmp_path, load=False), [guard])
+    turn.has_assistant_text = True
+    asyncio.run(_fire(turn, HOOK_EVENT_PRE_TOOL_USE, tool_name="Tool", tool_id="fs_write"))
+    assert rows == [] and len(turn._held_harness_notices) == 1
+
+
+def test_a_row_the_held_rows_refuse_is_shown_on_a_later_call(monkeypatch, tmp_path):
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn import session_events
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+
+    _searches(monkeypatch, stall=True)
+    rows: list[str] = []
+    monkeypatch.setattr(
+        chat_runner, "append_and_surface", lambda _s, _sl, role, text, cls, **kw: rows.append(text)
+    )
+    (guard,) = _file_hooks(_doc("PreToolUse", GUARD))
+    turn = _chat_turn(ScriptHookStore(tmp_path, load=False), [guard])
+    turn.has_assistant_text = True
+    full = [("held", None)] * session_events.MAX_HELD_HARNESS_NOTICES
+    turn._held_harness_notices = list(full)
+    asyncio.run(_fire(turn, HOOK_EVENT_PRE_TOOL_USE, tool_name="Tool", tool_id="fs_write"))
+    assert turn._held_harness_notices == full and turn._held_harness_notices_dropped == 1
+    assert rows == [] and turn.slot._session_notice_marks == []
+    # With room again and the segment closed, the next such call shows it, and only once.
+    turn._held_harness_notices.clear()
+    turn.has_assistant_text = False
+    for _ in range(2):
+        asyncio.run(_fire(turn, HOOK_EVENT_PRE_TOOL_USE, tool_name="Tool", tool_id="fs_write"))
+    assert len(rows) == 1 and rows[0].startswith(f"ℹ Hook {guard.name} did not run")
+
+
+def test_a_row_that_fails_does_not_refuse_the_call(monkeypatch, tmp_path):
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+
+    _searches(monkeypatch, stall=True)
+    started: list[str] = []
+
+    async def run_script_hook(h, _context, _payload, **_kw):
+        started.append(h.id)
+        return ScriptHookResult(h.id, h.name, h.event, exit_code=0)
+
+    def append_and_surface(*_a, **_k):
+        raise RuntimeError("no row")
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run_script_hook)
+    monkeypatch.setattr(chat_runner, "append_and_surface", append_and_surface)
+    glob, guard = _file_hooks(_doc("PreToolUse", GUARD), _doc("PreToolUse", "fs_*"))
+    turn = _chat_turn(ScriptHookStore(tmp_path, load=False), [glob, guard])
+    # A PreToolUse firing error refuses the call, so the row must not raise one.
+    asyncio.run(_fire(turn, HOOK_EVENT_PRE_TOOL_USE, tool_name="Tool", tool_id="fs_write"))
+    assert started == [glob.id]

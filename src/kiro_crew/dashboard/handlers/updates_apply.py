@@ -41,7 +41,7 @@ from kiro_crew.platform_compat import (
 )
 from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
 from kiro_crew.restart_admission import REASON_PAUSE_HELD
-from kiro_crew.restart_session_close import close_sessions_for_restart
+from kiro_crew.restart_session_close import close_sessions_for_restart, stop_subagents_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
 from kiro_crew.security import (  # noqa: F401 - pinned by test_updates_handlers_facade.py
     redact_credentials,
@@ -308,6 +308,14 @@ async def _restart_gateway(
         # below would beat that save.
         step("waiting for cut turns")
         await wait_for_unwinding_turns(state)
+        # close_all() leaves a sub-agent run on its parent's shared runtime running:
+        # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
+        # it, so it calls no tool past this point unless the stop does not finish;
+        # one under an open chat is left for the next start to resume.
+        subagents = getattr(state, "subagents", None)
+        if subagents is not None:
+            step("stopping sub-agent runs")
+            await stop_subagents_for_restart(subagents.cancel_all())
         # The broker this gateway spawned dies with it, the same as on a clean
         # shutdown; an adopted daemon belongs to its own owner and is left alone,
         # as ``GatewayManager.shutdown`` already does. The exec below does not run
@@ -316,9 +324,10 @@ async def _restart_gateway(
         # that runs the new gateway as a child, this pid lives on as its
         # supervisor: the daemon's owner-liveness check keeps passing, and the
         # successor refuses a broker "owned by another live gateway" for its whole
-        # lifetime. Sessions are closed, so nothing is mid-call. The stop is
-        # bounded: the daemon's own drain budget on SIGTERM, then a SIGKILL and
-        # a reap of its pooled backends if the drain does not finish.
+        # lifetime. Sessions are closed and sub-agent runs stopped, so nothing is
+        # mid-call unless one of those two did not finish. The stop is
+        # bounded: the daemon's own drain budget on SIGTERM, then a SIGKILL and a
+        # reap of its pooled backends if the drain does not finish.
         # Wired by the orchestrator after dashboard init; absent means no broker.
         stop_broker = getattr(state, "_mcp_gateway_stop", None)
         if stop_broker is not None:

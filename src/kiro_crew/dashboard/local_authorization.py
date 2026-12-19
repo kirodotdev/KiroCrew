@@ -33,6 +33,9 @@ four routes are in :mod:`kiro_crew.dashboard.routes.local_authorization`.
   can be revoked, and ``crew_api_auth`` refuses them with ``grant_paused``. A revoke
   ends a paused grant as it ends an active one, ``grant.revoked`` included, and a
   pause stops no clock. A pause or a resume is announced on no stream.
+* The owner can set the requests a minute a grant may make (:data:`RATE_LIMIT`, through
+  :meth:`LocalAuthorization.update`). :meth:`LocalAuthorization.verify` reads it with the
+  grant, so ``crew_api_auth`` counts against it from the next request.
 
 Requests and grants are one JSON record under ``member-records/local-grants/``, which no
 sandbox can read or write. Codes are stored as SHA-256 digests only, and no refresh token
@@ -99,6 +102,9 @@ PAUSED_BY_APP_OFF = "app_off"
 KIND_LOCAL = "local"
 KIND_INSTALLED = "installed"
 KIND_ENTRY = "entry"
+#: The record key, and the contract field, of the requests a minute the owner lowered a
+#: grant to; a grant recorded without it was never lowered.
+RATE_LIMIT = "rate_limit_per_minute"
 #: The scopes that need no entitlement. Local authorization gives these and, only with
 #: their entitlement, those in :data:`ENTITLED_SCOPES`.
 SCOPES: tuple[str, ...] = (
@@ -305,6 +311,8 @@ class LocalCredential:
     #: The grant record's kind and, for :data:`KIND_INSTALLED`, its App: never a claim.
     kind: str = KIND_LOCAL
     app: str = ""
+    #: The requests a minute the owner lowered the grant to; ``None`` when not lowered.
+    rate_limit_per_minute: int | None = None
 
     def allows(self, scope: str) -> bool:
         return scope in self.scopes
@@ -437,6 +445,15 @@ def _pause_view(grant: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"by": pause.get("by"), "at": pause.get("at")}
 
 
+def _rate_limit(grant: Mapping[str, Any]) -> int | None:
+    """The requests a minute the owner lowered *grant* to (:meth:`LocalAuthorization.update`),
+    ``None`` for a grant never lowered, which ``crew_api_auth`` gives its own number."""
+    value = grant.get(RATE_LIMIT)
+    # Only the validated PATCH writes it; a record holding anything else reads as never lowered.
+    usable = isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return value if usable else None
+
+
 def _require_subject(caller: str) -> None:
     """An owner action is audited under who took it, so there is no default subject."""
     if not (isinstance(caller, str) and caller):
@@ -557,6 +574,8 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         "memory_global": grant.get("memory_global") is True,
         "status": grant["status"],
         "pause": _pause_view(grant),
+        # ``None`` until the owner lowers it.
+        RATE_LIMIT: _rate_limit(grant),
         "created_at": int(grant["created_at"]),
         # An installed App's grant lasts while the App is installed.
         "expires_at": None if installed else int(grant["expires_at"]),
@@ -1197,12 +1216,15 @@ class LocalAuthorization:
         bots: list[str] | None,
         caller: str,
         entitlements: list[str] | None = None,
+        rate_limit: int | None = None,
     ) -> tuple[dict[str, Any], bool] | None:
         """The owner tightens one grant, audited under *caller*: *pause* pauses it,
         *bots*, when given, is its new Bot list, which may only drop Bots, and
         *entitlements*, when given, is its new entitlement list, which may only drop
         entitlements. Dropping one keeps the scope it unlocks: a call that needs it is
-        refused ``entitlement_required`` from the next request.
+        refused ``entitlement_required`` from the next request. *rate_limit*, when given,
+        is the grant's requests a minute from the next request; the caller keeps it
+        within ``crew_api_auth.REQUESTS_PER_MINUTE``.
 
         Returns the grant as :meth:`grants` lists it, and whether this call is the one
         that paused it; ``None`` when no grant works now under that id (revoked,
@@ -1213,7 +1235,12 @@ class LocalAuthorization:
         is written and synced before this returns, and nothing else is done under the
         lock: the caller stops the grant's turns after it."""
         changed = self._update_record(
-            grant_id, pause=pause, bots=bots, caller=caller, entitlements=entitlements
+            grant_id,
+            pause=pause,
+            bots=bots,
+            caller=caller,
+            entitlements=entitlements,
+            rate_limit=rate_limit,
         )
         if changed is None:
             return None
@@ -1229,6 +1256,7 @@ class LocalAuthorization:
         bots: list[str] | None,
         caller: str,
         entitlements: list[str] | None,
+        rate_limit: int | None,
     ) -> tuple[dict[str, Any], bool] | None:
         """:meth:`update`'s write under the lock: the grant's record and whether this call paused it."""
         _require_subject(caller)
@@ -1252,8 +1280,10 @@ class LocalAuthorization:
             ent_kept = (
                 ent_held if entitlements is None else [e for e in ent_held if e in entitlements]
             )
+            rate_held = _rate_limit(grant)
+            rate_kept = rate_held if rate_limit is None else rate_limit
             newly_paused = pause and grant["status"] == ACTIVE
-            if not newly_paused and kept == held and ent_kept == ent_held:
+            if not newly_paused and (kept, ent_kept, rate_kept) == (held, ent_held, rate_held):
                 return grant, False
             if newly_paused:
                 grant["status"] = PAUSED
@@ -1265,12 +1295,16 @@ class LocalAuthorization:
                     grant["bot_member_ids"] = {n: m for n, m in members.items() if n in kept}
             if ent_kept != ent_held:
                 grant["entitlements"] = ent_kept
+            if rate_kept != rate_held:
+                grant[RATE_LIMIT] = rate_kept
             if newly_paused:
                 operation = "local_auth.pause"
             elif kept != held:
                 operation = "local_auth.update_bots"
-            else:
+            elif ent_kept != ent_held:
                 operation = "local_auth.update_entitlements"
+            else:
+                operation = "local_auth.update_rate_limit"
             serialized = self._encode(state, now)
             sel().log_api_access(
                 caller=caller,
@@ -1582,6 +1616,8 @@ class LocalAuthorization:
                 & frozenset(_entitlements(grant.get("entitlements"))),
                 kind=_kind(grant),
                 app=str(grant.get("app", "")) if installed else "",
+                # Read with the grant on every request, so a lowered limit holds from the next.
+                rate_limit_per_minute=_rate_limit(grant),
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None

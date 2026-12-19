@@ -32,6 +32,7 @@ import { crewmateFollowUps } from './chat/crewmateChips'
 import { AWAITING_REPLY_ACTIVITY, useCrewmateAwaitingReply } from './chat/useCrewmateAwaitingReply'
 import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption'
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
+import { currentThinking, thoughtLine } from './chat/liveThought'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
 import { useUnreadLanding } from './chat/useUnreadLanding'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
@@ -120,6 +121,7 @@ import { useSearchHitWalk } from '../pages/chat/useSearchHitWalk'
 import SearchHighlightContext from '../hooks/SearchHighlightContext'
 import type { ChatHistoryHit } from '../api/client'
 import { slotRowByKey } from '../store/slotIndex'
+import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { platformShortcut } from '../utils/platform'
@@ -156,6 +158,7 @@ export default function ChatPane({
   onOpenFull,
   onReplaceSession,
   carryHostDraft,
+  draftHost,
   agentLocked,
   composerInput: ComposerInput = ChatInput,
   frameless,
@@ -191,10 +194,10 @@ export default function ChatPane({
   // Same gate the main chat uses: hide a Connections-owned OAuth banner only
   // while the card that owns that flow is reachable.
   const connectionsUiOn = useConnectionsUiEnabled()
-  const draft = useChatPaneDraft(slotKey)
+  const draft = useChatPaneDraft(slotKey, draftHost)
   const {
     input, setInput, pendingFiles, setPendingFiles, pendingDirs, composerPastes, carryIntoComposer,
-    slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied, readPastes,
+    slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied,
   } = draft
   // In-pane report of a title rename / regenerate that did not land (#9727):
   // the main header routes the same failure into its action banner.
@@ -487,6 +490,17 @@ export default function ChatPane({
     delegatedOnly: (showsSubagentWork(paneSlot) || paneQueued) && !paneSlot?.running,
     stopping: !!paneSlot?.stopping,
   })
+  // What it is thinking about, for the caption's thinking line: read from the
+  // live reasoning rows the slot keeps and this chat does not draw. The
+  // reasoning text follows the main chat's own choice for reasoning rows
+  // (Settings → Chat → Show Thinking Inline, stored inverted as
+  // `collapseAllSteps`): with it off, the default, the line keeps its step and
+  // count and shows no reasoning text.
+  const reasoningInline = !useChatSetting('collapseAllSteps')
+  const liveThought = useMemo(
+    () => (crewmate && crewmateLive && reasoningInline ? thoughtLine(currentThinking(allMessages)) : ''),
+    [crewmate, crewmateLive, reasoningInline, allMessages],
+  )
   // The host declares the conversation surface; only the gateway decides
   // how to prioritize the human's message on the validated member DM.
   const composerBusyMode = crewmate ? 'responsive' : busyMode
@@ -797,8 +811,7 @@ export default function ChatPane({
 
   const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
   const { switchError, setSwitchError } = pickerActions
-  const readDraft = useCallback(() => ({ text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes() }), [inputRef, pendingFilesRef, readPastes])
-  const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft, readDraft, mountedRef, showError: setSwitchError })
+  const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft: carryHostDraft && draft.handOver(carryHostDraft), readDraft: draft.readDraft, mountedRef, showError: setSwitchError })
   const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage, memory: onReplaceSession ? memorySwitch : undefined })
 
   const {
@@ -924,7 +937,28 @@ export default function ChatPane({
   // The slot whose playback the browser blocked, as the crewmate's
   // VoicePlaybackNotice reports it; its replies reveal their action rows.
   const [voiceRecoverySlot, setVoiceRecoverySlot] = useState<string | null>(null)
-  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true })
+  // A project-changed row's fixes go through this pane's own project picker, under
+  // the main chat's guards: not an embedded or popout host, an unlocked project, and
+  // a local chat confirmed to run here (`useSlotRunsHere(null)` reads true, so a
+  // remote or read-only cron-run pane is ruled out here, as the main chat does).
+  const paneProjectSwitchOff = noSignIn || !paneSlot || slotIsRemoteBound(paneSlot)
+    || pickerModels.projectLocked || paneRunsHere !== true
+  const { switchProject } = pickerActions
+  const { anchorProjectBtn, setProjectPickerOpen } = pickerModels
+  const onSwitchProject = useMemo(
+    () => (paneProjectSwitchOff ? undefined : (path: string) => { void switchProject(path) }),
+    [paneProjectSwitchOff, switchProject],
+  )
+  const onOpenProjectPicker = useMemo(
+    () => (paneProjectSwitchOff ? undefined : () => {
+      const chip = paneRootRef.current?.querySelector<HTMLElement>('[data-testid="composer-project-chip"]') ?? null
+      const rect = chip?.getBoundingClientRect() ?? new DOMRect(16, Math.max(0, window.innerHeight - 96), 160, 28)
+      anchorProjectBtn(rect, chip)
+      setProjectPickerOpen(true)
+    }),
+    [paneProjectSwitchOff, anchorProjectBtn, setProjectPickerOpen],
+  )
+  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
@@ -1302,6 +1336,8 @@ export default function ChatPane({
                       // to name (the slot's status record is the last turn's),
                       // so the caption says it is working on it.
                       activity={crewmateLive ? liveActivity : AWAITING_REPLY_ACTIVITY}
+                      thought={liveThought}
+                      reasoning={reasoningInline}
                       streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
                       streamTick={
                         messages[messages.length - 1]?.role === 'streaming'

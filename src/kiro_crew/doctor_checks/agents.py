@@ -761,6 +761,11 @@ def _doctor_agent_auth() -> None:
                     key_signs_in = False
                 if vault_owns and not (vault_detail or "").endswith("-> usable"):
                     vault_hidden = confinement._crew_vault_hidden()
+            if backend == kas_backend and kas_bundle_route and key_signs_in:
+                # agent.kas_api_key_sign_in: the engine signs in with the key itself,
+                # ahead of a stored sign-in when agent.kas_api_key_first puts it first.
+                print(f"  {label.ljust(13)}✅ KIRO_API_KEY (agent.kas_api_key_sign_in)")
+                continue
             if vault_owns and vault_hidden:
                 # The sandbox hides the vault from this shell, so its verdict and
                 # remedy would be about the sandbox, not the sign-in.
@@ -794,10 +799,6 @@ def _doctor_agent_auth() -> None:
                         f"{source} is also present and may be a different account "
                         "(the kiro-cli row reports it); the relay uses the vault."
                     )
-                continue
-            if backend == kas_backend and kas_bundle_route and key_signs_in:
-                # agent.kas_api_key_sign_in: the engine signs in with the key itself.
-                print(f"  {label.ljust(13)}✅ KIRO_API_KEY (agent.kas_api_key_sign_in)")
                 continue
             if backend == kas_backend and kas_bundle_route:
                 # Nothing usable in the vault and no fallback owner: the engine's

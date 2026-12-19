@@ -97,19 +97,41 @@ CLAUDE_ACP_BIN = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CLAUDE]
 # action when the binary is on PATH; otherwise the adapter surfaces its own
 # native-binary error.
 CLAUDE_CODE_BIN = "claude"
-#: How the adapter's SDK hands a session's ``settings`` to the Claude CLI, sent as
-#: ``_meta.claudeCode.options.settingsDelivery`` (:func:`name_settings_delivery`): in
-#: the ``--settings`` flag. claude-agent-acp 0.114.0 chooses the SDK's initialize
-#: request over stdin for every CLI (``cliDelivery`` in its ``dist/claude-cli.js``),
-#: which starts the CLI with ``--initialize-fields=settings``. Claude Code refuses to
-#: start with that beside a ``--settings`` flag, so a launcher that
-#: ``CLAUDE_CODE_EXECUTABLE`` names and that adds its own ``--settings`` fails every
-#: session at startup. The adapter spreads the client's options over its own choice
-#: (v1 and v2 agents), so this value wins there. 0.113.0 chooses that request only for
-#: the CLI it ships and the flag for one ``CLAUDE_CODE_EXECUTABLE`` names. The SDK that
-#: 0.107.x ships reads no such option and uses the flag, so there the key changes
-#: nothing.
-CLAUDE_SETTINGS_DELIVERY = "argv"
+#: The ``_meta.claudeCode.options.settingsDelivery`` value that hands a session's
+#: ``settings`` to the Claude CLI in its ``--settings`` flag
+#: (:func:`name_settings_delivery`). Without the key, claude-agent-acp 0.114.0 and
+#: newer send them in the SDK's initialize request over stdin for every CLI
+#: (``cliDelivery`` in its ``dist/claude-cli.js``), which starts the CLI with
+#: ``--initialize-fields=settings`` and has no argument-length limit. That is the
+#: default. Two CLIs refuse it: a launcher that ``CLAUDE_CODE_EXECUTABLE`` names and
+#: that adds its own ``--settings`` ("--initialize-fields=settings cannot be used with
+#: --settings."), and a Claude Code older than 2.1.328 ("unknown option
+#: '--initialize-fields=settings'"). After either refusal that session sends the key
+#: (:func:`is_stdin_settings_refusal`), as every release did before. The adapter
+#: spreads the client's options over its own choice (v1 and v2 agents), so the value
+#: wins there.
+CLAUDE_SETTINGS_FLAG_DELIVERY = "argv"
+#: The ``settingsDelivery`` value that names the stdin delivery itself, the one
+#: ``cliDelivery`` picks when the client asks for none. Named rather than left out, so
+#: a step that adds settings after the envelope (``project_mcp_holds``) can read the
+#: envelope's choice off the request instead of off the client.
+CLAUDE_SETTINGS_STDIN_DELIVERY = "initialize"
+#: The oldest claude-agent-acp that sends settings over stdin to a CLI that
+#: ``CLAUDE_CODE_EXECUTABLE`` names. 0.113.0 sends them in the flag to such a CLI
+#: whatever the client asks, and the SDK that 0.107.x ships has no stdin delivery, so
+#: below it a session's settings still meet the argv budget.
+CLAUDE_ACP_STDIN_SETTINGS_MIN_VERSION = (0, 114, 0)
+#: What Claude Code prints when it is started with the adapter's stdin delivery of a
+#: session's settings (``--initialize-fields=settings``) beside a ``--settings`` flag
+#: of its launcher's own.
+CLAUDE_SETTINGS_FLAG_CONFLICT = "--initialize-fields=settings cannot be used with --settings"
+#: The start of what a Claude Code older than 2.1.328 prints for the same start: it
+#: has no such option. claude-agent-acp keeps the CLI's own text in the error's
+#: ``details`` and matches the same prefix (``OUTDATED_CLI`` in its
+#: ``dist/claude-cli.js``). One older than 2.1.326 cannot take MCP servers over stdin
+#: either, which the flag does not change: its retry fails the same way, and the
+#: adapter's message names the update.
+CLAUDE_SETTINGS_STDIN_UNKNOWN = "unknown option '--initialize-fields"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
 # with ``CLAUDE_ACP_TESTED_INSTALL`` (``acp/client_claude_session.py``) or add it as a
 # project dependency; resolution also accepts a copy under a project-local
@@ -164,23 +186,50 @@ _claude_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRE
 _claude_adapter_handshake_versions: dict[tuple[str, ...], str] = {}
 
 
-def name_settings_delivery(options: dict[str, Any]) -> None:
-    """Name :data:`CLAUDE_SETTINGS_DELIVERY` in *options*, in place.
+def settings_go_over_stdin(agent_version: str | None) -> bool:
+    """Whether a session that can start again on a refusal may send its settings over stdin.
 
-    *options* is an envelope's ``claudeCode.options``. The key is left out, and
-    taken out, when the ``settings`` they carry are past the envelope's argv budget
+    True on an adapter at or above :data:`CLAUDE_ACP_STDIN_SETTINGS_MIN_VERSION`
+    whose *agent_version* is known. Below the floor, or on an unknown version, the
+    flag, as every release had it: such an adapter may put settings on the command
+    line whatever the client asks. Only the per-session client starts again, and only
+    until Claude Code refuses that session's stdin delivery
+    (``client_claude_session._claude_settings_over_stdin``).
+    """
+    # At call time: that module imports this one.
+    from kiro_crew.acp.client_claude_session import _adapter_version_at_least
+
+    return _adapter_version_at_least(agent_version or "", CLAUDE_ACP_STDIN_SETTINGS_MIN_VERSION)
+
+
+def is_stdin_settings_refusal(error: BaseException) -> bool:
+    """Whether *error* is Claude Code refusing a start's settings over stdin: a launcher
+    that adds its own ``--settings`` (:data:`CLAUDE_SETTINGS_FLAG_CONFLICT`), or a
+    Claude Code older than 2.1.328 (:data:`CLAUDE_SETTINGS_STDIN_UNKNOWN`)."""
+    text = str(error)
+    return CLAUDE_SETTINGS_FLAG_CONFLICT in text or CLAUDE_SETTINGS_STDIN_UNKNOWN in text
+
+
+def name_settings_delivery(options: dict[str, Any], *, over_stdin: bool) -> None:
+    """Name how *options*' ``settings`` reach the Claude CLI, in place.
+
+    *options* is an envelope's ``claudeCode.options``. With *over_stdin* the key names
+    :data:`CLAUDE_SETTINGS_STDIN_DELIVERY`. Otherwise it names
+    :data:`CLAUDE_SETTINGS_FLAG_DELIVERY`, and is left out when the
+    ``settings`` are past the envelope's argv budget
     (``_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET``): one argument that long can fail the
-    spawn, so the adapter's own choice stands, which from 0.114.0 is stdin and has
-    no such limit.
+    spawn with ``E2BIG``, so the adapter's own choice stands.
     """
     # At call time: that module imports this one.
     from kiro_crew.acp.client_claude_session import _fits_credential_ask_argv_budget
 
     settings = options.get("settings")
-    if isinstance(settings, dict) and not _fits_credential_ask_argv_budget(settings):
+    if over_stdin:
+        options["settingsDelivery"] = CLAUDE_SETTINGS_STDIN_DELIVERY
+    elif isinstance(settings, dict) and not _fits_credential_ask_argv_budget(settings):
         options.pop("settingsDelivery", None)
     else:
-        options["settingsDelivery"] = CLAUDE_SETTINGS_DELIVERY
+        options["settingsDelivery"] = CLAUDE_SETTINGS_FLAG_DELIVERY
 
 
 def _resolve_vendored_claude_acp(pkg_dir: Path | None = None) -> str | None:
@@ -1303,6 +1352,8 @@ class ClaudeHarness(MembershipHarness):
         if state is None:
             return
         await state.adopt_allowlist_spec(spec)
+        # The envelope's ``systemPrompt`` carries the agent's own prompt from it.
+        await state._prepare_claude_own_prompt(spec)
         state._sandbox_wrapped_by_crew = crew_wrapped
         state._claude_keeps_commands_in_own_sandbox = await asyncio.to_thread(
             _settings_keep_commands_in_own_sandbox,
@@ -1312,7 +1363,8 @@ class ClaudeHarness(MembershipHarness):
         )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:
-        """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle.
+        """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle,
+        and record the agent prompt the envelope carried as a native document.
 
         Claude never reads ``toolsSettings``; the per-chat client stamps these on its
         own permission requests (``client_mcp_array``), and on the shared runtime the
@@ -1323,6 +1375,8 @@ class ClaudeHarness(MembershipHarness):
         handle.spec_shell_allowlist = getattr(state, "_spec_shell_allowlist", None)
         handle.spec_write_allowlist = getattr(state, "_spec_write_allowlist", None)
         handle.spec_write_cwd = str(getattr(state, "_spec_write_cwd", "") or "")
+        # The agent prompt the envelope sent, so the context builder leaves its block out.
+        handle.native_context_documents.update(getattr(state, "_harness_native_documents", {}))
 
     # ── Seam 4: inbound requests the host answers ──
 

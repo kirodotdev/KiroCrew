@@ -50,6 +50,7 @@ import ctypes  # noqa: E402
 import fnmatch  # noqa: E402
 import os  # noqa: E402
 import platform as _plat  # noqa: E402
+import signal  # noqa: E402
 import stat  # noqa: E402
 import struct as _struct  # noqa: E402
 import tempfile  # noqa: E402

@@ -755,6 +755,7 @@ def test_the_empty_window_merge_mirrors_the_full_saves_slot_owned_fields(tmp_pat
         "forked_from_created_at",
         # Fork-only lineage: set only beside forked_from, so a plain newborn has none.
         "fork_point_mid",
+        "fork_copy_end_mid",
         "fork_point_ts",
         "fork_direction",
         "linked_session_key",
@@ -835,6 +836,29 @@ def test_the_empty_window_merge_writes_a_forks_parent_identity(tmp_path):
         "dashboard:chat-1",
         "2026-10-01T09:00:00+00:00",
     )
+
+
+@pytest.mark.asyncio
+async def test_an_empty_window_forced_save_preserves_the_last_copied_row(tmp_path):
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+
+    state = _make_state(tmp_path)
+    parent = _slot(state, "chat-1")
+    parent.append("user", "Count the cards", "msg msg-u")
+    parent.drain()
+    await save_slot_off_loop(state, parent, force=True, best_effort=False)
+    forked = await sc.fork_session(state, caller_session_key=_key(parent))
+    child = state.get_slot(forked["target"])
+    marker = child.messages[-1]["meta"]["mid"]
+    assert child.fork_copy_end_mid == marker
+
+    child.messages.clear()
+    # Distinguish writing the slot's marker from leaving its birth metadata alone.
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, _key(child), {"fork_copy_end_mid": ""}
+    )
+    assert await save_slot_off_loop(state, child, force=True, best_effort=False)
+    assert state.conversation_log.get_metadata(_key(child))["fork_copy_end_mid"] == marker
 
 
 def test_the_empty_window_merge_reads_slot_state_at_write_time(tmp_path):

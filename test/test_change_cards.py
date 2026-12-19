@@ -655,6 +655,16 @@ def test_apply_is_ordered_revisioned_and_happens_once():
     assert store.begin_step(rec, revision="1", op="apply", index="0")["replay"] is True
 
 
+@pytest.mark.parametrize("field", ["revision", "index"])
+def test_a_non_ascii_digit_step_header_is_a_card_error_not_a_crash(field):
+    store = CardStore(None, clock=Clock())
+    rec = _propose(store)
+    args = {"revision": 1, "index": 0, field: "\u00b2"}
+    with pytest.raises(CardError) as exc:
+        store.begin_step(rec, op="apply", **args)
+    assert exc.value.code in ("stale_revision", "invalid_step")
+
+
 def test_a_failed_first_step_is_retryable_and_a_failed_later_step_is_partial():
     store = CardStore(None, clock=Clock())
     rec = _propose(store)

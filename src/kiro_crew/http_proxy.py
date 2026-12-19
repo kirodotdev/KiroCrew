@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import sys
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from typing import Any
 
 import aiohttp
+
+logger = logging.getLogger(__name__)
 
 #: The environment keys the HTTP clients read, before stdlib normalization.
 _PROXY_ENV_VARS = (
@@ -21,6 +27,9 @@ _PROXY_ENV_VARS = (
 #: The normalized keys returned by ``getproxies_environment``.
 HTTP_PROXY_KEYS = ("https", "http", "all")
 _USABLE_PROXY_SCHEMES = frozenset({"http", "https"})
+#: The current user's Windows proxy settings; ``AutoConfigURL`` names a setup (PAC) script.
+_INTERNET_SETTINGS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+_PAC_NOTICE_TASK: asyncio.Task[None] | None = None  # process-cache-ok: notice task ref, never read
 
 
 class ProxyUnavailable(aiohttp.ClientError):
@@ -200,6 +209,51 @@ def _os_reader() -> Callable[[], dict[str, str]] | None:
     return getattr(urllib.request, "getproxies_registry", None) or getattr(
         urllib.request, "getproxies_macosx_sysconf", None
     )
+
+
+def warn_pac_only_proxy() -> None:
+    """Log one warning when the Windows proxy is set only by a setup (PAC) script.
+
+    The Windows settings reader returns only a static ``ProxyServer`` and nothing
+    here runs a PAC script, so with no proxy variable set such a host connects
+    directly.
+    """
+    if sys.platform != "win32" or names_proxy(proxy_environment()) or _system_proxies():
+        return
+    if _pac_script_url():
+        logger.warning(
+            "Windows proxy: only a setup script (PAC) is set, which the gateway cannot "
+            "run, so it connects directly; if this network needs a proxy, set "
+            "HTTPS_PROXY to the proxy the script returns and NO_PROXY to the hosts it "
+            "sends direct"
+        )
+
+
+def _pac_script_url() -> str:
+    """The current user's ``AutoConfigURL``, or ``""`` when none is set."""
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg``'s
+    # attributes are absent (the shape ``browser_harness.discover`` uses).
+    import winreg as _winreg
+
+    winreg: Any = _winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _INTERNET_SETTINGS_KEY) as key:
+            return str(winreg.QueryValueEx(key, "AutoConfigURL")[0])
+    except OSError:
+        return ""
+
+
+def start_pac_proxy_notice() -> None:
+    """Schedule the notice in the background so it never delays gateway readiness."""
+    global _PAC_NOTICE_TASK
+
+    async def _run() -> None:
+        try:
+            await asyncio.to_thread(warn_pac_only_proxy)
+        except Exception:
+            logger.debug("PAC proxy notice failed", exc_info=True)
+
+    _PAC_NOTICE_TASK = asyncio.create_task(_run(), name="pac-proxy-notice")
 
 
 def _scheme(proxy: str) -> str:

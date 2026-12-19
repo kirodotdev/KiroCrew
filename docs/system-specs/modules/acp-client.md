@@ -4268,13 +4268,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   skip the permission request Crew's deny floor runs on. Crew answers a matching
   command at that request itself, through the gate's `spec-builtin-grant` row
   ([security](security.md) § KAS spec built-in grant).
-- `toolsSettings.shell.denyByDefault` travels as no rule either: Crew's gate
+- `toolsSettings.shell.denyByDefault`, while Crew's gate holds the allowlist,
+  travels as an agent `ask` on `shell`, with the `UNPARSEABLE_SHELL_GUARD` deny
+  beside it (`acp/kas_gate_only_asks.py`), so a user-scope `allow` cannot decide
+  the call before Crew's gate sees it. Crew's gate
   refuses every shell call of that agent that no usable `allowedCommands` entry
   matches whole, on every approval policy, through its `spec-shell-allowlist` row
   ([security](security.md) § KAS spec shell allowlist).
-- `toolsSettings.fs_write.fallbackAction: "deny"` travels as no rule too: Crew's
-  gate refuses every file write of that agent whose target no usable
-  `allowedPaths` entry covers, anchored at the session's directory, on every
+- `toolsSettings.fs_write.fallbackAction: "deny"` travels as an agent `ask` on
+  `fs_write`, for the same reason. Crew's gate refuses every file write of that
+  agent whose target no usable `allowedPaths` entry covers, anchored at the session's directory, on every
   approval policy, through its `spec-write-allowlist` row
   ([security](security.md) § KAS spec write allowlist).
 - The spec's `hooks` run from Crew's turn loop (`agent_sdk/spec_hooks.py`); a
@@ -4925,8 +4928,18 @@ only while the `kas_background_jobs` Feature Preview is on. Design record:
 
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
   `_meta.kiro.settings.universalBackgroundTool` on or off
-  (`acp/kas_background_jobs.jobs_settings`). It is on only for a person's own plain
-  dashboard chat (`is_plain_chat`) on an engine that lists `_kiro/job/cancel`,
+  (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
+  `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
+  chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
+  `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
+  to read its own jobs (`run_reads_jobs`), or a Bot's own `member-<slug>` thread on its
+  conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
+  job list also reads the session start's own record). Any other Bot chat (an app's turn
+  for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
+  any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
+  does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
+  agent; that crew reads liveness as the turn only). It
+  also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
@@ -4948,6 +4961,14 @@ only while the `kas_background_jobs` Feature Preview is on. Design record:
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
   of that turn's frames.
+- **A Bot's wake turn asks nobody.** Other people write in a Bot's thread, and only a
+  typed message names who may answer its turn's cards. A turn KAS starts for a job in
+  a Bot's chat, or a typed turn whose stream reads one KAS queued before its prompt
+  (`note_typed_turn`, `dashboard/background_tasks.wake_asks_nobody`), takes no Trust or YOLO
+  (`wake_follows_chat_mode`), and each permission card or MCP elicitation it would
+  raise is declined unasked with the host cause `bot_wake_no_asker`: no card is
+  mirrored, relayed or waited on, the chat gets `WAKE_DECLINE_NOTICE`, and so does the
+  Bot's linked Slack thread. A call the Bot runs without a card runs as before.
 
 ## Key APIs
 
@@ -6105,10 +6126,13 @@ start repairs its extracted files, `retry_wait` when a start is retried in place
 `engine_note` when a start of Kiro Crew's bundled engine records that it ran, and
 `failed_start_cleanup` when a start fails), so a slow start names the step that took
 the time. A retried start adds to
-the same names. When a new `AcpRuntime` session is ready and a server reported or a
-declared one has not, one `acp_session_mcp_init` line gives `ready_ms` from the moment
-the start leaves the session-start gate to send `session/new`, how many servers reported, how many declared ones are still
-starting, and the five slowest, each timed to the frame that first reported it up or
+the same names. When an `AcpRuntime` session is ready, new or resumed, and a server finished
+initializing (up or failed) or a declared one is still starting, one
+`acp_session_mcp_init` line gives `ready_ms` from the moment the start leaves the
+session-start gate to send `session/new` (a resume: from its `session/load` or
+`session/resume` request), `servers=` (how many servers finished initializing, up or
+failed; a server that only asked for sign-in is not counted, and on its own does not
+cause the line), how many declared ones are still starting, and the five slowest, each timed to the frame that first reported it up or
 failed (a frame keeps its arrival time, so one held until its session is known is not
 timed late). Neither line names a session or request id.
 
@@ -7482,7 +7506,10 @@ builds the whole reply in one worker thread inside
 `lts_sign_in.one_kiro_cli_store_read`: the first resolver read that returns answers
 every question in that reply and is audited as every read is, a read that raises is
 read and audited again, and the next reply reads afresh
-(`test/test_kas_bundle_sign_in_reads.py`). The relay check's own reader
+(`test/test_kas_bundle_sign_in_reads.py`). `GET /api/acp-backends` asks its sign-in
+questions (`acp_backend_status._sign_in_fields`) and `GET /api/models` its relay
+check (`models_kas_bundle._crew_sign_in_starts_spawn`) inside one such block each,
+under the same test. The relay check's own reader
 (`kas_route.kiro_cli_signed_out`, through `store_identity_fingerprint`, audit id
 `kiro_prerequisite.identity_fingerprint`) is shared in the same block through
 `lts_sign_in.kiro_cli_identity_read`: its first definitive answer serves every
@@ -7883,6 +7910,45 @@ writes anything to the agent's stdin:
   failed. `scope_admission.exit_evidence` waits for the tail and the exit status
   the same way as for an `initialize` death, and publishes the tail only through
   `safe_stderr_tail` (`scope_admission.published_stderr_tail`).
+- An exit during the wait while the user manager is not up is a scope that could
+  not be made, so the agent never ran. On that exit `_admit_scope` reads
+  `systemctl --user is-system-running` once (`user_manager_exit.manager_unavailable`):
+  any word but `running` or `degraded`, or none (no bus), marks the death
+  `scope_start_refused = True` (`AcpRuntimeDead` on the runtime, `AcpProcessDied`
+  on the client). The decision reads no stderr, so it holds for an incognito or
+  temporary session too, and for every way systemd-run words it: how far the
+  manager's exit got decides whether it prints a transaction refused as
+  `destructive`, `Failed to connect to bus: <errno>`, or a cancelled job. A scope
+  refused by a manager that is up (a bad property, a cgroup limit, a policy) is
+  not marked, and fails as before. The commonest cause is a manager whose exit is
+  running or just ended (the account's last logout with linger off, a restart of
+  `user@<uid>.service`), and a killed chat's recovery respawns inside that
+  window. `acp/user_manager_exit.py` owns the retry.
+  `spawn_riding_out_manager_exit`, which `_spawn_admitted_rederiving_once` calls
+  for each attempt, runs `settle` and starts once more after
+  `_revive_after_failed_start`. A second refusal propagates with the sandbox's
+  own sentence for a user manager that is not running appended
+  (`sandbox_cgroup._CGROUP_LINGER_REMEDY`, which names `loginctl enable-linger`),
+  and so does a
+  refusal on a remote-workspace handle, whose relay the failed start closed. The
+  KAS engine retries do not count a refused scope as an engine failure
+  (`runtime_spawn_entry._engine_start_failure`), so it never moves a chat off the
+  engine. `settle` waits
+  while `systemctl --user is-system-running` says `stopping`, it reads it again
+  every 0.25 s, for at most `SETTLE_BOUND_S` (30 s). Whatever it read, it then expires the cgroup
+  probe's cached answer (`sandbox_cgroup.expire_cgroup_scope_probe`), because the
+  dead manager's socket files can outlive it and look live to every stat. The respawn reads the probe afresh: under the next manager it is
+  scoped, and with no manager it goes unscoped, the probe's existing fallback
+  with its SECURITY log line. `AcpClient.ensure_ready` already retries a start
+  once. When the first attempt's death is marked `scope_start_refused`, it awaits
+  `settle` before that retry. With Shared Crew's `dashboard.shared_crew.hard_limits`
+  on (read fresh by `shared_crew.containment.hard_limits_on`; an unreadable config
+  counts as on), `settle` raises `ContainmentUnavailable` before it waits, so hard
+  mode never retries a refused start: the next manager may lack the Crew and
+  per-person slice limits, and nothing re-applies them. `launch.launch` also refuses
+  an argv that `cgroup_scope_argv` returned without a scope in hard mode, before any
+  process exists, for every start. Pinned by `test/test_acp_user_manager_exit.py`,
+  `test/test_acp_client_scope_admission.py` and `test/test_acp_launch_goldens.py`.
 
 `AcpClient` runs the same stage on its own spawn path. `_spawn` names the scope
 `kirocrew-cl-<process instance>.scope` (`scope_unit_name` and `name_scope_unit`

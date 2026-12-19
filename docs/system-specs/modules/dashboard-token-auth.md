@@ -10,6 +10,8 @@ The dashboard also issues a paired **refresh cookie** (`mc_refresh_{port}`, Http
 
 An existing dashboard session can recover another browser with `POST /api/auth/mobile-link`. The endpoint requires the normal access-cookie session and an allowed same-origin request; it refuses unauthenticated and app-scoped callers. It returns a normal signed URL token plus `Cache-Control: no-store`. The response may also carry `image`, a PNG data-URI QR code of that same URL that the Connect-your-phone dialog shows; the encode runs off the event loop, a failed encode drops the field and still returns the link, and the URL is never logged on either path; the browser uses that token through the ordinary link-to-cookie exchange, which establishes a separate access cookie and a refresh chain. The dashboard presents this as the left rail's **Connect your phone** dialog, so a mobile browser whose storage was cleared can be restored without exposing a raw token prompt. The returned link has the normal five-minute click window, is built only from the configured external dashboard origin, and must be transferred only to the intended device.
 
+The dialog that showed the link closes once the link has been opened, and the Settings card that showed a tailnet code replaces it with "Your phone is signed in." Both ask `POST /api/auth/mobile-link/status` with body `{"token": <the link>}` as the code appears and then, while the tab is visible, every 2 s for the first 30 s, every 5 s until 2 minutes and every 10 s after that, until the link's click window ends: about 52 reads over a five-minute window (`website/src/hooks/useLinkRedeemed.ts`, a React Query read). A 404, a 401 or a 403 that is not a session renewal stops the asking and leaves the dialog as it was; any other failed read (a dropped connection, a 5xx, a 429) is asked again at the next interval. While the answer is unknown, a failed read other than the 404 and the session-renewal 403 is shown under the code through `ErrorNotice` ("Could not check whether your phone has signed in.") and goes away once a later read succeeds. Coming back to a hidden tab asks once more, even past the click window, while the link is still unanswered. The route answers `{"redeemed": bool}` with `Cache-Control: no-store`, and nothing else about whoever opened the link. `redeemed` is whether the link's nonce is on the revoked-nonce denylist, so the route keeps no state of its own. The link-to-cookie exchange writes that entry the first time the link is opened, in any browser, the minting one included; `POST /api/auth/logout` presenting the link itself as the session cookie writes it too. So `redeemed` means the link was used, which the dialog reads as the phone having signed in; it cannot tell which device used it. It answers only the credential family that lent the link: the link's signature must verify, it must be a link (not a session, refresh, app or connector token), and the first entry of its `ancestors` claim, the lender's family, must equal the family of the caller's own validated credential (`mobile_link_status.link_redeemed`). A browser signed in from the same original link shares that family and can ask too, but only about a link it already holds in full; a link the phone lends on answers the phone, not the laptop. The answer does not depend on the link's click window, so the route still answers for a link past it until the denylist entry lapses at the link's `session_exp`. A link token that is malformed, not this gateway's, or lent by another family, and a caller with no session token of its own (a tailnet-direct or relayed caller), all answer one `404 not_found`, so the route does not say whether a link exists or whose it is; the dashboard does not journal that 404 (`jMobileLinkStatus`). A body that is not a JSON object answers 400, a wrong content type 415 and one over 8 KiB 413, none of which depends on the link. It sits behind the token middleware like any other route (the link in the body is never read as a credential), requires an allowed same-origin request and refuses app-scoped callers. The handler writes no SEL row of its own because it is polled; the middleware's `dashboard.token_auth` row, which names the path only, is written as for every admitted request, which is why the reads thin out the longer a code stays up. A relayed instance pane never reaches it (`instance_pane_route_class._DENY_CREDENTIAL`). A session whose family changed after it minted (a fresh sign-in on the laptop) gets the 404 and its dialog stays open (`test/test_mobile_link_status.py`).
+
 The refresh scheduler is mounted by `DashboardBootstrap` outside the first-run
 Kiro CLI prerequisite gate. A cold browser with a stale access cookie can
 therefore rotate its refresh cookie even while the main dashboard tree is not
@@ -64,7 +66,7 @@ surfaces, and `X-Session-Key: dashboard:ui` stays correlation metadata.
 | The one in-flight `POST /api/auth/refresh` that every trigger shares | `website/src/api/refreshOnce.ts` |
 | One more try for a read that opts out of the default retry and was refused with a 403 `X-Auth-Required` (the phone-connection methods, the milestones read): once the refresh in flight answers, or at once when none is running; a failed refresh, a second refusal or a proxy's sign-in page leaves the read failed | `website/src/api/readAfterRenewal.ts` |
 | The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there; for that refusal alone the banner also reads the public same-origin `GET /api/health`, and when the reply carries a `gateway_id` of 32 lowercase hex characters, which the gateway sends only to a caller it sees as direct-local, one more sentence, `api.client.sign_in_page_gateway_id`, names the first 8 characters of the id of the Kiro Crew serving the page beside the one `kirocrew token` printed with the URL, built in `website/src/api/signInGatewayId.ts`; the first sentence shows at once and the read, which has no deadline, never holds it or the next pasted URL; no id, a non-JSON reply or a failed read leaves the first sentence alone) and for every other refusal, which fetches nothing more, a non-JSON body included, `api.client.token_not_accepted` | `website/src/api/client.ts` |
-| The `api` object's endpoint methods, grouped by domain under `website/src/api/client/`, each module built on the transport above rather than its own; the mobile sign-in mint `POST /api/auth/mobile-link` is `mobileLoginLink` in `website/src/api/client/remoteAccess.ts`. Four methods stay defined in `client.ts`: three that other docs or the i18n gate pin there, and `wakatimeExportDownload`, which reads a sibling through `api` at call time | the domain endpoint modules |
+| The `api` object's endpoint methods, grouped by domain under `website/src/api/client/`, each module built on the transport above rather than its own; the mobile sign-in mint `POST /api/auth/mobile-link` is `mobileLoginLink` in `website/src/api/client/remoteAccess.ts`, beside `mobileLinkStatus`, the read of whether that link has been opened. Four methods stay defined in `client.ts`: three that other docs or the i18n gate pin there, and `wakatimeExportDownload`, which reads a sibling through `api` at call time | the domain endpoint modules |
 | The words for an interposed proxy's sign-in page, and the generic error text other failures render with | `website/src/api/edgeAuthChallenge.ts` and `website/src/api/apiError.ts` |
 | The sign-in command the banner and the other sign-in sentences name: the catalog's `kirocrew token`, or, on a container gateway, the status payload's `sign_in_command` (`docker exec kirocrew kirocrew token`, set from the baked distribution stamp), put in each sentence in place of the catalog's command. Fed from the boot status read and every `dashboard` WebSocket frame, so a tab that boots with no session keeps `kirocrew token` | `website/src/api/signInCommand.ts` |
 
@@ -161,7 +163,12 @@ graph LR
    shared teammate while the tailnet identity config cannot be read. Innermost,
    `_change_card_hook` (`_register_change_card_hook`) runs
    `change_card_middleware` (`dashboard/handlers/change_cards.py`) on the routes
-   in `change_card_catalog.HOOKED_ROUTES` only.
+   in `change_card_catalog.HOOKED_ROUTES` only. The owner's answer to a card over
+   the Crew API (`POST /v1/crew/owner/cards/{card_id}/decision`,
+   `dashboard/crew_api_owner_cards.py`) has passed every layer above as itself; it
+   then runs each step of the card's plan through `change_card_middleware` and the
+   step's route in the same process, on a request made from the owner's verified
+   request (its claims, not new ones), and writes one SEL row per step.
 
 Between `deny_audit` and the host barriers, a request for an app web origin
 (`<app>.apps.localhost`, `apps/app_web_origin.py`) or a relayed Crew's browser
@@ -672,7 +679,7 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
      | The row admits it, the route is in `APP_SERVED_ROUTES`, the grant is paused (`LocalCredential.paused`) and the route is not in `PAUSED_SERVED_ROUTES` | `403 grant_paused` | `grant_paused` |
-     | The row admits it, the route is in `APP_SERVED_ROUTES` and not in `OWN_LIMIT_ROUTES` (the Bot wake, which keeps its own limits), and the grant's requests let in during the last 60 seconds already number `REQUESTS_PER_MINUTE` (600) | `429 rate_limited` with `Retry-After` and `retry_after`, the seconds until the oldest of them is 60 seconds old | `rate_limited` |
+     | The row admits it, the route is in `APP_SERVED_ROUTES` and not in `OWN_LIMIT_ROUTES` (the Bot wake, which keeps its own limits), and the grant's requests let in during the last 60 seconds already number its `request_limit` (`REQUESTS_PER_MINUTE`, 600, or the lower number the owner set) | `429 rate_limited` with `Retry-After` and `retry_after`, the seconds until fewer than that number of them are under 60 seconds old | `rate_limited` |
      | The row admits it and the route is in `APP_SERVED_ROUTES` | The request goes to the handler | none; the row's `outcome` is `allowed` |
 
      Only an `owner_only` answer carries `X-Auth-Required: true`: signing in again
@@ -690,8 +697,13 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      Each request let in is counted for its grant (`crew_api_auth._spend_request`), once:
      `recheck_app_credential`, which judges the same request again after a body read, is
      not counted again. The counts are in memory, so a restart clears them; the owner's
-     requests never reach this check. `GET /v1/crew/capabilities` reports the number to
-     an app as `limits.rate_limit_per_minute`. `test_crew_api_request_limit.py` holds it.
+     requests never reach this check. The owner lowers one grant's number with
+     `rate_limit_per_minute` on `PATCH /v1/crew/owner/grants/{grant_id}`, from 1 to 600;
+     local authorization keeps it on the grant's record, and `verify` puts it on the
+     credential, so it holds from the next request. `GET /v1/crew/capabilities` reports the
+     grant's number to an app as `limits.rate_limit_per_minute`, and `GET /v1/crew/grant`
+     and `GET /v1/crew/owner/grants` as `rate_limit_per_minute`.
+     `test_crew_api_request_limit.py` holds it.
 
      `crew_api_auth.APP_SERVED_ROUTES` lists the routes that serve an app credential,
      by their key in the table. It holds `POST /v1/responses`
@@ -735,6 +747,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `POST /v1/crew/memory/recall` (`crew_api_memory`), which searches the user's
      Global memory for a credential that holds the entitlements `memory.read` and
      `memory.global`, the scope `memory:read` and the grant's Global memory switch, and
+     the five schedule routes, `GET` and `POST /v1/crew/schedules`, `PATCH` and
+     `DELETE /v1/crew/schedules/{schedule_id}` and its `/run` (`crew_api_schedules`),
+     which list, create, change, delete and run the schedules of its own grant for a
+     credential that holds the entitlement `schedules.manage` and the scope
+     `schedules:manage`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds

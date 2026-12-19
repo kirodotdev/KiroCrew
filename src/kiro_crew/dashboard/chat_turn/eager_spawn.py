@@ -18,6 +18,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
@@ -252,6 +253,9 @@ def _clear_eager_spawn_failures(slot: "_ChatSlot") -> None:
 # no prior transcript's lock, so they skip the TTL and are reaped by the idle
 # sweep — but they still count against the live-population cap below.
 _RESUME_PREFETCH_TTL_SECS = 600.0
+
+#: A resume prefetch this slow or slower adds its start's steps to its ready line.
+_SLOW_RESUME_MS = 10_000.0
 
 
 # Population cap on live-but-unclaimed speculative sessions — resumed AND
@@ -1048,6 +1052,11 @@ async def _eager_spawn(
         if signal_generation is None:
             signal_generation = _arm_generation
         await asyncio.sleep(_EAGER_SPAWN_DEBOUNCE_SECS if debounce is None else debounce)
+        # A start before the boot's MCP apply lands would run its own copy of every
+        # routed server until reset: wait for it (bounded). Before the semaphore, so
+        # a held start blocks no other; a first message meanwhile starts the session
+        # itself and the checks below stand this one down.
+        await wait_for_boot_apply(f"the pre-start of {slot.key}")
         sessions = getattr(state, "sessions", None)
         if sessions is None:
             return
@@ -1458,12 +1467,17 @@ async def _spawn_admitted_prefetch(
     )
     if not kept or not is_new:
         return
+    ready_ms = (time.monotonic() - _t0) * 1000.0
+    # A slow resume names where its start's time went. Only a resume: it never claims
+    # a warm-pool process, so the provider's map is from the start that loaded this chat.
+    phases = _provider.start_phases if resumed and ready_ms >= _SLOW_RESUME_MS else None
     logger.info(
-        "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)",
+        "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)%s",
         session_key,
-        (time.monotonic() - _t0) * 1000.0,
+        ready_ms,
         is_new,
         resumed,
+        " steps=" + ",".join(f"{name}:{ms:.0f}" for name, ms in phases.items()) if phases else "",
     )
     if allow_resume and resumed:
         _schedule_prefetch_ttl(state, slot, session_key)

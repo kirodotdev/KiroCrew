@@ -441,6 +441,9 @@ async def _get_or_bootstrap_run_runtime(
                 )
         provider = owner._provider_factory(parent_session_key, agent=agent, cwd=cwd)
         provider.start_priority = start_priority
+        # Steps and sub-agents of other specs run on this process, so it never defers
+        # MCP tools behind KAS's loader (``founder_hosts_other_sessions``).
+        provider.hosts_other_sessions = True
         # A task run's own process: background unless a person opened the run.
         provider.background_qos = start_priority is StartPriority.BACKGROUND
         pre_spawn = await pre_spawn_identity(getattr(owner, "spawn_identity_reader", None))
@@ -537,6 +540,9 @@ def is_session_sharing_eligible(self: SessionAllocationService, parent_session_k
         return False
     if session.loaded_capabilities is not None:
         return False
+    # Marked to restart on the current sign-in: its process may hold the previous one.
+    if session.retire_on_identity_change:
+        return False
     return getattr(session.provider, "is_session_sharing_eligible", False)
 
 
@@ -551,6 +557,8 @@ def session_sharing_refusal(self: SessionAllocationService, parent_session_key: 
         return "the parent session is not open"
     if session.loaded_capabilities is not None:
         return "the parent session loaded member capabilities"
+    if session.retire_on_identity_change:
+        return "the parent session restarts on the current sign-in"
     refusal = getattr(session.provider, "session_sharing_refusal", "")
     return refusal if isinstance(refusal, str) else ""
 

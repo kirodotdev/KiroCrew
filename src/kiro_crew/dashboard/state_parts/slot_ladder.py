@@ -27,7 +27,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_reports_held``, ``_held_reports``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
-``_session_not_found_retry_used``,``_stale_recovery_exhausted_emitted``,
+``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
 ``_stale_recovery_retries``, ``_steer_act_now``, ``_steer_admissions``,
 ``_steer_attachment_meta``, ``_steer_audience_fence_holders``,
 ``_steer_audience_fences``, ``_steer_automation``, ``_steer_channel_origin``,
@@ -403,7 +403,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that persists its own row stamps the id directly and drops this entry.
     self._steer_send_ids = {}
     # Whether an in-flight steer was typed by the session's OWN human, keyed by
-    # the same message text as the two maps above and kept in the same LOCKSTEP.
+    # the same message text as the two maps above. Unlike them it is held past
+    # the steer RPC's acknowledgement while the steer is still pending: the
+    # running turn reads it when the consumption echo settles the steer, to
+    # extend the turn's user authority, and that settle releases it.
     # The requeue reads it to decide `directive_user_origin`, which exempts a
     # queue entry from the drain's LINKED drop. That exemption exists because
     # "the author typed into the session's own surface" -- true of the composer,
@@ -508,6 +511,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Set by every outermost turn's open, so it describes the turn running now.
     self._turn_agent_started = False
     self._turn_kas_wake_sid = ""
+    self._kas_typed_mark = None
     # Whether the turn running now has streamed reply text. Reset by every
     # outermost turn's open and exit, set by the text-chunk handler.
     self._turn_wrote_text = False

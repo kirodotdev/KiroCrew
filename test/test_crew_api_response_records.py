@@ -652,3 +652,60 @@ def test_a_damaged_record_moved_and_not_synced_is_logged_as_moved(
         f"Crew API response record {ID}.json is unreadable and was moved aside; "
         "it is not confirmed that the move survives a power loss"
     ]
+
+
+def _marker(store: ResponseStore, response_id: str = ID) -> Path:
+    return _path(store, response_id).with_name(f"{response_id}.schedule")
+
+
+def test_a_schedule_runs_record_still_reads_after_a_rollback_and_back(
+    store: ResponseStore,
+) -> None:
+    store.save({**_record(), records.SCHEDULE_FIELD: True})
+    raw = json.loads(_path(store).read_text(encoding="utf-8"))
+    # An earlier build believes a file only when it holds the record's fields and
+    # nothing else; the schedule's mark is a file beside it that no build reads as one.
+    assert set(raw) == set(records.FIELDS)
+    assert records._checked(raw, ID) == _record()
+    assert _marker(store).is_file()
+    # Read again after the rollback, by this build: the same record, still marked.
+    assert ResponseStore(directory=store.directory, clock=store.clock).load(ID) == {
+        **_record(),
+        records.SCHEDULE_FIELD: True,
+    }
+    assert _path(store).exists()
+
+
+def test_a_record_saved_again_without_the_mark_loses_it(store: ResponseStore) -> None:
+    store.save({**_record(), records.SCHEDULE_FIELD: True})
+    store.save(_record())
+    assert not _marker(store).exists()
+    assert store.load(ID) == _record()
+
+
+def test_a_discarded_or_expired_record_takes_its_mark_with_it(
+    store: ResponseStore, clock: _Clock
+) -> None:
+    store.save({**_record(), records.SCHEDULE_FIELD: True})
+    store.discard(ID)
+    assert not _marker(store).exists()
+    store.save({**_record(OTHER), records.SCHEDULE_FIELD: True})
+    clock.now = START + records.RETENTION_SECS
+    assert store.load(OTHER) is None
+    assert not _marker(store, OTHER).exists()
+
+
+def test_the_sweep_keeps_a_mark_while_its_record_is_kept(
+    store: ResponseStore, clock: _Clock
+) -> None:
+    store.save({**_record(), records.SCHEDULE_FIELD: True})
+    store.save({**_record(OTHER), records.SCHEDULE_FIELD: True})
+    later = START + records.RETENTION_SECS + 10
+    # A conversation's turn: its record outlives the time the mark was written with.
+    os.utime(_path(store), (later, later))
+    _path(store, OTHER).unlink()
+    clock.now = START + records.RETENTION_SECS
+    store._swept_at = None
+    store.sweep()
+    assert _marker(store).exists()
+    assert not _marker(store, OTHER).exists()

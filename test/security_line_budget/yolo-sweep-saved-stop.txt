@@ -1,0 +1,2 @@
++68
+The YOLO override-card sweeps read each rule's stop as saved now (deny_scope.rule_stops_now), mapping a card's redacted rule key back to its rule (#55136 items 1-3).

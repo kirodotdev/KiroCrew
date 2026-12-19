@@ -364,7 +364,7 @@ describe('Conductor mode on ChatPage', () => {
     deleteChatSlot.mockClear()
     try {
       const store = await renderWith({ messages: [] })
-      // The main chat's own draft, kept apart from the pane's (empty) one while the split is open.
+      // The main chat's own draft, which the pane showing this chat opens with.
       fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
       await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
       const row = await screen.findByTestId('chat-pane-chip-row')

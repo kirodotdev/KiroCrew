@@ -314,8 +314,8 @@ const jsonMessage = (trimmed: string, keys: readonly string[]): string => {
   if (!trimmed.startsWith('{')) return ''
   try {
     const parsed = JSON.parse(trimmed)
-    const msg = keys.map((key) => parsed?.[key]).find((value) => value != null)
-    if (typeof msg === 'string' && msg.trim()) return msg
+    const msg = keys.map((key) => parsed?.[key]).find((value) => typeof value === 'string' && value.trim())
+    if (msg) return msg
   } catch { /* not JSON — the caller falls back */ }
   return ''
 }

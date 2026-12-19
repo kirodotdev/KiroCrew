@@ -218,7 +218,8 @@ export const SessionActionCtx = createContext<SessionActions>({})
  * and raises nothing itself: a failed read keeps the chip live, and only the
  * reader's click on it shows `ClosedSessionNotice` at that spot. `open` resumes it,
  * the same way the sidebar's Older-sessions row does. Both absent (every host but
- * the chat page) keeps today's rule: only an open session chips.
+ * the chat page and a Bot's thread on the Bots page) keeps today's rule: only an
+ * open session chips.
  *
  * Provided ONCE by the page, like `SidebarFolderCtx`, so every renderer under
  * it offers the same chip without each re-plumbing it. Only consulted while the

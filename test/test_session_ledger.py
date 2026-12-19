@@ -25,6 +25,7 @@ from aiohttp.test_utils import make_mocked_request
 from crew_log_drain import assert_drained
 from off_loop_helpers import off_loop
 
+from conftest import requires_symlinks
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger as sl
 from kiro_crew.crew_log import CrewLog
@@ -774,7 +775,7 @@ async def test_delete_with_folded_spelling_preserves_exact_channel_key_ledger():
     assert directory.exists()
 
 
-@pytest.mark.skipif(not IS_POSIX, reason="symlink creation needs no privilege on POSIX")
+@requires_symlinks
 def test_purge_matching_never_follows_a_linked_store_or_a_linked_entry(tmp_path):
     """A linked store directory is skipped whatever its breadcrumb says, and a
     linked entry INSIDE a store is unlinked as a name, never walked."""
@@ -1480,3 +1481,200 @@ def test_a_ledger_that_fits_the_reply_cut_reads_back_byte_identical(monkeypatch)
     text, _sent = _read_through_the_tool(monkeypatch, answer)
 
     assert text == expected
+
+
+# ── MCP reply size on an engine with a smaller cut ────────────────────────
+
+#: KAS saves a tool result of this many characters or more to a file and shows the
+#: model only its first and last 500.
+_KAS_CUT = 30_000
+
+
+def _read_on_kas(monkeypatch, answer: dict[str, Any]) -> tuple[str, str]:
+    """``session_ledger_read`` over *answer* as the route sends it to a caller on KAS."""
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    return _read_through_the_tool(monkeypatch, {**answer, "read_budget": KAS_SKILL_READ_CAPACITY})
+
+
+def _event_tail_answer() -> dict[str, Any]:
+    """A small state and a full event tail: past KAS's cut, under kiro-cli's."""
+    events = [
+        {"kind": "progress", "text": (f"event {i:02d} " + "e" * sl._MAX_TEXT)[: sl._MAX_TEXT]}
+        for i in range(sl._MAX_EVENT_TAIL)
+    ]
+    state = {"goal": "Ship the release", "next": "Check CI", "tried": [], "artifacts": {"pr": "#1"}}
+    return {"state": state, "events": events}
+
+
+@pytest.mark.asyncio
+async def test_the_read_route_names_a_budget_only_for_a_caller_on_kas(_open_route, monkeypatch):
+    """The route tells the tool its caller's engine cut: a bound for KAS, nothing otherwise."""
+    from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    routes = _open_route
+    _unit(slot=sl.ledger_key("chat-r-1"))
+    req = _mk_request("POST", "/api/session-ledger/record", body={"goal": "route goal"})
+    assert (await routes.api_session_ledger_record(req)).status == 200
+
+    answers = {}
+    callers_provider = SimpleNamespace(session_id=SESSION)
+    for label in (PROVIDER_LABEL_KAS, PROVIDER_LABEL_DEFAULT, None):
+        asked: list[object] = []
+
+        def _label(served, label=label, asked=asked):
+            asked.append(served)
+            return label
+
+        monkeypatch.setattr("kiro_crew.agent_discovery.served_provider_label", _label)
+        req = _mk_request("GET", "/api/session-ledger")
+        req.app["state"].sessions.get_provider = lambda key: (
+            callers_provider if key == "chat-r-1" else None
+        )
+        resp = await routes.api_session_ledger_get(req)
+        assert resp.status == 200
+        assert asked and all(served is callers_provider for served in asked), "the caller's engine"
+        answers[label] = json.loads(resp.text)
+
+    on_kas = answers[PROVIDER_LABEL_KAS]
+    assert on_kas.pop("read_budget") == KAS_SKILL_READ_CAPACITY < _KAS_CUT
+    assert on_kas == answers[PROVIDER_LABEL_DEFAULT] == answers[None]
+    assert on_kas["state"]["goal"] == "route goal"
+
+
+@pytest.mark.parametrize("engine", ["kas", "kiro-cli", "none"])
+def test_the_kas_read_budget_is_named_for_a_session_on_kas_alone(monkeypatch, engine):
+    """The helper both ledger routes call: a bound for a session on KAS, nothing otherwise."""
+    from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY, kas_read_budget
+
+    label = {"kas": PROVIDER_LABEL_KAS, "kiro-cli": PROVIDER_LABEL_DEFAULT, "none": None}[engine]
+    serving = object()
+    asked: list[object] = []
+
+    def _label(served):
+        asked.append(served)
+        return label
+
+    monkeypatch.setattr("kiro_crew.agent_discovery.served_provider_label", _label)
+    sessions = SimpleNamespace(get_provider=lambda key: serving if key == "chat-1" else None)
+
+    budget = kas_read_budget(sessions, "chat-1")
+
+    assert budget == ({"read_budget": KAS_SKILL_READ_CAPACITY} if engine == "kas" else {})
+    assert asked == [serving], "the engine read is of the session the key names"
+
+
+def test_the_kas_read_budget_is_empty_without_a_live_session():
+    """No session manager, or a key with no live provider, names no budget."""
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    assert kas_read_budget(None, "chat-1") == {}
+    assert kas_read_budget(SimpleNamespace(get_provider=lambda key: None), "chat-1") == {}
+
+
+#: An astral character the reply's NFC pass rewrites (it decomposes and is excluded
+#: from composition), so only the escaped render of it arrives whole, at twelve
+#: characters a character.
+_HALF_NOTE = "\U0001d15e"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a", '"', "\U0001f600", "\n\u0301", "\U000f0001", _HALF_NOTE],
+    ids=["ascii", "escaped", "emoji", "escape-then-combining-mark", "private-use", "half-note"],
+)
+def test_a_full_ledger_on_kas_reads_back_whole_under_its_cut(monkeypatch, text):
+    """A ledger at every write cap reaches a KAS model as JSON that parses, under its cut.
+
+    The reply fitted to kiro-cli's cut is three times what KAS shows, so on KAS the
+    model saw the first and last 500 characters of it. The next step always arrives
+    whole. A goal and a next step that both need the twelve-character escape pass
+    the bound together, so the goal is cut and the note counts what it lost.
+    """
+    answer = _full_ledger_answer(text)
+
+    _text, sent = _read_on_kas(monkeypatch, answer)
+
+    assert len(sent) < _KAS_CUT
+    doc = json.loads(sent)
+    state, events, left_out = doc["state"], doc["events"], doc["truncated"]
+    assert "read_budget" not in doc
+    assert state["next"] == answer["state"]["next"]
+    assert events == answer["events"][len(answer["events"]) - len(events) :]
+    assert left_out["omitted_oldest_events"] + len(events) == len(answer["events"])
+    assert left_out["omitted_oldest_tried"] + len(state["tried"]) == len(answer["state"]["tried"])
+    assert left_out["omitted_oldest_artifacts"] + len(state["artifacts"]) == len(
+        answer["state"]["artifacts"]
+    )
+    goal = answer["state"]["goal"]
+    assert state["goal"] and goal.startswith(state["goal"])
+    assert left_out.get("omitted_goal_chars", 0) + len(state["goal"]) == len(goal)
+    assert ("omitted_goal_chars" in left_out) == (text == _HALF_NOTE)
+    assert next(iter(doc)) == "truncated"
+
+
+def test_a_ledger_past_the_kas_cut_is_trimmed_on_kas_and_whole_on_kiro_cli(monkeypatch):
+    """The event tail alone passes KAS's cut: KAS gets the newest events and a count."""
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    answer = _event_tail_answer()
+    whole = json.dumps(answer, indent=2)
+    assert _KAS_CUT <= len(whole) <= MAX_RESPONSE_LEN
+
+    text, _sent = _read_through_the_tool(monkeypatch, answer)
+    assert text == whole
+
+    _text, sent = _read_on_kas(monkeypatch, answer)
+    assert len(sent) < _KAS_CUT
+    doc = json.loads(sent)
+    cut = doc["truncated"]["omitted_oldest_events"]
+    assert 0 < cut < len(answer["events"])
+    assert doc["events"] == answer["events"][cut:]
+    assert doc["state"] == answer["state"]
+    assert doc["truncated"] == {
+        "omitted_oldest_events": cut,
+        "omitted_oldest_tried": 0,
+        "omitted_oldest_artifacts": 0,
+        "reason": "the full record is larger than one tool reply",
+    }
+
+
+def test_a_ledger_under_the_kas_cut_reads_back_byte_identical_on_kas(monkeypatch):
+    """A reply KAS shows whole is the same bytes a kiro-cli caller gets."""
+    answer = _event_tail_answer()
+    answer["events"] = answer["events"][-3:]
+    expected = json.dumps(answer, indent=2)
+    assert len(expected) < _KAS_CUT
+
+    text, _sent = _read_on_kas(monkeypatch, answer)
+
+    assert text == expected
+
+
+@pytest.mark.parametrize("budget", [True, 0, -29_000, "29000", 29_000.0, 90_000], ids=repr)
+def test_a_budget_that_is_not_a_smaller_whole_number_is_ignored(monkeypatch, budget):
+    """Only a positive whole number under the default budget narrows the fit."""
+    answer = _event_tail_answer()
+
+    text, _sent = _read_through_the_tool(monkeypatch, {**answer, "read_budget": budget})
+
+    assert text == json.dumps(answer, indent=2)
+
+
+def test_a_budget_equal_to_the_default_keeps_the_reply_cut_as_the_ceiling(monkeypatch):
+    """A reply between the default budget and the reply cut is sent whole, as with no budget."""
+    from kiro_crew.mcp_tools import ledger as tools
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    answer = _event_tail_answer()
+    answer["events"] = answer["events"] * 2 + answer["events"][:5]
+    whole = json.dumps(answer, indent=2)
+    assert tools._READ_BUDGET_CHARS < len(whole) <= MAX_RESPONSE_LEN
+
+    text, _sent = _read_through_the_tool(
+        monkeypatch, {**answer, "read_budget": tools._READ_BUDGET_CHARS}
+    )
+
+    assert text == whole

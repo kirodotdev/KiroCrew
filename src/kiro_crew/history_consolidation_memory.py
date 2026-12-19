@@ -103,7 +103,13 @@ def _semantic_snapshot_in_pages(
     so the walk does not copy every stored embedding just to drop it. With
     *vectors* each row is whole, stored embedding included: a pass that picks its
     block by relevance scores rows against their stored vectors.
+
+    A row edited by hand to hold a BLOB where text belongs is left out, as the
+    journal leaves it out (``memory_record_metadata.binary_columns``): the prompt is
+    JSON, which has no form for bytes, so one such row would fail the whole pass.
     """
+    from kiro_crew.memory_record_metadata import binary_columns
+
     rows: list[dict] = []
     # ``""`` rather than no cursor, so the FIRST page takes the key-index plan too
     # (``key > ?`` is what asks for it). A semantic key is never empty: every writer
@@ -113,9 +119,12 @@ def _semantic_snapshot_in_pages(
         batch = vector_store.get_all_semantic(
             limit=page, after_key=cursor, consolidation_columns=not vectors
         )
-        fresh = [r for r in batch if str(r.get("key", "")) > cursor]
-        rows.extend(fresh)
-        if len(batch) < page or not fresh:
+        keyed = [r for r in batch if not isinstance(r.get("key"), (bytes, bytearray, memoryview))]
+        fresh = [r for r in keyed if str(r.get("key", "")) > cursor]
+        rows.extend(r for r in fresh if not binary_columns(r))
+        # SQLite orders every BLOB after every text value, so a page that reaches a
+        # BLOB key has read every text key after the cursor; a BLOB is no cursor.
+        if len(batch) < page or not fresh or len(keyed) < len(batch):
             return rows
         cursor = str(fresh[-1].get("key", ""))
 

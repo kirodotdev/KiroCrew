@@ -1,6 +1,9 @@
 """Shared explicit proxy selection, independent of host proxy settings."""
 
+import contextlib
+import logging
 import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -216,3 +219,68 @@ def test_resolved_direct_proxy_skips_a_second_os_read(monkeypatch, kind):
     assert _make_client(kind, "")._proxy is None
     system.assert_not_called()
     assert _make_client(kind, None)._proxy == _HTTPS_PROXY
+
+
+_PAC_URL = "http://pac.example/proxy.pac"
+
+
+def _winreg_with_pac(monkeypatch, auto_config_url):
+    """Install a ``winreg`` with *auto_config_url* (``None``: unset) and return its reads."""
+    reads = []
+    reg = ModuleType("winreg")
+    reg.HKEY_CURRENT_USER = "HKCU"
+
+    @contextlib.contextmanager
+    def open_key(hive, sub_key):
+        reads.append((hive, sub_key))
+        yield sub_key
+
+    def query_value_ex(_key, name):
+        if auto_config_url is None:
+            raise FileNotFoundError(name)
+        return auto_config_url, 1
+
+    reg.OpenKey = open_key
+    reg.QueryValueEx = query_value_ex
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    return reads
+
+
+@pytest.mark.parametrize(
+    ("platform", "environment", "system", "auto_config_url", "warned", "route"),
+    [
+        ("win32", {}, {}, _PAC_URL, True, None),
+        ("win32", {"NO_PROXY": "internal.example"}, {}, _PAC_URL, True, None),
+        ("win32", {}, {"https": _HTTPS_PROXY}, _PAC_URL, False, _HTTPS_PROXY),
+        ("win32", {"HTTPS_PROXY": _HTTP_PROXY}, {}, _PAC_URL, False, _HTTP_PROXY),
+        ("win32", {}, {}, None, False, None),
+        ("linux", {}, {}, _PAC_URL, False, None),
+    ],
+    ids=["pac-only", "pac-and-lone-no-proxy", "static-proxy", "env-proxy", "no-pac", "not-windows"],
+)
+def test_a_windows_setup_script_alone_logs_one_warning(
+    monkeypatch, caplog, platform, environment, system, auto_config_url, warned, route
+):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delattr(http_proxy.urllib.request, "getproxies_macosx_sysconf", raising=False)
+    monkeypatch.setattr(
+        http_proxy.urllib.request, "getproxies_registry", lambda: dict(system), raising=False
+    )
+    monkeypatch.setattr(
+        http_proxy.urllib.request,
+        "proxy_bypass",
+        http_proxy.urllib.request.proxy_bypass_environment,
+    )
+    monkeypatch.setattr(http_proxy, "sys", SimpleNamespace(platform=platform))
+    reads = _winreg_with_pac(monkeypatch, auto_config_url)
+
+    with caplog.at_level(logging.WARNING, logger=http_proxy.__name__):
+        http_proxy.warn_pac_only_proxy()
+
+    notices = [r.getMessage() for r in caplog.records if r.name == http_proxy.__name__]
+    assert len(notices) == int(warned)
+    assert all("HTTPS_PROXY" in notice for notice in notices)
+    read_registry = platform == "win32" and route is None
+    assert reads == ([("HKCU", http_proxy._INTERNET_SETTINGS_KEY)] if read_registry else [])
+    assert http_proxy.resolve_proxy("https://updates.example/feed") == route

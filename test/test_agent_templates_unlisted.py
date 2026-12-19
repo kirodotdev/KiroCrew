@@ -496,10 +496,10 @@ async def test_a_hidden_file_the_spec_pin_picks_keeps_the_guard_of_the_name_it_d
     assert resp.status == 409, resp.text
     payload = await _body(resp)
     assert payload["code"] == "template_referenced"
-    # The roster default's template is carried into ``agent.default_agent``.
+    # The roster default's template is not carried into ``agent.default_agent``
+    # on a document this build wrote, so it is no default reference.
     assert payload["references"] == [
         {"kind": "crew", "id": "reviewer", "label": "reviewer"},
-        {"kind": "default", "id": "default", "label": "default agent"},
     ]
     assert (agents_dir / f"{stem}.json").exists()
     claim = declared_spec_claim(agents_dir, declared, operation="t", source="test")

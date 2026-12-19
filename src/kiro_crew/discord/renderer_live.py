@@ -173,14 +173,24 @@ def _take_canonical_options(self: DiscordRenderer, *, hide_partial: bool) -> lis
 
 
 def _materialize_chip(self: DiscordRenderer) -> None:
-    """Prepend the pending steer chip to the segment — but only when the
+    """Prepend the held steer chips to the segment — but only when the
     segment carries real text (an end-of-stream marker never posts a
-    chip-only ack bubble)."""
-    if self._pending_chip and self._segment_text().strip():
-        body = "".join(self._buf).lstrip("\n")
-        self._buf = [f"{self._pending_chip}\n\n{body}"]
-        self._delivery_text = None
+    chip-only ack bubble).
+
+    A chip whose segment has no text yet is set aside, because the next
+    rotation replaces ``_pending_chip`` (two steers read in one step, or a
+    tool ran between them) while that steer is still answered in the segment
+    it opens: its line heads that segment, above the newer one."""
+    # Per renderer, so per turn; the chips not yet shown, oldest first.
+    held: list[str] = self.__dict__.setdefault("_held_chips", [])
+    if self._pending_chip:
+        held.append(self._pending_chip)
         self._pending_chip = ""
+    if held and self._segment_text().strip():
+        body = "".join(self._buf).lstrip("\n")
+        self._buf = ["\n".join(held) + f"\n\n{body}"]
+        self._delivery_text = None
+        held.clear()
 
 
 async def _rotate_at_markers(self: DiscordRenderer) -> None:

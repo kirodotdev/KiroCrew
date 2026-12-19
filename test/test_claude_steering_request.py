@@ -1083,18 +1083,26 @@ def _live_steer_frames() -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines[1:] if line.strip()]
 
 
+def _live_steer_version() -> str:
+    """The claude-agent-acp release the capture was taken on (its header)."""
+    header = _LIVE_STEER.read_text(encoding="utf-8").splitlines()[0]
+    return str(json.loads(header)["_meta"]["agent_version"])
+
+
 @pytest.mark.asyncio
 async def test_the_live_claude_steer_capture_replays_through_the_client():
-    """claude-agent-acp 0.115.0's own frames for a steer sent while Bash ran.
+    """The adapter's own frames for a steer sent while Bash ran.
 
     The steer is held while the call is open and sent once its completed update
     is read; the adapter's ``injected`` answer and the ``end_turn`` terminal then
-    settle it as consumed in that same turn.
+    settle it as consumed in that same turn. How Claude Code batches the steer
+    into its model requests is the release's, and is not asserted here.
     """
     frames = _live_steer_frames()
+    version = _live_steer_version()
     init = frames[0]["result"]
     assert steering_advertised(init) is True
-    assert init["agentInfo"]["version"] == "0.115.0"
+    assert init["agentInfo"]["version"] == version
     # The turn's frames: after session/new, up to the id-3 prompt terminal.
     turn_frames = [f for f in frames if f.get("id") not in (1, 2)]
     answer = next(f for f in turn_frames if f.get("id") == 4)
@@ -1110,7 +1118,7 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
     after = turn_frames[turn_frames.index(answer) + 1 : turn_frames.index(terminal)]
 
     async with _Tasks() as spawned:
-        client = _client("0.115.0")
+        client = _client(version)
         client._session_id = "claude-session-1"
         wire = _Wire(client)
         turn = await _start_turn(client, spawned)
@@ -1141,12 +1149,13 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
 
 
 # A Stop after the model answered a steer. claude-agent-acp pushes an ``injected``
-# steer onto Claude Code's input at priority ``now``: Claude Code ends the running
-# model cycle (its result is the ``usage_update`` carrying ``cost``) and starts the
-# next one with the steer in the conversation. A ``session/cancel`` drops only the
-# steers Claude Code still has queued (``cancelTurns`` in the adapter); one whose
-# cycle already started stays in the conversation. Reporting nothing for it puts
-# the text back in the queue, and it runs a second time.
+# steer onto Claude Code's input, and the steer is consumed within the same prompt:
+# a model cycle's result (the ``usage_update`` carrying ``cost``) followed by more
+# output means a cycle started with the steer in the conversation. A
+# ``session/cancel`` drops only the steers Claude Code still has queued
+# (``cancelTurns`` in the adapter); one whose cycle already started stays in the
+# conversation. Reporting nothing for it puts the text back in the queue, and it
+# runs a second time.
 
 
 def _session_update(update: dict[str, Any]) -> JsonRpcMessage:
@@ -1223,12 +1232,22 @@ async def test_a_steer_the_model_answered_before_a_stop_is_reported_consumed():
     answer = next(f for f in turn_frames if f.get("id") == 4)
     terminal = next(f for f in turn_frames if f.get("id") == 3)
     after = turn_frames[turn_frames.index(answer) + 1 : turn_frames.index(terminal)]
+
+    def _update(f: dict[str, Any]) -> dict[str, Any]:
+        return f.get("params", {}).get("update", {})
+
+    result = next(
+        i
+        for i, f in enumerate(after)
+        if _update(f).get("sessionUpdate") == "usage_update" and "cost" in _update(f)
+    )
     reply = next(
         i
         for i, f in enumerate(after)
-        if f.get("params", {}).get("update", {}).get("sessionUpdate") == "agent_message_chunk"
+        if i > result and _update(f).get("sessionUpdate") == "agent_message_chunk"
     )
-    # The interrupted cycle's result, then the steered cycle's first answer.
+    # Up to the first answer after a model cycle's result: the cycle that answer opens
+    # has the steer in its conversation, however the release batched it.
     answered = [JsonRpcMessage.from_dict(f) for f in after[: reply + 1]]
     for frame in answered:
         frame.params["sessionId"] = "sess-1"

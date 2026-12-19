@@ -33,8 +33,9 @@ The person sees the chat; the crew it dispatched is the chat's to show.
 | `kirocrew-team-lead` can call every server an edition contributes (`McpToolingProvider.extra_mcp_servers()`) that its spec mounts: each gets an `@<server>` ref in `tools`, which `build_agent_config()` leaves out; `allowedTools` gains nothing, so those tools prompt. A standalone build contributes none, so its lead spec is unchanged | `service_agents._install_team_lead_agent`, `service_agents._register_edition_refs` |
 | Every conductor runs conductor mode: `conductor_agents` is the shipped conductor templates plus the configured one and the deprecated names that resolve to it; the catalog lists them as `conductor_agents` and names `crew_mode_agent`, and masks both for a non-owner | `crew_mode.conductor_agents`, `handlers/agent_catalog.py` |
 | A chat that turned conductor mode on carries the stamp `crew_mode_agent` (the slot field, persisted with the slot's own metadata), so a root on a custom conductor absent from the config stays conductor mode | `crew_mode.STAMP_FIELD`, `slot_persistence/metadata_codec.py` |
-| A **Conductor mode root** is a root session (nothing dispatched it) running a conductor as a template. Every session it dispatched, directly or through another, is its **crew member**: the slot list stamps `crew_mode_root: true` on the root and `crew_root: <root key>` on each member, following the persisted lineage past closed sessions, so a member whose root's tab closed after this gateway saw the root, or one reopened from History while its root is known, keeps its root. The known roots are in memory: a root still closed when the gateway starts is not remembered until it is reopened (the migration part reads closed roots from saved metadata) | `crew_mode.stamp_rows`, `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
+| A **Conductor mode root** is a root session (nothing dispatched it) running a conductor as a template. Every session it dispatched, directly or through another, is its **crew member**: the slot list stamps `crew_mode_root: true` on the root and `crew_root: <root key>` on each member, following the persisted lineage past closed sessions, so a member whose root's tab closed after this gateway saw the root, or one reopened from History while its root is known, keeps its root. The known roots are in memory: a root still closed when the gateway starts is not remembered until it is reopened (the migration part reads closed roots from saved metadata). A conductor chat another session opened and `session_release` then let go is a root at once, live or reopened: its birth stamp `created_by` stays, but once the settled session tree holds it with no parent and its creation record names that same creator, the stamp no longer refuses it. Any other stamp (a cron's, the unverified sentinel, one the tree never recorded) still does, and the gates that read `_created_by` themselves (`_owner_tab_conductor`, `crew=`'s `owner_only`) still refuse such a chat. A released conductor that is closed when the gateway starts is not learned from its saved metadata, whose birth stamp stands: it is a root again once reopened | `crew_mode.stamp_rows`, `crew_mode._row_is_root` (`_let_go`), `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
 | The Crew panel's routes (`GET .../crew-workers`, `GET .../crew-timeline`, `POST .../crew-workers/{worker}/steer`, `POST .../crew-workers/{worker}/approve`) answer a **Bot thread** as a root too: its sessions are those stamped `mate_root` for it, live, and closed ones from the session tree; a closed Bot thread this gateway saw is answered from saved data like a closed conductor mode root. The list answer for a Bot carries `root_kind: "mate"`; a conductor mode root's answer is unchanged. The gate is the same owner-only, app-token-refused gate, and a session outside the named root's own tree is refused `not_a_worker` whatever the root's kind. A steer into a Bot's session is not counted as a conductor mode steer ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), migration step 3) | `dashboard/handlers/crew_workers.py` (`_live_root`, `_closed_root_kind`, `_tree_workers`), `crew_mode.mate_workers_of` |
+| A Bot thread's `GET .../crew-workers` answer also lists the turns apps woke that Bot in (`POST /v1/crew/bots/{bot_id}/wake`), named by Bot name: the running ones from their live rows, then each Bot's 20 newest ended ones as `closed`, each with `woken_by` (the app's name the Bot was shown), `wake_result` and, in `summary`, the start of the reply redacted in full. The answer counts the ended ones past those 20 in `wakes_omitted`. The records are in memory only, and a Bot's are dropped when it is deleted, a running one's included. The slot frame carries no app name: the Bot page knows a wake row by its session key (`resp-w…` or `resp-g-w…`) and takes the app's name from this owner-only answer alone. The wake session carries no `mate_root`, so steer, pause and close never reach it; the Bot page answers a wake's pending tool call only through that session's own approve route | `dashboard/crew_api_bot_wake_view.py`, `dashboard/handlers/crew_workers.py` (`_wake_rows`) |
 | A worker remains **Working** while it owns live work after its own turn goes idle: the shared session activity covers attached sub-agents, dynamic workflows, synthesis, preparation and compaction, while the existing loop signal covers automation between checks. A synthesis that a person's Stop holds armed starts nothing until the next turn, and one a Pause all holds starts nothing until Resume all or the member's own Continue, so it is not live work: the activity does not count it. The worker-list push key re-reads both the worker list and Board when any of those stores move; the matching milestone and root run line therefore cannot call active delegated work quiet. Queued or background work suppresses a false stale label but never hides an unanswered `needs_human` report; only the worker's next model turn does. The Board's `awaits_person` is the one place that decision is made: the server reads the worker's model turn for it, the milestone's Needs you and the Needs your input cards read only it, and the worker list carries no activity or turn field that could decide an ask. The Sessions row's count and the status line under the conductor's reply read the same model turn from the worker's live slot row (`running` with a `turn` number, which the row carries while the slot's own turn task runs, a turn waiting in admission included), never the worker list's `working` group. A Board from an older gateway carries no `awaits_person`, so the milestone falls back to its `alive`, which there meant the model turn | `dashboard/session_activity.py`, `dashboard/handlers/crew_workers.py`, `dashboard/handlers/work_ledger_board.py`, `website/src/pages/chat/command-center/CrewWorkerList.tsx`, `website/src/pages/chat/command-center/ConductorModeCrewPanel.tsx`, `website/src/lib/crewWork.ts` (`crewNeedsYou`, `hasModelTurn`), `website/src/components/crew/useCrewRootAttention.ts` |
 | Conductor-to-worker follow-ups never sit behind a worker's current turn: after the initial dispatch seed, every direct `session_send` for an answer, ruling, correction, nudge or follow-up passes `steer: true`. A busy worker receives it in the running turn; an idle worker starts a turn. The initial seed stays plain because the new session has no turn to steer. Older queued messages remain queued, so a superseding steer names what it replaces. The root and Bot conductors share this rule through `_LEDGER_CONDUCTOR_RULES` | `agent_parts/spec_prompts.py`, `builtin_skills/goal-conductor/SKILL.md`, `crewmate_prompts.json` |
 | A **Bot thread** (slot `mode` `member`) is a root of its own kind, kept apart from conductor mode: the same walk stamps `mate_root: <mate thread key>` and `mate_dispatched_by: <direct creator>` on each session it dispatched, directly or through another, stopping at the nearest root of either kind, and a Bot thread this gateway saw holds its sessions after its tab closes. No row gains `crew_root` from it. The person's lists read `mate_root` and leave a live Bot thread's sessions out unless that Bot's sessions are listed (the row on the person's session list below); the Crew panel's routes read both fields to answer a Bot thread as a root (next row) ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), Design 1) | `crew_mode.stamp_rows`, `crew_mode.live_stamp_rows`, `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
@@ -1430,8 +1431,21 @@ Four sibling start refusals get the same row treatment, each with its own fix.
 `parent_identity_changed` and `foreign_private_copy` open the member editor at
 `/capabilities?tab=crews&crew=<member>`, where Built from picks a different
 agent; the `parent_identity_changed` copy also offers putting the parent back,
-since no dashboard surface stops following it. `project_identity_changed` and
-`private_template_shadowed` offer no button, and the copy names the fix. A
+since no dashboard surface stops following it. A `project_identity_changed`
+row offers one button: "Switch to {{folder}}" (`components.folderProjectHint.use_folder_project`)
+moves this chat to `meta.project`, and when the row names no project, "Choose
+project" (`pages.chat.errorCard.choose_project`) opens the chat's project
+picker. The button shows only on the newest unresolved refusal
+(`capabilityRefusalIsNewest`), and never in an embedded or popout chat, a
+project-locked chat, a remote-bound chat, or one not yet confirmed to run on
+this machine (`useSlotRunsHere`); the copy still names the fix there. A chat
+pane (`ChatPane`: a Split View pane, and the chat on the Members page) offers
+it through its own project picker. It is withheld in a project-locked,
+remote-bound or not-yet-confirmed-local pane (`useSlotRunsHere`), and also on a
+surface without Kiro Crew's sign-in (`noSignIn`). A `private_template_shadowed`
+row offers Open file for `<meta.project>/.kiro/agents/<meta.file>` when
+`meta.project` is absolute; the fix is to move the file out of .kiro/agents or
+remove it, then send the message again. A
 `project_identity_changed` row carries `meta.project`, the saved project to go
 to; when the member was saved with no project, the copy says "another project".
 A `private_template_shadowed` row carries `meta.file`, the basename of the
@@ -1846,7 +1860,9 @@ work with it (talk to it here any time; it takes a whole area and keeps at it,
 handing hands-on parts to helpers and reporting back) and shows the user around with
 one `guide_start` whose three `ui.show` steps the kickoff names by id: the profile
 card's Profile (`members.profile-tab`), Schedules (`members.schedule-tab`) and Goals
-(`members.goals-tab`) tabs. The Dashboard, the side panel's first tab, it still names
+(`members.goals-tab`) tabs, each with a note that is one whole first-person sentence
+(the kickoff gives one per tab to echo), because a tour stop's card shows that note
+as its only line. The Dashboard, the side panel's first tab, it still names
 in words (changing the kickoff's wording is separate work); the tab itself is guidable
 as `members.dashboard-tab`, through the panel's opener `members.details`. That reply ends by asking whether to look at the user's recent work.
 When the user agrees, the Bot reads its memory, the user's recent sessions and chat
@@ -3306,7 +3322,28 @@ status, reason and state, last report summary, PR link (`pr` on the acceptance's
 else a reported artifact that `urlsplit` parses as a GitHub pull-request page), the conductor's decision, and
 `last_report_at` (else the session's newest `turn/completed`), plus the pending
 requests of its `approvals` fold and the count of open `ask_question` calls in
-its `tools` fold. With none of the report lines it says "No report yet"; open
+its `tools` fold. A session with no report (no item, or an item with no summary or
+status) carries `task` and `task_at`: up to four lines of the newest message the Bot (the root, or the
+worker's own dispatcher on a live row) sent it: a `[sent by session <key> via
+session_send|create|broadcast]` row with no human-turn marker, markdown
+stripped, redacted, then cut to 400 characters, shown as "Last task given". A direct
+send shows the row's time. The recap omits the time for a task delivered after a hold
+or a queue. A restored queue entry counts only if its relay names the sender in the
+message header. If the opener is recovered before its transcript row was saved, its
+copy keeps the recap's exclusion and delay verdicts, never the sender or authority
+marks used to decide them. A new fork records the id of its last copied row. The
+recap skips the copied prefix. A fork with a recorded head or tail direction can also prove a copy by
+finding the row id in the named parent's bounded transcript. Keeping a fork carries
+its existing marker only if it identifies exactly one kept row. A kept chat never
+reads its temporary source. If its marker is absent or cannot be found, it shows the
+newest task as an ordinary chat would. An older copy with neither a direction nor a
+marker does the same. If the parent of a directed fork cannot be read or its bounded
+read does not contain the row, the worker's task remains visible. The parent lookup
+uses only current page indexes already in memory; it does not build one under lock.
+A loaded window is read first. A window still pending after a
+restart, a window with no such row left, and a closed session read the bounded saved transcript
+(`crew_workers._closed_rows`) (`2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md`).
+It says "No report yet" only when the Bot never sent one; open
 approvals and questions still show. The work item is looked up on the root's ledger
 first, then on each crew member's; a ledger with no store, the root's included, is
 passed on one stat (`crew_workers._store_present`), as the list's board reader does.
@@ -3329,7 +3366,11 @@ on another crew says where it runs. A row whose session's browser is live
 (`isBrowsingNow` over the live-browser store) shows **Live**, which opens that
 session's browser big in the panel's Preview tab. Its accessible name is the
 visible "Live" and then the row's title (`aria-labelledby`), so several Live
-buttons read apart.
+buttons read apart. A link `/members?member=<Bot>&session=<key>` opens in place
+and, once that Bot's thread is confirmed, opens this tab on that session when the
+list or the key's recap names it as one of the Bot's. The tab says so when the
+server answers that the key is not the Bot's, or when the recap could not be
+read, and in that case the link waits for the next read.
 Child subagent runs remain presence for the roster but are not dashboard
 sessions. Every page-level request to open Profile — including a second use of
 the quiet-chat Sessions link after the reader changed card tabs or pushed a
@@ -4996,7 +5037,7 @@ draw the turn's progress rows either; the working indicator is a TYPING
 BUBBLE — three bouncing dots in the Bot's own gray bubble (the same
 `.message-bubble.crewmate-bubble` fill, corners and measure as its messages,
 so a theme restyling those restyles this), the iMessage sign that a reply is
-being typed — with ONE status line under it naming what the Bot
+being typed — with a status caption under it naming what the Bot
 is doing right now, both rendered by `CrewmateLiveActivity` in the footer
 column. The chat page's ghost-pose carousel (`ChatFooter`) is NOT mounted in a
 Bot chat: `ChatPane` draws one or the other, never both, so a DM reads as
@@ -5023,30 +5064,65 @@ named call's final result arrives, for every surface that renders it), so
 the header and the chat read one moment from one seam and can never disagree
 on WHAT the Bot is doing — only on when the chat line says it, see the
 hold below. It answers
-"what is the Bot doing now", never "what has it done": the open call's
+"what is the Bot doing now": the open call's
 label while the call runs (`data-activity=tool`), the indicator's own
 "Thinking…" once the call has returned or the model is reasoning
 (`thinking`), the pill's other phase words otherwise (`writing`, `working`,
 `delegated`, and — since no footer is mounted to say them — `compacting` and
-`stopping`); and the line goes with the turn. The chat line, and only the chat line, HOLDS each reading
+`stopping`); and the line goes with the turn. Thinking is a Bot turn's
+longest phase, so the thinking line does not stay the bare word: after its
+first second it adds how long the Bot has been thinking, in whole seconds,
+and from the first reasoning text the newest paragraph of its reasoning
+since its last tool call (`components/chat/liveThought.ts`:
+`currentThinking` reads the slot's live `thinking` rows, which this chat never
+draws, back to that call, to the running turn's start, or to where the turn
+before it ended (its reply, an error card or a stop card), and `thoughtLine`
+cuts the paragraph to one line). The reasoning text follows the main chat's
+show-or-fold setting for reasoning, Settings → Chat → Show Thinking Inline
+(stored inverted as `collapseAllSteps`, read live through `useChatSetting`),
+which folds a finished turn's reasoning rows away while it is off. With it
+off, the default, the thinking line is "Thinking…" and the count, with no
+reasoning text, although the main chat's live reasoning row keeps its
+one-line tail either way. The text is masked as the status line masks a tool's
+purpose (`sanitizeLlmOutput`, before the cut), whatever the owner's
+credential-redaction setting is. That setting is off by default
+(`DEFAULT_REDACTION_ENABLED` in `security/redaction_switch.py`) and decides
+what redacts the reasoning on its way to the tab. With it on, the turn's own
+stream redactor (`_thinkred` beside `_wsred` in
+`dashboard/chat_turn/turn_entry.py`) redacts every reasoning frame for every
+reader. With it off, that redactor stands down inside the chat turn's output
+seam (`output_seam(CHAT)` in `dashboard/chat_runner.py`), so the owner's tab
+gets the reasoning as written. A reader who is not the owner gets each
+`chat_thinking` slice through the per-socket streaming redactor in
+`dashboard/redaction_audience.py` (`for_socket`, `_streamed_frame`), which
+runs only while the setting is off. Once the setting is on, a stream that
+began while it was off stays on that redactor until the slot's `chat_done`. A
+URL stays as written and is never a link. After a tool step the caption keeps
+that step, marked done with a check, and the thinking line follows it on the
+same row, so the reader sees what the Bot last said it was doing and what it
+is thinking about now. The count and the thought are not announced
+(`aria-live="off"`): the live region announces each step once. The chat line, and only the chat line, HOLDS each reading
 (`components/chat/useHeldActivity.ts`): a tool call often returns in
 tens of milliseconds, so painting the raw reading made titles flash past a
 line that mostly said "Thinking…". Every step stays at least 600ms
-(`HOLD_STEP_MS`); a finished tool's title stays 1.5s
-(`HOLD_BEFORE_THINKING_MS`) before the line falls back to "Thinking…", so the
-next tool usually replaces it directly; when a hold ends the newest reading
-wins, except that a tool which started and finished inside the hold still
-gets its turn before "Thinking…" (the line names the newest step, never an
-older one); `stopping` and `compacting` — the user's own actions — swap at
+(`HOLD_STEP_MS`); a tool step stays at least 2s (`HOLD_PREAMBLE_MS`) from
+when it appeared before another step replaces it: a preamble is five to ten
+words, read at about four words a second, and a longer hold makes a burst of
+calls lag further behind the Bot. The thinking after a step replaces nothing
+(the step stays before it), so it shows the moment the call returns and its
+reasoning is never held back. When a hold ends the newest reading wins,
+except that a tool which started and finished inside a hold still gets its
+turn, as the step the thinking line follows (the line names the newest
+step, never an older one); `stopping` and `compacting` — the user's own actions — swap at
 once; a pending swap is dropped when a newer reading arrives or the line
 unmounts. The hold is display timing only: the slot's status record and the
 header pill (which reads `useSlotActivity` directly) are not delayed, so for
-up to 1.5s the pill can say "Thinking…" while the chat line still names the
-tool that just returned. The held step belongs to one Bot: the Members
+up to 2s the pill can name the next call while the chat line still shows
+the step before it. The held step belongs to one Bot: the Members
 page rebinds ONE `ChatPane` to the newly picked Bot without remounting
 it, so `ChatPane` keys the indicator by slot and a rebind starts from that
 Bot's own reading, never from the previous one's held step. The caption
-is words only — the dots above it carry the motion; a second
+has no spinner of its own — the dots above it carry the motion; a second
 spinner read as a second "working" sign. The indicator is a status, not a
 transcript row, for a reason that is part of the contract: the caption is one
 fixed-height row (`h-5`, truncating), mounted for the WHOLE live turn and

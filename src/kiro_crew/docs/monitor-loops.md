@@ -30,7 +30,8 @@ yourself.
 The interval is the gap between wakes, and it is **deadline-preserving**: your
 own messages defer a wake that comes due until your turn finishes, but they do
 not restart the clock. A loop stays on schedule in a conversation you are
-actively using.
+actively using. A loop whose time came while the computer was asleep runs within
+about a minute of it waking.
 
 A loop the agent arms that wakes on every interval (`gate=false`, or a loop
 with nothing to observe) caps at **24** cycles by default; a gated loop that

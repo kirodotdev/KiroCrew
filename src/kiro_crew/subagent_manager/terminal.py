@@ -639,8 +639,11 @@ class TerminalCoordinator(ManagerComponent):
                     # Lazy: the dashboard layer must not be imported by a core
                     # module at import time.
                     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+                    from kiro_crew.session_surface import dashboard_tab_name
 
-                    slot_key = dashboard_slot_key(info.parent_session_key)
+                    slot_key = dashboard_tab_name(info.parent_session_key) or dashboard_slot_key(
+                        info.parent_session_key
+                    )
                     if slot_key:
                         _ws_result_path(slot_key, info.id).unlink(missing_ok=True)
                 except Exception:
@@ -1695,12 +1698,17 @@ class TerminalCoordinator(ManagerComponent):
             # runs on the subagent module's globals.
             from kiro_crew.dashboard.chat_utils import dashboard_slot_key
             from kiro_crew.preview_text import clip_preview
+            from kiro_crew.session_surface import dashboard_tab_name
 
             # The failure is queued into a SLOT, so the gate is whether the
             # parent has a tab — true for a channel-born parent whose session
             # key is the channel's own. Without one there is nothing to append
-            # to and nothing to drain on the next turn.
-            slot_name = dashboard_slot_key(info.parent_session_key)
+            # to and nothing to drain on the next turn. The published tab name
+            # finds a Task Runner result chat and a workflow result tab, which
+            # the key's fold does not name.
+            slot_name = dashboard_tab_name(info.parent_session_key) or dashboard_slot_key(
+                info.parent_session_key
+            )
             if not slot_name:
                 return
 

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 import urllib.parse
@@ -298,7 +299,13 @@ class ReplyGrants:
         }[kind]
 
 
-def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
+#: A poll's nonce as the host's shim makes it.
+_NONCE = re.compile(r"[0-9a-f]{32}")
+
+
+def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]:
+    """The server for *env*. *secret* is what this process handed the host
+    (``owner.host_secret``, empty for none): it vouches for a poll answer under it."""
     real = env.get("CHANNEL_REAL") == "1"
     if real and env.get("CHANNEL_TYPE") != CHANNEL_MEMBER:
         # The host gates and posture-checks an entry by its channel_type; a real
@@ -336,6 +343,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
     if posture is not None:
         posture.exit_when_account_revoked()
     bot_user = env.get("SLACK_BOT_USER_ID", "") or str(auth.get("user_id") or "")
+    workspace = str(auth.get("enterprise_id") or auth.get("team_id") or "")
     # The scopes the install really holds, as the built-in Slack reads them
     # (slack/scope_probe.py): auth.test's x-oauth-scopes header.
     headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
@@ -393,7 +401,8 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         except ToolError:
             await anyio.sleep(1.0)
             return []
-        return list(r.get("updates") or [])
+        # The fake Slack's answer to this process, as a socket envelope is.
+        return [{**u, "live": True} for u in r.get("updates") or []]
 
     def log(event: str, /, **fields: Any) -> None:
         # stderr goes to the host's server.log; fields never carry a token or a message text.
@@ -742,7 +751,11 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         description="Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor.",
     )
     async def events_poll(
-        ctx: Context, name: str = "message.received", cursor: str = "0", timeoutMs: int = 30_000
+        ctx: Context,
+        name: str = "message.received",
+        cursor: str = "0",
+        timeoutMs: int = 30_000,
+        nonce: str = "",
     ) -> dict[str, Any]:
         who = keys.lookup(ctx.headers)
         if who is None or who[1] != AUDIENCE_HARNESS:
@@ -757,7 +770,17 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         if name != "message.received":
             raise ToolError(f"no event {name!r}")
         wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        return await inbox.poll(who[0], int(cursor or 0), wait)
+        page = await inbox.poll(who[0], int(cursor or 0), wait)
+        # The workspace is the organization, else the team, this token signed in to.
+        answer = {**page, "workspace": workspace}
+        if secret and _NONCE.fullmatch(nonce):
+            # The host believes ``live`` and ``workspace`` only with this: a MAC
+            # under the secret this process handed it, over the poll's own nonce
+            # and the whole answer, every event record included.
+            from kiro_crew.channel_host.shim import answer_mac
+
+            answer["mac"] = answer_mac(secret, nonce, answer)
+        return answer
 
     @mcp.tool(
         meta={AUDIENCE: AUDIENCE_HARNESS},

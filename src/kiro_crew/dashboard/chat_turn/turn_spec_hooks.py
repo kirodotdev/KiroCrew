@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.hook_file_conversion import unread_hook_file_matchers
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
     oauth_version_features,
@@ -46,6 +47,8 @@ from kiro_crew.dashboard.agent_welcome import AGENT_WELCOME_KIND
 from kiro_crew.dashboard.chat_utils import (
     SPEC_HOOKS_NOTICE_KIND,
     RecoveryPayload,
+    RecoveryProvenance,
+    has_recovery_provenance,
     is_synthetic_recovery_item,
     mint_options_token,
     remember_slack_options,
@@ -57,7 +60,11 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
-from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new, notice_row_shown
+from kiro_crew.dashboard.session_notice_marks import (
+    _session_notice_is_new,
+    notice_row_shown,
+    session_notice_mark,
+)
 from kiro_crew.dashboard.slack_reconnect_wait import slack_reply_client, wait_for_slack_reconnect
 from kiro_crew.dashboard.state import (
     DENY_CAUSE_POLICY,
@@ -75,11 +82,13 @@ from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     HOOK_EVENT_STOP,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
+    _unevaluated_tool_regexes,
     pre_tool_match_names,
 )
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
 from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.validation import _PATTERN_MAX_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -116,6 +125,7 @@ if TYPE_CHECKING:
         cross_surface_withheld,
         slack_publication_withheld,
     )
+    from kiro_crew.dashboard.chat_turn.session_events import _hold_notice_row
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _owed_refusal_reasons,
@@ -339,6 +349,8 @@ async def _prepare_spec_hooks(
     # unchanged on a harness without ``crew_merges_user_hook_files`` (goose and
     # opencode do not read a user's standalone files).
     is_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: KAS-only notices
+    unread: list[tuple[str, str, str]] = []
+    unread_token = unread_hook_file_matchers.set(unread)
     try:
         # The checkout's own .kiro/hooks files too, once the folder's hooks are on.
         hooks = await asyncio.to_thread(
@@ -348,6 +360,16 @@ async def _prepare_spec_hooks(
         return await _hook_files_blocked(state, slot, client, agent, work_dir, exc, is_new=is_new)
     except Exception:  # noqa: BLE001 - a hook-file read must never fail a turn
         logger.debug("user hook files could not be merged; none added", exc_info=True)
+    finally:
+        unread_hook_file_matchers.reset(unread_token)
+    if unread:
+        # Every turn, so the turn after Turn on or an edit names them too; once per chat.
+        try:
+            text = _redact_display_text(_unread_hook_file_matchers_notice(unread))
+            if _session_notice_is_new(slot, text):
+                append_and_surface(state, slot, "notice", text, "msg msg-info")
+        except Exception:  # noqa: BLE001 - an informational row must never fail a turn
+            logger.debug("the unread hook-file matcher notice could not be shown", exc_info=True)
     if is_new and lost:
         text = _redact_display_text(_spec_keys_notice(agent, lost))
         if text and _session_notice_is_new(slot, text):
@@ -828,6 +850,53 @@ def _overlong_hook_commands_notice(agent: str, hooks: list[OverlongHookCommand])
     )
 
 
+def _unread_hook_file_matchers_notice(unread: list[tuple[str, str, str]]) -> str:
+    """The notice for hook-file hooks dropped because their matcher cannot be read."""
+    # Redact each whole value before the cut, as the too-long-command notice does.
+    text = "; ".join(
+        f"{_redact_display_text(name)[:64]} "
+        f"({trigger}, matcher {_redact_display_text(matcher)[:64]})"
+        for name, trigger, matcher in unread[:_OVERLONG_NOTICE_ENTRIES]
+    )
+    more = len(unread) - _OVERLONG_NOTICE_ENTRIES
+    if more > 0:
+        text += f"; and {more} more"
+    noun = "hook in your hook files does" if len(unread) == 1 else "hooks in your hook files do"
+    return (
+        f"ℹ {len(unread)} {noun} not run because Kiro Crew cannot read the matcher ({text}). "
+        "A matcher is read as a tool name, a glob, or, on PreToolUse and PostToolUse, a "
+        f"one-line regular expression of at most {_PATTERN_MAX_LEN} characters in Python's "
+        "syntax: a JavaScript-only form such as a named group (?<name>...) is not."
+    )
+
+
+def _notice_unevaluated_regex_hooks(turn: _ChatTurn, event: str, patterns: list[str]) -> None:
+    """One row for each hook-file *event* hook whose regex tool matcher could not be
+    evaluated for this call, so the hook did not run for it; once per hook per chat.
+
+    Never raises: :func:`_fire` re-raises on PreToolUse, so a failing row would
+    refuse the tool call."""
+    try:
+        for hook in turn._spec_hooks:
+            if hook.event != event or hook.matcher_mode != "regex" or hook.matcher not in patterns:
+                continue
+            # Redact the whole matcher before the cut, as the too-long-command notice does.
+            matcher = _redact_display_text(hook.matcher)[:64]
+            text = _redact_display_text(
+                f"ℹ Hook {hook.name} did not run for a tool call: Kiro Crew could not evaluate "
+                f"its matcher {matcher} in time. It runs on "
+                "the calls its matcher can be evaluated for."
+            )
+            marks = getattr(turn.slot, "_session_notice_marks", None)
+            if isinstance(marks, list) and session_notice_mark(text) in marks:
+                continue
+            # Marked shown only once held, so a row the full held rows refuse is tried again.
+            if _hold_notice_row(turn, text):
+                _session_notice_is_new(turn.slot, text)
+    except Exception:  # noqa: BLE001 - an informational row must never fail a turn
+        logger.debug("the unevaluated-matcher rows could not be shown", exc_info=True)
+
+
 async def _surface_overlong_hook_commands(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -1182,28 +1251,35 @@ async def _fire(
             turn.client,
             in_prompt=event not in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT),
         )
-        results = await state._hook_store.fire(
-            event,
-            context,
-            tool_name=tool_name,
-            tool_input=tool_input,
-            tool_response=tool_response,
-            # This session's OWN key, for per-session attribution and the
-            # governance scope. Not ``parent_session_key``: that names the
-            # session that spawned a subagent, and a hook reading it as
-            # such would take every dashboard turn for a subagent's.
-            session_key=session_key,
-            hook_continuation_count=hook_continuation_count,
-            extra_hooks=turn._spec_hooks,
-            extra_hooks_cwd=turn._spec_hooks_cwd,
-            extra_hooks_tool_names=_spec_tool_names,
-            extra_hooks_tool_id=tool_id or None,
-            tool_match_names=_match_names,
-            acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
-            session_model=_model,
-            replay=replay,
-            extra_hooks_tool_response=extra_hooks_tool_response,
-        )
+        unevaluated: list[str] = []
+        unevaluated_token = _unevaluated_tool_regexes.set(unevaluated)
+        try:
+            results = await state._hook_store.fire(
+                event,
+                context,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                tool_response=tool_response,
+                # This session's OWN key, for per-session attribution and the
+                # governance scope. Not ``parent_session_key``: that names the
+                # session that spawned a subagent, and a hook reading it as
+                # such would take every dashboard turn for a subagent's.
+                session_key=session_key,
+                hook_continuation_count=hook_continuation_count,
+                extra_hooks=turn._spec_hooks,
+                extra_hooks_cwd=turn._spec_hooks_cwd,
+                extra_hooks_tool_names=_spec_tool_names,
+                extra_hooks_tool_id=tool_id or None,
+                tool_match_names=_match_names,
+                acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
+                session_model=_model,
+                replay=replay,
+                extra_hooks_tool_response=extra_hooks_tool_response,
+            )
+        finally:
+            _unevaluated_tool_regexes.reset(unevaluated_token)
+        if unevaluated:
+            _notice_unevaluated_regex_hooks(turn, event, unevaluated)
         for r in results:
             # Anchoring rule for the bounded hook excerpts below: text the
             # hook AUTHORED for a reader (its stdout, the exit-2 deny reason
@@ -1415,12 +1491,19 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             if not _nudge_cap
             else max(0, _nudge_cap - slot._hook_continuation_depth - _pending)
         )
-        # queue_insert(0, …) prepends, so insert in reverse to keep several
-        # hooks' instructions in firing order.
+        # A provider-budget recovery may already be queued at the head. It
+        # finishes the interrupted answer before Stop-hook instructions.
+        _hook_insert_index = 0
+        for _index, _item in enumerate(slot._queue):
+            if has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT):
+                _hook_insert_index = _index + 1
+                break
+        # queue_insert at one fixed position prepends, so insert in reverse to
+        # keep several hooks' instructions in firing order.
         for _reason in reversed(_hook_reasons[:_room]):
             _queue_recovery(
                 turn,
-                0,
+                _hook_insert_index,
                 f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_reason}",
                 kind=SYNTHETIC_RECOVERY_KIND,
             )

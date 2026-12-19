@@ -36,6 +36,28 @@ def _forget_sandbox_exec_failure():
 
 
 @per_test_guard
+def _forget_hook_link_warnings():
+    """Start and end each test with no hooks folder link warning already logged.
+
+    ``sandbox_seals._LINK_WARNED`` holds the link warnings this process wrote at
+    WARNING, so a link an earlier test on the same worker warned about would turn this
+    test's record into DEBUG. Read with ``getattr`` so a tree without the record
+    (``prove.py``'s revert of the fix) still runs its tests.
+    """
+
+    def clear():
+        warned = getattr(sys.modules.get("kiro_crew.sandbox_seals"), "_LINK_WARNED", None)
+        if warned is not None:
+            warned.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _pin_scope_oom_policy_answer():
     """Start and end each test with the scope ``OOMPolicy=`` probe answered "no".
 

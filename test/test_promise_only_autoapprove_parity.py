@@ -88,8 +88,11 @@ def test_downgrade_gate_covers_every_approval_grant_source() -> None:
 
     # yolo_active is read via state.is_yolo_active(); slot_trusted via the helper.
     assert "state.is_yolo_active()" in condition
-    assert "_slot_is_trusted(slot)" in condition, (
+    assert "_slot_is_trusted(slot" in condition, (
         "the promise-only downgrade checks yolo only. A session trusted via "
         "slot._trust or a scoped grant has no approval gate either, so it would "
         "auto-dispatch the announced action on a detector false-accept."
     )
+    # A Bot's job turn reads Trust as off (``slot_asks_nobody``), yet the grant is on:
+    # its continuation would run under it once the next turn opens.
+    assert "_slot_is_trusted(slot, granted=True)" in condition

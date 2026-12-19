@@ -145,11 +145,10 @@ The dashboard is available in Turkish under Settings > General, and Turkish is a
 
 ## [0.16.0] - 2026-12-10
 
-In Kiro Crew 0.16.0, each Bot can have its own Soul, Do not disturb silences sounds and banners for as long as you choose, and on newer KAS engines Approve for me lets KAS approve routine actions. You can also search one chat folder, sign in to Kiro with a work account, see why an MCP server failed, and open the memory graph at once.
+In Kiro Crew 0.16.0, Do not disturb silences sounds and banners for as long as you choose, and on newer KAS engines Approve for me lets KAS approve routine actions. You can also search one chat folder, sign in to Kiro with a work account, see why an MCP server failed, and open the memory graph at once.
 
 ### Bots
 
-- **A Soul for each Bot**: each Bot has its own Soul, edited in the Soul section of the bot editor, and a switch there makes the Bot talk the way its Soul says instead of the reply style in Settings.
 - **Refresh a Bot's page**: a Bot's Dashboard tab has a Refresh button beside Download that asks the Bot to update its page, and a line above the page says when the Bot last wrote a value.
 - **Watch a worker browse**: on a Bot's page, a Sessions row whose worker is browsing offers Live, which opens that browser in the side panel's Preview tab.
 

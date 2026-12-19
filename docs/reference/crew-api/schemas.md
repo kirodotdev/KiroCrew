@@ -1007,6 +1007,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `pause` | object or null | no | Only when paused. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `last_used_at` | integer or null | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed). |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
@@ -1107,6 +1108,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `memory_global` | boolean | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed). |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 
 ## GrantStatus
@@ -1431,6 +1433,91 @@ The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/v
 | `slug` | string | yes |  |
 | `versions` | array of integer | yes |  |
 
+## OwnerBotAvatarStaged
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+| `staged` | boolean | yes |  |
+| `token` | string | no |  |
+
+## OwnerBotAvatarUpload
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `file` | string (binary) | yes |  |
+
+## OwnerBotConfig
+
+One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `slug` | string | yes |  |
+| `kiro_agent` | string | no |  |
+| `model` | string | no |  |
+| `reasoning_effort` | string | no |  |
+| `worker_model` | string | no |  |
+| `worker_reasoning_effort` | string | no |  |
+| `max_workers` | integer | no |  |
+| `worker_conducts` | boolean | no |  |
+| `autocompact_pct` | number | no |  |
+| `approval_mode` | string | no |  |
+| `workspace` | string | no |  |
+| `memory_store` | string | no |  |
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `acp_backend` | string | no | The harness the Bot's chats start on; empty follows the default. Not in the roster row. |
+| `session_color` | string | no | Not in the roster row. |
+| `source` | string | no | The Bot's stored source, the value PATCH writes, not the roster row's display category. |
+| `starters` | array of string | no | The prompts the Bot's empty chat offers. Left out when starters_masked is true. |
+| `starters_masked` | boolean | no | Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked). |
+
+## OwnerBotConfigSaved
+
+The answer of PUT /api/agents/{name}.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+| `name` | string | yes |  |
+| `memory_store` | string | no |  |
+| `warnings` | array of string | no |  |
+| `starters` | array of string | no | The starters saved, when the body carried a starters list. |
+| `starters_left_out` | array of object | no | Each starter value left out or cut, when the body carried a starters list. |
+
+## OwnerBotConfigUpdate
+
+The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `starters` | array of string | no |  |
+| `triggers` | string | no |  |
+| `source` | string | no |  |
+| `avatar` | object | no | The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": \<the upload's token>}. |
+| `model` | string | no | A model id; an empty string follows the default, and null is 400 invalid_request. |
+| `reasoning_effort` | string | no |  |
+| `worker_model` | string | no |  |
+| `worker_reasoning_effort` | string | no |  |
+| `max_workers` | integer | no |  |
+| `worker_conducts` | boolean | no |  |
+| `acp_backend` | string | no |  |
+| `autocompact_pct` | number | no |  |
+| `workspace` | string | no | A workspace name; a blank one is 400 invalid_request. |
+| `kiro_agent` | string | no |  |
+| `expected_kiro_agent` | string | no | The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field. |
+| `approval_mode` | `normal`, `trust_reads`, `trust` | no |  |
+| `expected_approval_mode` | string | no | The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode. |
+| `session_color` | string | no |  |
+| `starred` | boolean | no |  |
+| `star_order` | integer | no |  |
+| `dashboard_card_send` | boolean | no |  |
+| `show_sessions_in_list` | boolean | no |  |
+
 ## OwnerBotGoals
 
 A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
@@ -1450,6 +1537,55 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `dropped_characters` | array of string | no |  |
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
+
+## OwnerBotRemoved
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+
+## OwnerCard
+
+One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `slot_key` | string | no |  |
+| `kind` | string | yes | What the card changes, such as crewmate.goal or crewmate.capabilities. |
+| `revision` | integer | yes |  |
+| `status` | `pending`, `applying`, `applied`, `partial`, `failed`, `cancelled`, `expired`, `undone` | yes |  |
+| `title` | string | no |  |
+| `risk` | string | no | normal, tighten, widen (the Bot may do more without asking) or code_exec. |
+| `widen` | boolean | no |  |
+| `changes` | array of object | no |  |
+| `reason` | string | no |  |
+| `params` | object | no |  |
+| `plan` | object | yes |  |
+| `error` | object or null | no |  |
+| `result` | object or null | no |  |
+| `progress` | object or null | no |  |
+| `step_running` | boolean | no |  |
+| `gateway_restart_required` | boolean | no | The applied change adds an MCP server this gateway serves only after a restart. |
+| `resume` | object | no | Where a run that stopped part way goes on. |
+| `undo_resume` | object | no | Where an undo that stopped part way goes on. |
+
+## OwnerCardDecision
+
+The owner's answer to one change card.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `decision` | `apply`, `undo`, `dismiss` | yes |  |
+| `revision` | integer or null (at least 0) | no | The card revision the owner saw; the card's own revision when left out or null. |
+
+## OwnerCardList
+
+The change cards as GET /api/cards/pending returns them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cards` | array of [OwnerCard](schemas.md#ownercard) | yes |  |
 
 ## OwnerGoalMember
 
@@ -1656,7 +1792,7 @@ Changing content creates a new version.
 
 ## UpdateGrantRequest
 
-Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1665,6 +1801,7 @@ Tighten only: quota and wake limits can only go down, bots can only be removed, 
 | `quota` | object | no |  |
 | `monitor` | object | no |  |
 | `notify_per_hour` | integer (at least 0) | no |  |
+| `rate_limit_per_minute` | integer (1 to 600) | no | The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed). |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no | The new full list; it may only drop entitlements the grant holds. Naming one the grant does not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it unlocks: the app's next call that needs it is 403 entitlement_required (proposed amendment, 2026-12-07). |
 | `bots` | object | no | Bots can be removed only with mode selected; changing the mode needs a new consent. |
 
@@ -1674,8 +1811,18 @@ Tighten only: quota and wake limits can only go down, bots can only be removed, 
 |---|---|---|---|
 | `name` | string | no |  |
 | `message` | string | no |  |
-| `schedule` | [ScheduleSpec](schemas.md#schedulespec) | no |  |
+| `schedule` | [UpdateScheduleSpec](schemas.md#updateschedulespec) | no |  |
 | `status` | `active`, `paused` | no |  |
+
+## UpdateScheduleSpec
+
+Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `every_secs` | integer (at least 60) | no |  |
+| `cron` | string | no | Five-field cron expression. |
+| `timezone` | string | no | IANA time zone. Keeps the schedule's own when omitted. |
 
 ## Usage
 

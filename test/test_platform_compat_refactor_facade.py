@@ -182,6 +182,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kept_for_reexec _WHEEL_APPLY_MODULE cancel_wheel_applies_in_flight hard_exit
         _disarm_process_alarm_before_exec _rearm_process_alarm_after_failed_exec
         REEXEC_CHILDREN_ENV _publish_children_for_successor _withdraw_children_for_successor
+        _drop_workspace_fallback_for_successor _restore_workspace_fallback
         reexec_launcher reexec_python_module
         execv_target_available _POST_DRAIN_EXEC_FAILURE_EXIT _EXIT_FLUSH_DEADLINE_SECS
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
@@ -276,7 +277,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _pin_by_pidfd _still_pinned _open_user_namespace _namespace_id _namespace_parent
         _walk_user_namespaces user_namespace_relation _UID_MAP_READ_LIMIT _EVERY_UID
         _read_uid_map _maps_every_uid _unopened_relation _own_user_namespace
-        effective_uid _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
+        effective_uid MACHINE_ID_PATH machine_id _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
         _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd unix_socket_peer_uid
         _START_TIME_PS_TIMEOUT
         _process_lstart process_start_time

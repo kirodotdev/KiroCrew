@@ -576,7 +576,10 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         denied = _deny_foreign_app_skill_slot(request, state, session_key, "skill_detail")
         if denied is not None:
             return denied
-    content = skills.load_skill(name)
+    # The text comes back newline-folded; ``crlf`` records whether the file on
+    # disk is all CRLF, so the editor can save it with the ending it has.
+    crlf: list[bool] = []
+    content = skills.load_skill(name, crlf_out=crlf)
     package_row_missed = name.startswith("package/")
     if content is None and name.startswith("package/"):
         pkg_name = name[len("package/") :]  # strip "package/" prefix
@@ -664,6 +667,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             "name": name,
             "content": content,
             "hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "eol": "crlf" if crlf and crlf[0] else "lf",
         }
     )
 

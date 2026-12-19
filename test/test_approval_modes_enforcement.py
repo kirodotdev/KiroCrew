@@ -38,6 +38,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import safety_override as so_mod
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 from kiro_crew.platform import context as ctx_mod
@@ -1429,6 +1430,8 @@ class TestTheApprovalCardDoesNotRestoreTrustAfterADeny:
     async def test_a_deny_during_the_policy_write_leaves_no_inherited_auto(
         self, tmp_path, monkeypatch
     ):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         from kiro_crew import safety_override as so
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)

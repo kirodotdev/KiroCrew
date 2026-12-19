@@ -6,6 +6,7 @@
  *  number comes from reads the dashboard already makes: the crew list route,
  *  the work-ledger board, the session summary (GET only), the live slot rows
  *  and the pending question cards. No model call. */
+import { sliceCodePoints } from '../../../utils/codePoints'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, ArrowUpDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
@@ -902,7 +903,7 @@ function hasAsk(item: WorkBoardItem): boolean {
 }
 
 function clip(text: string, n: number): string {
-  return text.length > n ? `${text.slice(0, n - 1)}…` : text
+  return text.length > n ? `${sliceCodePoints(text, 0, n - 1)}…` : text
 }
 
 /** One item that waits on the person, from the conductor's current ask record
