@@ -7,7 +7,7 @@
  * Bot list and no request to its routes. Channels sit in the Bot list on
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
@@ -90,37 +90,68 @@ export function useBotMessagingReadError(id: string | null): Error | null {
   return users.error ?? conversations.error ?? (id ? messages.error : null) ?? null
 }
 
-const NO_ROWS: Msg[] = []
+interface OlderPages {
+  ch: string
+  /** Every row loaded above or on the latest page since the first "Show older",
+   *  oldest first: the latest page's rows are kept as it moves on, so new posts
+   *  never open a gap between it and the pages above. */
+  rows: Msg[]
+  /** Whether a page above has been read; `more` is then whether one may be left. */
+  fetched: boolean
+  more: boolean
+  loading: boolean
+  failed: boolean
+}
 
-/** The pages above channel *channelId*'s latest one, loaded on request ("Show
- *  older"), oldest first; `hasOlder` while a read may still find more.
- *  shortcut: the latest page is polled and these are not, so an edit or reaction on
- *  an older row shows once the channel is reopened; poll them too if that matters. */
-export function useOlderMessages(channelId: string, latest: Msg[] | undefined) {
-  const [pages, setPages] = useState<{ ch: string; rows: Msg[]; more: boolean }>({ ch: channelId, rows: NO_ROWS, more: true })
-  const [loading, setLoading] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const mine = pages.ch === channelId ? pages : { ch: channelId, rows: NO_ROWS, more: true }
-  const hasOlder = mine.rows.length > 0 ? mine.more : (latest?.length ?? 0) >= TIMELINE_PAGE
+const fresh = (ch: string): OlderPages => ({ ch, rows: [], fetched: false, more: true, loading: false, failed: false })
+
+/** Rows of *a* and *b*, each once (*b*'s copy wins: it is the newer read), oldest first. */
+function union(a: Msg[], b: Msg[]): Msg[] {
+  const byId = new Map<number, Msg>()
+  for (const m of [...a, ...b]) byId.set(m.id, m)
+  return [...byId.values()].sort((x, y) => x.id - y.id)
+}
+
+/** Channel *channelId*'s timeline: the latest page and the pages above it loaded on
+ *  request ("Show older"), each row once, oldest first. `hasOlder` while a read may
+ *  still find more above. Everything is this channel's own: an answer that comes
+ *  after a switch is dropped, and a refresh that skips past the loaded rows (more
+ *  than a page arrived at once) starts over from the latest page, never leaving a
+ *  gap the read mark could cross.
+ *  shortcut: rows that left the latest page are not re-read, so an edit or reaction
+ *  on one shows once the channel is reopened; poll them too if that matters. */
+export function useTimeline(channelId: string, latest: Msg[] | undefined) {
+  const [state, setState] = useState<OlderPages>(() => fresh(channelId))
+  const mine = state.ch === channelId ? state : fresh(channelId)
+  useEffect(() => {
+    if (!latest || latest.length === 0) return
+    setState(p => {
+      if (p.ch !== channelId || !p.fetched) return p
+      const newest = p.rows.length ? p.rows[p.rows.length - 1].id : 0
+      // The new latest page starts past every row held: rows in between were
+      // never read, so the pages above no longer join it.
+      if (latest[0].id > newest) return fresh(channelId)
+      const rows = union(p.rows, latest)
+      return rows.length === p.rows.length ? p : { ...p, rows }
+    })
+  }, [channelId, latest])
+  const rows = useMemo(() => union(mine.rows, latest ?? []), [mine.rows, latest])
+  const hasOlder = mine.fetched ? mine.more : (latest?.length ?? 0) >= TIMELINE_PAGE
   const loadOlder = async () => {
-    const oldest = mine.rows[0] ?? latest?.[0]
-    if (!oldest || loading) return
-    setLoading(true)
-    setFailed(false)
+    const oldest = rows[0]
+    if (!oldest || mine.loading) return
+    // The state is this channel's from here: another channel's late answer is dropped.
+    setState(p => ({ ...(p.ch === channelId ? p : fresh(channelId)), loading: true, failed: false }))
     try {
       const page = await botMessagingApi.listMessages(channelId, oldest.id)
-      // Only onto this channel's own pages: an answer after a switch is dropped.
-      setPages(p => {
-        const base = p.ch === channelId ? p.rows : []
-        return { ch: channelId, rows: [...page, ...base], more: page.length >= TIMELINE_PAGE }
-      })
+      setState(p => (p.ch !== channelId ? p : {
+        ...p, rows: union(page, union(p.rows, latest ?? [])), fetched: true, more: page.length >= TIMELINE_PAGE, loading: false,
+      }))
     } catch {
-      setFailed(true)
-    } finally {
-      setLoading(false)
+      setState(p => (p.ch !== channelId ? p : { ...p, loading: false, failed: true }))
     }
   }
-  return { older: mine.rows, hasOlder, loading, failed, loadOlder }
+  return { rows, hasOlder, loading: mine.loading, failed: mine.failed, loadOlder }
 }
 
 function useStatusQuery() {

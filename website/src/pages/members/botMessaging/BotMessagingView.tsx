@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AtSign, Eye, Hash, HandHeart, Info, Lock, Plus, SmilePlus, Sparkles, ThumbsUp, X, type LucideIcon } from 'lucide-react'
+import { AtSign, Eye, Hash, HandHeart, Info, Lock, PartyPopper, Plus, SmilePlus, ThumbsUp, X, type LucideIcon } from 'lucide-react'
 
 import { Btn, Checkbox, Input, PanelSectionHeader, SendBtn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
@@ -21,7 +21,7 @@ import { fmtTime } from '../../../i18n/format'
 import { reportForError } from '../../../utils/errorReport'
 import type { Conversation as Channel, Msg } from './botMessagingApi'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useOlderMessages,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -44,7 +44,10 @@ function useTitle(c: Channel, bot: string | null): string {
 /** Reactions are named, drawn with lucide glyphs (no emoji font is assumed). */
 // A Map, not an object: a stored reaction named `constructor` or `__proto__`
 // must find no icon, never an inherited property.
-const REACTION_ICONS: ReadonlyMap<string, LucideIcon> = new Map<string, LucideIcon>([['thumbs-up', ThumbsUp], ['eyes', Eye], ['tada', Sparkles], ['thanks', HandHeart]])
+// PartyPopper, not Sparkles, for tada: a sparkle reads as "the AI does something" here.
+const REACTION_ICONS: ReadonlyMap<string, LucideIcon> = new Map<string, LucideIcon>([['thumbs-up', ThumbsUp], ['eyes', Eye], ['tada', PartyPopper], ['thanks', HandHeart]])
+/** The emoji a reaction name stands for, which its label shows instead of the name. */
+const REACTION_GLYPHS: ReadonlyMap<string, string> = new Map([['thumbs-up', '👍'], ['eyes', '👀'], ['tada', '🎉'], ['thanks', '🙏']])
 const QUICK_REACTIONS = ['thumbs-up', 'eyes', 'tada']
 function ReactionGlyph({ name }: { name: string }) {
   const Icon = REACTION_ICONS.get(name)
@@ -202,7 +205,7 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
         <ReactionMenu
           label={t('pages.botMessaging.add_reaction')}
           trigger={<><SmilePlus className="lucide-inline" aria-hidden="true" /><span>{t('pages.botMessaging.add_reaction')}</span></>}
-          items={QUICK_REACTIONS.map(emoji => ({ emoji, text: t('pages.botMessaging.react_quick', { emoji }) }))}
+          items={QUICK_REACTIONS.map(emoji => ({ emoji, text: t('pages.botMessaging.react_quick', { emoji: REACTION_GLYPHS.get(emoji) ?? emoji }) }))}
           onPick={toggle}
         />
       </div>
@@ -503,13 +506,8 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   const c = useConversation(channelId)
   const { me } = useBotMessagingUsers()
   const history = useMessages(channelId)
-  const paging = useOlderMessages(channelId, history.data)
-  // The loaded pages above the latest one, then the latest, each row once.
-  const msgs = useMemo(() => {
-    const byId = new Map<number, Msg>()
-    for (const m of [...paging.older, ...(history.data ?? [])]) byId.set(m.id, m)
-    return [...byId.values()].sort((a, b) => a.id - b.id)
-  }, [paging.older, history.data])
+  const paging = useTimeline(channelId, history.data)
+  const msgs = paging.rows
   const { markRead } = useBotMessagingActions()
   const [markFailed, setMarkFailed] = useState(false)
   const draftHeld = useBotMessagingDraftHeld()
