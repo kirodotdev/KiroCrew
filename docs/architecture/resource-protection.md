@@ -619,7 +619,10 @@ manager's exit runs, and for a moment after it, no new scope can be made. A star
 died during scope admission while the manager was not up (read from
 `systemctl --user is-system-running`, never from systemd-run's words) is retried once,
 after the exit, through the same probe (`acp/user_manager_exit.py`). That retry starts
-unscoped only when the probe already reports no manager.
+unscoped only when the probe already reports no manager. Shared Crew's hard-limit mode
+(`dashboard.shared_crew.hard_limits`) fails closed instead: a refused start is not
+retried, and the launch itself refuses any argv that came back without a scope
+(`acp/launch.py`).
 
 ### macOS: a reaper, not a ceiling
 

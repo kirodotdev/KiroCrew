@@ -110,11 +110,16 @@ async def settle(
     or that the next one runs, even when it was gone before the first read.
 
     Every start after a refused scope goes through here, so this is also where Shared
-    Crew's hard-limit mode holds: with ``dashboard.shared_crew.hard_limits`` on and no
-    scope possible now (:func:`hard_mode_refusal_now`), the wait raises
-    :class:`~kiro_crew.shared_crew.containment.ContainmentUnavailable` instead of
-    returning, so no retry starts an agent without its limits.
+    Crew's hard-limit mode holds: with ``dashboard.shared_crew.hard_limits`` on there
+    is no retry at all (:func:`hard_mode_refusal_now`); the wait raises
+    :class:`~kiro_crew.shared_crew.containment.ContainmentUnavailable` before it waits,
+    so a retry never starts under a manager whose slices and limits nobody re-checked.
     """
+    reason = await asyncio.to_thread(hard_refusal or hard_mode_refusal_now)
+    if reason is not None:
+        from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+        raise ContainmentUnavailable(reason)
     outcome = NOT_EXITING
     read = state or manager_state
     if await asyncio.to_thread(read) == "stopping":
@@ -126,35 +131,22 @@ async def settle(
                 break
     # Off the loop: the expiry takes the probe's lock, which a probe refresh holds.
     await asyncio.to_thread(expire)
-    reason = await asyncio.to_thread(hard_refusal or hard_mode_refusal_now)
-    if reason is not None:
-        from kiro_crew.shared_crew.containment import ContainmentUnavailable
-
-        raise ContainmentUnavailable(reason)
     return outcome
 
 
 def hard_mode_refusal_now() -> str | None:
-    """Hard mode's refusal for a start after a refused scope, or ``None``.
+    """Hard mode's refusal for any start after a refused scope, or ``None``.
 
-    Read fresh, not from the admission service's last report, which can predate the
-    manager's exit: the config says whether hard mode is on, and the cgroup probe
-    (just expired by :func:`settle`) whether a scope can be made now. A config that
-    cannot be read refuses: a refusal costs only the retry, an unscoped start costs
-    the limits. The launch itself refuses an unscoped argv in hard mode
-    (``acp.launch``); this earlier answer names why the retry stops.
+    With ``dashboard.shared_crew.hard_limits`` on (read fresh; an unreadable config
+    counts as on), a refused scope ends the start: the next user manager may have lost
+    the Crew and per-person slice limits, and nothing here re-applies them, so the
+    person retries by hand once the host is back. Off, the retry runs as before.
     """
     from kiro_crew.shared_crew.containment import hard_limits_on
 
-    hard = hard_limits_on()
-    if not hard:
+    if not hard_limits_on():
         return None
-    from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
-
-    available, why = _probe_cgroup_scope()
-    return (
-        None if available else f"hard_limits: no cgroup scope after the user manager exit ({why})"
-    )
+    return "hard_limits: a start refused by the user manager is not retried in hard-limit mode"
 
 
 async def spawn_riding_out_manager_exit(runtime: AcpRuntime) -> None:

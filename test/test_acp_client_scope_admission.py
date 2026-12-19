@@ -442,9 +442,13 @@ async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hard_on", [True, False])
+@pytest.mark.parametrize(
+    "hard_on, next_manager",
+    [(True, ""), (True, "running"), (False, ""), (False, "running")],
+    ids=["hard-gone", "hard-logged-back-in", "off-gone", "off-logged-back-in"],
+)
 async def test_a_client_retry_after_a_refused_scope_obeys_hard_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_on: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_on: bool, next_manager: str
 ) -> None:
     from kiro_crew import sandbox_cgroup
     from kiro_crew.acp import user_manager_exit
@@ -453,13 +457,17 @@ async def test_a_client_retry_after_a_refused_scope_obeys_hard_mode(
     client = AcpClient(work_dir=tmp_path)
     seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
     _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
-    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "")
+    # The first start dies while the manager is gone; after that, the next one runs.
+    words = iter(["", next_manager])
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: next(words, next_manager))
     monkeypatch.setattr(sandbox_cgroup, "expire_cgroup_scope_probe", lambda: None)
-    monkeypatch.setattr(
-        user_manager_exit,
-        "hard_mode_refusal_now",
-        lambda: "hard_limits: no cgroup scope" if hard_on else None,
-    )
+    from kiro_crew.shared_crew import containment
+
+    monkeypatch.setattr(containment, "hard_limits_on", lambda: hard_on)
+    from kiro_crew import sandbox
+
+    # A manager that is back can make a scope: only a no-retry rule refuses then.
+    monkeypatch.setattr(sandbox, "_probe_cgroup_scope", lambda: (next_manager == "running", ""))
 
     if hard_on:
         with pytest.raises(ContainmentUnavailable):

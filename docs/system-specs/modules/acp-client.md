@@ -7927,8 +7927,14 @@ writes anything to the agent's stdin:
   scoped, and with no manager it goes unscoped, the probe's existing fallback
   with its SECURITY log line. `AcpClient.ensure_ready` already retries a start
   once. When the first attempt's death is marked `scope_start_refused`, it awaits
-  `settle` before that retry. Pinned by `test/test_acp_user_manager_exit.py` and
-  `test/test_acp_client_scope_admission.py`.
+  `settle` before that retry. With Shared Crew's `dashboard.shared_crew.hard_limits`
+  on (read fresh by `shared_crew.containment.hard_limits_on`; an unreadable config
+  counts as on), `settle` raises `ContainmentUnavailable` before it waits, so hard
+  mode never retries a refused start: the next manager may lack the Crew and
+  per-person slice limits, and nothing re-applies them. `launch.launch` also refuses
+  an argv that `cgroup_scope_argv` returned without a scope in hard mode, before any
+  process exists, for every start. Pinned by `test/test_acp_user_manager_exit.py`,
+  `test/test_acp_client_scope_admission.py` and `test/test_acp_launch_goldens.py`.
 
 `AcpClient` runs the same stage on its own spawn path. `_spawn` names the scope
 `kirocrew-cl-<process instance>.scope` (`scope_unit_name` and `name_scope_unit`
