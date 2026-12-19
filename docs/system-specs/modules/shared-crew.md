@@ -1077,7 +1077,10 @@ built as an argument list from validated parts), `local_url` and `invites`
 first-share acknowledgement (409 `first_share_ack_required`; one acknowledgement covers
 both transports, and an SSM invite counts as access for it), and is limited to 64
 (409 `ssm_invite_limit`). `DELETE .../ssm/invites/{id}` revokes. Create and revoke
-write one SEL `shared_crew.ssm_invite.<op>` record.
+write one SEL `shared_crew.ssm_invite.<op>` record. `local_url` and the invite `url`
+name `http://127.0.0.1:<port>/` (`ssm.local_url`), the one loopback address the
+Session Manager plugin's forward listens on; the listener still serves both SSM
+origins, so a `localhost` link already sent keeps working.
 
 **UI.** SSM is a tab of the one Invite dialog, beside Tailscale, and the tabs appear
 only when both transports are on (`InviteDialog`). The tab is a status line (the

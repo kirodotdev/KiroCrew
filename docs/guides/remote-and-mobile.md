@@ -1213,7 +1213,7 @@ aws ssm start-session --target <node-id> \
   --parameters localPortNumber=5477
 ```
 
-and then open `http://localhost:5477/?ssm_invite=<invite>`. The browser keeps the
+and then open `http://127.0.0.1:5477/?ssm_invite=<invite>`. The browser keeps the
 invite in an `HttpOnly` cookie and drops it from the address.
 
 #### The Session document
