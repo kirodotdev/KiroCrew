@@ -132,5 +132,7 @@ class LLMJudge:
                 raise ValueError("score outside 1-5")
             return JudgeVerdict(score=score, reason=reason)
         except (ValueError, KeyError, TypeError, OverflowError):
-            logger.warning("Judge returned unparseable response: %s", raw[:200])
+            # The reply itself stays out of the log: it can hold scenario text, and
+            # the caller redacts only the verdict's reason.
+            logger.warning("Judge returned an unparseable response (%d chars)", len(raw))
             return JudgeVerdict(score=0, reason=f"parse_error: {raw[:100]}")
