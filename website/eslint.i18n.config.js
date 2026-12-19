@@ -497,6 +497,14 @@ export default [
               // surrounding sentence (`Enter <name> here`), which the anchors reject.
               String.raw`^<[a-z]+>$`,
 
+              // The unclosed opener of an agent protocol tag, passed to
+              // `strayTagRanges` (components/markdown/strayTags.ts) as its fast-path
+              // marker so the stray-tag strip can skip text without one. It is markup
+              // matched against model output, never rendered: translating it would
+              // stop the strip from finding the tag. EXACT names only, so a string
+              // that merely opens with an angle bracket is still reported.
+              String.raw`^<(?:mcwidget|tool_use)$`,
+
               // Exact capability-retention wire sentinel, never input copy.
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,

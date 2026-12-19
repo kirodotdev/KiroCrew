@@ -13,7 +13,7 @@ import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } fro
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
 import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
-import MarkdownOutlineRail from './MarkdownToc'
+import { MarkdownPanelOutline } from './MarkdownEditOutline'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { useDiffSplit } from '../hooks/useDiffSplit'
 import { countLines } from './FileChangeChips'
@@ -902,6 +902,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    * commit that attaches the handle. A ref attaches without a render and
    * would strand the jump. `setRevealEditor` is a stable callback ref. */
   const [revealEditor, setRevealEditor] = useState<PierreEditorHandle | null>(null)
+  // Where the Edit outline's section bar renders: right before each scroll box,
+  // so it comes before the editor in the focus order as well as on screen.
+  const [sideBarSlot, setSideBarSlot] = useState<HTMLElement | null>(null)
+  const [fullscreenBarSlot, setFullscreenBarSlot] = useState<HTMLElement | null>(null)
   const lastRevealNonce = useRef<number | null>(null)
   // The host passes an inline arrow, so `onRevealConsumed` is a new function on
   // every one of its renders. Reading it through a latest-value ref keeps the
@@ -1479,8 +1483,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           {/* In markdown preview the scroll box runs flush to the panel's right
               border so the outline rail sits on that edge; pr-6 keeps the text
               clear of the ticks. A Tab stop of its own: a click in the text focuses it, so the scroll keys move it. */}
+          <div ref={setSideBarSlot} className="contents" />
           {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop is how the scroll keys reach the file under a focusable ancestor. */}
-          <div ref={sidePanelScrollRef} tabIndex={0} role="region" aria-label={fileName} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto focus-visible:outline-offset-[-2px] ${isMarkdown && !editing ? 'pr-6' : ''}`}>
+          <div ref={sidePanelScrollRef} tabIndex={0} role="region" aria-label={fileName} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto focus-visible:outline-offset-[-2px] ${isMarkdown && !(editing && diffMode) ? 'pr-6' : ''}`}>
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (
@@ -1495,7 +1500,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {viewBuilt && isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
+          {viewBuilt && <MarkdownPanelOutline isMarkdown={isMarkdown} editing={editing} diffMode={diffMode} containerRef={sidePanelScrollRef} content={content} editor={revealEditor} barSlot={sideBarSlot} />}
         </div>}
         {/* The rail is a flex SIBLING only while the panel is wide enough to
             seat both. Below `RAIL_SPLIT_MIN_W` a 240-300px rail would leave the
@@ -1578,9 +1583,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         {isMarkdown && !editing && onSubmitComments && hint.show && <div className="px-16"><CommentHint image={hint.image} isNew={hint.isNew} onDismiss={hint.dismiss} /></div>}
         {lastCopy && <div className="px-4 sm:px-16"><MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} /></div>}
         {/* Body */}
-        <div data-mc-mdpanel className="relative flex-1 overflow-hidden min-h-0">
+        <div data-mc-mdpanel className="relative flex-1 overflow-hidden min-h-0 flex flex-col">
           {findBar}
-          <div ref={fullscreenBodyRef} className="h-full overflow-auto px-16 py-4">
+          <div ref={setFullscreenBarSlot} className="contents" />
+          <div ref={fullscreenBodyRef} className="flex-1 min-h-0 overflow-auto px-16 py-4">
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (
@@ -1592,7 +1598,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
+          <MarkdownPanelOutline isMarkdown={isMarkdown} editing={editing} diffMode={diffMode} containerRef={fullscreenBodyRef} content={content} editor={revealEditor} barSlot={fullscreenBarSlot} />
         </div>
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}
