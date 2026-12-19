@@ -735,6 +735,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.shared_crew.identity", "_derive_actor"),
         ("kiro_crew.turn_timing", "begin"),
         ("kiro_crew.turn_timing", "emit"),
+        ("kiro_crew.turn_timing", "fabric_mark"),
+        ("kiro_crew.turn_timing", "fabric_phase"),
         ("kiro_crew.turn_timing", "gate_acquired"),
         ("kiro_crew.turn_timing", "lap"),
         ("kiro_crew.turn_timing", "lap_start"),
