@@ -102,6 +102,8 @@ async def api_log_level(request: web.Request) -> web.Response:
 
     Also persists the new level to config so it survives restarts, so a dashboard
     session that is neither the owner nor an admitted teammate is refused first.
+    While ``config.local.json`` sets ``agent.log_level`` a change is refused with
+    ``409 config_overlay_owned``: neither the level nor the config moves.
     """
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
@@ -124,8 +126,24 @@ async def api_log_level(request: web.Request) -> web.Response:
             {"error": "level must be a string", "code": "invalid_field_type"}, status=400
         )
     level_name = level_name.upper()
-    if not apply_log_level(level_name, source="dashboard"):
+    if level_name not in _LOG_LEVELS:
         return web.json_response({"error": f"invalid level: {level_name}"}, status=400)
+    # 409, nothing written and the level left as it is, while config.local.json sets
+    # the key: it merges over config.json, so the next start would run the overlay's
+    # level (the Settings save's answer, ``core_config_patch``).
+    from kiro_crew.config.loader import overlay_pins
+
+    if await asyncio.to_thread(overlay_pins, "agent", "log_level"):
+        return web.json_response(
+            {
+                "error": "agent.log_level is set in config.local.json, which overrides "
+                "this setting. Change or remove it there.",
+                "code": "config_overlay_owned",
+                "overlay_override": True,
+            },
+            status=409,
+        )
+    apply_log_level(level_name, source="dashboard")
 
     # Persist to config so the level survives restarts: a DELTA read-modify-
     # write of the one key this endpoint owns, inside a single sidecar-flock
