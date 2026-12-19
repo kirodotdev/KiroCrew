@@ -123,6 +123,7 @@ from .argv_floor_ssh import (
     _ssh_floor_unmasked_text,
     _unmask_separators,
 )
+from .argv_floor_ssh_assign import _LINE_ASSIGNMENT_RE, _VAR_REFERENCE_RE
 from .argv_floor_tar import (
     _GLOB_WORDS,
     _RAW_COMMAND,
@@ -1243,8 +1244,54 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         (i, s, cased_frames[i] if len(cased_frames) == len(payload_frames) else None)
         for i, (s, _) in enumerate(payload_frames)
     ]
+    # A payload frame with no git/tar word is skipped by the read below, so it does
+    # not count when the walks are paired. Lowering alone can add one: in
+    # ``bash x.sh; git -C $D log`` the lowered ``-c`` reads as ``bash``'s own flag.
+    # The rest pair by index only when each written frame's words, lowered and with
+    # each ``$name`` the line assigns once replaced by its value as the lowered
+    # pass does, equal its lowered frame's words; any other line takes the replay.
+    runnable_paired = False
+    if typed and len(cased_frames) != len(payload_frames):
+        runnable = [
+            i
+            for i, (s, _) in enumerate(payload_frames)
+            if not i or not _frame_cannot_run_git_tar(s)
+        ]
+        cased_runnable = [
+            (s, words)
+            for i, (s, words) in enumerate(cased_walk)
+            if not i or not _frame_cannot_run_git_tar(s.lower())
+        ]
+        assigned = [(m.group(1), m.group(3)) for m in _LINE_ASSIGNMENT_RE.finditer(text_lower)]
+        assigned_values = dict(assigned) if len({n for n, _ in assigned}) == len(assigned) else {}
+
+        def _resolved(word: str) -> str:
+            return _VAR_REFERENCE_RE.sub(
+                lambda m: assigned_values.get(m.group(1) or m.group(2), m.group(0)), word.lower()
+            )
+
+        def _agrees(written: str, lowered: str, top: bool) -> bool:
+            # The read takes a disagreeing word lowered, so in the top frame, which
+            # pairs with the top frame alone, a ``$`` word that is no option may differ.
+            return _resolved(written) == lowered or (
+                top and "$" in written and "$" in lowered and not lowered.startswith("-")
+            )
+
+        runnable_paired = len(cased_runnable) == len(runnable) and all(
+            len(words) == len(payload_frames[i][1])
+            and all(_agrees(w, lw, not i) for w, lw in zip(words, payload_frames[i][1]))
+            for i, (_, words) in zip(runnable, cased_runnable)
+        )
+        if runnable_paired:
+            reads = [(i, payload_frames[i][0], c) for i, (c, _) in zip(runnable, cased_runnable)]
     replay_left: int | None = None
-    if typed and raw is not None and raw != raw.lower() and len(cased_frames) != len(reads):
+    if (
+        typed
+        and raw is not None
+        and raw != raw.lower()
+        and len(cased_frames) != len(payload_frames)
+        and not runnable_paired
+    ):
         replay_left = _GIT_TAR_REPLAY_WORK_CAP
         # The top frame pairs by index when its words agree once lowered: its
         # source text can differ only through the pre-walk's lowercase-only
