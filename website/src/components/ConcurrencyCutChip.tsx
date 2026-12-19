@@ -240,15 +240,20 @@ export default function ConcurrencyCutChip({ crowded = false }: { crowded?: bool
             />
           </span>
           {/* The narrow forms are drawn for the eye; the sentence stays for
-              assistive technology. */}
+              assistive technology, on the chip itself, so the gauge-only form
+              keeps no empty flex item (and its gap) beside the gauge. The
+              short span shows between `cap` and `short`, so `short` must
+              stay the wider breakpoint of the two. */}
           {shortCap && (
-            <span className={`whitespace-nowrap ${tier.short}`} data-chip-part="short">
-              <span aria-hidden>
-                <span className={`font-medium ${tier.lead}`} data-chip-part="short-lead">{lead} </span>
-                <span className={`font-medium ${tier.cap}`} data-chip-part="short-cap">{shortCap}</span>
+            <>
+              <span className={`whitespace-nowrap ${tier.cap} ${tier.short}`} data-chip-part="short">
+                <span aria-hidden>
+                  <span className={`font-medium ${tier.lead}`} data-chip-part="short-lead">{lead} </span>
+                  <span className={`font-medium ${tier.cap}`} data-chip-part="short-cap">{shortCap}</span>
+                </span>
               </span>
-              <span className="sr-only">{label}</span>
-            </span>
+              <span className={`sr-only ${tier.short}`} data-chip-part="short-label">{label}</span>
+            </>
           )}
           {/* The hint as a description for touch, keyboard and AT readers, who
               never see a hover title; the label stays the link's name. */}
