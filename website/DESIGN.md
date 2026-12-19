@@ -93,7 +93,7 @@ Source: the file named beside each value below; spacing and breakpoints are in `
 | Sessions sidebar card | 260px | Same card recipe as the rail |
 | Session row | `pl-3.5 pr-3 py-2`, `rounded-md` | 13/20 title, 11/16 status line |
 | Composer | `rounded-2xl` (16px), 23px when one row | Context shelf (agent, project, model chips) sits under it |
-| Chat column | 800px messages, 816px composer | Content width "Compact" (default), `CONTENT_WIDTH` in `pages/chat/ChatSettings.tsx`; Comfortable is 84% / 85%, Full 92% / 93% |
+| Chat column | 800px messages, 816px composer | Content width "Compact" (default) at the default 14px message size, `CONTENT_WIDTH` in `pages/chat/ChatSettings.tsx`; Compact scales with the message size, and the phone layout fills the pane (`chatColumnWidth` in `pages/chat/contentWidth.ts`); Comfortable is 84% / 85%, Full 92% / 93% |
 | Sessions header | 40px high plus a 2px top margin, `px-2` | `LIST_HEADER_CLS` in `components/listShell.ts` |
 | Folder row | `px-3.5 py-1.5`, `gap-2`, 14px glyph, `text-sm text-muted`, 11px count | `pages/chat-sidebar/folderBlocks.tsx` |
 | Follow-up chip | `px-3 py-1.5`, 1px border, 8px radius | `components/FollowUpBar.tsx` |
@@ -135,7 +135,7 @@ Source: `src/styles/design-tokens.css` (`--radius-*`), `src/tailwind-theme.css` 
 
 ## Components
 
-The shared components live in `src/components/ui.tsx`. Apps import the same set through `src/kirocrew-ui/index.ts` (`@kirocrew/app-sdk/ui`). Rules for using them: [frontend-conventions § Shared components](docs/frontend-conventions.md#shared-components).
+The shared components live in `src/components/ui.tsx`. Apps import a subset of them through `@kirocrew/app-sdk/ui`; its export list is `src/kirocrew-ui/index.ts`. Rules for using them: [frontend-conventions § Shared components](docs/frontend-conventions.md#shared-components).
 
 - **Buttons:** `<Btn>` (default, `primary`, `danger`), `<SendBtn>`, `<IconButton>` / `<IconButtonGroup>`.
 - **Cards and headers:** `<Card>`, `<CardTitle>`, `<StatCard>`, `<PageHeader>`, `<PanelSectionHeader>`, `<EmptyState>`.
