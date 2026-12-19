@@ -338,6 +338,7 @@ class TestRewindSlot:
             expected_disk_older_count,
             expected_slot_name,
             takeover_basis=None,
+            expected_rotation_generation=None,
         ):
             # Emulate the real save's post-write bookkeeping on the live slot.
             assert expected_slot_name == "src", "the write must carry the slot's map key"
@@ -399,6 +400,7 @@ class TestRewindSlot:
             expected_disk_older_count,
             expected_slot_name,
             takeover_basis=None,
+            expected_rotation_generation=None,
         ):
             seen["boundary"] = expected_disk_older_count
             seen["slot_name"] = expected_slot_name
@@ -868,6 +870,7 @@ class TestRewindSlot:
         state = _make_state(tmp_path)
         slot = _populate_slot(state)
         state.sessions._session_map.get = MagicMock(return_value="")
+        state.sessions._session_map.pointer_snapshot = MagicMock(return_value=None)  # no sid
 
         def _fail_save(*_args, **_kwargs):
             raise OSError("disk full")
@@ -913,6 +916,7 @@ class TestRewindSlot:
         state = _make_state(tmp_path)
         slot = _populate_slot(state)
         state.sessions._session_map.get = MagicMock(return_value="")
+        state.sessions._session_map.pointer_snapshot = MagicMock(return_value=None)  # no sid
         dispatched: list[object] = []
 
         def _records_dispatch(*_args, **_kwargs):

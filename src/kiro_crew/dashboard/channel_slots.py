@@ -726,7 +726,7 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     slot.messages.clear()
     slot._pending.clear()
     older_cut = max(0, len(messages) - _RESTORE_WINDOW)
-    slot._disk_older_count = older_cut
+    slot._disk_older_count, slot._disk_older_rotated_rows = older_cut, 0
     # Durable-only view of the same prefix (transient-role lines excluded),
     # recomputed from the transcript on every rebuild — the base absolute
     # message positions are built over. ``islice`` avoids copying the whole

@@ -8,6 +8,7 @@ generic ChannelLink mirror map) for bidirectional sync.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os  # noqa: F401
 import threading
@@ -1137,6 +1138,36 @@ class SessionMap:
             return False, current_sid if isinstance(current_sid, str) else ""
         self._remove_entry(key, reason=UNBIND_REASON_ENTRY_DELETED)
         return True, expected_sid
+
+    def pointer_snapshot(self, key: str) -> dict | None:
+        """Copy *key*'s resume pointer for :meth:`restore_cleared_sid`, or None."""
+        entry = self._data.get(canonical_key(key))
+        if not entry or not (entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None):
+            return None
+        fields = ("sid", "discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD)
+        return copy.deepcopy({field: entry[field] for field in fields if field in entry})
+
+    @_guarded
+    def restore_cleared_sid(self, key: str, snapshot: dict) -> bool:
+        """Put back a pointer :func:`_stash_and_clear_sid` dropped, if nothing replaced it.
+
+        For a caller whose discard turned out to have no successor (an edit whose
+        save was refused after the native conversation was torn down). Writes only
+        while the entry still holds exactly that clear -- no ``sid``, no fork, and
+        ``discarded_sid`` naming the snapshot's -- so a sid a later start mapped is
+        never overwritten. Returns whether it was restored; the caller flushes.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not entry or entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None:
+            return False
+        if snapshot.get("sid") and entry.get("discarded_sid") != snapshot["sid"]:
+            return False
+        for field in ("discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD):
+            entry.pop(field, None)
+        entry.update(copy.deepcopy(snapshot))
+        entry.setdefault("sid", "")
+        self._save()
+        return True
 
     @_guarded
     def delete(self, key: str, *, reason: str = UNBIND_REASON_ENTRY_DELETED) -> None:

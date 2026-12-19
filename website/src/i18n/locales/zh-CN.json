@@ -819,6 +819,7 @@
         "message_label": "给 {{name}} 发消息",
         "edit_cancel": "取消",
         "edit_mode": "编辑中 — 发送以替换原消息，或取消",
+        "edit_unavailable": "此聊天不支持编辑。请把修改作为新消息发送。",
         "load_earlier": "加载更早的消息",
         "scroll_bottom": "滚动到最新",
         "send": "发送",

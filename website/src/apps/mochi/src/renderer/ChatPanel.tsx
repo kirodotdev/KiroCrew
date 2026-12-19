@@ -276,6 +276,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   }, []) // mount once — uses refs for latest state
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // An edit sent to the gateway that has not been answered yet.
+  const editPendingRef = useRef(false)
+  // The same, for rendering: Cancel is hidden while the edit is pending.
+  const [editPending, setEditPending] = useState(false)
   // Enter sends here, so the guard has to own the key: it also covers WebKit, where
   // the keydown committing an IME candidate reports the native flag as false.
   const ime = useImeGuard()
@@ -758,6 +762,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   const handleSend = async () => {
     const typed = input.trim()
     if (!typed && !screenshot && attachments.length === 0) return
+    // An edit keeps its draft in the composer until the gateway answers, so a
+    // second press there would send the same edit twice.
+    if (editPendingRef.current) return
     // Clear any prior refusal banner on EVERY send attempt, not just the plain
     // `sendText` path: the edit-resend and slash-command branches below return
     // without touching it, so a red ErrorNotice from an earlier refused send
@@ -765,8 +772,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
     setSendError('')
     // Attachment references are appended HERE, not kept in the composer.
     const text = composeMessage(input, attachments)
-    setInput('')
-    setAttachments([])
     // Re-measure rather than only clearing the inline height: an explicit height
     // set while the box was multi-line otherwise survived the clear, so the box
     // stayed tall after sending.
@@ -775,66 +780,82 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
     // Edit-resend: if we have a pending edit timestamp, use the edit-resend API
     if (editingTs && !text.startsWith('/')) {
       const editTsStr = editingTs
-      setEditingTs(null)
       setIsWaiting(true)
-      // Remove messages from the edited point onward in local state. This is
-      // display-only until the next mount re-reads the gateway, which rebuilds
-      // the authoritative transcript either way — so a refusal does NOT restore
-      // the slice: a fallback send that was actually delivered (an `unknown`
-      // transport outcome) must keep its post-send state, and re-adding the
-      // edited-from rows there would duplicate a turn the gateway already ran
-      // (GPT F3). The composer draft, which the gateway never saw on a definite
-      // refusal, is the only thing worth handing back.
+      // Nothing changes on screen until the gateway answers: the transcript,
+      // the edit mode and the draft stay as they are, and no other message
+      // can be picked meanwhile. A refusal leaves edit mode with the draft
+      // kept. Once taken, the rows shown at submit time are cut (a reply that
+      // already streamed in is kept) and the composer is cleared of what was
+      // sent, leaving anything the user typed meanwhile.
       const editTsNum = parseInt(editTsStr)
-      setMessages(prev => {
-        const idx = prev.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
-        return idx >= 0 ? prev.slice(0, idx) : prev
-      })
-      setAllHistory(prev => {
-        const idx = prev.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
-        return idx >= 0 ? prev.slice(0, idx) : prev
-      })
-      setTimeout(() => {
-        scrollerRef.current?.scrollTo({ top: scrollerRef.current!.scrollHeight, behavior: 'smooth' })
-      }, 50)
-      wasNearBottomRef.current = true
-      const result = await api?.editResend?.(text, editTsStr)
-      if (!result?.ok) {
+      const cutFrom = (rows: ChatMessage[]) => {
+        const idx = rows.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
+        return idx >= 0 ? rows.slice(idx).map(m => m.id) : []
+      }
+      const cut = new Set([...cutFrom(messages), ...cutFrom(allHistory)])
+      const sentInput = input
+      const sentAttachments = attachments
+      const clearSent = () => {
+        setInput(prev => (prev === sentInput ? '' : prev))
+        // By entry: a file added while the edit was pending stays for the next send.
+        setAttachments(prev => prev.filter(a => !sentAttachments.includes(a)))
+        setEditingTs(prev => (prev === editTsStr ? null : prev))
+      }
+      editPendingRef.current = true
+      setEditPending(true)
+      try {
+        const result = await api?.editResend?.(text, editTsStr)
+        if (result?.ok) {
+          clearSent()
+          setMessages(prev => prev.filter(m => !cut.has(m.id)))
+          setAllHistory(prev => prev.filter(m => !cut.has(m.id)))
+          setTimeout(() => {
+            scrollerRef.current?.scrollTo({ top: scrollerRef.current!.scrollHeight, behavior: 'smooth' })
+          }, 50)
+          wasNearBottomRef.current = true
+          return
+        }
+        if (result?.refused) {
+          // The gateway refused the edit and ran nothing: a plain send would
+          // run a turn the user did not ask for. A rotated chat refuses every
+          // edit, so the draft stays as a plain message to send; a busy one
+          // keeps the edit to retry once its reply ends.
+          setIsWaiting(false)
+          setTurnActive(false)
+          if (result.code === 'rewind_rotated_chat') {
+            setEditingTs(null)
+            setSendError(i18nT('apps.mochi.chat.edit_unavailable'))
+          } else {
+            setSendError(i18nT('pages.chatPage.send_failed_with_error', { error: result.message || '' }))
+          }
+          return
+        }
         // Fallback: send as a normal message. `sendMessage` echoes the turn
         // itself (and retracts that echo on a definite refusal), so nothing is
-        // added locally here. A definite refusal REJECTS this call (a
-        // rebound/busy slot, a 403); the composer was already cleared above, so
-        // without a catch the typed text is lost and the spinner sticks. Mirror
-        // `sendText`'s recovery: hand the draft back and show the gateway reason.
-        // A transport failure (fetch rejected) also lands here, but there the
-        // draft is deliberately NOT restored (see the catch) — the send may have
-        // run, and re-filling the composer would invite a double-executed turn.
-        setIsWaiting(true)
+        // added locally here. A definite refusal (a rebound/busy slot, a 403)
+        // ran nothing, so the composer keeps the edit and the reason shows. A
+        // transport failure may have run the turn, so the composer is cleared
+        // as on success: re-filling it would invite a double-executed turn.
         try {
           await api?.sendMessage?.(text, screenshot || undefined)
+          clearSent()
         } catch (err) {
           setIsWaiting(false)
           setTurnActive(false)
-          // Restore the draft ONLY for a DEFINITE refusal (nothing was sent):
           // `isDefiniteRefusal` is true for ANY `SendRefusedError`/tagged slot
           // refusal — including a non-2xx whose body is not JSON (an aiohttp 500
-          // or proxy 502 page), where the reason is `undefined`. The earlier
-          // `slotRefusalReason(err) !== undefined` test wrongly dropped the
-          // draft on exactly that ordinary failure (a reason-less definite
-          // refusal) because it cannot tell a reason-less refusal from a
-          // transport error. A transport rejection is NOT a definite refusal:
-          // it keeps its optimistic echo (the text stays visible in the
-          // transcript), so re-filling the composer would invite a re-send that
-          // executes an already-run, side-effecting turn a SECOND time — leave
-          // it cleared there.
-          if (isDefiniteRefusal(err)) {
-            setInput((prev) => (prev ? prev : text))
-          }
+          // or proxy 502 page), where the reason is `undefined`.
+          if (!isDefiniteRefusal(err)) clearSent()
           setSendError(sendFailureMessage(err))
         }
+      } finally {
+        editPendingRef.current = false
+        setEditPending(false)
       }
       return
     }
+    setInput('')
+    setAttachments([])
     // Clear edit mode for slash commands
     setEditingTs(null)
 
@@ -1130,6 +1151,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
               animate={!msg.id.startsWith('hist-')}
               onApproval={handleApproval}
               onEdit={(content) => {
+                // The pending edit owns the composer until the gateway answers.
+                if (editPendingRef.current) return
                 api?.stopGeneration?.() // no-op when idle, avoids stale closure issue
                 setIsWaiting(false)
                 setTurnActive(false)
@@ -1366,14 +1389,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
           <span style={{ fontSize: 11, color: 'var(--accent)', fontWeight: 500, flex: 1 }}>
             {i18nT('apps.mochi.chat.edit_mode')}
           </span>
-          <button onClick={() => { setEditingTs(null); setInput('') }} style={{
+          {!editPending && <button onClick={() => { setEditingTs(null); setInput('') }} style={{
             background: 'none', border: 'none', color: 'var(--danger)',
             fontSize: 11, cursor: 'pointer', padding: '2px 6px', borderRadius: 4,
             fontWeight: 500, transition: 'opacity 0.15s',
           }}
             onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.7')}
             onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
-          >{i18nT('apps.mochi.chat.edit_cancel')}</button>
+          >{i18nT('apps.mochi.chat.edit_cancel')}</button>}
         </div>
       )}
 

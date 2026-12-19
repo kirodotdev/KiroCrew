@@ -901,6 +901,7 @@
         "message_label": "{{name}}에게 보낼 메시지",
         "edit_cancel": "취소",
         "edit_mode": "편집 중 — 보내서 바꾸거나 취소하세요",
+        "edit_unavailable": "이 채팅에서는 편집할 수 없습니다. 변경 내용을 새 메시지로 보내세요.",
         "load_earlier": "이전 메시지 불러오기",
         "scroll_bottom": "최신으로 이동",
         "send": "보내기",

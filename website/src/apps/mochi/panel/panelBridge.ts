@@ -1745,12 +1745,18 @@ export async function setModel(model: string): Promise<SetModelResult> {
  * Core's contract is {ts, content} — the message is addressed by its TIMESTAMP,
  * not an index, which is what the ported call site already passes. Returns the
  * `{ok}` shape that call site checks so a failure falls back to a plain send
- * instead of silently dropping the edit.
+ * instead of silently dropping the edit. A refusal that ran nothing comes back
+ * as `refused` with its code and the gateway's text, so the caller shows it
+ * instead of sending: a chat whose history was rotated refuses every edit
+ * (`rewind_rotated_chat`), and a busy, closing or paused chat refuses this one.
+ * Any failed answer that names a code is such a refusal (a 409, a save that
+ * failed with 503); only a failure without one falls back.
  */
+
 export async function editResend(
   text: string,
   ts: string,
-): Promise<{ ok: boolean; message?: string }> {
+): Promise<{ ok: boolean; refused?: boolean; code?: string; message?: string }> {
   try {
     const res = await fetch(`/api/chat/slots/${MOCHI_SLOT}/edit-resend`, {
       method: 'POST',
@@ -1758,6 +1764,17 @@ export async function editResend(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ts, content: text }),
     })
+    if (!res.ok) {
+      const body = await res.json().catch(() => null)
+      if (typeof body?.code === 'string' && body.code !== '') {
+        return {
+          ok: false,
+          refused: true,
+          code: body.code,
+          message: typeof body.error === 'string' ? body.error : '',
+        }
+      }
+    }
     return { ok: res.ok }
   } catch {
     return { ok: false }

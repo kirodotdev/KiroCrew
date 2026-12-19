@@ -945,6 +945,7 @@
         "message_label": "Message à {{name}}",
         "edit_cancel": "Annuler",
         "edit_mode": "Modification — envoyez pour remplacer, ou annulez",
+        "edit_unavailable": "La modification n'est pas disponible dans ce chat. Envoie ton changement comme nouveau message.",
         "load_earlier": "Charger les messages précédents",
         "scroll_bottom": "Aller au plus récent",
         "send": "Envoyer",

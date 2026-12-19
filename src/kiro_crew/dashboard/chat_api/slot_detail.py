@@ -671,7 +671,9 @@ def _bounded_slot_page(
     when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
         # Deterministic for this snapshot (both counters are slot state, not file
         # state), so retrying re-reads nothing new: hand over to the full reader.
         raise _DurablePrefixMismatch("raw and durable history prefix counters differ")

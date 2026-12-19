@@ -105,6 +105,120 @@ async def _delete_orphan_kiro_session(session_id: str) -> None:
             logger.debug("rewind: could not delete %s: %s", candidate, exc)
 
 
+def _rotated(conv_log, key: str) -> bool:
+    """Whether a rewind of this chat refuses because rotation archived some of its rows. BLOCKING.
+
+    A chat that rotated keeps its oldest rows in the archive, and slot detail
+    counts them in the positions a rewind is sent in. Neither an index nor a
+    ``ts`` places a row against the archive safely (rows can be redacted, and
+    stamps follow the clock that wrote them, not the row order), so every
+    rewind of a rotated chat refuses. Any error reading that state refuses
+    too: the guard fails closed, never a 500 and never a rewind it cannot
+    vouch for.
+    """
+    from kiro_crew.dashboard.archived_prefix import count
+
+    if conv_log is None:
+        return False
+    try:
+        return count(conv_log, key) != 0
+    except Exception:  # noqa: BLE001 - unreadable rotation state refuses the rewind
+        logger.warning("rewind: rotation state of %s unreadable", key, exc_info=True)
+        return True
+
+
+def _rotation_probe(conv_log, key: str) -> tuple[int | None, bool]:
+    """The transcript's ``rotation_generation``, read first, and :func:`_rotated`.
+
+    A truncating save that finds another generation refuses, so a rotation
+    that lands after this read cannot slip in under the cut. An unreadable
+    generation refuses like :func:`_rotated`.
+    """
+    if conv_log is None:
+        return None, False
+    try:
+        generation = conv_log.rotation_generation(key)
+    except Exception:  # noqa: BLE001 - unreadable rotation state refuses the rewind
+        logger.warning("rewind: rotation generation of %s unreadable", key, exc_info=True)
+        return None, True
+    return generation, _rotated(conv_log, key)
+
+
+def _rotated_since(conv_log, key: str, basis: int | None) -> bool:
+    """Whether *key*'s ``rotation_generation`` moved past *basis*; unreadable counts."""
+    if conv_log is None or basis is None:
+        return False
+    try:
+        return conv_log.rotation_generation(key) != basis
+    except Exception:  # noqa: BLE001 - unreadable rotation state refuses the rewind
+        logger.warning("rewind: rotation generation of %s unreadable", key, exc_info=True)
+        return True
+
+
+def _near_rotation(conv_log, key: str) -> bool:
+    """Whether *key*'s transcript is at or past half its rotation budget; unreadable counts.
+
+    shortcut: a size bound, not a guarantee -- one append larger than half the
+    budget could still rotate it; replace once the swap can be undone.
+    """
+    if conv_log is None:
+        return False
+    from kiro_crew import history
+
+    try:
+        size = conv_log._path(key).stat().st_size
+    except FileNotFoundError:
+        return False
+    except Exception:  # noqa: BLE001 - unreadable size refuses the swap
+        logger.warning("rewind: transcript size of %s unreadable", key, exc_info=True)
+        return True
+    return size * 2 >= history._SESSION_MAX_BYTES
+
+
+def _headerless(conv_log, key: str) -> bool:
+    """Whether *key*'s transcript file has no metadata line; an unreadable one counts.
+
+    No file yet is not headerless: nothing on disk can rotate, and the save
+    writes a new file with its metadata line.
+    """
+    if conv_log is None:
+        return False
+    try:
+        return conv_log._path(key).exists() and not conv_log.get_metadata(key)
+    except Exception:  # noqa: BLE001 - unreadable metadata refuses the swap
+        logger.warning("rewind: metadata of %s unreadable", key, exc_info=True)
+        return True
+
+
+def _save_refused_by_rotation(conv_log, key: str) -> bool:
+    """Whether a refused truncating save was the rotation guard's; unreadable counts."""
+    if _rotated(conv_log, key):
+        return True
+    try:
+        headerless = conv_log is not None and not conv_log.get_metadata(key)
+    except Exception:  # noqa: BLE001 - unreadable metadata refuses as rotated
+        return True
+    return headerless and _near_rotation(conv_log, key)
+
+
+def _slot_rebound_refusal() -> web.Response:
+    """The tab moved to another transcript after its rotation read: nothing is cut."""
+    return web.json_response(
+        {
+            "error": "the conversation changed while the edit was read; retry the edit",
+            "code": "rewind_slot_rebound",
+        },
+        status=409,
+    )
+
+
+def _rotated_chat_refusal(
+    error: str = "this chat moved its older messages to an archive, and editing "
+    "a message in it is not supported yet; fork the chat to edit it",
+) -> web.Response:
+    return web.json_response({"error": error, "code": "rewind_rotated_chat"}, status=409)
+
+
 def _native_fork_point(prefix: list[dict]) -> str:
     """The native message id the retained *prefix* ends on, or ``""``.
 
@@ -226,6 +340,25 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         keep_children = state.sessions is not None and await subagents_attached_async(
             state, slot, probed_session_key, "chat.rewind"
         )
+        # Also before the checks below: no await may sit between them and the
+        # dispatch reservation. Its answer is acted on only once they pass.
+        # The generation is read first: a rotation between the two reads then
+        # shows in one of them, and the truncating save refuses on a newer one.
+        rotation_key = slot_history_key(slot)
+        # A swap cannot be undone if the save then refuses. A file with no
+        # metadata line records no generation, so a rotation of it during the
+        # swap could not be seen: read that before anything else.
+        swap_headerless = keep_children and await asyncio.to_thread(
+            _headerless, state.conversation_log, rotation_key
+        )
+        rotation_basis, rotated = await asyncio.to_thread(
+            _rotation_probe, state.conversation_log, rotation_key
+        )
+        # A swap cannot be undone if the save then refuses, so the swap path
+        # refuses where a rotation could land during it.
+        near_rotation = keep_children and await asyncio.to_thread(
+            _near_rotation, state.conversation_log, rotation_key
+        )
         if slot.running:
             return web.json_response({"error": "slot is running"}, status=409)
         if slot.is_closing:
@@ -236,6 +369,21 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             # the slot live, so an aborted close re-admits the edit.
             return web.json_response(
                 {"error": "slot is closing", "code": "slot_closing"}, status=409
+            )
+        if state._slots.get(name) is not slot:
+            # Closed or replaced during the reads above.
+            return slot_not_found()
+        if rotated:
+            return _rotated_chat_refusal()
+        if swap_headerless:
+            return _rotated_chat_refusal(
+                "this chat can't be edited while its sub-agents are running; "
+                "fork the chat to edit it"
+            )
+        if near_rotation:
+            return _rotated_chat_refusal(
+                "this chat is too long to edit while its sub-agents are running; "
+                "fork the chat to edit it"
             )
         from kiro_crew import bot_pause, crew_pause
 
@@ -404,6 +552,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # commit re-checks this key so the edit can never land on state it
         # never read.
         expected_history_key = slot_history_key(slot)
+        if expected_history_key != rotation_key:
+            # Rebound after the rotation read: that answer is about another transcript.
+            return _slot_rebound_refusal()
         orphan_kiro_session_id = ""
         if state.sessions is not None:
             try:
@@ -470,6 +621,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # refuses a valid cursor (``since < base``) or repeats rows. The save has
         # no contract on this one, so it travels only to the commit.
         pre_await_disk_older_durable_count = slot._disk_older_durable_count
+        pre_await_disk_older_rotated_rows = slot._disk_older_rotated_rows
         # Row identities on the LIVE slot at the boundary. A workflow or cron
         # completion appends WITHOUT taking ``slot._lock`` (``workflow_inject``
         # calls ``append_and_surface`` straight on the event loop), so a
@@ -591,7 +743,36 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # True once the conversation was swapped on the live process, which has
         # then already started the fresh one: there is no cold start to fork.
         swapped = False
+        # The resume pointer the discard clears, and whether it did. A save that
+        # then refuses the edit puts it back: the kiro-cli session file is only
+        # deleted after the commit, so the next turn resumes the original
+        # conversation. A swap moved the live process on and has nothing to restore.
+        prior_pointer: dict | None = None
+        native_dropped = False
+
+        async def _restore_native_pointer() -> str:
+            """Restore the cleared resume pointer; answers the SEL ``native_cleared``."""
+            if not native_dropped or prior_pointer is None:
+                return "1"
+            try:
+                if not state.sessions._session_map.restore_cleared_sid(session_key, prior_pointer):
+                    return "1"
+                await state.sessions.aflush()
+            except Exception:
+                logger.warning(
+                    "rewind: failed to restore the resume sid for %s", session_key, exc_info=True
+                )
+                return "unknown"
+            return "restored"
+
         try:
+            # A rotation since the probe refuses here, before the teardown, so
+            # the refused edit leaves the native conversation resumable.
+            if await asyncio.to_thread(
+                _rotated_since, state.conversation_log, rotation_key, rotation_basis
+            ):
+                state.push_slots_update()
+                return _rotated_chat_refusal()
             if state.sessions is not None:
                 # Shielded and drained for the same reason the history save below
                 # is: ``discard_conversation`` pops the session and calls
@@ -642,6 +823,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                         teardown_reason="the edit could not reuse the chat's process",
                     )
 
+                prior_pointer = sessions._session_map.pointer_snapshot(session_key)
                 discard_task = asyncio.ensure_future(_drop_native_conversation())
                 try:
                     discarded = await asyncio.shield(discard_task)
@@ -781,9 +963,12 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                         },
                         status=503,
                     )
+                native_dropped = not swapped
 
             if request_app and state._slots.get(name) is not slot:
-                _sel_native_destroyed("commit_target_moved")
+                _sel_native_destroyed(
+                    "commit_target_moved", native_cleared=await _restore_native_pointer()
+                )
                 return slot_not_found()
 
             def _commit_live_state() -> None:
@@ -881,9 +1066,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # what makes the three agree. The durable position base moves with
                 # it, for the same reason and on the same rows -- leaving it
                 # advanced would count a row as having left the front while it is
-                # back in the window. Both are no-ops when nothing trimmed.
+                # back in the window, and the base's rotated part goes back
+                # with it. All three are no-ops when nothing trimmed.
                 slot._disk_older_count = pre_await_disk_older_count
                 slot._disk_older_durable_count = pre_await_disk_older_durable_count
+                slot._disk_older_rotated_rows = pre_await_disk_older_rotated_rows
                 # ``_disk_window_len`` is deliberately NOT corrected here, and the
                 # direction is the whole argument. The save stamps it absolutely, so a
                 # trim BEFORE the stamp has its decrement erased and a trim AFTER it
@@ -1039,6 +1226,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                             msgs_snapshot,
                             expected_history_key=expected_history_key,
                             expected_disk_older_count=pre_await_disk_older_count,
+                            expected_rotation_generation=rotation_basis,
                             expected_slot_name=name,
                             takeover_basis=takeover_basis,
                         )
@@ -1119,7 +1307,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                         raise
                     except Exception:
                         logger.warning("rewind: failed to persist truncated history", exc_info=True)
-                        _sel_native_destroyed("history_save_exception")
+                        # The save raised before it committed: the original
+                        # conversation is still the transcript's.
+                        _sel_native_destroyed(
+                            "history_save_exception", native_cleared=await _restore_native_pointer()
+                        )
                         state.push_slots_update()
                         return web.json_response(
                             {
@@ -1131,7 +1323,8 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             finally:
                 SlotRegistry.close_takeover_basis(state, takeover_basis)
             if request_app and state._slots.get(name) is not slot:
-                _sel_native_destroyed("commit_target_moved")
+                restored = await _restore_native_pointer() if not saved else "1"
+                _sel_native_destroyed("commit_target_moved", native_cleared=restored)
                 return slot_not_found()
             if not saved:
                 # The save's own guards refused the write (the session was
@@ -1143,8 +1336,17 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     "rewind: history save refused for %s (concurrent delete, rebind, or recreate)",
                     slot.key,
                 )
-                _sel_native_destroyed("history_save_refused")
+                # Nothing was written, so the original conversation is still the
+                # transcript's: point the next turn back at it.
+                _sel_native_destroyed(
+                    "history_save_refused", native_cleared=await _restore_native_pointer()
+                )
                 state.push_slots_update()
+                if await asyncio.to_thread(
+                    _save_refused_by_rotation, state.conversation_log, slot_history_key(slot)
+                ):
+                    # A rotation won the race with this rewind.
+                    return _rotated_chat_refusal()
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",

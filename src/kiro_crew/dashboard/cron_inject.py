@@ -1705,6 +1705,8 @@ def hydrate_slot_from_history(
     """
     if hidden[0]:
         slot._disk_older_count, slot._disk_older_durable_count = hidden
+        # Both counters now count from the live file, so no rotated part is left.
+        slot._disk_older_rotated_rows = 0
     # Only rows a reused slot held BEFORE this replay are skipped. Checking the
     # growing window would drop a replayed row that repeats an earlier one (a
     # second "yes"), and the next save would then write it ahead of the window.
