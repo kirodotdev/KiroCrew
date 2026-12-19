@@ -665,6 +665,127 @@ def _retry_within_root(func: Any, path: str, root: str, root_fd: int) -> None:
         os.close(fd)
 
 
+def _add_owner_rwx_at(dir_fd: int, name: str, seen: os.stat_result) -> None:
+    """OR ``S_IRWXU`` onto the directory *name* in *dir_fd*, never through a link.
+
+    *seen* is the entry's ``lstat``; the change lands only on that same inode.
+    Linux has no ``lchmod``, so the entry is opened ``O_PATH | O_NOFOLLOW`` (which
+    needs no permission on the entry itself) and changed through its
+    ``/proc/self/fd`` name, the way glibc's own ``fchmodat`` emulation does; a
+    platform with a no-follow ``chmod`` (macOS) uses that. Raises
+    :class:`OSError` when neither exists or the entry is not *seen*.
+    """
+    mode = stat.S_IMODE(seen.st_mode) | stat.S_IRWXU
+    o_path = getattr(os, "O_PATH", 0)
+    if IS_LINUX and o_path:
+        fd = os.open(name, o_path | os.O_NOFOLLOW, dir_fd=dir_fd)
+        try:
+            now = os.fstat(fd)
+            if not stat.S_ISDIR(now.st_mode) or (now.st_dev, now.st_ino) != (
+                seen.st_dev,
+                seen.st_ino,
+            ):
+                raise OSError(errno.ESTALE, "entry changed since it was read", name)
+            os.chmod(f"/proc/self/fd/{fd}", mode)
+        finally:
+            os.close(fd)
+        return
+    if os.chmod in os.supports_follow_symlinks and os.chmod in os.supports_dir_fd:
+        os.chmod(name, mode, dir_fd=dir_fd, follow_symlinks=False)
+        return
+    raise OSError(errno.ENOTSUP, "no way to change a mode without following a link", name)
+
+
+def _grant_owner_access_at(root_fd: int, root: str) -> list[str]:
+    """Give the owner ``rwx`` on every directory below *root_fd* it owns. POSIX only.
+
+    A directory a killed test left mode ``000`` cannot be listed, so ``rmtree``
+    cannot remove what it holds, nor the directory itself. This walk reaches each
+    directory from the one above by descriptor (``O_NOFOLLOW``, identity checked
+    against the listing's ``lstat``), adds ``S_IRWXU`` to one that lacks it and
+    whose owner is this process's effective user (:func:`_add_owner_rwx_at`), and
+    then descends. A link is never followed or changed, and nothing outside the
+    tree is reached. A descriptor is held only for each directory on the path
+    from the root to the one being read, so a directory with more subdirectories
+    than the descriptor limit is walked whole. Returns the paths, spelled under
+    *root*, of the directories it could not open; never raises.
+    """
+    uid = os.geteuid()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    stuck: list[str] = []
+    stack: list[tuple[int, str, list[str]]] = []
+
+    def _enter(fd: int, where: str) -> None:
+        try:
+            with os.scandir(fd) as listing:
+                names = [entry.name for entry in listing]
+        except OSError:
+            os.close(fd)
+            stuck.append(where)
+            return
+        stack.append((fd, where, names))
+
+    try:
+        first = os.open(os.curdir, flags, dir_fd=root_fd)
+    except OSError:
+        return [root]
+    try:
+        _enter(first, root)
+        while stack:
+            fd, where, names = stack[-1]
+            if not names:
+                stack.pop()
+                os.close(fd)
+                continue
+            name = names.pop()
+            path = os.path.join(where, name)
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                if info.st_mode & stat.S_IRWXU != stat.S_IRWXU and info.st_uid == uid:
+                    _add_owner_rwx_at(fd, name, info)
+                sub = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                stuck.append(path)
+                continue
+            opened = os.fstat(sub)
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                os.close(sub)
+                stuck.append(path)
+                continue
+            _enter(sub, path)
+    finally:
+        for fd, _where, _names in stack:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    return stuck
+
+
+def grant_owner_dir_access(path: str | os.PathLike) -> list[str]:
+    """Give the owner ``rwx`` on every directory below *path* it owns; the ones still shut.
+
+    For a sweep about to judge or delete a dead tree that holds a directory no one
+    can list (mode ``000``): see :func:`_grant_owner_access_at`. *path* itself is
+    opened ``O_NOFOLLOW`` and left as it is. Returns the directories that still
+    cannot be opened, *path* included when it cannot be; an empty list on Windows,
+    whose directory modes do not stop a listing. Never raises.
+    """
+    if not IS_POSIX:
+        return []
+    root = os.fspath(path)
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return [root]
+    try:
+        return _grant_owner_access_at(root_fd, root)
+    finally:
+        os.close(root_fd)
+
+
 def _open_root(root: str, expect: tuple[int, int] | None) -> tuple[int | None, bool]:
     """Open *root* for :func:`_retry_within_root`; ``(fd, refused)``. POSIX only.
 
@@ -703,7 +824,10 @@ def rmtree_force(
     every one of those failures, and the caller reports success over a tree that
     is still on disk — so the project name stays taken and the next create
     answers 409. On POSIX the same holds for a tree of read-only directories,
-    such as a Go module cache.
+    such as a Go module cache. A POSIX tree holding a directory no one can list
+    (mode ``000``) gets one more pass after the first: each directory below the
+    root that this user owns gets owner ``rwx`` (:func:`_grant_owner_access_at`,
+    by descriptor, never through a link), and the removal runs again.
 
     Entries that could not be removed are logged as ONE warning with their
     count and the first refusal (its class and error, where ``[WinError 32]``
@@ -748,23 +872,36 @@ def rmtree_force(
     # `onexc` replaced `onerror` in 3.12 and the old name warns; this project
     # still supports 3.9+, so pick by capability rather than by version number.
     kwarg = "onexc" if sys.version_info >= (3, 12) else "onerror"
+
+    def _attempt() -> bool:
+        try:
+            if kwarg == "onerror":  # pragma: no cover - exercised on Python < 3.12
+
+                def _legacy(func: Any, target: str, exc_info: Any) -> None:
+                    _hook(func, target, exc_info[1])
+
+                shutil.rmtree(root, onerror=_legacy)
+            else:
+                shutil.rmtree(root, onexc=_hook)  # type: ignore[call-arg]
+            return not os.path.lexists(root)
+        except FileNotFoundError:
+            # A missing ROOT is success. A nested entry can disappear during rmtree
+            # while the root survives, especially through the Python <3.12 onerror path.
+            return not os.path.lexists(root)
+        except OSError:
+            failed.append(root)
+            return False
+
     try:
-        if kwarg == "onerror":  # pragma: no cover - exercised on Python < 3.12
-
-            def _legacy(func: Any, target: str, exc_info: Any) -> None:
-                _hook(func, target, exc_info[1])
-
-            shutil.rmtree(root, onerror=_legacy)
-        else:
-            shutil.rmtree(root, onexc=_hook)  # type: ignore[call-arg]
-        gone = not os.path.lexists(root)
-    except FileNotFoundError:
-        # A missing ROOT is success. A nested entry can disappear during rmtree while
-        # the root survives, especially through the Python <3.12 onerror path.
-        gone = not os.path.lexists(root)
-    except OSError:
-        failed.append(root)
-        gone = False
+        gone = _attempt()
+        if not gone and failed and root_fd is not None:
+            # A directory no one can list (mode 000) stops rmtree at its door,
+            # and the hook retries only removals. Open the owner's own
+            # directories by descriptor, then run once more from scratch.
+            _grant_owner_access_at(root_fd, root)
+            failed.clear()
+            first_refusal.clear()
+            gone = _attempt()
     finally:
         if root_fd is not None:
             os.close(root_fd)
