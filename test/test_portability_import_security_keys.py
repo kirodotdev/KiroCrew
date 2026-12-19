@@ -564,3 +564,22 @@ def test_the_dashboard_shows_every_held_key():
     source = (tab / "PortabilityTab.tsx").read_text(encoding="utf-8")
     cap = int(re.search(r"KEPT_SECURITY_SETTINGS_CAP = (\d+)", source).group(1))
     assert cap >= len(holdback.HELD_KEYS)
+
+
+def test_a_key_the_overlay_repair_shows_again_is_judged_again(tmp_path):
+    """Keeping one ``agent`` key in a non-object overlay parent turns it into an
+    object, which shows the archive's base ``agent`` keys judged before it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"approval_mode": "interactive"}}))
+    archive = {
+        "config.json": {"agent": {"sandbox": "off"}},
+        "config.local.json": {"agent": "x"},
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    effective = _effective(mc)
+    assert effective["agent"].get("sandbox") != "off"
+    assert effective["agent"]["approval_mode"] == "interactive"
+    assert summary["security_settings_kept"] == ["agent.sandbox", "agent.approval_mode"]

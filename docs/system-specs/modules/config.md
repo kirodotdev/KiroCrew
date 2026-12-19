@@ -1996,7 +1996,8 @@ as this install's flag being on; a value never loosens itself. Permission skippi
 one setting under its three spellings (`dangerously_skip_permissions`,
 `dangerouslySkipPermissions`, `yolo`), judged as the loader reads them and named once.
 A kept value the archive leaves absent, or masks with a non-object parent, is written
-into the installed layer the loader reads last. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
+into the installed layer the loader reads last, and the keys are judged again after
+such a write, since it can show values the mask hid. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
 `config.local.json`, `config/resolution._deep_merge`) this mode installs against this
 install's effective value, and held in whichever installed file sets it; a same or
 tighter value applies. The import names the keys in `security_settings_kept` and one

@@ -17,7 +17,7 @@ where to set each one again.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew.change_card_catalog_kinds import _SETTING_ORDER
 from kiro_crew.config import loader_document
@@ -254,7 +254,26 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
             _set(winning, path, ours)
 
     held: list[str] = []
-    skip_held = False
+    # A write into the winning layer can turn a masked overlay parent into an object
+    # and show keys judged before it, so judge again until a pass holds nothing new.
+    # Each pass only writes this install's values, so the second one settles it.
+    for _ in range(3):
+        before = len(held)
+        _hold_pass(installed, ours_doc, effective, keep_ours, held)
+        if len(held) == before:
+            break
+    return [k for k in HELD_KEYS if k in held]
+
+
+def _hold_pass(
+    installed: dict[str, dict],
+    ours_doc: dict,
+    effective: Callable[[dict[str, dict]], dict],
+    keep_ours: Callable[[list[str], Any], None],
+    held: list[str],
+) -> None:
+    """One pass of :func:`hold_back` over :data:`HELD_KEYS`, appending new holds."""
+    skip_held = _SKIP_PERMISSION_SPELLINGS[0] in held
     for key in HELD_KEYS:
         path = key.split(".")
         if key in _SKIP_PERMISSION_SPELLINGS:
@@ -272,7 +291,6 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
             continue
         keep_ours(path, ours)
         held.append(key)
-    return [k for k in HELD_KEYS if k in held]
 
 
 #: The spellings the loader reads standing permission skipping under, most specific
