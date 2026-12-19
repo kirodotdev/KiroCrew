@@ -84,7 +84,6 @@
   "pages.chat.errorCard.session_start_repeat_hint",
   "pages.chat.filesHome.external_terminal_check_failed",
   "pages.chat.gatewayNotice.turn_timeout_native_pending",
-  "pages.chat.share.sites_unavailable",
   "pages.chat.sideChat.context_only_config_unavailable",
   "pages.chat.sideChat.context_only_tools_unavailable_backend",
   "pages.chat.sideChat.restore_failed_command",

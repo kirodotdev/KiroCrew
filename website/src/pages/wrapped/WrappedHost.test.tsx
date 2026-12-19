@@ -5,6 +5,7 @@ import { WrappedUsageCard } from './WrappedHost'
 import { LazyWrappedHost, WrappedBanner } from './WrappedBanner'
 import { openWrapped, type WrappedData } from './wrappedData'
 import { sendErrorToChat } from '../../utils/errorReport'
+import { i18nT } from '../../i18n/t'
 
 // html-to-image needs a canvas jsdom does not have; the export is stood in for.
 const toBlobMock = vi.fn(async () => new Blob(['png-bytes'], { type: 'image/png' }))
@@ -711,13 +712,30 @@ describe('Wrapped', () => {
     dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
     fireEvent.click(share)
 
-    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/Couldn't check which sites/)
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
     expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
     expect(share).toHaveAttribute('aria-expanded', 'false')
     // One more tap reads again and opens the menu.
     await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
     fireEvent.click(share)
     expect(await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)).toBeInTheDocument()
+  })
+
+  it('on one card, a failed site read at the tap opens the menu, says to close it first, then to press Share again', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    await screen.findByRole('dialog', { name: /2026/ })
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable'))
+    expect(screen.getByTestId('wrapped-share-menu')).toBeInTheDocument()
+    // Share closes the menu; the line then has no menu to name.
+    fireEvent.click(share)
+    expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
   })
 
   it('a site post on all 5 cards saves the same zip as Save all 5, never the row image', async () => {

@@ -106,9 +106,14 @@ export default function ShareMessageModal({ onClose, onCloseAutoFocus, messageTe
   const [sites, setSites] = useState<readonly ShareSite[] | null>(null)
   const siteShown = (site: IntentSite) => sites === null || sites.includes(site)
   const [sitesError, setSitesError] = useState<string | null>(null)
+  const [sitesRetrying, setSitesRetrying] = useState(false)
   const applySites = (read: { sites: ShareSite[]; failed: boolean }) => {
     setSites(read.sites)
     setSitesError(read.failed ? i18nT('pages.chat.share.sites_unavailable') : null)
+  }
+  const retrySites = async () => {
+    setSitesRetrying(true)
+    try { applySites(await readShareSites()) } finally { setSitesRetrying(false) }
   }
   useEffect(() => {
     let live = true
@@ -363,11 +368,17 @@ export default function ShareMessageModal({ onClose, onCloseAutoFocus, messageTe
                 testId="share-export-error"
               />
               {/* No hand-off either: the same unsaved edits are on screen. */}
+              {/* Block variant: the inline one draws no actions. */}
               <ErrorNotice
-                variant="inline"
                 message={sitesError}
                 onDismiss={() => setSitesError(null)}
                 testId="share-sites-error"
+                actions={
+                  <Btn busy={sitesRetrying} onClick={() => { void retrySites() }} data-testid="share-sites-retry">
+                    {sitesRetrying && <Loader2 size={14} className="animate-spin lucide-inline" />}
+                    {i18nT('pages.chat.thread.retry')}
+                  </Btn>
+                }
               />
 
               {shareEnabled && !exportError && (
