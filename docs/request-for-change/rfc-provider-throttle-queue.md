@@ -3,8 +3,8 @@ title: Provider throttle queue - queue and retry turns while the model provider 
 status: accepted
 author: pearcekieser
 created: 2026-11-03
-last-audited: 2026-11-05
-audited-at: 16ff876b5a
+last-audited: 2026-12-01
+audited-at: a9b3d785de
 doc-pr: null
 implementation-prs: [45234]
 tracking-issues: []
@@ -25,8 +25,9 @@ superseded-by: []
   keeps today's path (§4.4).
 - Extended on 2026-11-30 by the product owner with §4.6. Kiro's per-user
   request limit gets one account-wide gate of its own, with its own key. §4.6
-  departs from the 2026-11-05 narrowing in two ways. Its key is on by default,
-  and it holds every Kiro prompt, sub-agents and crons included. A maintainer
+  departs from the 2026-11-05 narrowing in one way: it holds every Kiro prompt,
+  sub-agents and crons included. Its key ships off by default, as asked at
+  review on 2026-12-16. A maintainer
   accepts §4.6 by approving this document's PR, and its merge records that
   acceptance. The review up to 2026-12-15 is on
   [#29430](https://github.com/kirodotdev/KiroCrew/pull/29430), which closed
@@ -36,7 +37,8 @@ superseded-by: []
 - Extends [rfc-overload-resilience.md](rfc-overload-resilience.md) §14.4 (the
   dependency coordinator) to dashboard chat turns. It does not edit that
   document.
-- Claims about the code were checked at `16ff876b5a` (main).
+- The v1 claims about the code were checked at `16ff876b5a` (main), and the
+  §4.6 claims at `a9b3d785de` (main) on 2026-12-01.
 
 ## 1. Problem
 
@@ -96,8 +98,9 @@ with the reason `USER_REQUEST_RATE_EXCEEDED` when one user sends requests too
 fast (`acp/user_rate_limit_errors.py`). That limit counts every model and every
 session of the user. On main, `AcpError.user_rate_limit` changes the card text
 and skips the model fallback. On Kiro CLI and KAS, a per-user frame also starts
-a pause of one minute, `USER_RATE_LIMIT_PAUSE_SECS`. During it the automatic
-chat title, the title refresh, tips and welcome suggestions send nothing
+a pause of one minute, `USER_RATE_LIMIT_PAUSE_SECS`
+(`acp/user_rate_limit_errors.py`). During it the automatic chat title, the
+title refresh, tips and welcome suggestions send nothing
 (`agent_sdk/user_rate_limit_pause.py`). That pause is the maintainer decision
 [2026-11-30-background-titles-tips-and-suggestions-pause-for-a-minute-after-kiros-per-user-rate-limit.md](../decisions/2026-11-30-background-titles-tips-and-suggestions-pause-for-a-minute-after-kiros-per-user-rate-limit.md).
 Every other prompt keeps sending into the limit. On 2026-11-19, on one host with
@@ -148,7 +151,7 @@ Every re-send spent the same allowance that the other sessions waited for.
   (§4.6).
 - Turning the queue on by default in v1. The default is revisited once the §9
   evidence exists (open question 3). The per-user gate of §4.6 has its own key,
-  which is on by default.
+  which also ships off by default.
 - Sharing the per-user gate between processes. A pod or a second gateway on the
   host has its own gate.
 - Changing provider credentials or regions.
@@ -467,7 +470,12 @@ counts every model and every session of the user, and Kiro publishes no number
 for it. A per-model scope cannot pace it, because each model opens its own
 cool-off and spends the same allowance. So this limit has one account-wide
 scope and a gate of its own, `RequestLimitGate` (`acp/request_limit_gate.py`).
-Its key is `agent.request_limit_gate`, and it is on by default.
+Its key is `agent.request_limit_gate`, and it ships off by default. The
+fake-backend run of §9 shows the gate removes the throttle failures, but every
+turn there took 147 s instead of 66 s, and the cool-down and cap numbers below
+are fixed guesses, because Kiro publishes no limit. The default turns on only
+after a live run on Kiro in which typed turns wait no longer than with the gate
+off and fewer turns end on the throttle row.
 
 1. Admission. Every Kiro `session/prompt` waits for the gate before it is
    written, on the shared handle (`AcpSessionHandle.prompt`) and on the direct
@@ -640,11 +648,12 @@ documented in `src/kiro_crew/docs/configuration.md`.
 | `agent.throttle_queue_give_up_secs` | `2700` | Longest wait for one turn. Then it ends on today's card with Resume. A lower whole-turn ceiling ends it sooner (§4.3 step 5). |
 | `agent.throttle_queue_ramp_ceiling` | `8` | Window at which the injected limit ends and a ramping scope with an empty queue opens again. |
 | `agent.throttle_queue_injected_starts_per_min` | `2` | Most injected chat turns per scope in any 60 s while the scope cools, probes or ramps below the ramp ceiling (§4.5). `0` turns the limit off. |
-| `agent.request_limit_gate` | `true` | Turns the per-user gate of §4.6 on. `false` sends every Kiro prompt at once, as on main. |
+| `agent.request_limit_gate` | `false` | Turns the per-user gate of §4.6 on. `false` sends every Kiro prompt at once, as on main. |
 | `agent.request_limit_wait_secs` | `900` | Longest time that a chat turn re-sends through the per-user gate before it ends on the throttle row with Resume. Clamped to 0..86400. |
 
 v1 ships `agent.throttle_queue_enabled` off. Its default is revisited once the
-§9 evidence is on the implementation PR (open question 3).
+§9 evidence is on the implementation PR (open question 3). `agent.request_limit_gate`
+also ships off; §4.6 names the live run that would justify turning it on.
 
 The AIMD steps are +1 for each accepted turn and x0.5 for each throttle. They
 are part of the algorithm and are not config keys (open question 1).
