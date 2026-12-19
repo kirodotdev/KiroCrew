@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useMemo, useRef, type ComponentType } from 'react'
-import { Check, Circle, Hourglass, LoaderCircle, Minus } from 'lucide-react'
+import { Check, ChevronRight, Circle, Hourglass, LoaderCircle, Minus } from 'lucide-react'
 import type { EnvironmentStart } from '../../components/sessionEnvironmentHooks'
 import { motion } from 'framer-motion'
 
@@ -489,12 +489,15 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
           <div className="inline-flex items-center" role="status">
             <Btn
               data-testid="chat-footer-awaiting-approval"
-              className="border-transparent px-1 py-0 font-mono"
+              className="px-1.5 py-0 font-mono"
               style={{ color: 'var(--warn)' }}
               onClick={(e) => focusApprovalCard(e.currentTarget)}
             >
+              {/* A visible border and a trailing chevron: the row reads as a press
+                  that goes to the card, not as a prompt that approves. */}
               {attentionGlyph('approval', 14)}
               {i18nT('pages.chat.chatFooter.waiting_for_approval')}
+              <ChevronRight size={14} aria-hidden="true" />
             </Btn>
           </div>
   ) : (
