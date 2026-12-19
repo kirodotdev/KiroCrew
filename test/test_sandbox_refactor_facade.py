@@ -302,7 +302,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.sandbox_unavailable": tuple("""
         _allow_no_isolation UNSANDBOXED_BY_OPERATOR UNSANDBOXED_BY_PLATFORM
-        _allow_unsandboxed_exec _unsandboxed_grant_source _unsandboxed_exec_key_declared
+        _allow_unsandboxed_exec _unsandboxed_grant_source _unsandboxed_exec_key_declared _unsandboxed_optout
         _SSH_VISIBLE_TIERS _ssh_dir_masked _tier_lists_ssh _forward_ssh_auth_sock
         _forward_for_effective_tier _forwards_without_consent ssh_auth_sock_consent_notice
         unsandboxed_exec_permitted_by _bundled_cli_invocation
