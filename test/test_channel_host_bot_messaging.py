@@ -1718,6 +1718,17 @@ class TestRoutes:
         assert not [t for t, _a in client.chat.calls if t == "post_as_person"]
 
     @pytest.mark.asyncio
+    async def test_a_member_change_stands_even_when_the_tool_refresh_fails(
+        self, client: Any
+    ) -> None:
+        # The add or removal is committed; a 500 would tell the caller it failed.
+        client.chat.refresh_fails = True
+        path = "/v1/crew/bot-messaging/conversations/launch/members"
+        assert (await client.put(f"{path}/momo")).status == 204
+        assert (await client.delete(f"{path}/momo")).status == 204
+        assert client.chat.refreshed == 2
+
+    @pytest.mark.asyncio
     async def test_a_made_channel_is_made_even_when_the_tool_refresh_fails(
         self, client: Any
     ) -> None:

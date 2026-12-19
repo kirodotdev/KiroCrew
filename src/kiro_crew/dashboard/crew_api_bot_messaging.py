@@ -372,8 +372,22 @@ async def _add_member(request: web.Request) -> web.Response:
     if who not in [m["id"] for m in row["members"]]:
         await _add(channel, who)
     # Every time, so a retry after a failed refresh repairs who holds the tools.
-    await _chat().refresh_members()
+    await _refresh_after_membership("add")
     return web.Response(status=204)
+
+
+async def _refresh_after_membership(change: str) -> None:
+    """Refresh who holds the tools after a committed membership *change*.
+
+    Committed: from here a failure must not read as "not made", as for a new
+    channel (``_create_channel``). It is logged; the next membership call repairs it.
+    """
+    try:
+        await _chat().refresh_members()
+    except Exception:  # noqa: BLE001 - the change stands; the next refresh repairs the tools
+        logger.warning(
+            "bot messaging: could not refresh members after a member %s", change, exc_info=True
+        )
 
 
 async def _remove_member(request: web.Request) -> web.Response:
@@ -384,7 +398,7 @@ async def _remove_member(request: web.Request) -> web.Response:
         if refused.status != 404:
             raise
     # The Bot's tools follow its channels: out of the last one, it holds them no more.
-    await _chat().refresh_members()
+    await _refresh_after_membership("remove")
     return web.Response(status=204)
 
 
