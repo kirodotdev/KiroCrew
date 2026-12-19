@@ -1,4 +1,4 @@
-"""Triggers match Chinese, Japanese and Thai text written without spaces.
+"""Triggers match Chinese, Japanese, Thai, Lao, Khmer and Burmese text written without spaces.
 
 Those scripts put no space between words, so a sentence is one run of characters,
 and a trigger word like ``周报`` has to be found inside that run for crew routing
@@ -18,6 +18,9 @@ from kiro_crew.trigger_match import rank_triggered, trigger_score, words_of
         ("帮我总结一下这周的周报", "周报, 总结"),
         ("今週の週報をまとめてください", "週報"),
         ("ช่วยสรุปรายงานประจำสัปดาห์ให้หน่อย", "สรุปรายงาน"),
+        ("ຂ້ອຍຮຽນພາສາລາວ", "ພາສາລາວ"),  # Lao: "I study the Lao language"
+        ("សូមជួយពិនិត្យកូដនេះ", "ពិនិត្យកូដ"),  # Khmer: "please help review this code"
+        ("ကုဒ်ကိုစစ်ပေးပါ", "ကုဒ်"),  # Burmese: "please check the code"
     ],
 )
 def test_a_trigger_word_matches_inside_unspaced_text(text: str, triggers: str) -> None:
@@ -26,6 +29,10 @@ def test_a_trigger_word_matches_inside_unspaced_text(text: str, triggers: str) -
 
 def test_an_absent_unspaced_word_still_does_not_match() -> None:
     assert rank_triggered("帮我写一封邮件", [("bot", "周报, 总结")]) == []
+    # Khmer: "I want to go to the market".
+    assert rank_triggered("ខ្ញុំចង់ទៅផ្សារ", [("bot", "ពិនិត្យកូដ")]) == []
+    # Burmese: "today is good" holds the consonants of ကုဒ် ("code"), not the word.
+    assert rank_triggered("ဒီနေ့ကောင်းတယ်", [("bot", "ကုဒ်")]) == []
 
 
 def test_a_negative_vetoes_inside_unspaced_text() -> None:
