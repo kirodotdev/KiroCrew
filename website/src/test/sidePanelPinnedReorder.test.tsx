@@ -119,6 +119,17 @@ describe('the side panel strip follows the pinned order', () => {
     expect(item.getAttribute('data-dragging')).toBeNull()
     expect(item.querySelectorAll('button')).toHaveLength(0)
   })
+
+  it("keeps Android's long-press context menu from ending an armed drag", () => {
+    renderPanel()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    expect(fireEvent.contextMenu(item)).toBe(true) // no drag held: the event is left alone
+    fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'mouse' })
+    expect(item.getAttribute('data-dragging')).toBe('true')
+    // fireEvent returns false when a handler prevented the default.
+    expect(fireEvent.contextMenu(item)).toBe(false)
+    fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'mouse' })
+  })
 })
 
 describe('checks that assumed Changes leads the block', () => {
