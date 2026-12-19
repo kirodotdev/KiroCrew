@@ -808,16 +808,22 @@ function copyOf({ token, args }: Shape): string {
   if (token in COUNTED_KEY && vars.n !== undefined && vars.max !== undefined) {
     return i18nT(COUNTED_KEY[token as keyof typeof COUNTED_KEY], vars)
   }
-  if (token === 'eager_spawn_stopped') {
-    // The failure count sits mid-sentence ("failed to start N times in a row"),
-    // and "times" agrees with it grammatically (ru: раз / раза / раз). Pass a
+  if (token === 'eager_spawn_stopped' || token === 'tool_call_as_text_partial') {
+    // The count sits mid-sentence ("failed to start N times", "N earlier calls"),
+    // and its noun agrees with it grammatically (ru: раз / раза / раз). Pass a
     // numeric `count` so the catalog's plural keys pick the form — a bare
-    // {{failures}} in one fixed form reads "3 раз" in Russian. `count` must be a
+    // number in one fixed form reads "3 раз" in Russian. `count` must be a
     // number: a legacy row carries it as a captured string, so coerce.
-    const n = typeof args.failures === 'number' ? args.failures : Number(vars.failures)
+    const arg = token === 'eager_spawn_stopped' ? 'failures' : 'tool_calls'
+    const n = typeof args[arg] === 'number' ? args[arg] : Number(vars[arg])
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // Another session's message: its sender is told on its own transcript, so
+  // this chat's notice names no resend step.
+  if (token === 'queued_message_dropped' && args.from_session === 1) {
+    return i18nT('pages.chat.gatewayNotice.queued_message_dropped_other_session', vars)
+  }
   // No restart can run from this gateway (`restart: 0`): the one step left is
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.
