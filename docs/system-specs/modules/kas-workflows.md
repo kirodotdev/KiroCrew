@@ -1314,7 +1314,10 @@ Stop only.
   key=value…` starts the one workflow of the chat's project whose name or
   source is `<name>` on that chat's own session,
   with no new chat; the chat then shows the run's card in the dock and the
-  "Started workflow <name>" row. When it cannot launch as typed (no chat, no name, no project, no
+  "Started workflow <name>" row. A launch the gateway accepted whose answer
+  could not be read (`AcceptedBodyUnreadable`) counts as started: the command
+  clears and the chat's runs are read again, so the dock shows the run and the
+  command is not left to send twice. When it cannot launch as typed (no chat, no name, no project, no
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`, in

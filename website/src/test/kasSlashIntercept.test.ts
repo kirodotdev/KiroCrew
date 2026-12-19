@@ -6,11 +6,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 
+import { AcceptedBodyUnreadable } from '../api/apiError'
 import { api } from '../api/client'
 import type { KasRecipe } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { launchKasWorkflow } from '../components/workflows/kas/launchKasWorkflow'
-import { KAS_ENGINE_KEY, kasWorkflowsOnNow } from '../components/workflows/kas/useKasWorkflows'
+import { KAS_ENGINE_KEY, KAS_STATE_KEY, kasWorkflowsOnNow } from '../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../i18n/t'
 import { interceptSlashCommand, isInterceptedSlashCommand } from '../pages/chat/ChatInput'
 import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/refusedPressTitles'
@@ -25,6 +26,7 @@ vi.mock('../components/workflows/kas/launchKasWorkflow', async importOriginal =>
 
 afterEach(() => {
   queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY })
+  queryClient.removeQueries({ queryKey: KAS_STATE_KEY })
   vi.mocked(launchKasWorkflow).mockReset()
   vi.restoreAllMocks()
 })
@@ -137,6 +139,20 @@ describe('a /workflow-run that cannot launch as typed', () => {
     await interceptSlashCommand('/workflow-run review pr=1', 'chat-1', store.dispatch)
     // Then: the launch names chat-1, so the run starts there and no new chat is made
     expect(vi.mocked(launchKasWorkflow).mock.calls[0][1].slot).toBe('chat-1')
+  })
+
+  it('takes a launch the gateway accepted but whose answer could not be read as started, and reads the runs again', async () => {
+    // Given: Kiro Workflows on, chat-1 in /work with one workflow named review, a cached run list, and a launch whose 2xx answer is cut off
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    queryClient.setQueryData(KAS_STATE_KEY, { runs: [], approvals: [], revision: 0 })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json')] } as never)
+    vi.mocked(launchKasWorkflow).mockRejectedValue(new AcceptedBodyUnreadable(new SyntaxError('Unexpected end of JSON input')))
+    const store = storeIn('/work')
+    // When: the person sends /workflow-run review pr=1
+    const result = await interceptSlashCommand('/workflow-run review pr=1', 'chat-1', store.dispatch)
+    // Then: the command is done, so it is not offered again, and the chat's run list is read again to show the run
+    expect(result).toEqual({ intercepted: true })
+    expect(queryClient.getQueryState(KAS_STATE_KEY)?.isInvalidated).toBe(true)
   })
 
   it('launches the workflow whose quoted full path has spaces in it', async () => {

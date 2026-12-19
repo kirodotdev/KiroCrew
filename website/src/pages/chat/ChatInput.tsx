@@ -8,7 +8,8 @@ import {
   runKasWorkflowCommand,
 } from '../../components/chat-input/kasSlashCommands'
 import { kasLaunchSteps, launchKasWorkflow } from '../../components/workflows/kas/launchKasWorkflow'
-import { kasWorkflowsOnNow } from '../../components/workflows/kas/useKasWorkflows'
+import { KAS_QUERY_PREFIX, kasWorkflowsOnNow } from '../../components/workflows/kas/useKasWorkflows'
+import { AcceptedBodyUnreadable } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import { sendTurn, SEND_ABORT_MS } from '../../chat-core/transport/sendTurn'
 import { deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
@@ -214,7 +215,17 @@ export async function interceptSlashCommand(
             return { problem: matches.length === 0 ? 'none' : 'several' }
           },
           // The run starts in this chat, on its own session: no new chat.
-          launch: (chat, recipe, inputs) => launchKasWorkflow(kasLaunchSteps(dispatch), { slot: chat, recipe, project, inputs }),
+          launch: async (chat, recipe, inputs) => {
+            try {
+              return await launchKasWorkflow(kasLaunchSteps(dispatch), { slot: chat, recipe, project, inputs })
+            } catch (e: unknown) {
+              if (!(e instanceof AcceptedBodyUnreadable)) throw e
+              // A 2xx whose body was lost: the run started. Read the chat's runs
+              // again so the dock shows it, and treat the command as done, since
+              // sending it again would start a second run.
+              void queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
+            }
+          },
           openWorkflows: () => dispatch(openActivityToTab('workflows')),
         },
         {
