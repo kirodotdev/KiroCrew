@@ -18840,6 +18840,8 @@
         "side_panel_pin_summary_needs_session_summaries": "Oturum özetleri kapalı. Özeti sabitlemek için Ayarlar → Sohbet → Oturumlar bölümünden açın.",
         "side_panel_swipe": "Yan paneli kaydırarak aç ve kapat",
         "side_panel_swipe_hint": "Masaüstünde, bir sohbetin veya Botlar sayfasının üzerinde izleme dörtgeninde iki parmakla yana kaydırmak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder. Bu ayar telefonda geçerli değildir.",
+        "side_panel_reclick": "Etkin oturuma tıklayarak yan paneli aç ve kapat",
+        "side_panel_reclick_hint": "Masaüstünde, oturum listesinde zaten açık olan oturuma tıklamak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder.",
         "sidebar_click_opens_tab": "Oturumları kendi sekmelerinde aç",
         "sidebar_click_opens_tab_desc": "Kenar çubuğundan açtığınız bir oturum veya yeni bir sohbet, etkin sekmenin oturumunun yerini almak yerine kendi sekmesinde açılır.",
         "simplified_tool_call_names": "Basitleştirilmiş araç çağrısı adları",

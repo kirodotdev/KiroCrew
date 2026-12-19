@@ -83,7 +83,7 @@ const SHELL: RowShell = {
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
 function status(over: Partial<RowStatus> = {}): RowStatus {
-  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), forking: new Set(), ...over }
+  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: new Set(), forking: new Set(), ...over }
 }
 
 function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowScene['local']> } = {}): RowScene {

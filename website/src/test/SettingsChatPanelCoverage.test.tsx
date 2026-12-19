@@ -668,6 +668,14 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
+  it('shows Click Active Session to Open and Close Side Panel on by default and stores turning it off locally', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+  })
+
   it('offers no picker for the mode new chats start on: the All chats pill sets it', async () => {
     wrap('sessions')
     await screen.findByRole('switch', { name: /Previous Chat's Working Directory/i })
