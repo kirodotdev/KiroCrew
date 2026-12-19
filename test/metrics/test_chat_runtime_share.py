@@ -800,3 +800,14 @@ def test_one_failing_gauge_set_neither_raises_nor_costs_the_other(caplog):
         register_shared_process_gauges(meter)
     pool.assert_called_once_with(meter)
     assert "chat runtime share gauges unavailable" in caplog.text
+
+
+# With the runtime fabric off: main's own test, as main has it.
+def test_the_dashboard_counts_each_flip_from_any_writer_and_no_held_value(rec):
+    from kiro_crew.config.live import ConfigChange
+
+    apply = _toggle_applier()
+    changed = frozenset({"dashboard.feature_previews.chat_runtime_sharing"})
+    for old, new in ((False, True), (True, True), (True, False)):
+        apply(ConfigChange(old=_cfg(old), new=_cfg(new), changed=changed))
+    assert _named(rec, crs.TOGGLED) == [{"state": "on"}, {"state": "off"}]

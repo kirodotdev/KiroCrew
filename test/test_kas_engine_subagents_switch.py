@@ -777,3 +777,18 @@ async def test_off_records_no_mount(agents_dir, setting, monkeypatch):
     await _batch()
 
     assert [e for e in events if e["operation"] == "kas_engine_subagent_mounted"] == []
+
+
+# With the runtime fabric off: main's own test, as main has it.
+@pytest.mark.asyncio
+async def test_the_sharing_preview_keeps_the_mount_off(agents_dir, setting, monkeypatch):
+    from kiro_crew.acp.chat_runtime_sharing import agent_spawns_native_subagents
+
+    _write(agents_dir, _default_spec())
+    setting(True, sharing=True)
+    assert await _batch() == await _mains_batch(monkeypatch)
+    # The process-sharing decision reads the spec on disk, which the mount never
+    # touches, so it answers as on main under either value.
+    on = agent_spawns_native_subagents(None, "kirocrew", "kas")
+    setting(False, sharing=True)
+    assert agent_spawns_native_subagents(None, "kirocrew", "kas") == on

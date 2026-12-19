@@ -1122,3 +1122,25 @@ def test_forget_agent_binding_drops_only_that_session(monkeypatch) -> None:
     assert "a" not in claim_mod._BOUND_AGENTS
     assert "b" in claim_mod._BOUND_AGENTS
     claim_mod.forget_agent_binding("")  # no-op, no raise
+
+
+# With the runtime fabric off: main's own test, as main has it.
+def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
+    monkeypatch, caplog
+) -> None:
+    """When every entry over the cap is live, the oldest goes and a WARNING says so."""
+    from kiro_crew.mcp_gateway.daemon import identity as identity_mod
+
+    monkeypatch.setattr(identity_mod, "_MAX_TOKEN_BINDINGS", 2)
+    monkeypatch.setattr(identity_mod.platform_compat, "pid_exists", lambda _pid: True)
+    gw._AGENT_BINDINGS.clear()
+    for token in ("tok-a", "tok-b", "tok-c"):
+        gw._bind_agents(token, frozenset({OWN_AGENT}), RUNTIME_PID)
+    caplog.clear()  # tok-c's bind already evicted tok-a
+    with caplog.at_level("WARNING"):
+        gw._bind_agents("tok-d", frozenset({OWN_AGENT}), RUNTIME_PID)
+    assert list(gw._AGENT_BINDINGS) == ["tok-c", "tok-d"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert identity_mod._mount_key("tok-b")[:16] in warnings[0]
+    assert "tok-b" not in warnings[0], "the bearer token itself is never logged"

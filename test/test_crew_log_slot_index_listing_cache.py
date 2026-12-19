@@ -512,8 +512,73 @@ def _forget_the_map() -> None:
     store_units._PROVED_ROWS[0] = None
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
 def test_callers_that_miss_the_cache_together_share_one_scan(
+    listings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup asks from many pool threads at once. While one caller reads the headers,
+    the others wait for its listing instead of reading every header again beside it."""
+    import threading
+
+    for index in range(5):
+        _create(f"acp-flight-{index}")
+    store._slot_index = None  # type: ignore[attr-defined]
+    store_units._SLOT_INDEX_TRUST[0] = None
+    store_units._PROVED_ROWS[0] = None
+
+    real_proved = store_units._proved_header
+    inside = threading.Event()
+    release = threading.Event()
+    reads: list[str] = []
+
+    def held_proved(directory: Path) -> "dict[str, Any] | None":
+        reads.append(directory.name)
+        if len(reads) == 1:
+            inside.set()
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the first scan"
+        return real_proved(directory)
+
+    real_lock = store_units._SLOT_INDEX_BUILD
+    arrived = threading.Semaphore(0)
+
+    class _ArrivalLock:
+        def __enter__(self) -> None:
+            arrived.release()
+            real_lock.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            real_lock.release()
+
+    monkeypatch.setattr(store, "_proved_header", held_proved)
+    monkeypatch.setattr(store, "_SLOT_INDEX_BUILD", _ArrivalLock())
+
+    answers: list[dict[str, tuple[str, ...]]] = []
+    first = threading.Thread(target=lambda: answers.append(store.session_units_by_slot()))
+    first.start()
+    assert inside.wait(FALLBACK_TIMEOUT_SECS)
+    assert arrived.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    others = [
+        threading.Thread(target=lambda: answers.append(store.session_units_by_slot()))
+        for _ in range(4)
+    ]
+    for thread in others:
+        thread.start()
+    for _ in others:
+        assert arrived.acquire(
+            timeout=FALLBACK_TIMEOUT_SECS
+        ), "a waiting caller never reached the listing"
+    release.set()
+    for thread in [first, *others]:
+        thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
+
+    assert len(reads) == 5, "one header read per unit, however many callers asked"
+    assert len(answers) == 5
+    assert all(answer == answers[0] for answer in answers)
+    assert len(answers[0][SLOT]) == 5
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_callers_that_miss_the_cache_together_share_the_next_listing_with_the_fabric_on(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Many callers miss while one lists: they share the NEXT listing, so N misses cost
@@ -546,9 +611,13 @@ def test_callers_that_miss_the_cache_together_share_one_scan(
 
     assert len(listed) == 2, "the waiting callers share one listing after the first"
     assert len(answers) == 5
-    late_maps = answers[1:]
-    for answer in late_maps:
-        assert {f"acp-late-{index}" for index in range(4)} <= set(answer[SLOT])
+    # The held first listing reads the root only after release, when all nine exist.
+    every_unit = {f"acp-flight-{index}" for index in range(5)} | {
+        f"acp-late-{index}" for index in range(4)
+    }
+    for answer in answers:
+        assert set(answer) == {SLOT}
+        assert sorted(answer[SLOT]) == sorted(every_unit)
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

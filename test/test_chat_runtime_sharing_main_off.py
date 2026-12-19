@@ -1,0 +1,177 @@
+"""Main's own tests for ``test_chat_runtime_sharing.py``, kept as main has them, run with the runtime fabric off.
+
+The branch rewrote or replaced these in that file for the fabric. Each still holds
+with the switch off. The module scaffolding is main's, trimmed to what they use.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from kiro_crew.acp.chat_runtime_sharing import (
+    ChatRuntimeKey,
+    chat_runtime_cap,
+)
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+)
+
+#: The arguments that make a start shareable on the backend axis: KAS with its own
+#: switch on, on an engine ``kas_chat_sharing_ready`` accepts.
+_SHAREABLE = {"backend": ACP_BACKEND_KAS, "kas_engine_ready": True, "harness_enabled": True}
+
+
+class FakeRuntime:
+    """Stands in for ``AcpRuntime``: the table only probes ``is_alive``/``pid``."""
+
+    def __init__(self, pid: int = 4242) -> None:
+        self.pid = pid
+        self._alive = True
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def die(self) -> None:
+        self._alive = False
+
+
+def spawner(*runtimes: FakeRuntime):
+    """An ``acquire`` spawn callback handing back *runtimes* in order."""
+    pending = list(runtimes)
+    calls: list[FakeRuntime] = []
+
+    async def spawn() -> FakeRuntime:
+        rt = pending.pop(0)
+        calls.append(rt)
+        return rt
+
+    spawn.calls = calls  # type: ignore[attr-defined]
+    return spawn
+
+
+def a_key(**overrides) -> ChatRuntimeKey:
+    base = dict(
+        work_dir="/home/u/.kirocrew/workspace",
+        agent="kirocrew",
+        sandbox_mode="auto",
+        extra_env={"A": "1", "B": "2"},
+        acp_backend="kiro",
+        tool_search=None,
+        memory_mode="persistent",
+        mcp_gateway_overlay=None,
+        mcp_gateway_socket=None,
+    )
+    base.update(overrides)
+    return ChatRuntimeKey.build(**base)
+
+
+# ── Who may share ──
+
+
+class TestTheCapIsGovernedByTheSwitch:
+    """G1: sharing off is cap 1, whatever the stored number says."""
+
+    @pytest.mark.parametrize("nonsense", [0, -1, -100])
+    def test_a_cap_below_one_reads_as_one_rather_than_zero(self, nonsense):
+        """A zero cap would make every acquisition spawn AND refuse to serve.
+
+        The loader clamps this already; the floor here is the second line of the
+        same defence, and it lands on the behaviour that shipped before sharing.
+        """
+        assert chat_runtime_cap(sharing_enabled=True, configured=nonsense) == 1
+
+    def test_the_default_config_ships_sharing_off(self):
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        assert chat_runtime_sharing_enabled(cfg) is False
+        assert cfg.agent.chat_runtime_sharing_max_sessions == 10
+        assert (
+            chat_runtime_cap(
+                sharing_enabled=chat_runtime_sharing_enabled(cfg),
+                configured=cfg.agent.chat_runtime_sharing_max_sessions,
+            )
+            == 1
+        )
+
+    @pytest.mark.parametrize(
+        "previews,on",
+        [
+            ({}, False),
+            ({"chat_runtime_sharing": False}, False),
+            ({"chat_runtime_sharing": "true"}, False),
+            ({"chat_runtime_sharing": 1}, False),
+            ({"chat_runtime_sharing": True}, True),
+        ],
+    )
+    def test_only_a_true_preview_turns_sharing_on(self, previews, on):
+        from types import SimpleNamespace
+
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+
+        cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
+        assert chat_runtime_sharing_enabled(cfg) is on
+
+
+# ── Which process ──
+
+
+# ── Two sessions on one process ──
+
+
+# ── What codex adds to the child's env at spawn ──
+
+
+# ── The teardown of a session that shares its process ──
+
+
+class KillableRuntime(FakeRuntime):
+    """A runtime that records whether anything killed it."""
+
+    def __init__(self, pid: int = 4242) -> None:
+        super().__init__(pid)
+        self.kills: list[str] = []
+        self.acp_backend = ACP_BACKEND_KIRO
+        # Written by the provider's memory_mode setter for a non-persistent mode.
+        self.recording_allowed = True
+
+    async def kill(self, *, expected: bool = False, reason: str = "") -> None:
+        self.kills.append(reason)
+        self._alive = False
+
+
+class FakeHandle:
+    """The handle methods the shared shutdown arm reaches."""
+
+    def __init__(self) -> None:
+        self.destroyed = 0
+        self.cancelled = 0
+        self.is_turn_active = False
+        self.keep_transcript = False
+        # The provider's ``memory_mode`` is a view onto the handle's.
+        self.memory_mode = "persistent"
+
+    async def destroy(self) -> None:
+        self.destroyed += 1
+
+    async def cancel(self) -> None:
+        self.cancelled += 1
+
+
+def shared_provider(runtime, session_key: str, lease: str):
+    """A provider that releases exactly the lease it was handed."""
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    handle = FakeHandle()
+    provider = AcpSessionProvider(
+        handle,  # type: ignore[arg-type]
+        runtime,
+        owns_runtime=True,
+        runtime_lease=lease,
+        shared_runtime=True,
+        session_key=session_key,
+    )
+    provider.memory_mode = "persistent"
+    return provider, handle

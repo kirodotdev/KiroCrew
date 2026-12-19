@@ -157,3 +157,9 @@ class TestThroughTheLoader:
         on, so Kiro Crew's own servers are stubbed and no server of the operator's."""
         cfg = _load_from_dict({}, tmp_path)
         assert cfg.mcp_gateway.stub_servers == _CONTROL_PLANE
+
+    # With the runtime fabric off: main's own test, as main has it.
+    def test_the_shipped_default_is_empty(self, tmp_path) -> None:
+        """No mcp_gateway section at all — the state of a fresh install."""
+        cfg = _load_from_dict({}, tmp_path)
+        assert cfg.mcp_gateway.stub_servers == []
