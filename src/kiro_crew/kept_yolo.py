@@ -13,6 +13,10 @@ by every boot from config and argv. Task-scoped grants are not recorded either.
   transition calls it (a ``safety_override_breadcrumb`` transition listener), on the
   breadcrumb worker, so it never does I/O on the transition's thread and two syncs
   land in the order their transitions did. Each derives the record from live state.
+* :func:`commit_grant` is an ad-hoc arm's first write: the record is durable before
+  the grant is published (``kept_grants.commit_then_publish``), and a record the disk
+  refuses refuses the arm. The sync that follows the arm then rewrites it from live
+  state.
 * :func:`restore_at_boot` runs once per boot, after the declared grant is armed and
   before the chats are restored. It restores the recorded grant only where the
   ceiling in force still permits it: the ``approval_modes`` verdict, the
@@ -35,7 +39,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew import kept_grants
 from kiro_crew.config.loader import config_dir
@@ -107,10 +111,11 @@ def request_sync() -> None:
     breadcrumb worker, where the I/O belongs; a write lost to a crash loses the
     grant, never extends it.
 
-    Every call bumps ``_gen`` under ``_io_lock``. A queued write puts its file in
-    place only under that lock and only while ``_gen`` is still the one it sampled,
-    so a write sampled before a revocation can never land after its removal; the
-    job the newer call queued writes the newer state. The lock is held for a
+    Every call bumps ``_gen`` under ``_io_lock``, and its queued job writes or
+    removes the file only under that lock and only while ``_gen`` is still the one
+    its call set, so a write sampled before a revocation can never land after its
+    removal, and a job queued before an arm (``commit_grant``) cannot remove the
+    record that arm saved; the job the newer call queued writes the newer state. The lock is held for a
     snapshot of memory plus one unlink or rename, never across a write.
     """
     global _gen
@@ -124,19 +129,23 @@ def request_sync() -> None:
         home = config_dir()
         with _io_lock:
             _gen += 1
+            gen = _gen
             if _snapshot(safety_override()) is None:
                 kept_grants.remove_record(kept_grants.YOLO_RECORD, home=home)
 
         def _job() -> None:
             with _io_lock:
-                gen = _gen
+                # A newer change (a sync, an Off, an arm saving its record) owns the
+                # record now: this job neither writes nor removes it.
+                if _gen != gen:
+                    return
                 body = _snapshot(safety_override())
                 if body is None:
                     kept_grants.remove_record(kept_grants.YOLO_RECORD, home=home)
                     return
-            # The grant is already in force (``SafetyOverride`` publishes it); the
-            # record follows through the one commit path, put in place only while
-            # no newer change came.
+            # The grant is already in force (an ad-hoc arm saved its record first,
+            # ``commit_grant``); this rewrite from live state follows through the
+            # one commit path, put in place only while no newer change came.
             kept_grants.commit_then_publish(
                 kept_grants.YOLO_RECORD,
                 "yolo",
@@ -149,6 +158,68 @@ def request_sync() -> None:
         _enqueue_job(_job)
     except Exception:
         logger.debug("kept YOLO: could not sync the record", exc_info=True)
+
+
+def keeps(source: str) -> bool:
+    """Whether an ad-hoc grant from *source* is recorded now: this process has armed."""
+    from kiro_crew.safety_override import POLICY_REVOKED_SOURCE
+
+    return _armed and source not in _NOT_KEPT_SOURCES and source != POLICY_REVOKED_SOURCE
+
+
+def commit_grant(
+    source: str, *, permanent: bool, ttl: int, at: float, install: Callable[[], bool]
+) -> bool | None:
+    """Put the record of a grant about to be armed on disk, then arm it with *install*.
+
+    The ad-hoc arm's own path (``SafetyOverride._commit_activation``): the signed
+    record is durable before the grant is published, through
+    ``kept_grants.commit_then_publish``. *install* runs under the record's writer
+    lock and answers whether the grant went in; a grant it refuses has its record
+    removed there, so no boot restores a grant that was never on. Answers True once
+    both hold; False when the disk refused the record or *install* refused the
+    grant, with nothing armed; :data:`kept_grants.STALE` when a newer change to the
+    grant came while the record was written, with nothing armed. *at* is the
+    arm's own wall-clock activation time, so the record's deadline is the one the
+    grant gets. When the arm is refused, the record is synced again from the grant
+    in force (a re-arm refused while the earlier grant stays keeps its record).
+    Never raises.
+    """
+    home = config_dir()
+    body = {
+        "scope": _GATEWAY_SCOPE,
+        "source": source,
+        "permanent": permanent,
+        "expires_at": 0.0 if permanent else at + ttl,
+        "activated_at": at,
+    }
+    global _gen
+    with _io_lock:
+        # A change of its own: a sync queued earlier, from state without this grant,
+        # must not remove the record this arm puts in place.
+        _gen += 1
+        gen = _gen
+    installed: list[bool] = []
+
+    def _publish() -> None:
+        if install():
+            installed.append(True)
+        else:
+            kept_grants.remove_record(kept_grants.YOLO_RECORD, home=home)
+
+    result = kept_grants.commit_then_publish(
+        kept_grants.YOLO_RECORD,
+        "yolo",
+        lambda: body,
+        lock=_io_lock,
+        still=lambda: _gen == gen,
+        publish=_publish,
+        home=home,
+    )
+    if result is True and installed:
+        return True
+    request_sync()
+    return False if result is True else result
 
 
 def drop_record() -> None:

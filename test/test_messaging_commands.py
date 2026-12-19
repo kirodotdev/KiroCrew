@@ -417,7 +417,9 @@ class TestRunYoloCommand:
                 phrasing=YOLO_PHRASING_PLAIN,
             )
         )
-        assert reply == "❌ Couldn't turn YOLO on (audit system unavailable)."
+        from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+        assert reply == ARM_REFUSED_TEXT
         assert audit.rows[0]["outcome"] == "denied"
 
     @pytest.mark.parametrize("arg", ["", "maybe", "   "])

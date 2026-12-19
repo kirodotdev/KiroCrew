@@ -433,23 +433,11 @@ class TestAnOffStopsTheOldYoloMove:
 
 
 class TestTheGatewayGrantRecordOrder:
-    """Pins the base order deferred to https://github.com/kirodotdev/KiroCrew/issues/55021.
+    """Pins a base gap deferred to https://github.com/kirodotdev/KiroCrew/issues/55021.
 
-    The whole-gateway grant is live before its kept record is written (the write is
-    queued). Flip this test when that issue makes the record durable first.
+    The record is saved before the grant goes live (``test_gateway_yolo_record.py``);
+    an ad-hoc arm is still not fenced by an Off that lands during its audit.
     """
-
-    def test_the_gateway_grant_is_live_before_its_record_is_written(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        kept_yolo.restore_at_boot()
-        queued: list = []
-        monkeypatch.setattr(so, "_enqueue_job", queued.append)
-        assert so.safety_override().activate("dashboard").active
-        assert kept_grants.read_record(kept_grants.YOLO_RECORD, "yolo") is None
-        for job in queued:
-            job()
-        assert kept_grants.read_record(kept_grants.YOLO_RECORD, "yolo") is not None
 
     def test_an_ad_hoc_activation_is_not_fenced_by_an_off_while_it_audits(
         self, home: Path, monkeypatch: pytest.MonkeyPatch

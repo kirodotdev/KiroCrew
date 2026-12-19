@@ -54,7 +54,15 @@ async def run(arg: str, channel: str, caller: str, command: str) -> str:
         if not await asyncio.to_thread(chat_yolo.arm, key, f"slack:{channel}"):
             if not yolo_policy_permits():
                 return "🔒 YOLO mode is disabled by your organization's policy."
-            return "❌ Failed to activate YOLO mode (audit system unavailable)."
+            # ``arm`` answers False for a refused audit, a record the disk did not
+            # save, or a newer change, and cannot say which: name none of them. A
+            # refused save may also have dropped a live grant's record, so say so.
+            reply = "❌ YOLO mode was not turned on for this channel. Try again."
+            if not chat_yolo.last_write_saved():
+                from kiro_crew import kept_grants
+
+                reply = f"{reply}\n⚠ {kept_grants.NOT_SAVED}"
+            return reply
         if arg == "renew":
             reply = "🟢 YOLO mode *renewed* for this channel only."
         else:
