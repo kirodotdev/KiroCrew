@@ -65,7 +65,7 @@ MARKDOWN_PER_DIR: dict[str, int] = {
     "test/scale_budget": 1,
     "test/security_line_budget": 1,
     "test/workflows/malicious": 1,
-    "website": 3,
+    "website": 4,
     "website/electron": 1,
     "website/src/apps/mochi": 1,
     "website/src/i18n": 1,
