@@ -98,7 +98,9 @@ export function KasRunCardCompact({
   const navigate = useNavigate()
   const slotId = useSlotId()
   const { answer } = useKasRunActions()
-  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly })
+  // The header's open target takes one of its row's two places, so the run's
+  // controls, Stop run among them, sit under "...".
+  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly, buttons: 0 })
   const now = useNow(!isTerminalRun(row))
   const title = runTitle(row)
   const badge = runBadge(row)

@@ -1352,9 +1352,12 @@ row's one button and the rest sit under its menu. A row with a control of its
 own gives the run's controls fewer places (`buttons` in `KasRunControls.tsx`):
 the stacked dock's front card, whose "+2 more" pill is one of its two, gives
 none, so its run's controls, Stop run included, sit under the run's "..." menu
-("More actions for {{name}}") and the card holds that menu and the pill. A run
-has one Stop, at the top right of its inline card and of its run view, and the
-dock draws one per run row; no row of the steps tree has a Stop, whatever a
+("More actions for {{name}}") and the card holds that menu and the pill. The
+run's card in the chat and the dock's card for a single run, whose open target
+is one of their row's two places, give none too, so the row holds the open
+target and "...". A run has one Stop: under that "..." on its inline card and
+its single dock card, at the top right of its run view, and one per row of the
+open dock; no row of the steps tree has a Stop, whatever a
 step's `actions` list. Stop
 reads "Stop run" (`apps.workflows.kas.stop_run`, its confirm's button text too) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,

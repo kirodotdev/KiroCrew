@@ -90,9 +90,8 @@ function Unfold({ open, reduced, children }: { open: boolean; reduced: boolean; 
 
 /**
  * One run's line in the dock. `buttons` is how many of the run's controls may
- * be buttons (`useKasRunControls`): the stack's front card, whose toggle takes
- * one of its row's two places, gives 0, so the run's controls sit under its
- * "..." menu.
+ * be buttons (`useKasRunControls`): the stack's front card and the single
+ * run's card give 0, so the run's controls sit under its "..." menu.
  */
 function DockRow({ row, slotKey, now, buttons }: { row: KasRunRow; slotKey: string; now: number; buttons?: number }) {
   const dispatch = useAppDispatch()
@@ -171,7 +170,9 @@ export function KasChatDockView({
     return (
       <section className="flex flex-col" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="single">
         <div className="rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" data-testid="kas-dock-holder">
-          <DockRow row={live[0]} slotKey={slotKey} now={now} />
+          {/* Its open target takes one of the row's two places, so the run's
+              controls sit under "...", as on the stack's front card. */}
+          <DockRow row={live[0]} slotKey={slotKey} now={now} buttons={0} />
         </div>
       </section>
     )

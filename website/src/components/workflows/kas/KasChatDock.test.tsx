@@ -15,7 +15,7 @@
  */
 import { forwardRef, type HTMLAttributes } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 vi.mock('framer-motion', async importOriginal => {
   const actual = await importOriginal<typeof import('framer-motion')>()
@@ -250,10 +250,28 @@ describe('a single live run', () => {
       const rows = within(dock).getAllByTestId('kas-dock-row')
       expect(rows.map(r => r.dataset.workflowId)).toEqual(['wf-3'])
       expect(within(rows[0]).getByRole('button', { name: i18nT('apps.workflows.kas.open_run_in_panel', { name: 'Docs pass' }) })).toBeTruthy()
-      expect(within(rows[0]).getByRole('button', { name: /^pause$/i })).toBeTruthy()
+      expect(within(rows[0]).getByTestId('kas-run-more')).toBeTruthy()
       expect(within(dock).queryByTestId('kas-dock-toggle')).toBeNull()
     },
   )
+
+  it('the one card holds two controls, its line and "...", and Stop run from "..." asks, then stops', async () => {
+    // Given: one live run in the dock, with no card in the transcript
+    renderWithProviders(<KasChatDockView runs={[kasRow({ workflowId: 'wf-3', name: 'Docs pass' })]} slotKey="chat-abc" mode="stack" />)
+    const row = screen.getByTestId('kas-dock-row')
+    const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: 'Docs pass' })
+    // When: the person opens "..." and picks Stop run
+    expect(within(row).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual([i18nT('apps.workflows.kas.open_run_in_panel', { name: 'Docs pass' }), moreLabel])
+    fireEvent.pointerDown(within(row).getByRole('button', { name: moreLabel }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual(['Pause', 'Stop run'])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Stop run' }))
+    // Then: the confirm asks first, and its Stop run stops the run
+    const dialog = await screen.findByRole('dialog')
+    expect(api.kasRunControl).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop run' }))
+    await waitFor(() => expect(api.kasRunControl).toHaveBeenCalledWith('wf-3', 'cancel'))
+  })
 
   it('whose card the transcript draws, draws nothing here', () => {
     // Given: one live run in the chat, started by the chat's model, whose card is in the transcript
