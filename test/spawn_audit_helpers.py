@@ -1363,6 +1363,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # nothing is written to stdin, and the one output line is compared, never
         # run. Fixed argv + read-only output => benign, not routed.
         "powershell_language_mode.py::full_language",
+        # The macOS proxy settings read behind the setup-script (PAC) startup
+        # notice: `/usr/sbin/scutil --proxy` by absolute path, fixed argv, no
+        # shell or cwd, stdin DEVNULL, a 2 s timeout. Its output is parsed for two
+        # keys and never run. Nothing from a request or an agent reaches it.
+        "http_proxy.py::_macos_pac_script_url",
     }
 )
 

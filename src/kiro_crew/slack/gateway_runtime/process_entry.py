@@ -899,10 +899,10 @@ async def run_gateway(
     # Off-loop: resolving a secret:// channel reference reads and decrypts the vault.
     credentials = await asyncio.to_thread(cfg.load_credentials)
 
-    # ── Windows setup-script proxy notice ──
-    # One WARNING when the Windows proxy is set only by a setup (PAC) script,
-    # which the proxy resolvers cannot run. After load_credentials, so a proxy
-    # set only in .env is exported first. Registry read scheduled in the
+    # ── Windows and macOS setup-script proxy notice ──
+    # One WARNING when the Windows or macOS proxy is set only by a setup (PAC)
+    # script, which the proxy resolvers cannot run. After load_credentials, so a
+    # proxy set only in .env is exported first. Settings read scheduled in the
     # background and never awaited.
     from kiro_crew.http_proxy import start_pac_proxy_notice
 
