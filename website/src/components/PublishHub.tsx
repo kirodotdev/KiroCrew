@@ -8,7 +8,7 @@
 // Webapp artifacts have their own deploy flow (Artifact Deploy page).
 
 import { useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { AlertCircle, AlertTriangle, Check, CloudOff, ExternalLink, Globe, Settings, Upload, X } from 'lucide-react'
 import { api, type AppPublishProvider, type DeploySitesResponse } from '../api/client'
@@ -343,48 +343,73 @@ export function PublishHub({
   // destination while a publication exists, so this is also the way to move an
   // artifact. Hide only the withdrawn publication until the refetch lands, not
   // another artifact or a later publication shown by this same mounted panel.
+  //
+  // The withdrawal lives in the app's mutation cache, keyed by slug, not in this
+  // panel: closing the panel while the DELETE is in flight unmounts it, and the
+  // reopened panel must still show the withdrawal pending, or its refusal.
   const { confirm, confirmDialog } = useConfirm()
-  const [unpublished, setUnpublished] = useState<{ slug: string; artifactId: string } | null>(null)
-  const [unpublishing, setUnpublishing] = useState(false)
-  const [unpublishError, setUnpublishError] = useState<{ slug: string; message: string } | null>(null)
-  const publication = unpublished?.slug === artifact.slug
-    && unpublished.artifactId === artifact.publication?.artifact_id ? null : artifact.publication
+  const unpublishKey = ['artifact-unpublish', artifact.slug]
+  const unpublishMutation = useMutation({
+    mutationKey: unpublishKey,
+    // `provider` is only for the refusal's next step, which may outlive the record.
+    mutationFn: ({ artifact_id, published_at }: { artifact_id: string; published_at: string; provider: string }) =>
+      api.unpublishArtifact(artifact.slug, { artifact_id, published_at }),
+    // Options-level, so they run even when the panel closed meanwhile. A refusal can
+    // mean the publication changed; either way, show the one that exists now.
+    onSettled: (_data, error) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] }),
+      ...(error ? [] : [queryClient.invalidateQueries({ queryKey: ['artifacts'] })]),
+    ]),
+  })
+  // Filtered by slug here, not in `filters`: useMutationState re-reads on a cache
+  // change only, so a filter naming the previous artifact would stick after the
+  // same mounted panel is handed another one.
+  const withdrawals = useMutationState({
+    filters: { mutationKey: ['artifact-unpublish'] },
+    select: m => ({
+      slug: m.options.mutationKey?.[1],
+      status: m.state.status,
+      error: m.state.error,
+      artifactId: (m.state.variables as { artifact_id: string } | undefined)?.artifact_id,
+      provider: (m.state.variables as { provider: string } | undefined)?.provider ?? '',
+    }),
+  })
+  const lastWithdrawal = withdrawals.filter(w => w.slug === artifact.slug).at(-1)
+  const unpublishing = lastWithdrawal?.status === 'pending'
+  const unpublishMessage = lastWithdrawal?.status === 'error'
+    ? (errMessage(lastWithdrawal.error) || i18nT('components.errorBoundary.something_went_wrong'))
+    : null
+  const unpublishedId = lastWithdrawal?.status === 'success' ? lastWithdrawal.artifactId : undefined
+  const publication = unpublishedId && unpublishedId === artifact.publication?.artifact_id
+    ? null
+    : artifact.publication
   const publicationLabel = coreProviders.find(p => p.name === publication?.provider)?.display_name
     || publication?.provider || ''
   const publicationUrl = publication && !publication.expired ? safeHttpUrl(publication.view_url || '') : null
-  // An expired copy is already gone; what removing its record frees is a publish elsewhere.
+  // An expired copy is already gone; the action removes its record.
   const unpublishLabel = publication?.expired
     ? i18nT('components.publishHub.unpublish_expired')
     : i18nT('components.publishHub.unpublish')
   const requestUnpublish = async () => {
     if (!publication || unpublishing || busy) return
     const ok = await confirm({
-      title: i18nT('components.publishHub.unpublish_confirm_title'),
+      title: publication.expired
+        ? i18nT('components.publishHub.unpublish_expired_confirm_title')
+        : i18nT('components.publishHub.unpublish_confirm_title'),
       body: publicationUrl
         ? i18nT('components.publishHub.unpublish_confirm_body', { link: publicationUrl })
         : i18nT('components.publishHub.unpublish_confirm_body_no_link', { provider: publicationLabel }),
       confirmLabel: unpublishLabel,
     })
     if (!ok) return
-    setUnpublishing(true)
-    setUnpublishError(null)
-    try {
-      // The confirmed publication rides along: if the artifact was published again since
-      // (another tab), the gateway refuses rather than deleting a copy not shown here.
-      await api.unpublishArtifact(artifact.slug, {
-        artifact_id: publication.artifact_id,
-        published_at: publication.published_at,
-      })
-      setUnpublished({ slug: artifact.slug, artifactId: publication.artifact_id })
-      void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
-      void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
-    } catch (err: unknown) {
-      setUnpublishError({ slug: artifact.slug, message: errMessage(err) || i18nT('components.errorBoundary.something_went_wrong') })
-      // A refusal can mean the publication changed; show the one that exists now.
-      void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
-    } finally {
-      setUnpublishing(false)
-    }
+    // The confirmed publication rides along: if the artifact was published again since
+    // (another tab), the gateway refuses rather than deleting a copy not shown here.
+    // The outcome is read back through `useMutationState` above.
+    unpublishMutation.mutate({
+      artifact_id: publication.artifact_id,
+      published_at: publication.published_at,
+      provider: publication.provider ?? '',
+    })
   }
 
   // An expired publication is published afresh, and only on its own destination
@@ -652,7 +677,6 @@ export function PublishHub({
 
   // A refused withdrawal's notice stands on its own: the refetch after a refusal can
   // remove the publication, and with it the card, while the reason still applies.
-  const unpublishMessage = unpublishError?.slug === artifact.slug ? unpublishError.message : null
   const withdrawal = (publicationCard || unpublishMessage) && (
     <div className="space-y-2">
       {/* No hand-off: navigating away could lose unsaved edits in the artifact editor buffer. */}
@@ -660,7 +684,10 @@ export function PublishHub({
         title={i18nT('components.publishHub.unpublish_failed')}
         message={unpublishMessage}
         messagePlacement="below"
-        footer={<p>{i18nT('components.publishHub.unpublish_failed_next_step')}</p>}
+        footer={<p>{i18nT('components.publishHub.unpublish_failed_next_step', {
+          provider: coreProviders.find(p => p.name === lastWithdrawal?.provider)?.display_name
+            || lastWithdrawal?.provider || '',
+        })}</p>}
       />
       {publicationCard}
     </div>

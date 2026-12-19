@@ -25,7 +25,7 @@ const UNPUBLISH = en.components.publishHub.unpublish
 const UNPUBLISH_EXPIRED = en.components.publishHub.unpublish_expired
 const UNPUBLISHING = en.components.publishHub.unpublishing
 const FAILED = en.components.publishHub.unpublish_failed
-const NEXT_STEP = en.components.publishHub.unpublish_failed_next_step
+const NEXT_STEP = en.components.publishHub.unpublish_failed_next_step.replace('{{provider}}', 'MarkBin')
 const MORE = generated.pages.artifactDetailPage.more_actions
 const PUBLISH = generated.pages.artifactDetailPage.publish
 const BACK = generated.components.publishHub.back
@@ -168,17 +168,18 @@ async function main() {
   if (!noLink || !cardText.includes('expired')) throw new Error('the expired card is wrong')
   await page.screenshot({ path: `${OUT}/after-expired-panel.png` })
 
-  // The copy is gone, so the button names what removing the record frees.
-  const expiredButton = card.getByRole('button', { name: UNPUBLISH_EXPIRED })
-  console.log(`ASSERT expired_button_names_what_it_frees=${await expiredButton.count() === 1}`)
+  // The copy is gone, so the button says it removes the expired copy.
+  const expiredButton = card.getByRole('button', { name: UNPUBLISH_EXPIRED, exact: true })
+  console.log(`ASSERT expired_button_label=${await expiredButton.count() === 1}`)
   if (await expiredButton.count() !== 1) throw new Error('the expired button label is wrong')
   await expiredButton.click()
   const expiredDialog = page.getByRole('dialog')
   await expiredDialog.waitFor({ timeout: 5000 })
   const dialogText = await expiredDialog.textContent()
   const namesDestination = !dialogText.includes('markbin.example') && dialogText.includes('MarkBin')
-  console.log(`ASSERT expired_dialog_names_destination_not_link=${namesDestination}`)
-  if (!namesDestination) throw new Error('the expired confirm is wrong')
+  const titleMatches = dialogText.includes(en.components.publishHub.unpublish_expired_confirm_title)
+  console.log(`ASSERT expired_dialog_names_destination_not_link=${namesDestination} expired_dialog_title_matches=${titleMatches}`)
+  if (!namesDestination || !titleMatches) throw new Error('the expired confirm is wrong')
   await page.screenshot({ path: `${OUT}/after-expired-confirm.png` })
 
   await expiredDialog.getByRole('button', { name: UNPUBLISH_EXPIRED, exact: true }).click()

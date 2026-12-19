@@ -199,7 +199,7 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
     // The reason comes with a next step that claims nothing about the remote copy: a
     // refusal can follow a partial delete.
-    expect(screen.getByText('Fix the problem above, then try again.')).toBeTruthy()
+    expect(screen.getByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
     expect(screen.queryByText(/nothing was removed|still published/i)).toBeNull()
     expect(screen.getByText('Published to MarkBin')).toBeTruthy()
 
@@ -236,6 +236,36 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(screen.getByRole('radio', { name: /public/i })).toBeTruthy()
   })
 
+  it('keeps a pending withdrawal and its refusal across closing and reopening the panel', async () => {
+    let settle: (r: Response) => void = () => {}
+    mockFetch(fetchSpy, () => new Promise<Response>(res => { settle = res }) as unknown as Response)
+    // One app-level client, as in the dashboard: only the panel unmounts.
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const Host = ({ open }: { open: boolean }) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>{open ? <PublishHub artifact={artifact(publication())} /> : null}</MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(<Host open />)
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+
+    rerender(<Host open={false} />)
+    rerender(<Host open />)
+    // Reopened mid-DELETE: still pending, so no second withdrawal and no publish can start.
+    expect(await screen.findByRole('button', { name: /unpublishing/i })).toBeTruthy()
+    expect((screen.getByText('MarkBin').closest('button') as HTMLButtonElement).disabled).toBe(true)
+
+    rerender(<Host open={false} />)
+    settle(new Response(JSON.stringify({ error: 'destination is not reachable' }), { status: 503 }))
+    await waitFor(() => expect(qc.getMutationCache().getAll().at(-1)?.state.status).toBe('error'))
+    rerender(<Host open />)
+    expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
+    expect(screen.getByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
+    expect(deletes(fetchSpy)).toHaveLength(1)
+  })
+
   it('keeps the refusal on screen when the refetch finds no publication', async () => {
     mockFetch(fetchSpy, () => new Response(
       JSON.stringify({ error: 'artifact test-doc is not published' }), { status: 409 },
@@ -265,7 +295,7 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     // The panel preselects MarkBin, which no listing returned: the list and the card show.
     expect(await screen.findByText('Ephy')).toBeTruthy()
     expect(screen.getByTestId('publish-hub-publication')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /remove to publish elsewhere/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^remove expired copy$/i })).toBeTruthy()
   })
 
   it('offers Unpublish on an expired publication, whose record still blocks a switch', async () => {
@@ -273,11 +303,13 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })
     // An expired publication opens the panel on its own destination; Back reaches the list.
     fireEvent.click(await screen.findByRole('button', { name: /back/i }))
-    // The copy is already gone, so the button names what removing the record frees.
+    // The copy is already gone, so the button says it removes the expired copy, and the
+    // dialog calls the action by the same name.
     expect(screen.queryByRole('button', { name: /^unpublish$/i })).toBeNull()
-    fireEvent.click(await screen.findByRole('button', { name: /remove to publish elsewhere/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /^remove expired copy$/i }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByRole('button', { name: /remove to publish elsewhere/i })).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: /^remove expired copy$/i })).toBeTruthy()
+    expect(dialog.textContent).toContain('Remove the expired copy?')
     // The copy is gone, so the question names the destination rather than a dead link.
     expect(dialog.textContent).not.toContain(LINK)
     expect(dialog.textContent).toContain('MarkBin')

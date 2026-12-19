@@ -986,16 +986,18 @@ reads it from where it lives:
 When the artifact carries a `publication`, expired or not, `PublishHub` shows it
 above the destination list with an **Unpublish** button (#54400). The button asks
 first through `useConfirm`, and the question names the link that stops working, or
-the destination when the copy has expired. On an expired copy the button reads
-"Remove to publish elsewhere", since removing the record is what lets a publish go to
-another destination. Confirming calls
+the destination when the copy has expired. On an expired copy the button and the
+confirm read "Remove expired copy" (title "Remove the expired copy?"). Confirming calls
 `DELETE /api/artifacts/{slug}/publish?publication_id=…&published_at=…` with the
 publication the user confirmed; when the slug now carries a different one (withdrawn
 and published again from another tab), the route answers 409 and removes nothing.
 A refusal keeps the publication on screen with the reason and the next step, as the
 withdrawal rule below requires. The card renders outside destination discovery, so a
 failed or empty provider listing does not hide it, and while the withdrawal is pending
-the destinations and the publish buttons are disabled. This is also how a user
+the destinations and the publish buttons are disabled. The withdrawal is a react-query
+mutation keyed `['artifact-unpublish', slug]` and read back with `useMutationState`, so
+it lives in the app's query client rather than the panel: closing and reopening the
+panel mid-DELETE still shows it pending, and then its refusal. This is also how a user
 moves an artifact to another destination, since a publish to a different provider
 is refused while the publication exists.
 
