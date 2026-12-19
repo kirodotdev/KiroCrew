@@ -18,6 +18,7 @@ from kiro_crew.acp.runtime import (
     SessionStartGate,
 )
 from kiro_crew.acp.types import METHOD_MCP_SERVER_INITIALIZED
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
 
@@ -40,13 +41,13 @@ _SETTLE_BACKSTOP = 30.0
 
 
 @pytest.fixture(autouse=True)
-def _fast_paths(monkeypatch):
+def _fast_paths(_floor_monkeypatch):
     import kiro_crew.acp.session_handle as sh
 
-    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.05, raising=False)
+    _floor_monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.05, raising=False)
     # Fresh gate per test, sized by the test (never by the host's config file).
     runtime_mod._session_start_gates.clear()
-    monkeypatch.setattr(runtime_mod, "_resolve_session_start_concurrency", lambda: 2)
+    _floor_monkeypatch.setattr(runtime_mod, "_resolve_session_start_concurrency", lambda: 2)
     yield
     runtime_mod._session_start_gates.clear()
 
@@ -62,9 +63,9 @@ def _make_runtime(
     proc.stdin.write = MagicMock()
     proc.stdin.drain = AsyncMock()
     proc.returncode = None
-    proc.pid = 4242
+    proc.pid = UNALLOCATABLE_PID
     rt._process = proc
-    rt._pid = 4242
+    rt._pid = UNALLOCATABLE_PID
     rt._initialized = True
     rt._expect_mcp_reports = False
     # Starts time out fast; a collector settles on what the test feeds it, so its
