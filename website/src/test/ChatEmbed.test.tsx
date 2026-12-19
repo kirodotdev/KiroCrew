@@ -143,6 +143,9 @@ describe('ChatEmbed', () => {
       expect(slot.parentElement).toBe(send.parentElement)
       expect(slot.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(slot.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // Sideways scroll draws no scrollbar, so the 32px row height stays the
+      // controls' and nothing is clipped top or bottom.
+      expect(slot).toHaveClass('h-8', 'overflow-x-auto', 'overflow-y-hidden', '[scrollbar-width:none]', '[&::-webkit-scrollbar]:hidden')
     })
 
     it('shows agent label when agent prop provided', async () => {

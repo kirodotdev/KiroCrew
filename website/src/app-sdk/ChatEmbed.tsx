@@ -1902,7 +1902,7 @@ function ChatEmbed({
               </button>
             </>
           )}
-          {composerControls != null && composerControls !== false ? <div data-testid="chat-embed-composer-controls" className="flex h-8 min-w-0 max-w-[50%] items-center gap-0.5 overflow-x-auto [&_:focus-visible]:outline-offset-[-2px]">{composerControls}</div> : null}
+          {composerControls != null && composerControls !== false ? <div data-testid="chat-embed-composer-controls" className="flex h-8 min-w-0 max-w-[50%] items-center gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_:focus-visible]:outline-offset-[-2px]">{composerControls}</div> : null}
           {/* The paste-chip mirror sits behind a transparent textarea in one
               box, as in the main composer (`ChatInput`): `block` and the
               reserved scrollbar gutter on the textarea keep the two boxes the
