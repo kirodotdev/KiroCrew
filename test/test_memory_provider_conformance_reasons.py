@@ -174,7 +174,7 @@ async def test_a_json_message_comes_back_from_the_route_scrubbed_as_the_connect_
 @pytest.mark.parametrize("op", ["connect", "context"])
 @pytest.mark.parametrize("extra", [1, 400])
 def test_a_message_cut_to_max_reason_reads_as_its_code(op: str, extra: int) -> None:
-    # A cut JSON document no longer decodes, so the route could only scan it as text.
+    # A cut JSON document does not decode, so the route could only scan it as text.
     message = json.dumps({"detail": "x" * (MAX_REASON + extra)})
     error = error_from_wire({"code": "refused", "message": message})
     rows = _rows(asyncio.run(conformance.run(_Stub(op, error))))

@@ -146,7 +146,7 @@ def _reason(exc: ProviderError) -> str:
     redaction as one, and the redaction scans the decoded document.
 
     A message ``error_from_wire`` cut reads as the error's code instead: a cut JSON
-    document no longer decodes, so the redaction could only scan it as plain text.
+    document does not decode, so the redaction could only scan it as plain text.
     """
     return exc.code if exc.truncated else exc.message
 
