@@ -1961,3 +1961,36 @@ class TestOperatorOAuthEndpointExtension:
         host, path = endpoint
         self._write_extension(ext_home, [{"host": host, "path": path}])
         assert oauth_url_contains_credential(url) is False
+
+
+# Dynatrace's OpenID metadata publishes ``https://sso.dynatrace.com:443/oauth2/authorize``.
+# The runtimes that build the consent URL from it (kiro-cli's Rust ``url`` crate, the
+# KAS engine's WHATWG ``URL``) serialize a default port away, so the banner sees the
+# URL without ``:443``; the exact pair admits that form, and an explicit port, the
+# default one included, stays outside the carve-out as for every other endpoint.
+_DYNATRACE_QUERY = (
+    "?response_type=code&client_id=dt0s02.ABCDEFGH"
+    "&redirect_uri=http%3A%2F%2F127.0.0.1%3A48112%2Fcallback"
+    "&state=Zx9Qm2LkT7vB4nR8wY1cHf6sJd3pAeUq"
+    "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    "&code_challenge_method=S256&scope=mcp-gateway%3Aservers%3Ainvoke+storage%3Alogs%3Aread"
+)
+
+
+def test_the_dynatrace_consent_url_as_minted_passes_the_banner_gate():
+    assert not security.oauth_url_contains_credential(
+        f"https://sso.dynatrace.com/oauth2/authorize{_DYNATRACE_QUERY}"
+    )
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "https://sso.dynatrace.com:443",
+        "https://sso.dynatrace.com:8443",
+        "http://sso.dynatrace.com",
+        "https://sso.dynatrace.com.evil.example",
+    ],
+)
+def test_the_dynatrace_pair_admits_only_the_exact_https_origin(authority):
+    assert security.oauth_url_contains_credential(f"{authority}/oauth2/authorize{_DYNATRACE_QUERY}")

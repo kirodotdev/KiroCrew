@@ -607,6 +607,14 @@ async def api_connections_mint(request: web.Request) -> web.Response:
             "client_not_configured",
             slug=slug,
         )
+    from kiro_crew.connections.registry import tenant_resolved
+
+    if not tenant_resolved(provider):
+        # A per-tenant card with no address saved yet: the placeholder URL names no
+        # host, so there is nothing to sign in to. The card saves the address first.
+        return _conflict(
+            "enter this provider's address on its card first", "tenant_not_configured", slug=slug
+        )
 
     if crew_owned:
         # ``dashboard.feature_previews.crew_oauth``: the gateway runs the sign-in itself and keeps

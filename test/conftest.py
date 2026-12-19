@@ -460,6 +460,9 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
+from conftest_resets_connections import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_connection_tenants_memo,
+)
 from conftest_resets_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_crew_log_carriers,
     _reset_crew_log_child_closers_owed,

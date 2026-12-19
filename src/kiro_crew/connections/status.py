@@ -53,7 +53,10 @@ from kiro_crew.connections.registry import (
     Provider,
     get_visible_providers,
     is_preregistered,
+    is_tenant_templated,
+    tenant_resolved,
 )
+from kiro_crew.connections.tenants import configured_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +214,10 @@ class ConnectionStatus(TypedDict, total=False):
     #: grant. The Connections page ends a failed check's fence on it, read only from
     #: an answer fetched after that failure. Present only when true.
     mintGranted: bool
+    #: This install's saved address label for a per-tenant provider (registry
+    #: ``mcp_url`` with ``{tenant}``), so the card's address field opens filled in.
+    #: Present only when one is saved.
+    tenant: str
 
 
 def _sign_in_redirects(
@@ -864,6 +871,10 @@ async def collect_connection_statuses(
         }
         if granted is None:
             entry["grantIndeterminate"] = True
+        if is_tenant_templated(provider) and tenant_resolved(provider):
+            tenant = configured_tenant(slug)
+            if tenant:
+                entry["tenant"] = tenant
         if slug in mint_failures:
             failed = mint_failures[slug]
             entry["mintFailure"] = str(failed.get("reason") or failed["state"])

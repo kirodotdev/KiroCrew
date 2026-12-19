@@ -26,6 +26,7 @@ import postmanLogoUrl from './logos/postman.svg'
 import neonLogoUrl from './logos/neon.svg'
 import prismaLogoUrl from './logos/prisma.svg'
 import todoistLogoUrl from './logos/todoist.svg'
+import dynatraceLogoUrl from './logos/dynatrace.svg'
 import ticktickLogoUrl from './logos/ticktick.svg'
 import slackLogoUrl from '../../assets/slack-logo.svg'
 
@@ -47,6 +48,7 @@ import slackLogoUrl from '../../assets/slack-logo.svg'
  *     and takes the card's lettered tile: simple-icons does not carry it, and
  *     Amplitude's brand guidelines ask for a check-in before its logomark is
  *     used on a product, so the tile stands until that confirmation.
+ *     Dynatrace's mark is the simple-icons 16.41.0 glyph.
  *     The marks themselves remain each vendor's trademark and are used only to
  *     indicate compatibility.
  *   - FULL-COLOUR marks (Linear, Atlassian, Stripe, GitLab, TickTick, Slack)
@@ -84,6 +86,7 @@ const MASKED: Record<string, string> = {
   neon: neonLogoUrl,
   prisma: prismaLogoUrl,
   todoist: todoistLogoUrl,
+  dynatrace: dynatraceLogoUrl,
 }
 
 /** Full-colour marks — plain `<img>`, colours preserved. */

@@ -361,6 +361,7 @@ SHIPPED_PORTS = (
     ("google-sheets", 48109),
     ("google-docs", 48110),
     ("google-slides", 48111),
+    ("dynatrace", 48112),
 )
 # A ``localhost`` redirect because that is the only plain-http host the vendor
 # accepts (Slack's runbook, section 2); still a client with a secret.

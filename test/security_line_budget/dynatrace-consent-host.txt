@@ -1,0 +1,2 @@
++1
+One allowlist pair in exfil_oauth._OAUTH_AUTHORIZATION_ENDPOINTS for the Dynatrace consent endpoint (sso.dynatrace.com /oauth2/authorize), taken from its OpenID Connect metadata, so the per-tenant Dynatrace registry entry can be connected. Every tenant signs in on this one fixed host, so the pair stays exact. No new machinery.

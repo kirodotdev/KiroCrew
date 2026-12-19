@@ -29,9 +29,25 @@ Of those, the entries in the first two rows below render a card today:
 | Entry state | Card | Why |
 |---|---|---|
 | Launch gate passed | **Connect** | A human has walked the whole flow on this provider and recorded its revoke surface. Seven entries: Notion, Linear, Atlassian, Stripe, Vercel, GitLab, TickTick |
-| Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
+| Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Dynatrace needs a confidential client too. Ten entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides, Slack and Dynatrace |
 | Launch gate not yet walked | hidden | The entry exists so the nightly metadata check covers it; nothing about it is claimed to you yet |
 | Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Three entries: Canva, Dropbox, Square |
+
+**Per-tenant cards.** Some vendors host each customer's MCP server on that
+customer's own host. Dynatrace serves every environment at
+`https://<environment>.apps.dynatrace.com/...`. Such an entry writes `{tenant}` as
+the whole first host label of its `mcp_url`, and its card shows one extra field,
+**Your <provider> address**, with a preview of the final address. Type the label
+(`abc12345`) or paste any address on that host; Kiro Crew keeps only the one label
+under the vendor's own domain and refuses anything else (another host, a look-alike
+domain, a port, userinfo, a non-ASCII label). The label is saved in `config.json`
+under `connections.tenants.<slug>`, and from then on the entry, the sign-in, the
+grant and every tool call use the resolved address. The sign-in host stays fixed
+from the registry (Dynatrace: `sso.dynatrace.com`). To change the address,
+Disconnect first. The nightly metadata check cannot reach a per-tenant resource
+without an account, so for these entries it checks only the fixed authorization
+server, and it reads OpenID Connect discovery when the issuer publishes no RFC 8414
+document. The L1 smoke check compares a configured entry with the resolved address.
 
 Every entry also carries a `category` — eight buckets, from `developer-tools` to
 `payments-finance` — and a `tier`. Both are catalogue metadata. **Tier is not

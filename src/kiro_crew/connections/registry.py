@@ -463,6 +463,155 @@ def redirect_uri(provider: Provider) -> str | None:
     return f"http://{redirect_host(provider)}:{port}{CALLBACK_PATH}"
 
 
+# ── per-tenant MCP addresses ──
+#
+# Some vendors host each customer's MCP server on that customer's own host
+# (Dynatrace: ``https://<environment>.apps.dynatrace.com/...``), so one fixed
+# ``mcp_url`` cannot serve every install. Such an entry writes ``{tenant}`` as the
+# WHOLE first host label of ``mcp_url`` and nothing else changes in the entry: the
+# vendor domain, the path and the authorization server stay fixed in the registry.
+# The install supplies only the label (Settings -> Connections, stored in
+# ``config.json`` under ``connections.tenants.<slug>``), and every accessor below
+# hands out the entry with the label filled in. The value is one DNS label checked
+# by :data:`TENANT_LABEL_PATTERN`, never a URL, so a typed or pasted address can
+# only ever name a host under the vendor's own domain.
+
+TENANT_PLACEHOLDER = "{tenant}"
+#: One lowercase DNS label (RFC 1035 letters, digits and inner hyphens, 1-63).
+TENANT_LABEL_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_TEMPLATE_PREFIX = "https://" + TENANT_PLACEHOLDER + "."
+# Stands in for the label while the template's fixed part is validated.
+_TEMPLATE_PROBE_LABEL = "tenant"
+
+
+def _tenant_template_error(template: str) -> str | None:
+    """Why ``template`` is not a valid per-tenant ``mcp_url``, or ``None``.
+
+    The placeholder may appear exactly once, as the whole first host label, and
+    the rest must be a fixed HTTPS address under a public vendor domain of at
+    least two labels: no port, no userinfo, no query, no fragment, no second
+    placeholder. Anything looser would let the label reach a different host or a
+    different path than the one the registry names.
+    """
+
+    if template.count(TENANT_PLACEHOLDER) != 1 or not template.startswith(_TEMPLATE_PREFIX):
+        return "may carry {tenant} only as the whole first host label"
+    probe = template.replace(TENANT_PLACEHOLDER, _TEMPLATE_PROBE_LABEL)
+    if "{" in probe or "}" in probe:
+        return "may carry {tenant} only as the whole first host label"
+    try:
+        parts = urlsplit(probe)
+        port = parts.port
+    except ValueError:
+        return "must be a valid HTTPS URL"
+    netloc = parts.netloc
+    if (
+        parts.scheme != "https"
+        or port is not None
+        or "@" in netloc
+        or ":" in netloc
+        or parts.query
+        or parts.fragment
+        or not parts.hostname
+    ):
+        return "must be an HTTPS URL with no port, userinfo, query or fragment"
+    host = parts.hostname
+    suffix = host[len(_TEMPLATE_PROBE_LABEL) + 1 :]
+    if (
+        not host.startswith(_TEMPLATE_PROBE_LABEL + ".")
+        or suffix.count(".") < 1
+        or canonical_host(suffix) != suffix
+        or netloc != host
+        or is_local_host(suffix)
+    ):
+        return "must name a public vendor domain after {tenant}"
+    return None
+
+
+def mcp_url_template(provider: Provider) -> str:
+    """The registry's own ``mcp_url`` for ``provider``, placeholder included.
+
+    Looked up by slug, so it answers for a resolved copy as well as for the raw
+    entry the loader is validating.
+    """
+
+    committed = _PROVIDERS_BY_SLUG.get(str(provider.get("slug")))
+    return str((committed or provider)["mcp_url"])
+
+
+def is_tenant_templated(provider: Provider) -> bool:
+    """Whether ``provider`` serves each install on its own host (``{tenant}``)."""
+
+    return TENANT_PLACEHOLDER in mcp_url_template(provider)
+
+
+def tenant_host_suffix(provider: Provider) -> str | None:
+    """The fixed vendor domain after the tenant label, or ``None`` when not templated."""
+
+    if not is_tenant_templated(provider):
+        return None
+    return mcp_url_template(provider)[len(_TEMPLATE_PREFIX) :].split("/", 1)[0].lower()
+
+
+def normalize_tenant(provider: Provider, value: object) -> str | None:
+    """The tenant label a typed or pasted ``value`` names, or ``None`` to refuse it.
+
+    Accepts a bare label (``abc12345``), the host (``abc12345.apps.dynatrace.com``)
+    or a pasted address on that host with any path (``https://abc12345.apps.
+    dynatrace.com/ui/apps``), after trimming and lowercasing. The host must be
+    exactly ``<one label>.<vendor domain>``: a look-alike
+    (``abc.apps.dynatrace.com.evil.com``), another host carrying the vendor name
+    in its path, userinfo, a port, a non-HTTPS scheme, a non-ASCII or punycode
+    label, and an empty value are all refused, so the result can only ever be
+    substituted into the registry's own template.
+    """
+
+    suffix = tenant_host_suffix(provider)
+    if suffix is None or not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    if not text or not text.isascii() or any(ch.isspace() for ch in text):
+        return None
+    if "://" in text:
+        scheme, _, rest = text.partition("://")
+        if scheme != "https":
+            return None
+        text = rest
+    host, _, _path = text.partition("/")
+    host = host.split("?", 1)[0].split("#", 1)[0]
+    if not host or any(ch in host for ch in "@:[]\\%"):
+        return None
+    host = host[:-1] if host.endswith(".") else host
+    if "." in host:
+        if not host.endswith("." + suffix):
+            return None
+        label = host[: -(len(suffix) + 1)]
+    elif _path:
+        # A bare label followed by a path is not an address anybody copies.
+        return None
+    else:
+        label = host
+    if not TENANT_LABEL_PATTERN.fullmatch(label) or label.startswith("xn--"):
+        return None
+    return label
+
+
+def resolve_mcp_url(provider: Provider, tenant: str) -> str | None:
+    """``provider``'s MCP address for ``tenant``, or ``None`` for an unusable label."""
+
+    if not is_tenant_templated(provider) or not isinstance(tenant, str):
+        return None
+    if not TENANT_LABEL_PATTERN.fullmatch(tenant) or tenant.startswith("xn--"):
+        return None
+    return mcp_url_template(provider).replace(TENANT_PLACEHOLDER, tenant, 1)
+
+
+def tenant_resolved(provider: Provider) -> bool:
+    """Whether ``provider``'s ``mcp_url`` is a real address (fixed, or tenant filled in)."""
+
+    return TENANT_PLACEHOLDER not in str(provider["mcp_url"])
+
+
 def _validate_auth(raw: object, index: int) -> None:
     """Validate an ``auth`` block; see :class:`AuthConfig` for the contract."""
 
@@ -623,6 +772,13 @@ def _validate_provider(raw: object, index: int) -> Provider:
     for field in ("mcp_url", "revoke_page_url", "docs_url"):
         if not cast(str, raw[field]).startswith("https://"):
             raise _validation_error(index, f"{field} must use HTTPS")
+    for field in ("revoke_page_url", "docs_url"):
+        if "{" in cast(str, raw[field]) or "}" in cast(str, raw[field]):
+            raise _validation_error(index, f"{field} must not carry a placeholder")
+    if "{" in cast(str, raw["mcp_url"]) or "}" in cast(str, raw["mcp_url"]):
+        error = _tenant_template_error(cast(str, raw["mcp_url"]))
+        if error:
+            raise _validation_error(index, f"mcp_url {error}")
 
     tier = raw["tier"]
     if isinstance(tier, bool) or not isinstance(tier, int) or tier not in (1, 2, 3):
@@ -749,9 +905,24 @@ _PROVIDERS_BY_SLUG = {provider["slug"]: provider for provider in _PROVIDERS}
 
 
 def _copy_provider(provider: Provider) -> Provider:
-    """Keep callers from mutating the process-wide validated registry."""
+    """Keep callers from mutating the process-wide validated registry.
 
-    return cast(Provider, deepcopy(provider))
+    A per-tenant entry comes back with this install's tenant filled into
+    ``mcp_url`` (see :data:`TENANT_PLACEHOLDER`), so every caller that signs in,
+    mints, matches an entry or looks up a grant works on the real address. With no
+    tenant stored the placeholder stays, which matches no configured entry and no
+    grant, and the mint refuses it.
+    """
+
+    copied = cast(Provider, deepcopy(provider))
+    if TENANT_PLACEHOLDER in str(copied["mcp_url"]):
+        from kiro_crew.connections.tenants import configured_tenant
+
+        tenant = configured_tenant(str(copied["slug"]))
+        resolved = resolve_mcp_url(copied, tenant) if tenant else None
+        if resolved:
+            copied["mcp_url"] = resolved
+    return copied
 
 
 def get_all_registry_providers() -> list[Provider]:

@@ -85,6 +85,10 @@ EXPECTED_LAUNCH_REGISTRY = {
     # Figma's own hosted server admits the Kiro Agent engine's client, so it is
     # not vendor-pending; launch-gated until the manual gate checks its revoke surface.
     "figma",
+    # Dynatrace's per-tenant server ({tenant}.apps.dynatrace.com): pre-registered
+    # (sso.dynatrace.com refuses DCR) with a client secret, so visible as "needs
+    # configuration" while launch-gated, like Slack.
+    "dynatrace",
 }
 # Tier 3: the vendor admits OAuth clients from an allowlist or waitlist, so no
 # amount of local verification can pass the gate until Kiro is admitted. They
@@ -124,6 +128,7 @@ LAUNCH_GATED = {
     "quo",
     "slack",
     "figma",
+    "dynatrace",
 } | VENDOR_APPROVAL_PENDING
 
 
@@ -156,6 +161,7 @@ PREREGISTERED = {
     "google-docs",
     "google-slides",
     "slack",
+    "dynatrace",
 }
 
 

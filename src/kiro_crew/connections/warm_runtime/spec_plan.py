@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.connections.registry import Provider, is_preregistered
+from kiro_crew.connections.registry import Provider, is_preregistered, tenant_resolved
 from kiro_crew.mcp_utils import (
     kiro_entry_client_id,
     kiro_entry_scopes,
@@ -58,8 +58,12 @@ def _registry_server_entry(provider: Provider) -> dict[str, Any] | None:
 
     A pre-registered provider's entry carries the operator's client as well, or
     ``None`` when the operator has not configured one: there is nothing the warm
-    process could authorize against, and the card is already saying so.
+    process could authorize against, and the card is already saying so. ``None``
+    too for a per-tenant provider whose install has saved no address yet: its
+    ``mcp_url`` still holds the placeholder and names no host.
     """
+    if not tenant_resolved(provider):
+        return None
     entry: dict[str, Any] = {"url": provider["mcp_url"]}
     scopes = provider.get("recommended_scopes") or []
     if scopes:
