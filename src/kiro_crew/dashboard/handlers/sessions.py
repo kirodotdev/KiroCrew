@@ -112,7 +112,9 @@ if TYPE_CHECKING:
         _AppOwnershipLost,
         _HistoryDeleteClaim,
         _OwnerKeyUnreadable,
+        _capture_channel_links,
         _capture_history_delete_claim,
+        _capture_slot_claim,
         _cron_ownership_unknown_refusal,
         _cron_store_refusal,
         _delete_history_session,
@@ -135,6 +137,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import (  # noqa: F401
         _CREW_LOG_TEARDOWN_FLUSH_SECONDS,
         _live_session_units,
+        _release_channel_links,
         _remove_browser_recordings,
         _remove_session_crew_logs,
         _remove_slot_for_history_key,
