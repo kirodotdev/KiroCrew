@@ -19254,7 +19254,10 @@
           "stop_phrase_normal": "Chiede solo in Normal",
           "stop_phrase_approve_for_me": "Chiede fino a Approve for me",
           "stop_phrase_trust": "Chiede fino a Trust",
-          "stop_phrase_yolo": "Chiede anche in YOLO"
+          "stop_phrase_yolo": "Chiede anche in YOLO",
+          "min_lock": "La policy della tua organizzazione mantiene questa regola su {{stop}} o superiore finché è attiva. I livelli barrati sono bloccati.",
+          "min_lock_top": "La policy della tua organizzazione mantiene questa regola su {{stop}} finché è attiva. I livelli barrati sono bloccati.",
+          "set_all_held": "Regole che la policy della tua organizzazione mantiene più in alto e che passano invece a “{{phrase}}”: {{count}}."
         },
         "section_group_danger": "Zona di pericolo",
         "yolo_type_to_confirm": "Scrivi YOLO per attivarlo",

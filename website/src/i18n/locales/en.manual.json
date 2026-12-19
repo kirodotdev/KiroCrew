@@ -10650,7 +10650,10 @@
           "stop_phrase_normal": "Asks only in Normal",
           "stop_phrase_approve_for_me": "Asks up to Approve for me",
           "stop_phrase_trust": "Asks up to Trust",
-          "stop_phrase_yolo": "Asks even in YOLO"
+          "stop_phrase_yolo": "Asks even in YOLO",
+          "min_lock": "Your organization's policy keeps this rule at {{stop}} or higher while it is on. The crossed-out stops are locked.",
+          "min_lock_top": "Your organization's policy keeps this rule at {{stop}} while it is on. The crossed-out stops are locked.",
+          "set_all_held": "Rules your organization's policy holds higher, which change to “{{phrase}}” instead: {{count}}."
         },
         "section_group_danger": "Danger zone",
         "yolo_type_to_confirm": "Type YOLO to turn it on",

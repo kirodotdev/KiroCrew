@@ -18332,7 +18332,10 @@
           "stop_phrase_normal": "仅在 Normal 中询问",
           "stop_phrase_approve_for_me": "最高到 Approve for me 时询问",
           "stop_phrase_trust": "最高到 Trust 时询问",
-          "stop_phrase_yolo": "即使在 YOLO 中也询问"
+          "stop_phrase_yolo": "即使在 YOLO 中也询问",
+          "min_lock": "你的组织策略要求此规则开启时至少设在 {{stop}} 档。划掉的档位已锁定。",
+          "min_lock_top": "你的组织策略要求此规则开启时设在 {{stop}} 档。划掉的档位已锁定。",
+          "set_all_held": "因组织策略要求更高、改为“{{phrase}}”的规则：{{count}} 条。"
         },
         "section_group_danger": "危险区域",
         "yolo_type_to_confirm": "输入 YOLO 以开启",

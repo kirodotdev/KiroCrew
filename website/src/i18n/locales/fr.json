@@ -19254,7 +19254,10 @@
           "stop_phrase_normal": "Demande seulement en Normal",
           "stop_phrase_approve_for_me": "Demande dans chaque mode jusqu’à Approve for me",
           "stop_phrase_trust": "Demande jusqu’à Trust",
-          "stop_phrase_yolo": "Demande même en YOLO"
+          "stop_phrase_yolo": "Demande même en YOLO",
+          "min_lock": "La politique de ton organisation maintient cette règle à {{stop}} ou plus tant qu’elle est activée. Les niveaux barrés sont verrouillés.",
+          "min_lock_top": "La politique de ton organisation maintient cette règle à {{stop}} tant qu’elle est activée. Les niveaux barrés sont verrouillés.",
+          "set_all_held": "Règles que la politique de ton organisation maintient plus haut, qui passent plutôt à « {{phrase}} » : {{count}}."
         },
         "section_group_danger": "Zone de danger",
         "yolo_type_to_confirm": "Saisis YOLO pour l’activer",

@@ -18793,7 +18793,10 @@
           "stop_phrase_normal": "Fragt nur in Normal",
           "stop_phrase_approve_for_me": "Fragt bis Approve for me",
           "stop_phrase_trust": "Fragt bis Trust",
-          "stop_phrase_yolo": "Fragt auch in YOLO"
+          "stop_phrase_yolo": "Fragt auch in YOLO",
+          "min_lock": "Die Richtlinie deiner Organisation hält diese Regel auf {{stop}} oder höher, solange sie aktiv ist. Die durchgestrichenen Stufen sind gesperrt.",
+          "min_lock_top": "Die Richtlinie deiner Organisation hält diese Regel auf {{stop}}, solange sie aktiv ist. Die durchgestrichenen Stufen sind gesperrt.",
+          "set_all_held": "Regeln, die die Richtlinie deiner Organisation höher hält und die stattdessen zu „{{phrase}}“ wechseln: {{count}}."
         },
         "section_group_danger": "Gefahrenzone",
         "yolo_type_to_confirm": "Zum Einschalten YOLO eingeben",

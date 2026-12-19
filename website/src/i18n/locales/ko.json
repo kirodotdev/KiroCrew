@@ -18332,7 +18332,10 @@
           "stop_phrase_normal": "Normal에서만 물음",
           "stop_phrase_approve_for_me": "Approve for me까지 물음",
           "stop_phrase_trust": "Trust까지 물음",
-          "stop_phrase_yolo": "YOLO에서도 물음"
+          "stop_phrase_yolo": "YOLO에서도 물음",
+          "min_lock": "조직 정책에 따라 이 규칙은 켜져 있는 동안 {{stop}} 이상으로 유지됩니다. 줄이 그어진 단계는 잠겨 있습니다.",
+          "min_lock_top": "조직 정책에 따라 이 규칙은 켜져 있는 동안 {{stop}}(으)로 유지됩니다. 줄이 그어진 단계는 잠겨 있습니다.",
+          "set_all_held": "조직 정책에 따라 더 높게 유지되어 대신 ‘{{phrase}}’(으)로 바뀌는 규칙: {{count}}개."
         },
         "section_group_danger": "위험 구역",
         "yolo_type_to_confirm": "켜려면 YOLO를 입력하세요",

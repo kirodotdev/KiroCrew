@@ -18332,7 +18332,10 @@
           "stop_phrase_normal": "Normal でのみ確認",
           "stop_phrase_approve_for_me": "Approve for me まで確認",
           "stop_phrase_trust": "Trust まで確認",
-          "stop_phrase_yolo": "YOLO でも確認"
+          "stop_phrase_yolo": "YOLO でも確認",
+          "min_lock": "組織のポリシーにより、このルールはオンの間 {{stop}} 以上に保たれます。取り消し線の段階はロックされています。",
+          "min_lock_top": "組織のポリシーにより、このルールはオンの間 {{stop}} に保たれます。取り消し線の段階はロックされています。",
+          "set_all_held": "組織のポリシーにより上の段階に保たれ、代わりに「{{phrase}}」になるルール: {{count}}。"
         },
         "section_group_danger": "危険ゾーン",
         "yolo_type_to_confirm": "オンにするには YOLO と入力してください",
