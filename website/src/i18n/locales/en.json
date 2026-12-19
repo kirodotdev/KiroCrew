@@ -3781,6 +3781,10 @@
       "reason_live_off": "Stopped: live view off",
       "reason_unsupported": "Not available here",
       "reason_other": "Paused"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} field",
+      "heading_other": "Frontmatter · {{count}} fields"
     }
   },
   "connectedComputers": {

@@ -6175,6 +6175,10 @@
       "reason_unsupported": "[Ñøţ àṽàìĺàƀĺè ĥèŕè ················]",
       "reason_other": "[Þàùşèð ·········]"
     },
+    "frontmatterCard": {
+      "heading_one": "[Ƒŕøñţɱàţţèŕ · {{count}} ƒìèĺð ··················]",
+      "heading_other": "[Ƒŕøñţɱàţţèŕ · {{count}} ƒìèĺðş ···············]"
+    },
     "crewPrFacts": {
       "read": "[ŕèàð {{time}} ········]"
     },

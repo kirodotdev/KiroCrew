@@ -8767,6 +8767,11 @@
       "message": "Tu antiguo YOLO ahora es Confianza en todos los chats, sin el temporizador de 6 horas. Confianza sigue preguntando por reglas retenidas, borrados en la nube, tarjetas de subagentes y reglas de bloqueo que activaste. El nuevo YOLO está en Ajustes > Seguridad y aprueba todo.",
       "message_normal": "YOLO se movió a Ajustes > Seguridad, donde está desactivado. La política de tu organización no permite Confianza, así que tus chats siguen en Normal y preguntan antes de cada herramienta.",
       "dismiss_failed": "No se pudo guardar que cerraste este aviso, así que puede volver a aparecer."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {

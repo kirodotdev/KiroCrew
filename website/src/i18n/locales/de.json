@@ -8606,6 +8606,10 @@
       "message": "Dein altes YOLO ist jetzt Vertrauen für alle Chats, ohne 6-Stunden-Timer. Vertrauen fragt weiterhin bei gehaltenen Regeln, Cloud-Löschungen, Subagenten-Karten und Sperrregeln, die du eingeschaltet hast. Das neue YOLO liegt unter Einstellungen > Sicherheit und genehmigt alles.",
       "message_normal": "YOLO ist jetzt unter Einstellungen > Sicherheit und dort aus. Die Richtlinie deiner Organisation erlaubt Vertrauen nicht, deshalb bleiben deine Chats auf Normal und fragen vor jedem Tool.",
       "dismiss_failed": "Dass du diesen Hinweis geschlossen hast, konnte nicht gespeichert werden. Er kann wieder erscheinen."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} Feld",
+      "heading_other": "Frontmatter · {{count}} Felder"
     }
   },
   "hooks": {
