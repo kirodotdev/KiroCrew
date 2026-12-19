@@ -1,7 +1,10 @@
 """Staged skill candidates: list, read, approve and dismiss them.
 
 The pending-review routes under ``/api/skills/-/pending``; an approval promotes the
-candidate under the skill write lock.
+candidate under the skill write lock. The queue holds two kinds of candidate: the
+auto-skill ones the loader stages, and the ones an app with ``permissions.skills:
+"own"`` writes (``apps.app_owned_skills``), whose id starts ``app~`` and whose row
+carries ``source: "app"`` and the ``app``. Each route dispatches on that id.
 
 Served through :mod:`kiro_crew.dashboard.handlers.prompts`, which callers and tests import and patch; this module
 never imports it.
@@ -10,6 +13,7 @@ never imports it.
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -23,6 +27,9 @@ from kiro_crew.skills import PendingApprovalRefused, PendingDismissRefused
 from kiro_crew.skills_pending_busy import PendingCandidateBusy
 
 from ._shared import _get_skills
+
+if TYPE_CHECKING:
+    from kiro_crew.skills import SkillsLoader
 
 # Pending-skill approval refusals (api_skill_pending_approve): distinct codes so
 # the Skills tab can tell the user WHY the click did nothing instead of
@@ -52,6 +59,8 @@ _CODE_PENDING_DISMISS_REFUSED = "pending_dismiss_refused"
 
 async def api_skills_pending(request: web.Request) -> web.Response:
     """GET /api/skills/-/pending — list staged auto-skill candidates."""
+    from kiro_crew.apps import app_owned_skills  # noqa: PLC0415 - kept off the facade
+
     state: DashboardState = request.app["state"]
     skills = _get_skills(state)
 
@@ -64,7 +73,13 @@ async def api_skills_pending(request: web.Request) -> web.Response:
         except Exception:
             # Pruning is housekeeping; a failed prune still lists what is pending.
             pass
-        return skills.list_pending_skills()
+        items = list(skills.list_pending_skills())
+        try:
+            items.extend(app_owned_skills.list_all_pending(skills))
+        except Exception:
+            # One app's unreadable folder never hides the auto-skill candidates.
+            pass
+        return items
 
     try:
         items = await asyncio.get_running_loop().run_in_executor(
@@ -86,6 +101,8 @@ async def api_skills_pending(request: web.Request) -> web.Response:
 
 async def api_skill_pending_detail(request: web.Request) -> web.Response:
     """GET /api/skills/-/pending/{slug} — full candidate incl. body + scripts."""
+    from kiro_crew.apps import app_owned_skills  # noqa: PLC0415 - kept off the facade
+
     state: DashboardState = request.app["state"]
     skills = _get_skills(state)
     slug = request.match_info["slug"]
@@ -100,10 +117,15 @@ async def api_skill_pending_detail(request: web.Request) -> web.Response:
             metadata={"slug": slug},
         )
         return web.json_response({"error": "invalid slug"}, status=400)
+    from_app = app_owned_skills.is_pending_id(slug)
+
+    def _read() -> Any:
+        if from_app:
+            return app_owned_skills.owner_pending_detail(skills, slug)
+        return skills.get_pending_skill(slug)
+
     try:
-        detail = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(), skills.get_pending_skill, slug
-        )
+        detail = await asyncio.get_running_loop().run_in_executor(discovery_executor(), _read)
     except PendingCandidateBusy:
         _sel().log_tool_invocation(
             session_key="",
@@ -145,6 +167,10 @@ async def api_skill_pending_detail(request: web.Request) -> web.Response:
         outcome="ok" if detail is not None else "not_found",
         metadata={"slug": slug},
     )
+    if detail is None and from_app:
+        return web.json_response(
+            {"error": "not found", "code": _CODE_PENDING_SKILL_NOT_FOUND}, status=404
+        )
     if detail is None:
         # Two situations, two codes. The pinned read refuses a candidate whose tree is
         # not plain files and directories, and `list_pending_skills` applies none of
@@ -193,6 +219,8 @@ async def api_skill_pending_detail(request: web.Request) -> web.Response:
 
 async def api_skill_pending_approve(request: web.Request) -> web.Response:
     """POST /api/skills/-/pending/{slug}/approve — promote candidate to live."""
+    from kiro_crew.apps import app_owned_skills  # noqa: PLC0415 - kept off the facade
+
     denied = _deny_non_owner_skill_operation(request, "skill_pending_approve")
     if denied is not None:
         return denied
@@ -236,6 +264,11 @@ async def api_skill_pending_approve(request: web.Request) -> web.Response:
             status=400,
         )
 
+    def _approve_app() -> str | None:
+        # An app's skill is no auto-skill: no lifecycle bound applies to it.
+        with _SKILL_WRITE_LOCK:
+            return app_owned_skills.owner_approve(skills, slug, seen_sha)
+
     def _approve_and_bound() -> str | None:
         # Under the skill write lock: an update promotion replaces a live
         # SKILL.md, so it must not land between a PUT's compare and its write.
@@ -265,7 +298,8 @@ async def api_skill_pending_approve(request: web.Request) -> web.Response:
 
     try:
         name = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(), _approve_and_bound
+            discovery_executor(),
+            _approve_app if app_owned_skills.is_pending_id(slug) else _approve_and_bound,
         )
     except PendingApprovalRefused as e:
         # The refusal reason reaches the user instead of collapsing into one
@@ -346,6 +380,8 @@ async def api_skill_pending_approve(request: web.Request) -> web.Response:
 
 async def api_skill_pending_dismiss(request: web.Request) -> web.Response:
     """POST /api/skills/-/pending/{slug}/dismiss — delete a candidate."""
+    from kiro_crew.apps import app_owned_skills  # noqa: PLC0415 - kept off the facade
+
     denied = _deny_non_owner_skill_operation(request, "skill_pending_dismiss")
     if denied is not None:
         return denied
@@ -372,10 +408,20 @@ async def api_skill_pending_dismiss(request: web.Request) -> web.Response:
         body = None
     raw_sha = body.get("content_sha256") if isinstance(body, dict) else None
     seen_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
+
+    def _dismiss_app() -> bool:
+        with _SKILL_WRITE_LOCK:
+            return app_owned_skills.owner_dismiss(skills, slug, seen_sha)
+
     try:
-        ok = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(), skills.dismiss_pending_skill, slug, seen_sha
-        )
+        if app_owned_skills.is_pending_id(slug):
+            ok = await asyncio.get_running_loop().run_in_executor(
+                discovery_executor(), _dismiss_app
+            )
+        else:
+            ok = await asyncio.get_running_loop().run_in_executor(
+                discovery_executor(), skills.dismiss_pending_skill, slug, seen_sha
+            )
     except PendingDismissRefused as e:
         _sel().log_tool_invocation(
             session_key="",
@@ -433,6 +479,24 @@ async def api_skill_pending_dismiss(request: web.Request) -> web.Response:
     return web.json_response({"dismissed": slug})
 
 
+def _dismiss_listed(skills: SkillsLoader, slugs: list[str]) -> int:
+    """Dismiss the listed candidates of both kinds; how many were dismissed."""
+    from kiro_crew.apps import app_owned_skills  # noqa: PLC0415 - kept off the facade
+
+    auto = [s for s in slugs if not app_owned_skills.is_pending_id(s)]
+    count = int(skills.dismiss_pending_slugs(auto)) if auto else 0
+    for pid in slugs:
+        if not app_owned_skills.is_pending_id(pid):
+            continue
+        try:
+            with _SKILL_WRITE_LOCK:
+                if app_owned_skills.owner_dismiss(skills, pid, None):
+                    count += 1
+        except PendingDismissRefused:
+            continue
+    return count
+
+
 async def api_skills_pending_dismiss_all(request: web.Request) -> web.Response:
     """POST /api/skills/-/pending/-/dismiss-all — dismiss pending candidates.
 
@@ -466,8 +530,7 @@ async def api_skills_pending_dismiss_all(request: web.Request) -> web.Response:
     try:
         if slugs:
             count = await asyncio.get_running_loop().run_in_executor(
-                discovery_executor(),
-                lambda: skills.dismiss_pending_slugs(slugs),
+                discovery_executor(), _dismiss_listed, skills, slugs
             )
         else:
             return web.json_response(

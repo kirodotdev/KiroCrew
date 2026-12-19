@@ -35,6 +35,7 @@ export const CORE_APP_ROUTE_SEGMENTS = new Set([
   'migrate-cleanup',
   'open',
   'owner-ceilings',
+  'skills',
   'token',
   'uninstall',
   'update',

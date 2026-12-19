@@ -79,14 +79,15 @@ def _write_new_skill_md(skill_dir: Path, content: str) -> None:
 
     On any failure the file and the directory are removed, each only if it is still
     what this call made (the file by identity, the directory only while empty), and
-    the original exception is re-raised, so the name can be created again. The bytes
-    and mode match ``write_text``.
+    the original exception is re-raised, so the name can be created again. The mode
+    matches ``write_text``; the text is written as given, with no line-ending
+    translation, the same bytes the pinned branch and ``update_skill`` write.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
     ident: tuple[int, int] | None = None
     try:
-        with (skill_dir / "SKILL.md").open("x", encoding="utf-8") as f:
+        with (skill_dir / "SKILL.md").open("x", encoding="utf-8", newline="") as f:
             info = os.fstat(f.fileno())
             ident = (info.st_dev, info.st_ino)
             f.write(content)

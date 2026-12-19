@@ -1,0 +1,2 @@
+#51242
+permissions.skills: "own" and the routes under /api/apps/{name}/skills, an app's own text-only skills, each new or changed body held for the owner's approval.

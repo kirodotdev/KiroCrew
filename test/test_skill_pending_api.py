@@ -936,6 +936,12 @@ _UNPREDICTABLE_APPROVE_REFUSALS: dict[str, str] = {
         "an OS-level read/write/move failure AFTER every check passed. "
         "Click-time I/O that a read-only poll cannot observe."
     ),
+    "invalid_candidate": (
+        "app-written candidates only (``apps/app_owned_skills``): the body breaks "
+        "the app skill content contract, which the app's route already refuses. "
+        "It arises only from a file planted in the folder some other way, and an "
+        "app candidate carries no scripts for the verdict to inspect."
+    ),
 }
 
 
