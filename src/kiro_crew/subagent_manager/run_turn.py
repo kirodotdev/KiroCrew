@@ -1134,9 +1134,7 @@ async def _run_inner_impl(
                     else None
                 )
                 if _signal is not None and not _signal.terminal:
-                    _parked = await _session.park_for_dependency(
-                        session_key, self._manager, info, _signal
-                    )
+                    _parked = await _session.park_on_dep(session_key, self._manager, info, _signal)
                     if _parked is False:
                         raise
                     if _parked:

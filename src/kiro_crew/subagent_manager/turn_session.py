@@ -1241,6 +1241,10 @@ async def park_for_dependency(session_key: str, manager: Any, info: Any, signal:
     return await turn_off_cap.park_off_cap(session_key, manager, info, signal)
 
 
+#: The same function, under the short name run_turn's one-line call uses.
+park_on_dep = park_for_dependency
+
+
 async def sleep_before_retry(session_key: str, delay: float) -> None:
     """Sleep *delay* seconds before a transient retry."""
     import asyncio
