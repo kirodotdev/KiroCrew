@@ -84,7 +84,14 @@ from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for i
 from .shell_normalizer_values import (  # noqa: F401  (also re-exported for importers)
     _INDIRECT_VAR_USE_RE,
     _PARAM_TRANSFORM_RE,
+    _QUOTING_OFF,
+    _first_opener,
+    _past_its_close,
     _protected_name_in_substitution,
+    _protected_name_scan,
+    _reader_separated_lines,
+    _value_word_end,
+    _written_assignments,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
     _AMBIGUOUS_EXPANSION_RE,
@@ -99,6 +106,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _PROCESS_SUBSTITUTION_OPENERS,
     _SHELL_ACTIVE_CHARS,
     _SHELL_ASSIGN_RE,
+    _SHELL_WORD_BREAK,
     _SHELL_WRAPPER_CHARS,
     _VAR_USE_RE,
     _arms_case_context,
@@ -111,6 +119,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _is_computed_value,
     _is_shell_variable_reference,
     _iter_shell_chars,
+    _matching_close_backtick,
     _matching_close_paren,
     _only_single_quoted_openers,
     _opens_comment,
@@ -1009,50 +1018,58 @@ def _self_tokens(
     the lone case and leaves the escaped run intact, matching bash.
     """
     try:
-        # shlex treats bare newlines as whitespace, which joins separate
-        # commands into one argv. Preserve those boundaries after folding
-        # continuations; quoted newlines remain part of their operand.
-        command = _fold_line_continuations(text_lower)
-        source = cased if cased is not None and cased.lower() == text_lower else text_lower
-        # ONE reading per call, so the tokens (and every denial they carry) are
-        # exactly what origin/main produces -- no token stream is ever concatenated
-        # with another. The here-document SECOND reading is an independent FULL pass
-        # of the floor, driven by ``_HEREDOC_RESET`` (set by the payload walk) the
-        # same additive way the ssh floor runs its own: when the flag is set and a
-        # here-document is present, the open body quote is escaped so quote-blind
-        # shlex reads the text after the closing line as unquoted, the way bash does.
-        # The default (flag off) reading is byte-identical to origin/main's single
-        # path, so that pass never loses a denial and the reset pass can only ADD one.
-        # The reset reads the bodies on the text as written (*cased* when given), then
-        # lowers and folds what is left; a ``<<`` only the fold forms keeps the folded read.
-        if _HEREDOC_RESET.get() and "<<" in source:
-            # Strip each here-document body and re-read what surrounds it, keeping
-            # the result in the CASE of this walk's own text: lower it only when the
-            # walk is already reading a lowered line. The git/tar floor runs this
-            # reader over both an original-case and a lowered copy of the command and
-            # pairs the two passes frame for frame. If the reset reading lowered the
-            # original-case pass too, a frame the lowered pass dedups would survive in
-            # the original-case pass, the two frame counts would diverge, and the
-            # floor would drop the option words it reads in the written case and lose
-            # a denial it should make. This holds whether the ``<<`` opens a real body
-            # or none at all (a here-string ``<<<``, an arithmetic ``<<`` shift).
-            stripped = _heredoc_body_quotes_literal(source)
-            command = _fold_line_continuations(
-                stripped.lower() if text_lower == text_lower.lower() else stripped
-            )
-        elif _HEREDOC_RESET.get() and "<<" in command:
-            command = _heredoc_body_quotes_literal(command)
-        if "\n" in command:
-            command = "".join(
-                " ; " if step.active and step.char == "\n" else step.text
-                for step in _iter_shell_chars(command)
-            )
-        tokens = normalize_shell_command(command)
+        tokens = normalize_shell_command(_self_command(text_lower, cased))
         if not resolve:
             return _unmasked_tokens(tokens)
         return _resolve_function_aliases(_resolve_local_assignments(tokens))
     except Exception:
         return []
+
+
+def _self_command(
+    text_lower: str, cased: "str | None" = None, *, separate_lines: bool = True
+) -> str:
+    """The text :func:`_self_tokens` tokenizes: continuations folded, here-document
+    bodies read under ``_HEREDOC_RESET``, live newlines as `` ; ``."""
+    # shlex treats bare newlines as whitespace, which joins separate
+    # commands into one argv. Preserve those boundaries after folding
+    # continuations; quoted newlines remain part of their operand.
+    command = _fold_line_continuations(text_lower)
+    source = cased if cased is not None and cased.lower() == text_lower else text_lower
+    # ONE reading per call, so the tokens (and every denial they carry) are
+    # exactly what origin/main produces -- no token stream is ever concatenated
+    # with another. The here-document SECOND reading is an independent FULL pass
+    # of the floor, driven by ``_HEREDOC_RESET`` (set by the payload walk) the
+    # same additive way the ssh floor runs its own: when the flag is set and a
+    # here-document is present, the open body quote is escaped so quote-blind
+    # shlex reads the text after the closing line as unquoted, the way bash does.
+    # The default (flag off) reading is byte-identical to origin/main's single
+    # path, so that pass never loses a denial and the reset pass can only ADD one.
+    # The reset reads the bodies on the text as written (*cased* when given), then
+    # lowers and folds what is left; a ``<<`` only the fold forms keeps the folded read.
+    if _HEREDOC_RESET.get() and "<<" in source:
+        # Strip each here-document body and re-read what surrounds it, keeping
+        # the result in the CASE of this walk's own text: lower it only when the
+        # walk is already reading a lowered line. The git/tar floor runs this
+        # reader over both an original-case and a lowered copy of the command and
+        # pairs the two passes frame for frame. If the reset reading lowered the
+        # original-case pass too, a frame the lowered pass dedups would survive in
+        # the original-case pass, the two frame counts would diverge, and the
+        # floor would drop the option words it reads in the written case and lose
+        # a denial it should make. This holds whether the ``<<`` opens a real body
+        # or none at all (a here-string ``<<<``, an arithmetic ``<<`` shift).
+        stripped = _heredoc_body_quotes_literal(source)
+        command = _fold_line_continuations(
+            stripped.lower() if text_lower == text_lower.lower() else stripped
+        )
+    elif _HEREDOC_RESET.get() and "<<" in command:
+        command = _heredoc_body_quotes_literal(command)
+    if separate_lines and "\n" in command:
+        command = "".join(
+            " ; " if step.active and step.char == "\n" else step.text
+            for step in _iter_shell_chars(command)
+        )
+    return command
 
 
 _FUNC_DEF_RE = re.compile(r"\A(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)")
@@ -1126,6 +1143,10 @@ def _mint_verb_in_text(joined: str) -> bool:
     return False
 
 
+# The name in any reference to a variable: ``$V``, ``${V}``, ``${V%x}``, ``${#V}``.
+_VAR_REFERENCE_RE = re.compile(r"\$\{?#?([A-Za-z_][A-Za-z0-9_]*)")
+
+
 def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
     """Substitute ``$VAR`` uses with a literal assigned earlier in the same command.
 
@@ -1142,6 +1163,15 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
     (:func:`~kiro_crew.security.call_views.substitution_budget`); past it a use stays
     as written and the gate refuses the command.
     """
+    return _read_local_assignments(tokens)[0]
+
+
+def _read_local_assignments(
+    tokens: "list[str]", raw_source: "str | None" = None
+) -> "tuple[list[str], bool]":
+    """:func:`_resolve_local_assignments`, and whether a variable whose binding the
+    text as written (*raw_source*) does not confirm is referenced later. Without
+    *raw_source* nothing is checked; the tokens are the same either way."""
     values: dict[str, str] = {}
     out: list[str] = []
     charge = substitution_budget(("tokens", tuple(tokens)))
@@ -1155,8 +1185,85 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
     # because ``shlex`` splits on whitespace only.  Split on top-level control operators
     # first so the assignment is seen as an assignment and the use as a use.
     tokens = _unmasked_tokens(_split_glued_operators(tokens))
+    # The tokens are DEQUOTED, so a lone ``'`` that sat inside double quotes
+    # (``T=$(: "'"; echo <verb>)``) reads as an OPEN quote on them and the substitution
+    # never closes: the scan of the tokens runs on into the next command and binds the
+    # variable to the program named there, though bash sets it to the verb. The binding
+    # itself is left as the tokens give it. The text as written (*raw_source*) is
+    # then read for positive evidence against it: each ``NAME=`` of that name is found
+    # on the text with the shared quote machine, and its first substitution's body is
+    # read with the shared span reader (:func:`_past_its_close`). When any of them shows
+    # the binding came from past the close, and a verb word follows, the variable is
+    # *unread* and a later reference to it is refused. A text read that finds no such
+    # assignment, or no substitution in it, adds nothing: main's verdict stands. The
+    # resolved tokens are never changed by this, so it can add a refusal and cannot
+    # remove one.
+    written: "dict[str, tuple[int, ...]] | None" = None  # the text's assignments, read once
+    evidence: dict[tuple[str, str], bool] = {}
+    unproven_from = [-1]  # the first opener whose body ran to the end unproven
+
+    def _confirmed(start: int, name: str) -> bool:
+        nonlocal written
+        assign = _LOCAL_ASSIGN_RE.match(tokens[start])
+        if not assign:
+            return True
+        if written is None:
+            written = _written_assignments(raw_source or "")
+        key = (assign.group(1), name)
+        if key not in evidence:
+            read_to = [0]
+            evidence[key] = any(
+                _past_its_close(
+                    raw_source or "", at, len(key[0]), name, unproven_from, read_to, _is_mint_verb
+                )
+                for at in written.get(key[0], ())
+            )
+        return not evidence[key]
+
+    last_verb: "int | None" = None  # index of the last token holding a verb word
+
+    def _verb_follows(start: int) -> bool:
+        # One pass over the tokens for the whole command, so a run of assignments
+        # stays linear. A word counts as written (``${U:-<verb>})``) and with the
+        # closers of the value it sat in taken off (``<verb>)}";``), or cut at its first
+        # ``)`` or backtick (``<verb>)$E;``).
+        nonlocal last_verb
+        if last_verb is None:
+            last_verb = max(
+                (
+                    i
+                    for i, tok in enumerate(tokens)
+                    if any(
+                        _is_mint_verb(w)
+                        or _is_mint_verb(w.rstrip(')}";'))
+                        or _is_mint_verb(re.split("[)`]", w)[0])
+                        for w in tok.split()
+                    )
+                ),
+                default=-1,
+            )
+        return start <= last_verb
+
+    unread: set[str] = set()
+    unread_used = False
     for idx, token in enumerate(tokens):
         assign = _LOCAL_ASSIGN_RE.match(token)
+        # Any reference to an unread name counts: ``${V%x}`` and ``${!R}`` expand to it too.
+        if (
+            unread
+            and "$" in token
+            and (
+                "${!" in token
+                or any(m.group(1) in unread for m in _VAR_REFERENCE_RE.finditer(token))
+            )
+        ):
+            target = assign or _SHELL_ASSIGN_RE.match(token)
+            if target:
+                unread.add(target.group(1))  # ``X=$V`` carries the unread value on
+            else:
+                unread_used = True
+        # A later ``X=<literal>`` does NOT end the binding: this resolver cannot prove
+        # that an assignment runs at top level.
         # ``NAME+=tail`` APPENDS, and the pattern above cannot match it at all (``+`` is
         # not a name character), so an appended PROGRAM word would be invisible here:
         # `F=fi; F+=nd; $F <fenced> -exec cat {} +` runs a `find` this resolver would never
@@ -1219,15 +1326,38 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
             # the variable as holding that name.  Over-approximating here is the safe
             # direction -- the value only matters when ``$X`` is later used as a
             # program, and a wrong guess there is a refusal, not a bypass.
-            produced = _protected_name_in_substitution(tokens, idx)
+            produced, opened = _protected_name_scan(tokens, idx)
             if produced:
                 values[assign.group(1)] = produced
+                # Evidence the name came from past the body: the scan reached it only
+                # through a quote a token left open, or the text as written shows it.
+                # A ``NAME=$(...)`` that opens and closes in its own token with no quote
+                # left open is read whole by main (``STAMP=$(date) <product> ...``): a
+                # name past it is the next word, which main reads as it is.
+                value = assign.group(2).rstrip(";&|")
+                walk = _shell_quote_walk(value)
+                whole = (
+                    value.startswith("$(")
+                    and value.endswith(")")
+                    and walk.paren_delta == 0
+                    and walk.end_state == 0
+                )
+                if (
+                    raw_source is not None
+                    and _verb_follows(idx)
+                    and (opened or (not whole and not _confirmed(idx, produced)))
+                ):
+                    unread.add(assign.group(1))
             elif _mint_verb_in_substitution(tokens, idx):
                 # ``T=$(printf <verb>); <name> $T`` computes the VERB rather than the
                 # program.  Same reasoning as the program case: the value only matters
                 # where it is later used, so binding it to the verb is the safe
                 # over-approximation.
                 values[assign.group(1)] = "token"
+            elif raw_source is not None and opened and _verb_follows(idx):
+                # The scan names nothing, but a token left a quote open, so it cannot
+                # say what the value holds: a verb word may sit inside it.
+                unread.add(assign.group(1))
             out.append(token)
             continue
         if assign and assign.group(2):
@@ -1259,7 +1389,7 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
                 lambda m: _value(m, values.get(m.group(1) or m.group(2))), token
             )
         out.append(token)
-    return out
+    return out, unread_used
 
 
 def _nested_shell_payloads(
