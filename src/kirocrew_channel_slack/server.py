@@ -90,6 +90,8 @@ INSTRUCTIONS = (
     "parentheses after the id). Names are for memory and addressing and anyone can change "
     "theirs; the ids decide who someone is and which conversation it is. "
     "Threads exist: reply_in_thread with a top-level message id opens a thread under it. "
+    "Reply in the thread a message came from. A thread is about one topic: post news "
+    "about another topic in that topic's own thread or the channel, not where you were asked. "
     "Reactions, edits of your own messages, history and threads exist{search}. "
     "Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, "
     "code blocks and pipe tables show as such; <@U…> mentions and <#C…> channel links work "
