@@ -655,6 +655,16 @@ describe('Bot messaging channel pane', () => {
     expect(status).not.toHaveTextContent('0 ms')
   })
 
+  it('a reaction is drawn as the emoji it names, and labelled by its name', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({ tada: ['momo'] })])
+    renderPane()
+    const glyph = await screen.findByTestId('bot-messaging-reaction-emoji')
+    expect(glyph).toHaveTextContent('\u{1F389}')
+    await act(async () => { fireEvent.pointerDown(screen.getByRole('button', { name: 'React' }), { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+    const item = await screen.findByRole('menuitem', { name: 'React with party popper' })
+    expect(within(item).getByTestId('bot-messaging-reaction-emoji')).toHaveTextContent('\u{1F389}')
+  })
+
   it('a reaction named after an object property shows as its name, not a crash', async () => {
     // JSON.parse keeps "__proto__" as an own key, as a response body would.
     const reacts = JSON.parse('{"constructor": ["momo"], "__proto__": ["momo"]}') as Msg['reacts']

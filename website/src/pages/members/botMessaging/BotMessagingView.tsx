@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AtSign, Eye, Hash, HandHeart, Info, Lock, PartyPopper, Plus, SmilePlus, ThumbsUp, X, type LucideIcon } from 'lucide-react'
+import { AtSign, Hash, Info, Lock, Plus, SmilePlus, X } from 'lucide-react'
 
 import { Btn, Checkbox, Input, PanelSectionHeader, SendBtn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
@@ -41,11 +41,12 @@ function useTitle(c: Channel, bot: string | null): string {
   return bot ? others.map(name).join(', ') : c.members.map(name).join(' · ')
 }
 
-/** Reactions are named, drawn with lucide glyphs (no emoji font is assumed). */
-// A Map, not an object: a stored reaction named `constructor` or `__proto__`
-// must find no icon, never an inherited property.
-// PartyPopper, not Sparkles, for tada: a sparkle reads as "the AI does something" here.
-const REACTION_ICONS: ReadonlyMap<string, LucideIcon> = new Map<string, LucideIcon>([['thumbs-up', ThumbsUp], ['eyes', Eye], ['tada', PartyPopper], ['thanks', HandHeart]])
+/** A reaction is user content, not an interface icon (the owner's ruling): the
+ *  stored reaction value is drawn as the emoji it names, so a button looks like
+ *  the reaction it adds, and its translated name labels it for screen readers.
+ *  A Map, not an object: a stored reaction named `constructor` or `__proto__`
+ *  must find no glyph, never an inherited property. */
+const REACTION_EMOJI: ReadonlyMap<string, string> = new Map([['thumbs-up', '👍'], ['eyes', '👀'], ['tada', '🎉'], ['thanks', '🙏']])
 /** A quick reaction's name in the reader's language, which its label shows instead
  *  of the stored key ("party popper", never "tada"). */
 function reactionName(name: string, t: (key: string) => string): string {
@@ -58,10 +59,10 @@ function reactionName(name: string, t: (key: string) => string): string {
 }
 const QUICK_REACTIONS = ['thumbs-up', 'eyes', 'tada']
 function ReactionGlyph({ name }: { name: string }) {
-  const Icon = REACTION_ICONS.get(name)
+  const glyph = REACTION_EMOJI.get(name)
   // A name with no glyph shows as its name, never as another reaction.
-  if (!Icon) return <span className="text-[11px]" data-testid="bot-messaging-reaction-name">:{name}:</span>
-  return <Icon className="lucide-inline" aria-hidden="true" />
+  if (!glyph) return <span className="text-[11px]" data-testid="bot-messaging-reaction-name">:{name}:</span>
+  return <span className="text-[14px] leading-none" aria-hidden="true" data-testid="bot-messaging-reaction-emoji">{glyph}</span>
 }
 
 function Face({ id, size = 32 }: { id: string; size?: number }) {
