@@ -144,8 +144,9 @@ in the gateway's own environment cannot be replaced or removed here: in place of
 **Remove key** it shows **Stop using key** while the engine uses it, which turns
 both key settings off and leaves the key set. Saving a key or changing which one
 comes first lets running work finish and starts agents on the new sign-in at
-their next turn. **Remove key** and **Stop using key** act like **Sign out**: an
-idle chat's running sub-agents that use the key are cancelled. A teammate and a
+their next turn. **Remove key** and **Stop using key** act like **Sign out**: the
+running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
+sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
 
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
