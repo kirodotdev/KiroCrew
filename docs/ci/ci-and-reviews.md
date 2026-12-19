@@ -370,9 +370,24 @@ Three structural facts explain most of the rest:
   and Windows, loads the same file as a pytest plugin that deselects exactly the
   node ids in the issue's state record and lists them, with the issue link, in
   the shard's job summary. Only an open issue with the `main-red` label and the
-  GitHub Actions bot as author counts. A node id that is not a plain
+  GitHub Actions bot as author counts, with one exception: an approved fork
+  run, or a re-run, tests the main of its push, not today's. So the step also
+  reads the `main-red` issues closed since the run's base was committed. That
+  base is the first parent of the merge commit the run checked out, because
+  the event's `base.sha` can be older: GitHub does not always move it on a
+  later push. An issue the watcher filed and that was closed as completed
+  after that time adds its tests to the open issue's, under the same checks
+  and cap, when the base is its last red commit, the only one whose failures
+  its record keeps, and the watcher's closing comment ("Main is green again")
+  names a green push run of a later commit. An earlier commit of the streak is
+  not covered. Nor is an issue that a green re-run of its last red run closed,
+  since that same commit may pass those tests, or one that a person or a
+  merged pull request closed, which shows no green run. The closed read and
+  the read of an issue's comments are never waited for on a rate limit, and a
+  failed one adds nothing. A node id that is not a plain
   `test/...py::name` or `src/...py::name` id, or that sits in a test file the
-  pull request changes, still runs. More than 50 ids deselects nothing. A push,
+  pull request changes against that merge commit's first parent, still runs.
+  More than 50 ids deselects nothing. A push,
   merge group or `release/**` run, a `main-red-fix` or `ci-full-run` label, a
   pull request body that names the issue (`#N` or its URL), and any failure to
   read or parse the issue all run every test. The read uses the job's token,
