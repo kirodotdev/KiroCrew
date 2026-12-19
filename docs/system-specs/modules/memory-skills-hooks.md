@@ -8243,13 +8243,21 @@ are never cut.
 context, search, list and get, paging to the end and `status=all` for a provider that
 keeps retired items; with `write`, put, idempotent put, the verbatim round-trip, kept
 timestamps and kept origin (each when the provider claims it) and delete (a read-only
-provider must refuse `put`). Write checks run only on a provider that can `delete`, use
+provider must refuse `put`). A failed read row's `detail` is the error's message as
+raised, the text the `connect` row records (`created_at must be Unix time in seconds`,
+`context timed out after 3s`), and its code when the error carries no message or a
+provider message was cut to `MAX_REASON` (a cut JSON document does not decode); nothing
+is put before it, so the route's redaction scans a JSON message as a document. Write checks
+run only on a provider that can `delete`, use
 a kind it advertises (`Capabilities.kind_for`), and ask the provider to delete every probe
 a `put` answered as inserted whichever check fails (after a first `put` that raised
 `unavailable` or `invalid`, the same idempotency key is sent once more to learn the id of
 a write that may have landed); a run whose `put` passed with no new probe fails `delete`,
 since no delete was checked. `python -m kiro_crew.memory_provider.conformance --app
-<app>[/<provider>]` runs the read-only checks through the gateway. The route refuses
+<app>[/<provider>]` runs the read-only checks through the gateway. Without `/<provider>`
+it checks the app's one usable provider; it exits 2 without asking the gateway, naming
+the reason, when no installed app has that id (or its `app.json` cannot be read), when
+the app declares no usable provider, or when it declares two or more. The route refuses
 Crew's own memory (400 `not_an_app_provider`): the kit's fixed `conformance` store is
 not one Crew declares. With `write` and a
 `bench` section it also checks that `reset` refuses a live scope, empties a bench store,
