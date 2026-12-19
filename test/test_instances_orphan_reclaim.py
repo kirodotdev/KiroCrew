@@ -870,8 +870,10 @@ class TestOrphanForwarderReclaim:
     def _windows_orphan_gate(self, monkeypatch, *, parent):
         """Run the REAL orphan test on its Windows branch, for that call only.
 
-        *parent* is ``"gone"``, ``"older"`` (started before the forwarder) or
-        ``"later"`` (pid reused). Only the parent's facts are faked, as FILETIMEs, so
+        *parent* is ``"gone"``, ``"exited"`` (exited, but its process object and
+        start time are still readable because a handle is held open),
+        ``"older"`` (alive, started before the forwarder) or ``"later"`` (pid
+        reused). Only the parent's facts are faked, as FILETIMEs, so
         the order is host-independent. ``IS_WINDOWS`` is flipped only inside the
         wrapped call, so nothing else in ``connect`` takes a Windows path.
         """
@@ -884,6 +886,7 @@ class TestOrphanForwarderReclaim:
         forwarder_filetime = "133000000000000000"
         parent_filetime = {
             "gone": None,
+            "exited": "132999999999999999",
             "older": "132999999999999999",
             "later": "133000000000000001",
         }[parent]
@@ -898,7 +901,9 @@ class TestOrphanForwarderReclaim:
             pc.process_start_time = lambda p: (
                 parent_filetime if p == fake_ppid else real_start_time(p)
             )
-            pc.pid_exists = lambda p: parent != "gone" if p == fake_ppid else real_exists(p)
+            pc.pid_exists = lambda p: (
+                parent not in ("gone", "exited") if p == fake_ppid else real_exists(p)
+            )
             try:
                 return real_state(pid, forwarder_filetime)
             finally:
@@ -917,7 +922,7 @@ class TestOrphanForwarderReclaim:
             was_connected=True,
         )
 
-    @pytest.mark.parametrize("parent", ["gone", "later"])
+    @pytest.mark.parametrize("parent", ["gone", "exited", "later"])
     @pytest.mark.asyncio
     async def test_windows_orphan_with_dead_or_reused_parent_is_reclaimed(
         self, tmp_path, monkeypatch, parent
