@@ -199,11 +199,19 @@ async def _gateway(
 
     install_usage_fake()
 
-    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
+    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback). Off the
+    # event loop: a timed-out probe also waits for the tree it started to stop.
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
     from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
 
-    if not _node_ok():
-        _ensure_node()
+    node_probe_stop = threading.Event()
+    try:
+        if not await asyncio.to_thread(_node_ok, stop=node_probe_stop):
+            await asyncio.to_thread(_ensure_node, stop=node_probe_stop)
+    finally:
+        # A cancelled await (a Ctrl-C) leaves its thread waiting; this ends the probe.
+        node_probe_stop.set()
 
     # Resolve the dashboard's React build. Skipped in slack-only mode since no
     # dashboard will be served. When the prebuilt dist/ is missing the gateway

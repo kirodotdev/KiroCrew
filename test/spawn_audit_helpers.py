@@ -1073,6 +1073,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # here under its own row. It cannot import the sandbox, which imports it.
         "platform_compat_kill.py::run_killing_tree_on_timeout",
         "platform_compat_kill.py::stdlib_run_killing_tree_on_timeout",
+        # The same for a child kept in the caller's process group: argv as handed.
+        "platform_compat_kill.py::run_stopping_own_tree_on_timeout",
         "platform_compat_trust.py::reveal_in_file_manager",
         "platform_compat_identity.py::process_command_line",
         # Same class as process_command_line: a read-only process-attribute query

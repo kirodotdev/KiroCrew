@@ -21,6 +21,7 @@ import errno
 import logging
 import os
 import subprocess
+import threading
 import time
 from typing import Any, Coroutine
 
@@ -748,6 +749,58 @@ def stdlib_run_killing_tree_on_timeout(
     if check and retcode:
         raise subprocess.CalledProcessError(retcode, proc.args, output=stdout, stderr=stderr)
     return subprocess.CompletedProcess(proc.args, retcode, stdout, stderr)
+
+
+#: How often a wait given a ``stop`` event re-reads it.
+_STOP_POLL_SECS: float = 0.1
+
+
+def run_stopping_own_tree_on_timeout(
+    args: Any, *, stop: threading.Event | None = None, **kwargs: Any
+) -> subprocess.CompletedProcess[Any]:
+    """``subprocess.run`` for a child kept in the caller's process group; a timeout ends its tree.
+
+    :func:`run_killing_tree_on_timeout` ends a POSIX tree only for a child in a
+    session of its own, and that session cuts the child off from what reaches the
+    caller's group: a terminal's Ctrl-C and hang-up, and launchd ending the job's
+    group. Here the child stays in the caller's group, so those reach it as they
+    reach a ``subprocess.run`` child. On POSIX a timeout, or any other interruption
+    of the wait, stops the child and the descendants it has at that moment by pid
+    (:func:`terminate_popen_tree_pinned`), never a group, then re-raises; the
+    output of a timed-out child is not collected. A set *stop* ends the wait as a
+    timeout does, within :data:`_STOP_POLL_SECS`: a caller that gave up on the
+    thread running this sets it. ``capture_output`` is taken; ``input`` and
+    ``check`` are not. On Windows, and while ``subprocess.run`` is a stand-in, it
+    is :func:`run_killing_tree_on_timeout`, and *stop* is not read.
+    """
+    if not IS_POSIX or subprocess.run is not _STDLIB_RUN:
+        return run_killing_tree_on_timeout(args, **kwargs)
+    timeout = kwargs.pop("timeout", None)
+    if kwargs.pop("capture_output", False):
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    with subprocess.Popen(args, **kwargs) as proc:
+        try:
+            stdout, stderr = _communicate_until_stopped(proc, timeout, stop)
+        except BaseException:
+            terminate_popen_tree_pinned(proc)
+            raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def _communicate_until_stopped(
+    proc: subprocess.Popen[Any], timeout: float | None, stop: threading.Event | None
+) -> tuple[Any, Any]:
+    """``proc.communicate(timeout=timeout)``, which a set *stop* ends as a timeout does."""
+    if stop is None:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + (float("inf") if timeout is None else timeout)
+    while True:
+        slice_secs = min(_STOP_POLL_SECS, max(0.0, deadline - time.monotonic()))
+        try:
+            return proc.communicate(timeout=slice_secs)
+        except subprocess.TimeoutExpired:
+            if stop.is_set() or time.monotonic() >= deadline:
+                raise
 
 
 async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None = None) -> None:

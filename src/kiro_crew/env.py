@@ -814,7 +814,10 @@ def ensure_node(timeout: float = 180.0) -> str | None:
     if script is None or platform_compat.IS_WINDOWS:
         return None
     try:
-        subprocess.run(["bash", str(script)], timeout=timeout, capture_output=True)
+        # A timeout also ends what the script started, as in ``cli._ensure_node``.
+        platform_compat.run_stopping_own_tree_on_timeout(
+            ["bash", str(script)], timeout=timeout, capture_output=True
+        )
     except (subprocess.SubprocessError, OSError) as exc:
         logger.warning("ensure-node.sh failed: %s", type(exc).__name__)
         return None
