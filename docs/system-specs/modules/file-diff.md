@@ -291,10 +291,16 @@ current file's download.
 (`engine.deadline_secs`). A request whose sides go through a credential pass earns
 5 s per MiB instead: the pass and the wide-text check read every byte of both
 sides, about 2.4 s per MiB measured on a 10 MiB log, so at 1 s per MiB such a text
-diff answered `timeout` from about 8 MiB. A byte view (`hex`) under a pass keeps
-1 s per MiB once its sides are staged: its pass costs more per MiB than either
-allowance (it times out from about 1 to 2 MiB, #54410), so the larger one would
-only hold one of the two workers five times as long. The first deadline is sized from the working file; each
+diff answered `timeout` from about 8 MiB. A pass over the sides' raw bytes (a
+`hex` dump, a `media` side's check) earns 75 s per MiB once its sides are staged,
+while that stays under 600 s (to about 7.9 MiB): each side is read in every wide
+reading it may hold, 46 to 49 s per MiB of the larger side for two sides of a
+shared library (with a dump's byte pass, its UTF-8 read-back and the dump's text
+pass) and 22 s for two sides of an image, so a hex diff answered `timeout` from
+about 1 to 2 MiB and a 4 MiB image did too. Past about 7.9 MiB the diff keeps the
+allowance it has without (1 s per MiB for `hex`, 5 s for `media`) rather than
+hold one of the two workers for the whole cap on a pass the cap may not cover.
+The first deadline is sized from the working file; each
 side's staging reads its own size first (the blob's `cat-file -s`, the working
 file's or the stored snapshot's `fstat`) and copies under the deadline that size
 earns (`sides._widen`), so a large base is not cut short by a small working copy.
@@ -330,8 +336,17 @@ afresh. A view in a hidden tab stops asking (`PagedFileDiff`'s `autoLineByLine`,
 nor runs ahead of the visible one. Two views of one file share one query and one poll,
 so the poll asks while any mounted view of that query is on screen
 (`fileDiffQueries.useFileDiffSummary` counts them), not on the word of the view that
-started it. A running job is never stopped. `engine.submit` checks a kept
-job's cache entry on disk, so the routes call it on a worker thread. A failed job
+started it. A running job is stopped only when no request has asked for it in
+`_ABANDONED_SECS` while a job someone still asks for waits for a worker
+(`engine._stop_if_abandoned`, which drops the waiting jobs nobody asks for first).
+It stops at its next scan step (each step of `engine._raw_windows` or of a PDF's
+text check, each call of the credential pass in `engine._texts`), leaves the table
+first so a viewer that comes back starts afresh, and ends with an answer nobody
+reads. So a Hex scan in a hidden tab, which may run for minutes, gives up its
+worker to an open view at its first scan step 15 s after its tab stopped asking; a
+PDF's text extraction has no step and is bounded by the deadline alone.
+`engine.submit` checks a kept job's cache entry on disk, so the routes call it on
+a worker thread. A failed job
 (`status` `error` or `not_git`) is kept until one request has answered with it, so
 a failure that ends between two polls reaches the next poll; the request after
 that, the viewer's retry, computes again. A file that keeps changing gets a new
@@ -393,10 +408,11 @@ so for an audience that needs the pass `engine._vet_byte_side` first runs
 `platform.context.wide_content_is_flagged` over each 1 MiB step of each side
 (the overlap rule below), and a flagged side answers `reason: "unsupported"` with `reason_detail`
 `wide_credential_detected`. A UTF-8 credential with a multi-byte character inside
-it (an invisible joiner in a key name) reads as other characters there too: each
-step that is not plain ASCII is put through the byte pass and read back as UTF-8,
-and anything the pass still masks in that reading refuses the side the same way
-(`engine._utf8_left_after_byte_pass`).
+it (an invisible joiner in a key name) reads as other characters there too: the
+byte pass's output, the bytes the dump is drawn from, is read back as UTF-8 a step
+at a time (each step that is not plain ASCII), and anything the pass masks in that
+reading refuses the side the same way (`engine._utf8_left_after_byte_pass`). So
+each side goes through the byte pass once.
 
 A view that copies the source's characters (`text` for any kind, a CSV's `cells`,
 a JSON file's `pretty`) reads each side as UTF-8. The kind comes from one side's
