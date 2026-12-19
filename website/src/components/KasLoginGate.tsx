@@ -38,6 +38,7 @@ import { lazyRetry } from './lazyRetry'
 import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
+import { ssoStartUrlRefusalText } from './ssoStartUrlRefusal'
 import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
@@ -67,32 +68,14 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
- *  AWS refusal it ends with AWS's raw answer. Each known start-URL rule has its own
- *  plain sentence, except `not_a_url` and `hostname`, which read the same to a user. */
+ *  AWS refusal it ends with AWS's raw answer. */
 function ssoRefusalText(code: string, reason: string): string {
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'start_url_or_region_rejected') {
     return i18nT('components.kasLogin.sso_refused_in_region')
   }
   if (code !== 'invalid_start_url') return ''
-  switch (reason) {
-    case 'characters':
-      return i18nT('components.kasLogin.sso_start_url_characters')
-    case 'not_a_url':
-      return i18nT('components.kasLogin.sso_start_url_not_a_url')
-    case 'not_https':
-      return i18nT('components.kasLogin.sso_start_url_not_https')
-    case 'credentials':
-      return i18nT('components.kasLogin.sso_start_url_credentials')
-    case 'port':
-      return i18nT('components.kasLogin.sso_start_url_port')
-    case 'hostname':
-      return i18nT('components.kasLogin.sso_start_url_hostname')
-    case 'aws_rejected':
-      return i18nT('components.kasLogin.sso_start_url_aws_rejected')
-    default:
-      return ''
-  }
+  return ssoStartUrlRefusalText(reason)
 }
 
 // Lazy: the chooser is on the dashboard's first load, and this form renders
