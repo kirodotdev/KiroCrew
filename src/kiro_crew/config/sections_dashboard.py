@@ -1623,7 +1623,8 @@ class DashboardConfig:
         default=0.6,
         metadata=_meta(
             "Tips Recency Decay",
-            "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+            "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. "
+            "The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
         ),
     )
     tips_model: str = field(
@@ -1639,7 +1640,8 @@ class DashboardConfig:
         default=0.2,
         metadata=_meta(
             "Tips Explore Ratio",
-            "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+            "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. "
+            "The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
         ),
     )
     tips_contextual: bool = field(

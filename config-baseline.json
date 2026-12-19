@@ -14404,7 +14404,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Recency Decay",
-      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.6
@@ -14432,7 +14432,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Explore Ratio",
-      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.2

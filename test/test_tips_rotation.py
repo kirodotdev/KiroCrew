@@ -70,14 +70,19 @@ def _env(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr("kiro_crew.tips.maybe_refresh", _noop)
 
 
-async def _serve(cache: TipsCache, cfg: Any, times: int) -> list[str]:
+async def _serve(cache: TipsCache, cfg: Any, times: int, seed: int | None = None) -> list[str]:
     out: list[str] = []
+    rng = random.Random(seed)
     for _ in range(times):
         req = make_mocked_request("GET", "/api/tips/next")
         req.app["state"] = types.SimpleNamespace(_tips_cache=cache)
         with patch("kiro_crew.tips.KiroCrewConfig") as mock_cfg:
             mock_cfg.load.return_value = cfg
-            resp = await api_tips_next(req)
+            if seed is not None:
+                with patch("kiro_crew.tips.random.Random", lambda: rng):
+                    resp = await api_tips_next(req)
+            else:
+                resp = await api_tips_next(req)
         tip = json.loads(resp.text or "{}").get("tip")
         out.append(tip["id"] if tip else "")
         cache.state.offered = None
@@ -165,25 +170,40 @@ async def test_a_machine_that_has_seen_every_tip_twice_still_gets_a_tip(monkeypa
 
 @pytest.mark.asyncio
 async def test_holdout_keeps_the_random_pick(monkeypatch) -> None:
+    # t1 is at the cap and t2 is unseen: the rotation serves t2, so the seeded random
+    # pick of t1 twice shows the cap is not applied.
+    cache = _cache(["t1", "t2"], shown={"t1": 9})
+    monkeypatch.setattr("kiro_crew.beacon.install_id", lambda create=True: _install_id("treatment"))
+    assert await _serve(cache, _cfg(), 2, seed=7) == ["t2", "t2"]
     monkeypatch.setattr("kiro_crew.beacon.install_id", lambda create=True: _install_id("holdout"))
-    # t1 is at the cap; the holdout arm ignores the cap, so it can still be served.
-    cache = _cache(["t1", "t2", "t3"], shown={"t1": 9, "t2": 9, "t3": 9})
-    cache.curated = [cache.curated[0]]
-    assert await _serve(cache, _cfg(), 3) == ["t1", "t1", "t1"]
+    assert await _serve(_cache(["t1", "t2"], shown={"t1": 9}), _cfg(), 2, seed=7) == ["t1", "t1"]
 
 
 @pytest.mark.asyncio
 async def test_the_setting_off_is_todays_pick_and_unlabelled(monkeypatch) -> None:
     monkeypatch.setattr("kiro_crew.beacon.install_id", lambda create=True: _install_id("treatment"))
-    cache = _cache(["t1"], shown={"t1": 9})
-    assert await _serve(cache, _cfg(rotation=False), 2) == ["t1", "t1"]
+    cache = _cache(["t1", "t2"], shown={"t1": 9})
+    assert await _serve(cache, _cfg(rotation=False), 2, seed=7) == ["t1", "t1"]
 
 
 @pytest.mark.asyncio
 async def test_no_install_id_is_todays_pick(monkeypatch) -> None:
     monkeypatch.setattr("kiro_crew.beacon.install_id", lambda create=True: "")
-    cache = _cache(["t1"], shown={"t1": 9})
-    assert await _serve(cache, _cfg(), 1) == ["t1"]
+    cache = _cache(["t1", "t2"], shown={"t1": 9})
+    assert await _serve(cache, _cfg(), 2, seed=7) == ["t1", "t1"]
+
+
+def test_a_tip_never_picked_comes_before_a_hand_written_one_picked_once() -> None:
+    """A model-written tip with a new id has count 0, so it sorts ahead of a hand-written
+    tip picked once; hand-written tips only win among tips picked equally often."""
+    rng = random.Random(5)
+    tips = [_tip("hand-written"), _tip("new-model-id")]
+    counts = {"hand-written": 1}
+    curated = {"hand-written"}
+    assert tips_rotation.pick_unseen_first(tips, counts, rng, curated)["id"] == "new-model-id"  # type: ignore[index]
+    # Picked equally often, the hand-written tip comes first.
+    counts = {"hand-written": 1, "new-model-id": 1}
+    assert tips_rotation.pick_unseen_first(tips, counts, rng, curated)["id"] == "hand-written"  # type: ignore[index]
 
 
 def test_the_feedback_counter_keeps_the_holdout_pick() -> None:
