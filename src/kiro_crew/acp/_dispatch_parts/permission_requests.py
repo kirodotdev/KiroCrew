@@ -495,6 +495,23 @@ def pi_mcp_title(tool_name: str, mcp_servers: Iterable[str]) -> str:
     return f"mcp__{best}__{rest[len(_PI_MCP_NAME_UNSAFE.sub('_', best)) + 2 :]}"
 
 
+def spec_denied_match(denied: Iterable[tuple[str, str]], server: str, tool: str) -> bool:
+    """Whether *(server, tool)* is switched off by *denied* ``(server, pattern)`` pairs.
+
+    The ONE matcher both permission drivers call, delegating the pattern rule
+    to :func:`kiro_crew.connected_computers.mcp_filter.tool_is_turned_off`
+    (exact match, or ``*``/``?`` as an ``fnmatchcase`` glob; a glob holding
+    ``{``, ``}`` or ``\\`` covers every tool) over the entries grouped by
+    server. A second copy of that rule is how a glob like ``spawn_*`` came to
+    slip past an exact-tuple check on one driver while the cron path refused it.
+    """
+    # Imported at the call site: a module-level import would make the
+    # _dispatch mirror serve this outside-family name through the facade.
+    from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
+
+    return tool_is_turned_off(tool, [pattern for srv, pattern in denied if srv == server])
+
+
 def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
     """The ``(server, tool)`` a permission event PROVABLY refers to, or None.
 
@@ -503,7 +520,10 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
 
     The first is the params cached from the preceding ``tool_call`` frame
     (``raw_params_trusted``), whose ``server``/``tool`` keys are the adapter's own
-    resolution of what will run -- codex-acp's ``createMcpRawInput``.
+    resolution of what will run -- codex-acp's ``createMcpRawInput``. It never
+    answers for Antigravity: there the cached params are the model-written
+    arguments, so ``build_permission_event`` leaves ``raw_params_trusted``
+    False for that backend and only the ``_meta.mcp`` channel below counts.
 
     The second is the ``_meta`` identity the frame carried, cached and inherited the same
     way (``mcp_identity_trusted``). It exists because rawInput is NOT a universal
@@ -513,7 +533,7 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
     harness-resolved and unreachable by the model -- which is why the fallback is a
     second source and not a weaker one.
     """
-    if event.raw_params_trusted:
+    if event.raw_params_trusted and event.raw_params_mcp_identity_trusted:
         params = event.raw_tool_params if isinstance(event.raw_tool_params, dict) else {}
         server = params.get("server")
         tool = params.get("tool")
@@ -1206,6 +1226,7 @@ def build_permission_event(
     # toolCallId; fallback: an inline dict on the permission frame itself.
     _resolved_raw_params: dict | None = None
     _raw_params_trusted = False
+    _raw_params_mcp_identity_trusted = False
     if tool_call_id and raw_params_cache is not None:
         # .get() (not .pop()), matching the sibling shell/MCP/tool-name caches:
         # a second permission frame for the same toolCallId (re-ask after
@@ -1215,6 +1236,9 @@ def build_permission_event(
         # handles cleanup.
         _resolved_raw_params = raw_params_cache.get(_ck)
         _raw_params_trusted = _resolved_raw_params is not None
+        _raw_params_mcp_identity_trusted = (
+            _raw_params_trusted and harness_backend != ACP_BACKEND_ANTIGRAVITY
+        )
     if _resolved_raw_params is None:
         _inline = tool_call.get("input") or tool_call.get("params")
         if isinstance(_inline, dict):
@@ -1227,6 +1251,9 @@ def build_permission_event(
             # the cut -- but earns no durable trust, since a value was not seen
             # whole.
             _raw_params_trusted = envelope is not None and not envelope["truncated"]
+            _raw_params_mcp_identity_trusted = (
+                _raw_params_trusted and harness_backend != ACP_BACKEND_ANTIGRAVITY
+            )
     # A harness whose tools spell an argument the gates read under another name
     # (MiMo's ``notebook_path``, ``patch_text``) gains the canonical spelling here,
     # beside its own, so the path and patch checks judge it. Table-driven by
@@ -1663,6 +1690,7 @@ def build_permission_event(
         title=title,
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
+        raw_params_mcp_identity_trusted=_raw_params_mcp_identity_trusted,
         tool_call_id_reused=_tool_call_id_reused,
         connection_mcp_identity=_pi_connection_identity(
             harness_backend, envelope, harness_mcp_servers

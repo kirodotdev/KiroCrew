@@ -728,6 +728,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         offered_allow_id,
         pi_mcp_title,
         reject_option_id,
+        spec_denied_match,
         strands_envelope_identity,
         unclassified_call_refused,
     )
