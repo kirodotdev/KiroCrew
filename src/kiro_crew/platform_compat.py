@@ -390,6 +390,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _discard_output_until_exit,
         _isolated_group_of_live_child,
         _killpg,
+        _pidfd_signal_pinned,
         _pin_windows_tree_root,
         _raise_taskkill_error,
         _run_cleanup_shielded,
