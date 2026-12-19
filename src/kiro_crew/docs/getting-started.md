@@ -134,7 +134,10 @@ before its next turn.
 key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
 `KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
 `agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
-again. While you are signed in, the form's **Use this key instead of my sign-in**
+again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
+has no key field: its **Use this key** button turns the same settings on for that
+key and writes nothing to `.env`. The form opens for such a key only when neither
+machine mode nor a workload identity is in use. While you are signed in, the form's **Use this key instead of my sign-in**
 box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
 for later. While the key comes first and your sign-in is still valid, **Use my
 sign-in instead** puts the sign-in first again and keeps the key as a fallback.
