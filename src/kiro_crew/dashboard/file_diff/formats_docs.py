@@ -90,7 +90,9 @@ def _block(text: str) -> str:
 _JSON_MIME = re.compile(r"application/(?:[^/\s]*\+)?json")
 
 
-def _payload_summary(mime: str, value: Any, *, redacted: bool = False) -> str:
+def _payload_summary(
+    mime: str, value: Any, *, redacted: bool = False, key: bytes | None = None
+) -> str:
     """``N bytes, crc XXXXXXXX`` for a notebook output payload.
 
     The size is the bytes it holds (base64 decoded, text encoded). The CRC-32 of the
@@ -120,7 +122,7 @@ def _payload_summary(mime: str, value: Any, *, redacted: bool = False) -> str:
     # The kind of payload is hashed too: the array ``[1, 23]`` and the string ``"[1, 23]"``
     # hold the same characters.
     crc = zlib.crc32(text.encode("utf-8", errors="replace"), 1 if is_data else 0)
-    return f"{size} bytes, crc {fingerprint.shown(f'{crc:08x}', redacted=redacted)}"
+    return f"{size} bytes, crc {fingerprint.shown(f'{crc:08x}', redacted=redacted, key=key)}"
 
 
 #: nbformat 3's short payload keys and the MIME type each one names.
@@ -141,7 +143,7 @@ _LEGACY_NON_PAYLOAD_KEYS = frozenset(
 )
 
 
-def _output_lines(output: dict, *, redacted: bool = False) -> str:
+def _output_lines(output: dict, *, redacted: bool = False, key: bytes | None = None) -> str:
     kind = str(output.get("output_type", ""))
     if kind == "stream":
         return f"--- output: stream ({output.get('name', 'stdout')})\n" + _block(
@@ -169,7 +171,9 @@ def _output_lines(output: dict, *, redacted: bool = False) -> str:
         if mime == "text/plain":
             lines.append(_block(_joined(data[mime])))
         else:
-            lines.append(f"[{mime}, {_payload_summary(mime, data[mime], redacted=redacted)}]\n")
+            lines.append(
+                f"[{mime}, {_payload_summary(mime, data[mime], redacted=redacted, key=key)}]\n"
+            )
     return "".join(lines)
 
 
@@ -204,7 +208,8 @@ def write_notebook(src: Path, sink: Sink, *, outputs: bool) -> None:
         if outputs:
             for output in cell.get("outputs") or []:
                 if isinstance(output, dict):
-                    sink.write(_output_lines(output, redacted=sink.redact is not None))
+                    redacted = sink.redact is not None
+                    sink.write(_output_lines(output, redacted=redacted, key=sink.checksum_key))
         sink.write("\n")
 
 

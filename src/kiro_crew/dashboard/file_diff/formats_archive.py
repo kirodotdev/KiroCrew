@@ -129,7 +129,7 @@ def _zip_entries(src: Path, sink: Sink) -> list[_Entry]:
         (
             info.filename,
             info.file_size,
-            fingerprint.shown(f"{info.CRC:08x}", redacted=redacted),
+            fingerprint.shown(f"{info.CRC:08x}", redacted=redacted, key=sink.checksum_key),
             _zip_attrs(info),
         )
         for info in infos
@@ -404,6 +404,7 @@ def _tar_entries(src: Path, sink: Sink) -> list[tuple[str, int, str, str, str]]:
                             fingerprint.shown(
                                 _member_crc(archive, member, sink) if _is_hashable(member) else "-",
                                 redacted=sink.redact is not None,
+                                key=sink.checksum_key,
                             ),
                             _tar_attrs(member),
                             target,
