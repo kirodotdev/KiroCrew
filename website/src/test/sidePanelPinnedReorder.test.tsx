@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { motionValue } from 'framer-motion'
 import { createTestStore } from './helpers'
 
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
@@ -41,6 +42,13 @@ import {
   PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, resolvePinnedViewOrder, usePinnedViewOrder, writePinnedViewOrder,
 } from '../pages/chat/pinnedViewOrder'
 import { usePinnedViews } from '../pages/chat/usePinnedViews'
+import { useDrawerSwipe } from '../hooks/useDrawerSwipe'
+
+function touch(type: 'touchstart' | 'touchmove', clientX: number, timeStamp: number): TouchEvent {
+  const e = new TouchEvent(type, { bubbles: true, touches: [{ clientX, clientY: 0 } as Touch] })
+  Object.defineProperty(e, 'timeStamp', { value: timeStamp })
+  return e
+}
 
 const LABEL: Record<string, string> = { changes: 'Changes', artifacts: 'Artifacts', files: 'Files' }
 
@@ -140,6 +148,30 @@ describe('the side panel strip follows the pinned order', () => {
     expect(fireEvent.contextMenu(item)).toBe(false)
     fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'touch' })
     expect(fireEvent.contextMenu(item)).toBe(true)
+  })
+
+  it('keeps the open panel still under a touch drag that starts on a pinned chip', () => {
+    // The mobile side panel closes on a rightward swipe bound on an ancestor.
+    // That drawer reads the touch at touchstart, before the hold arms a reorder.
+    const { container } = renderPanel()
+    Object.defineProperty(window, 'innerWidth', { writable: true, value: 400 })
+    const x = motionValue(0)
+    renderHook(() => useDrawerSwipe({ current: container }, {
+      enabled: true, side: 'right', open: true, x, onGestureOpen: vi.fn(), onSettle: vi.fn(),
+    }))
+    const chip = screen.getByTestId('side-panel-pinned-chip-files')
+    act(() => {
+      chip.dispatchEvent(touch('touchstart', 200, 0))
+      chip.dispatchEvent(touch('touchmove', 240, 16))
+    })
+    expect(x.get()).toBe(0)
+    // The same drag on the strip outside the pinned group still moves the panel.
+    const strip = screen.getByTestId('side-panel-strip')
+    act(() => {
+      strip.dispatchEvent(touch('touchstart', 200, 32))
+      strip.dispatchEvent(touch('touchmove', 240, 48))
+    })
+    expect(x.get()).toBeGreaterThan(0)
   })
 })
 

@@ -923,9 +923,13 @@ export default function SidePanel({
           {/* Its own Reorder group, so a drag cannot carry a pinned view past
               the Crew or Summary chip or into the dynamic tabs. The fixed
               scroller above is its scrollable ancestor, which framer's drag
-              auto-scroll needs. */}
+              auto-scroll needs. It claims both drawer swipe directions, as the
+              session tab strip does: the drawer reads a touch at touchstart,
+              before a hold can arm, and the fixed scroller only counts as a
+              scroller once it overflows, so a touch drag here would otherwise
+              carry the panel with the chip. */}
           {blockTabs.length > 0 && (
-            <Reorder.Group as="div" axis="x" values={blockIds} onReorder={reorderPinned} className="flex items-end gap-2 shrink-0" data-testid="side-panel-pinned-views">
+            <Reorder.Group as="div" axis="x" values={blockIds} onReorder={reorderPinned} className="flex items-end gap-2 shrink-0" data-testid="side-panel-pinned-views" data-owns-swipe="left right">
               {blockTabs.map(t => (
                 <DraggablePinnedChip
                   key={t.id}
