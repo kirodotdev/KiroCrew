@@ -13,7 +13,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_project_asks``,
-``_claude_inline_settings``, ``_claude_local_memory_held``,
+``_claude_inline_settings``, ``_claude_local_memory_held``, ``_claude_main_thread_agent_name``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
@@ -923,7 +923,13 @@ async def _prepare_claude_side_read_denies(self: ClaudeAcpClient) -> None:
     A no-op on any other session. Fail closed: rules that cannot be built (a
     root that cannot be resolved) stop the launch, so the session never starts
     without them.
+
+    Every session also reads its spec's ``claudeCodeAgent`` here, off the loop,
+    because the envelope that ships it (``_claude_session_meta``) is built
+    synchronously and the spec read can materialize the agent from disk. This is
+    the prepare step a claude start path runs before that envelope.
     """
+    self._claude_main_thread_agent_name = await asyncio.to_thread(_claude_main_thread_agent, self)
     if not getattr(self, "_side_read_only", False):
         return
     try:
@@ -1071,6 +1077,36 @@ def _bridged_server_asks(client: ClaudeAcpClient) -> list[str]:
         for name in names
         if isinstance(name, str) and crew_oauth_proxy.is_connection_server(session_key, name)
     ]
+
+
+def _claude_main_thread_agent(client: ClaudeAcpClient) -> str:
+    """The Claude Code agent to start this session's main thread as, or ``""``.
+
+    Read from the optional ``claudeCodeAgent`` field of this session's agent
+    spec. The claude-agent-acp adapter forwards it to the SDK's ``agent`` option
+    (via ``_meta.claudeCode.options``), which applies that agent's system
+    prompt, tool restrictions and model to the main thread and makes Claude Code
+    set the ``SessionStart`` payload's ``agent_type``. Without it a Crew-started
+    Claude Code session runs with no agent: none of the agent's configuration
+    applies, and anything keying on ``agent_type`` (a ``SessionStart`` hook, a
+    plugin) cannot tell which agent is running.
+
+    Best-effort and never raises: this runs on every claude session's
+    construction path, and a convenience must not be able to fail a session. An
+    absent or empty field leaves the main thread agentless -- Crew's existing
+    behaviour -- so the option is omitted rather than sent empty.
+    """
+    try:
+        from kiro_crew.acp.session_mcp import agent_spec_snapshot
+
+        spec = agent_spec_snapshot(client._agent, work_dir=client._work_dir)
+    except Exception:
+        logger.debug("claude main-thread agent: spec unreadable", exc_info=True)
+        return ""
+    if not isinstance(spec, dict):
+        return ""
+    name = spec.get("claudeCodeAgent")
+    return name.strip() if isinstance(name, str) else ""
 
 
 def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
@@ -1392,6 +1428,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # start sent its settings over stdin (client_claude_mode_seams).
     self._claude_sent_settings_over_stdin = _claude_settings_over_stdin(self)
     claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
+    # Start the main thread AS this session's Claude Code agent when the spec
+    # names one (``claudeCodeAgent``). The adapter forwards it to the SDK
+    # ``agent`` option, which applies the agent's system prompt, tool
+    # restrictions and model and makes Claude Code set ``SessionStart``'s
+    # ``agent_type``. Without it a Crew-started session runs agentless.
+    main_thread_agent = getattr(self, "_claude_main_thread_agent_name", "")
+    if main_thread_agent:
+        options["agent"] = main_thread_agent
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
     # moves the live inline settings without reaching the session.
