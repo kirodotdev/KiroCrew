@@ -111,7 +111,9 @@ def with_blocked_links(out: dict, text: object) -> dict:
     return shown
 
 
-def variant_from_row(row: dict, *, shown_turn_stats: object = None) -> dict:
+def variant_from_row(
+    row: dict, *, shown_turn_stats: object = None, shown_subagents: object = None
+) -> dict:
     """Stash a row as a variant, taking its redaction records and turn stats with it.
 
     The mirror of ``adopt_variant_text``: that one moves a variant onto the row,
@@ -131,6 +133,8 @@ def variant_from_row(row: dict, *, shown_turn_stats: object = None) -> dict:
     of its own (``hidden_reply.reply_turn_stats``): a policy-block turn's stats sit
     on the hidden steering note after it, which the Regenerate swap removes. The
     row's own stats win; a row whose ``meta`` is not a dict carries none.
+    *shown_subagents* is the engine sub-agent record stamped on that same hidden
+    row, kept the same way when the row has no record of its own.
     """
     entry = {"content": row.get("content", ""), "ts": row.get("ts", "")}
     meta = row.get("meta")
@@ -155,6 +159,8 @@ def variant_from_row(row: dict, *, shown_turn_stats: object = None) -> dict:
         from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 
         record = meta.get(RECORD_META_KEY)
+        if not isinstance(record, dict):
+            record = shown_subagents
         if isinstance(record, dict):
             entry[RECORD_META_KEY] = record
         # An older build's suspicious-URL placeholder keeps the records that hold its

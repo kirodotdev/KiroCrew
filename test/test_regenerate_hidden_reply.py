@@ -21,6 +21,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.dashboard.chat_turn.agent_started import AGENT_ORIGIN_META_KEY, AGENT_STARTED_ACTOR
+from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 from kiro_crew.dashboard.state_parts.injected_turns import REFUSAL_INBAND_RECOVERY_PREFIX
 
 _PROMPT = "draft the rollout plan"
@@ -115,6 +116,23 @@ async def test_the_kept_reply_carries_the_stats_the_page_showed_under_it(state):
     assert variants[0]["turn_stats"] == _NOTE_STATS
     # The stored row is not stamped: the stats travel only with the kept version.
     assert "turn_stats" not in (shown.get("meta") or {})
+
+
+@pytest.mark.asyncio
+async def test_the_kept_reply_carries_the_notes_sub_agent_record(state):
+    # The runner stamps the engine sub-agent record beside the stats on the
+    # turn's last reply; the swap removes the note, so the record goes with them.
+    slot = state.get_or_create_slot("s1")
+    _s1_stamped(slot)
+    record = {"runs": [{"id": "sub-1"}]}
+    slot.messages[-1]["meta"][RECORD_META_KEY] = record
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert variants[0]["turn_stats"] == _NOTE_STATS
+    assert variants[0][RECORD_META_KEY] == record
 
 
 @pytest.mark.asyncio

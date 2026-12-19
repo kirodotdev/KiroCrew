@@ -106,7 +106,16 @@ def _opens_turn(row: Mapping[str, object]) -> bool:
 
 def reply_turn_stats(messages: Sequence[Mapping[str, object]], index: int) -> object:
     """``replyTurnStats`` (``website/src/pages/chat/replyFooter.ts``): the turn stats
-    the dashboard draws under row *index*.
+    the dashboard draws under row *index*, read off :func:`turn_stats_row`."""
+    carrier = turn_stats_row(messages, index)
+    if carrier is None:
+        return None
+    meta = messages[carrier].get("meta")
+    return meta.get("turn_stats") if isinstance(meta, Mapping) else None
+
+
+def turn_stats_row(messages: Sequence[Mapping[str, object]], index: int) -> int | None:
+    """The index of the row whose turn stats the dashboard draws under row *index*.
 
     The row's own when it carries them. Otherwise those of a steering-note-only reply
     hidden right after it in the same turn: the runner stamps a turn's last reply, and
@@ -121,7 +130,7 @@ def reply_turn_stats(messages: Sequence[Mapping[str, object]], index: int) -> ob
     meta = row.get("meta")
     own = meta.get("turn_stats") if isinstance(meta, Mapping) else None
     if _js_truthy(own) or row.get("role") == "streaming":
-        return own
+        return index
     for j in range(index + 1, len(messages)):
         later = messages[j]
         role = later.get("role")
@@ -133,7 +142,7 @@ def reply_turn_stats(messages: Sequence[Mapping[str, object]], index: int) -> ob
         if role == "assistant" and is_hidden_reply_at(messages, j):
             stats = later_meta.get("turn_stats") if isinstance(later_meta, Mapping) else None
             if _js_truthy(stats) and not hidden_invisible_assistant_row(dict(later)):
-                return stats
+                return j
             continue
         if role in ("assistant", "streaming"):
             return None
