@@ -277,7 +277,10 @@ describe('the jump mark on a run of messages that share a ts', () => {
 })
 
 describe('the project switch on a project-changed row', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.mocked(api.chatSlotEnvironment).mockReset().mockImplementation(async () => ({ profile: null }) as never)
+  })
   it('is offered only once the chat is confirmed local: withheld while the placement is unread and on a remote environment', async () => {
     const row = msg('error', 'project_identity_changed: x', 'p1', { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
