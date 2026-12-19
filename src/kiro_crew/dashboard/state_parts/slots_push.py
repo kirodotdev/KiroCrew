@@ -1502,6 +1502,10 @@ def unsubscribe_logs(self: DashboardState, ws: web.WebSocketResponse) -> None:
 
 
 def subscribe_subagents(self: DashboardState, ws: web.WebSocketResponse) -> None:
+    coalescer = getattr(self, "subagent_coalescer", None)
+    if coalescer is not None:
+        # Held text goes to the sockets subscribed before this one; its snapshot has it.
+        coalescer.flush()
     _websocket_for(self).subscribe_subagents(ws)
 
 
