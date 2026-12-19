@@ -1370,6 +1370,70 @@ async def api_cron_batch_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": len(deleted) > 0, "deleted": deleted, "failed": failed})
 
 
+#: Settings a Crew API schedule's run does not read: it runs as that API's own turn
+#: on a session of its own (``dashboard.crew_api_schedule_runs``), kept as its
+#: Response, with no chat tab, model override, minimal context, channel delivery,
+#: auto-approval (every tool call of an app's turn waits for the owner) or session
+#: kept across runs.
+_CREW_API_SCHEDULE_UNUSED = (
+    "approval_mode",
+    "persistent_session",
+    "on_tab_close",
+    "hide_in_chat",
+    "new_chat_per_run",
+    "minimal_context",
+    "model",
+    "channel",
+    "channel_type",
+    "target_id",
+    "chat_folder_id",
+)
+
+
+async def _refuse_crew_api_schedule_settings(
+    state: DashboardState, job_id: str, body: dict[str, Any]
+) -> web.Response | None:
+    """A 400 naming the first setting *body* changes that a Crew API schedule ignores.
+
+    The Schedule page saves every field of its form, so a field sent with the value
+    the job already holds is no change and passes; only a new value is refused, as
+    a setting saved and then silently not used is worse than a clear refusal.
+    """
+    asked = [name for name in _CREW_API_SCHEDULE_UNUSED if name in body]
+    if not asked:
+        return None
+    from kiro_crew.dashboard import crew_api_schedule_runs
+
+    # The cached job, no disk read: a Crew API schedule is made by this gateway.
+    # A store that offers no cached read (a stand-in) has no Crew API schedule.
+    get_job = getattr(getattr(state, "crons", None), "get_job", None)
+    job = get_job(job_id) if callable(get_job) else None
+    if job is None or not crew_api_schedule_runs.is_schedule_job(job):
+        return None
+    for name in asked:
+        held = getattr(job, name, None)
+        sent = body[name]
+        if isinstance(held, bool):
+            if name in _COERCED_BOOL_FLAGS:
+                changed = bool(_coerce_bool_flag(name, sent)[0]) is not held
+            else:
+                # Stored by truthiness downstream ("false" saves True): only a JSON
+                # bool equal to the held value is no change.
+                changed = not isinstance(sent, bool) or sent is not held
+        else:
+            changed = (sent or "") != (held or "")
+        if changed:
+            return web.json_response(
+                {
+                    "error": f"a Crew API schedule does not use '{name}'",
+                    "code": "unsupported_for_crew_api_schedule",
+                    "field": name,
+                },
+                status=400,
+            )
+    return None
+
+
 async def api_cron_update(request: web.Request) -> web.Response:
     """PATCH /api/crons/{id} — update a cron job (partial)."""
     if not request.get("app"):
@@ -1393,6 +1457,9 @@ async def api_cron_update(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    unused = await _refuse_crew_api_schedule_settings(state, job_id, body)
+    if unused is not None:
+        return unused
     # These text fields are normalized below with ``(value or "").strip()``, so
     # a truthy non-string would raise AttributeError there. A falsy one still
     # reads as "" (cleared), as before.

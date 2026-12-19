@@ -228,6 +228,11 @@ READERS: dict[str, Reader] = {
         0,
         "passes False: the prompt is composed, not typed",
     ),
+    "src/kiro_crew/dashboard/crew_api_schedule_runs.py::_turn": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the schedule's message is the gateway's, not typed",
+    ),
     "src/kiro_crew/dashboard/crew_api_bot_wake.py::_run_turn": Reader(
         {"_message_is_typed": 1},
         0,

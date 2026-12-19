@@ -388,6 +388,7 @@ async def add_job_async(
     source_template_prompt: str = "",
     channel_type: str = "",
     target_id: str = "",
+    crew_api_conversation: str = "",
 ) -> CronJob:
     """Event-loop-safe :meth:`add_job`: the lock+save runs off the loop.
 
@@ -457,6 +458,9 @@ async def add_job_async(
     _validate_cron_string_fields({"channel_type": channel_type, "target_id": target_id})
     check_delivery_pin(channel, channel_type, target_id)
     job.channel_type, job.target_id = channel_type, target_id
+    # A Crew API schedule's conversation (``crew_api_schedules``), set the same way.
+    _validate_cron_string_fields({"crew_api_conversation": crew_api_conversation})
+    job.crew_api_conversation = crew_api_conversation
     await asyncio.to_thread(self._persist_add_locked, job)
     self._arm_timer()
     logger.info("Added cron job '%s' (%s)", name, job.id)

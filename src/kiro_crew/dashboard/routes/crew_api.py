@@ -64,6 +64,11 @@ machine owner and for an app credential that holds ``workflows.run`` and
 ``/v1/crew/memory/recall`` searches the user's Global memory for the machine owner and
 for an app credential whose grant holds ``memory.read``, ``memory.global``,
 ``memory:read`` and the Global memory switch (``crew_api_memory``).
+``/v1/crew/schedules`` lists and creates, ``/v1/crew/schedules/{schedule_id}`` changes and
+deletes, and ``/v1/crew/schedules/{schedule_id}/run`` runs once the caller's own schedules,
+for the machine owner and for an app credential that holds ``schedules.manage`` and
+``schedules:manage`` (``crew_api_schedules``); each is a job of the cron store, run by
+``crew_api_schedule_runs``.
 """
 
 from __future__ import annotations
@@ -128,6 +133,14 @@ from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
 from kiro_crew.dashboard.crew_api_responses import api_responses
+from kiro_crew.dashboard.crew_api_schedule_runs import RUNS_ATTR, ScheduleRuns
+from kiro_crew.dashboard.crew_api_schedules import (
+    api_schedule_create,
+    api_schedule_delete,
+    api_schedule_list,
+    api_schedule_run,
+    api_schedule_update,
+)
 from kiro_crew.dashboard.crew_api_workflows import (
     api_workflow_run_cancel,
     api_workflow_run_read,
@@ -312,3 +325,16 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/workflows/runs", api_workflow_runs_start)
     app.router.add_get("/v1/crew/workflows/runs/{run_id}", api_workflow_run_read)
     app.router.add_post("/v1/crew/workflows/runs/{run_id}/cancel", api_workflow_run_cancel)
+    app.router.add_get("/v1/crew/schedules", api_schedule_list)
+    app.router.add_post("/v1/crew/schedules", api_schedule_create)
+    app.router.add_patch("/v1/crew/schedules/{schedule_id}", api_schedule_update)
+    app.router.add_delete("/v1/crew/schedules/{schedule_id}", api_schedule_delete)
+    app.router.add_post("/v1/crew/schedules/{schedule_id}/run", api_schedule_run)
+    # A schedule's run is fired by the cron service, outside any request: it finds the
+    # response and conversation stores here (crew_api_schedule_runs).
+    if state is not None:
+        setattr(
+            state,
+            RUNS_ATTR,
+            ScheduleRuns(app[STORE_KEY], app[crew_api_conversations.CONVERSATIONS_KEY]),
+        )

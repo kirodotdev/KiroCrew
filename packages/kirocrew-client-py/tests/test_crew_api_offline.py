@@ -722,3 +722,17 @@ def test_astream_chat_raises_a_404_before_any_event_without_retrying() -> None:
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
+    # A one-shot's time is set only when it is made: an update of at is refused.
+    assert models.UpdateScheduleRequest.model_validate({"schedule": {"cron": "0 9 * * *"}}).schedule
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate({"schedule": {"at": 1_900_000_000}})
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate(
+            {"schedule": {"every_secs": 60, "at": 1_900_000_000}}
+        )
+    assert models.CreateScheduleRequest.model_validate(
+        {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
+    ).schedule
