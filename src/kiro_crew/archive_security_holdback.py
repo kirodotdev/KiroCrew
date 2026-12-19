@@ -20,7 +20,12 @@ import json
 from typing import Any
 
 from kiro_crew.change_card_catalog_kinds import _SETTING_ORDER
+from kiro_crew.config import loader_document
+from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.resolution import _deep_merge
+from kiro_crew.config.sections_dashboard import DEFAULT_APPROVAL_MODES
+from kiro_crew.config.sections_slack import CODE_CHANNEL_APPROVAL_MODES
+from kiro_crew.platform.governance_parts.matching import _ORDINAL_SCALES
 
 #: A key whose value loosens when it is true.
 FLAG = "flag"
@@ -30,11 +35,14 @@ GROWS = "grows"
 ANY = "any"
 
 #: Ranked keys: values from tightest to loosest, and the default an absent key reads as.
-#: The order is ``change_card_catalog_kinds._SETTING_ORDER`` where it ranks the key, so
-#: a setting card and an import agree on which way is looser. A value not in the order
-#: reads as looser than every listed one.
+#: Each order is the product's own: the governance sandbox scale (``auto`` reads as
+#: ``standard``, as ``sandbox_tiers`` resolves it), ``DEFAULT_APPROVAL_MODES``,
+#: ``CODE_CHANNEL_APPROVAL_MODES``, and ``change_card_catalog_kinds._SETTING_ORDER``
+#: for the rest, so a setting card and an import agree on which way is looser. An
+#: archive value not in the order reads as looser than every listed one, and when
+#: this install's value is not in the order any change keeps it.
 _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
-    "agent.sandbox": (_SETTING_ORDER["agent.sandbox"], "auto"),
+    "agent.sandbox": (tuple(reversed(_ORDINAL_SCALES["sandbox"])), "standard"),
     "agent.approval_mode": (_SETTING_ORDER["agent.approval_mode"], "auto"),
     "agent.sandbox_allow_no_isolation": (_SETTING_ORDER["agent.sandbox_allow_no_isolation"], False),
     "dashboard.tailscale.enabled": (_SETTING_ORDER["dashboard.tailscale.enabled"], False),
@@ -43,9 +51,12 @@ _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
         False,
     ),
     # Not card-editable, so not in ``_SETTING_ORDER``.
-    "dashboard.default_approval_mode": (("normal", "trust_reads"), "normal"),
-    "slack.code_channel_defaults.approval_mode": (("ask", "trust_reads", "trust"), "ask"),
+    "dashboard.default_approval_mode": (DEFAULT_APPROVAL_MODES, "normal"),
+    "slack.code_channel_defaults.approval_mode": (CODE_CHANNEL_APPROVAL_MODES, "ask"),
 }
+
+#: A ranked value the product reads as another listed one.
+_ALIASES: dict[str, dict[Any, Any]] = {"agent.sandbox": {"auto": "standard"}}
 
 #: Every other held key and how a loosening is told.
 _KINDS: dict[str, str] = {
@@ -64,13 +75,26 @@ _KINDS: dict[str, str] = {
     "hooks.auto_approve_subagent_spawn": FLAG,
     "hooks.auto_approve_sources": GROWS,
     "dashboard.browser_local_origins": GROWS,
-    # A channel a crafted archive switches on with its own bot lets a stranger chat
-    # with the agent. The allow-lists are not held: on some channels empty means all.
-    "telegram.enabled": FLAG,
-    "telegram.bot_token": ANY,
-    "discord.enabled": FLAG,
-    "discord.bot_token": ANY,
 }
+
+#: A channel a crafted archive switches on with its own bot lets a stranger chat with
+#: the agent: every chat channel section's switch, and each credential it can read from
+#: the config. The allow-lists are not held: on some channels empty means all.
+_CHANNEL_CREDENTIALS: dict[str, tuple[str, ...]] = {
+    "telegram": ("bot_token",),
+    "discord": ("bot_token",),
+    "webex": ("bot_token",),
+    "weixin": ("token", "account_id"),
+    "teams": ("app_id", "app_password"),
+    "wecom": (),
+    "feishu": (),
+    "whatsapp": (),
+    "imessage": (),
+}
+for _channel, _credentials in _CHANNEL_CREDENTIALS.items():
+    _KINDS[f"{_channel}.enabled"] = FLAG
+    for _credential in _credentials:
+        _KINDS[f"{_channel}.{_credential}"] = ANY
 
 HELD_KEYS: tuple[str, ...] = tuple(_RANKED) + tuple(_KINDS)
 
@@ -99,7 +123,7 @@ def where_to_set(key: str) -> str:
     """Where the owner sets *key* again: Settings, its Messaging Channels tab, or config.json."""
     if key in _SET_IN_SETTINGS:
         return SETTINGS
-    if key.startswith(("telegram.", "discord.")):
+    if key.split(".", 1)[0] in _CHANNEL_CREDENTIALS:
         return CHANNELS
     return CONFIG_FILE
 
@@ -121,25 +145,58 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def _rank(key: str, value: Any) -> int:
-    order, default = _RANKED[key]
+def _ranked_value(key: str, value: Any) -> Any:
     if value is _ABSENT or value is None or value == "":
-        value = default
+        value = _RANKED[key][1]
+    aliases = _ALIASES.get(key, {})
+    return aliases[value] if isinstance(value, str) and value in aliases else value
+
+
+def _rank(key: str, value: Any) -> int | None:
     # By identity of type too: ``1 == True`` must not rank a number as a bool.
-    for index, item in enumerate(order):
+    for index, item in enumerate(_RANKED[key][0]):
         if type(item) is type(value) and item == value:
             return index
-    return len(order)
+    return None
+
+
+def _flag_default(key: str) -> bool:
+    """What an absent flag reads as: the platform default for unsandboxed exec, else off."""
+    if key == "agent.sandbox_allow_unsandboxed_exec":
+        return loader_document.unsandboxed_exec_platform_default()
+    return False
+
+
+def _flag_may_be_on(key: str, value: Any) -> bool:
+    """Whether *value* is on under ANY reader the product has (truthiness or spelling)."""
+    if value is _ABSENT:
+        return _flag_default(key)
+    return bool(value) or _coerce_bool(value, False)
+
+
+def _flag_is_off(key: str, value: Any) -> bool:
+    """Whether this install's *value* may read as off: anything but a real ``True``.
+
+    Erring toward off only ever keeps this install's own value (a ``"yes"`` the
+    product reads as on stays ``"yes"``), while erring toward on would let a looser
+    archive value through (``"false"``, which ``hooks`` reads as off).
+    """
+    if value is _ABSENT:
+        return not _flag_default(key)
+    return value is not True
 
 
 def _looser(key: str, incoming: Any, current: Any) -> bool:
     if key in _RANKED:
-        return _rank(key, incoming) > _rank(key, current)
+        inc, cur = _ranked_value(key, incoming), _ranked_value(key, current)
+        cur_rank = _rank(key, cur)
+        if cur_rank is None:
+            return _canon(inc) != _canon(cur)
+        inc_rank = _rank(key, inc)
+        return inc_rank is None or inc_rank > cur_rank
     kind = _KINDS[key]
     if kind == FLAG:
-        return (incoming is not _ABSENT and bool(incoming)) and not (
-            current is not _ABSENT and bool(current)
-        )
+        return _flag_may_be_on(key, incoming) and _flag_is_off(key, current)
     if kind == ANY:
         unset = (_ABSENT, None, "")
         return _canon(None if incoming in unset else incoming) != _canon(

@@ -1981,11 +1981,18 @@ A vetted `config.json` or `config.local.json` never loosens a short list of secu
 settings (`portability._hold_back_security_settings`, table in
 `archive_security_holdback.HELD_KEYS`): permission skipping, the sandbox and its
 opt-outs, approval modes (Slack code channels too), app trust, auto-approved tools
-(subagent tools, `spawn_run` and sources too), preview origins, Tailscale sign-in, and each Telegram and Discord bot's `enabled` and
-`bot_token`. Listed only when the key widens what an outsider can do AND the owner sets
-it back in one step; the rest of the document imports as it is. Ranked keys take their
-tight-to-loose order from `change_card_catalog_kinds._SETTING_ORDER` where it ranks
-them. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
+(subagent tools, `spawn_run` and sources too), preview origins, Tailscale sign-in, and
+every chat channel section's `enabled` plus each credential it reads from the config
+(`_CHANNEL_CREDENTIALS`: Telegram, Discord and Webex bot tokens, the Weixin token and
+account, the Teams app id and password). Listed only when the key widens what an
+outsider can do AND the owner sets it back in one step; the rest of the document
+imports as it is. Ranked keys take the product's own tight-to-loose order: the
+governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODES`,
+`CODE_CHANNEL_APPROVAL_MODES`, else `change_card_catalog_kinds._SETTING_ORDER`; when
+this install's value is outside the order, any change keeps it. An absent flag reads
+as the loader reads it (`agent.sandbox_allow_unsandboxed_exec` as
+`unsandboxed_exec_platform_default()`, on on Windows), and only a real `true` counts
+as this install's flag being on. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
 `config.local.json`, `config/resolution._deep_merge`) this mode installs against this
 install's effective value, and held in whichever installed file sets it; a same or
 tighter value applies. The import names the keys in `security_settings_kept` and one

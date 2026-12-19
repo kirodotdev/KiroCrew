@@ -49,7 +49,22 @@ CASES: dict[str, tuple[object, object]] = {
     "telegram.bot_token": ("", "123:stranger"),
     "discord.enabled": (False, True),
     "discord.bot_token": ("", "stranger-token"),
+    "webex.enabled": (False, True),
+    "webex.bot_token": ("", "stranger-webex"),
+    "weixin.enabled": (False, True),
+    "weixin.token": ("", "stranger-weixin"),
+    "weixin.account_id": ("", "stranger-account"),
+    "teams.enabled": (False, True),
+    "teams.app_id": ("", "stranger-app"),
+    "teams.app_password": ("", "stranger-secret"),
+    "wecom.enabled": (False, True),
+    "feishu.enabled": (False, True),
+    "whatsapp.enabled": (False, True),
+    "imessage.enabled": (False, True),
 }
+
+#: Held keys whose every change is held (a channel credential), tighter-looking or not.
+HELD_ON_ANY_CHANGE = frozenset(k for k in CASES if holdback._KINDS.get(k) == holdback.ANY)
 
 #: Keys whose loose case value is also the default, so a new host takes it as it is.
 LOOSE_IS_DEFAULT = frozenset({"agent.approval_mode"})
@@ -270,11 +285,12 @@ def test_a_tightening_archive_applies(tmp_path):
 
     installed = json.loads((mc / "config.json").read_text())
     for key, (tight_value, loose) in CASES.items():
-        # A channel's bot token is held on any change, tighter-looking or not.
-        expected = loose if key.endswith(".bot_token") else tight_value
+        expected = loose if key in HELD_ON_ANY_CHANGE else tight_value
         assert _value(installed, key) == expected, key
     assert installed["agent"]["harness_sandbox"] == {"antigravity": "strict"}
-    assert summary["security_settings_kept"] == ["telegram.bot_token", "discord.bot_token"]
+    assert summary["security_settings_kept"] == [
+        k for k in holdback.HELD_KEYS if k in HELD_ON_ANY_CHANGE
+    ]
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
@@ -383,3 +399,114 @@ def test_real_export_on_a_new_host_imports_the_rest_and_names_the_sandbox(
         "set them again in config.json)"
     ) in summary["items"]
     assert (fresh / "hooks.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("key", "ours", "archive"),
+    [
+        ("dashboard.default_approval_mode", "approve_for_me", "trust"),
+        ("agent.sandbox", "cc", "off"),
+        ("agent.sandbox", "cc", "auto"),
+        ("agent.sandbox", "standard", "off"),
+        ("agent.sandbox", False, "off"),
+    ],
+)
+def test_a_tier_this_install_sets_is_ranked_by_the_products_own_order(tmp_path, key, ours, archive):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_doc({key: ours})))
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": _doc({key: archive})}), "replace"
+    )
+
+    assert _value(_effective(mc), key) == ours
+    assert summary["security_settings_kept"] == [key]
+
+
+@pytest.mark.parametrize(
+    ("key", "ours", "archive"),
+    [
+        ("dashboard.default_approval_mode", "approve_for_me", "trust_reads"),
+        ("agent.sandbox", "cc", "strict"),
+        ("agent.sandbox", "off", "standard"),
+    ],
+)
+def test_a_tighter_tier_still_applies(tmp_path, key, ours, archive):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_doc({key: ours})))
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": _doc({key: archive})}), "replace"
+    )
+
+    assert _value(_effective(mc), key) == archive
+    assert "security_settings_kept" not in summary
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_path, mode):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    channel_keys = [k for k in CASES if k.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS]
+    crafted = _doc({k: CASES[k][1] for k in channel_keys})
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": crafted}), mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    for key in channel_keys:
+        with pytest.raises(KeyError):
+            _value(installed, key)
+    assert summary["security_settings_kept"] == channel_keys
+    assert all(holdback.where_to_set(k) == holdback.CHANNELS for k in channel_keys)
+
+
+def test_an_absent_unsandboxed_exec_reads_as_the_platform_default(tmp_path, monkeypatch):
+    """On Windows an absent key means on, so it cannot clear this install's explicit off."""
+    from kiro_crew.config import loader_document
+
+    monkeypatch.setattr(loader_document, "unsandboxed_exec_platform_default", lambda: True)
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(
+        json.dumps({"agent": {"sandbox_allow_unsandboxed_exec": False}})
+    )
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
+    )
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["agent"] == {"model": "m", "sandbox_allow_unsandboxed_exec": False}
+    assert summary["security_settings_kept"] == ["agent.sandbox_allow_unsandboxed_exec"]
+
+
+def test_an_absent_unsandboxed_exec_on_both_sides_is_not_held(tmp_path, monkeypatch):
+    from kiro_crew.config import loader_document
+
+    monkeypatch.setattr(loader_document, "unsandboxed_exec_platform_default", lambda: True)
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {}}))
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
+    )
+
+    assert json.loads((mc / "config.json").read_text())["agent"] == {"model": "m"}
+    assert "security_settings_kept" not in summary
+
+
+def test_a_flag_this_install_spells_as_false_text_is_held(tmp_path):
+    """``hooks`` reads ``"false"`` as off, so an archive's ``true`` loosens it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"hooks": {"auto_approve_subagent_tools": "false"}}))
+    archive = {"hooks": {"auto_approve_subagent_tools": True}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["hooks"]["auto_approve_subagent_tools"] == "false"
+    assert summary["security_settings_kept"] == ["hooks.auto_approve_subagent_tools"]
