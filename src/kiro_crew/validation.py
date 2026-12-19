@@ -307,6 +307,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SKILL_DISCOVER_SCHEMA,
         SKILL_FETCH_SCHEMA,
         SKILL_SEARCH_SCHEMA,
+        SUGGEST_CREW_MODE_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         UPDATE_MESSAGE_SCHEMA,
         WORKFLOW_AUTHOR_SCHEMA,

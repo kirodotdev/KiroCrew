@@ -56,7 +56,10 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_utils import (
+    _own_link,
     effective_session_key,
+    own_cron_link,
+    own_linked_session_key,
     slot_history_key,
     slot_transcript_key,
 )
@@ -65,7 +68,6 @@ from kiro_crew.dashboard.slot_buffers import (
     sanitize_restored_deferred_notes,
     turn_prompt_for_line,
 )
-from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.validation import ARTIFACT_SLUG_RE, normalize_theme_consent_sha
@@ -702,6 +704,11 @@ def _read_pinned(r: _Read) -> None:
         r.slot.pinned = True
 
 
+def _read_crew_mode_offered(r: _Read) -> None:
+    if r.meta.get("crew_mode_offered"):
+        r.slot.crew_mode_offered = True
+
+
 def _read_mutes_opened(r: _Read) -> None:
     if r.meta.get("mutes_opened"):
         r.slot.mutes_opened = True
@@ -1328,6 +1335,14 @@ FIELDS: tuple[Field, ...] = (
         read=_read_pinned,
     ),
     Field(
+        "crew_mode_offered",
+        _ALL,
+        attr="crew_mode_offered",
+        line=_flag(lambda s: s.crew_mode_offered),
+        merge=_always(lambda s: bool(s.crew_mode_offered)),
+        read=_read_crew_mode_offered,
+    ),
+    Field(
         "mutes_opened",
         _ALL,
         attr="mutes_opened",
@@ -1689,6 +1704,7 @@ LINE_ORDER: tuple[str, ...] = (
     "participants",
     "artifact",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "source_links_off",
@@ -1722,6 +1738,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "folder_id",
     "tags",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "source_links_off",
@@ -1809,39 +1826,6 @@ def encode(slot: _ChatSlot, *, folds: SaveFolds, merge: bool = False) -> dict:
         if value is not OMIT:
             out[key] = value
     return out
-
-
-def own_linked_session_key(meta: Mapping[str, Any], history_key: str) -> str:
-    """The line's ``linked_session_key`` when it names *history_key*'s own file, else ``""``.
-
-    Every save writes a linked slot's line into its link's own transcript
-    (``slot_history_key``), so a genuine link always names the file it is read
-    from. The line is agent-writable, and a link naming any other file would
-    route the slot's turns to a conversation the tab does not show.
-    """
-    link = str(meta.get("linked_session_key") or "")
-    return link if link and transcript_stem(history_key) in transcript_stems(link) else ""
-
-
-def _own_link(meta: Mapping[str, Any], history_key: str, prefix: str | tuple[str, ...]) -> str:
-    """The line's *prefix* link when it names *history_key*'s own file, else ``""``."""
-    link = own_linked_session_key(meta, history_key)
-    return link if link.startswith(prefix) else ""
-
-
-def own_cron_link(meta: Mapping[str, Any], history_key: str) -> str:
-    """The ``cron:`` key of *history_key*'s own file, else ``""``.
-
-    The line's link when it names that file. An existing ``cron_<job id>``
-    transcript that no tab ever saved carries no link, so it gets the key its
-    job's tab ``cron-<job id>`` restores to (``slot_transcript_key``). No other
-    cron transcript is keyed by its name.
-    """
-    if meta.get("linked_session_key"):
-        return _own_link(meta, history_key, "cron:")
-    stem = transcript_stem(history_key)
-    key = slot_transcript_key("cron-" + stem.removeprefix("cron_"))
-    return key if meta and stem.startswith("cron_") and key.startswith("cron:") else ""
 
 
 def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:

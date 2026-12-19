@@ -24,6 +24,7 @@ _CASES = {
     "chat_tag": {"set_state": "review"},
     "chat_rename": {"title": "Release notes"},
     "section_marker": {"label": "item-42"},
+    "suggest_crew_mode": {},
 }
 
 

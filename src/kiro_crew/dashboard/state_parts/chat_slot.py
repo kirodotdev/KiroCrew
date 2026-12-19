@@ -242,6 +242,7 @@ class _ChatSlot:
         "_folder_changed",
         "_folder_suggested",
         "pinned",
+        "crew_mode_offered",
         "mutes_opened",
         "muted",
         "tags",
@@ -492,6 +493,7 @@ class _ChatSlot:
     _folder_changed: bool
     _folder_suggested: bool
     pinned: bool
+    crew_mode_offered: bool
     mutes_opened: bool
     muted: bool
     tags: list[str]

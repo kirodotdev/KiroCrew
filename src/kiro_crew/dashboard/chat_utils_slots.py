@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import logging
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -322,6 +323,39 @@ def slot_transcript_key(slot_key: str) -> str:
     if job_id is not None and run:
         return f"cron:{job_id}:{run}"
     return _history_key_for(slot_key)
+
+
+def own_linked_session_key(meta: Mapping[str, Any], history_key: str) -> str:
+    """The line's ``linked_session_key`` when it names *history_key*'s own file, else ``""``.
+
+    Every save writes a linked slot's line into its link's own transcript
+    (``slot_history_key``), so a genuine link always names the file it is read
+    from. The line is agent-writable, and a link naming any other file would
+    route the slot's turns to a conversation the tab does not show.
+    """
+    link = str(meta.get("linked_session_key") or "")
+    return link if link and transcript_stem(history_key) in transcript_stems(link) else ""
+
+
+def _own_link(meta: Mapping[str, Any], history_key: str, prefix: str | tuple[str, ...]) -> str:
+    """The line's *prefix* link when it names *history_key*'s own file, else ``""``."""
+    link = own_linked_session_key(meta, history_key)
+    return link if link.startswith(prefix) else ""
+
+
+def own_cron_link(meta: Mapping[str, Any], history_key: str) -> str:
+    """The ``cron:`` key of *history_key*'s own file, else ``""``.
+
+    The line's link when it names that file. An existing ``cron_<job id>``
+    transcript that no tab ever saved carries no link, so it gets the key its
+    job's tab ``cron-<job id>`` restores to (``slot_transcript_key``). No other
+    cron transcript is keyed by its name.
+    """
+    if meta.get("linked_session_key"):
+        return _own_link(meta, history_key, "cron:")
+    stem = transcript_stem(history_key)
+    key = slot_transcript_key("cron-" + stem.removeprefix("cron_"))
+    return key if meta and stem.startswith("cron_") and key.startswith("cron:") else ""
 
 
 def usage_transcript_keys(key: str) -> tuple[str, ...]:

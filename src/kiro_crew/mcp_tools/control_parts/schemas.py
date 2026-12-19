@@ -1469,4 +1469,27 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "required": ["items"],
             },
         },
+        {
+            "name": "suggest_crew_mode",
+            "description": (
+                "Offer this dashboard chat a switch to conductor mode, where the "
+                "chat dispatches independent tasks to worker sessions and checks "
+                "their results. It shows a small card whose one button is the "
+                "composer's Conductor mode chip. Only the person's press switches "
+                "the chat, and once switched it stays in conductor mode."
+                "\n\n"
+                "Use it once, only when your plan has three or more independent "
+                "tasks with separate done conditions. Never switch the chat yourself."
+                "\n\n"
+                "Restrictions: a chat is offered this at most once. Dashboard "
+                "sessions only, AND only a turn a person sent: cron, sub-agent, "
+                "loop-wake and task-runner turns are refused. The dashboard shows "
+                "the card only where the chat can switch now, so do not assume the "
+                "person saw it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+            },
+        },
     ]

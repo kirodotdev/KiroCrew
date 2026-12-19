@@ -7157,6 +7157,8 @@
       "midchat_confirm_body": "このチャットでは Conductor mode をオフにできません。",
       "midchat_confirm_action": "Conductor mode をオンにする",
       "midchat_confirm_dont_show": "この通知を今後表示しない",
+      "suggestion_body": "この作業はいくつかの独立したタスクに分かれそうです。一度オンにすると、このチャットでは Conductor mode はオンのままです。",
+      "suggestion_dismiss": "閉じる",
       "title": "Conductor mode",
       "tagline_lead": "目標はあなたが決めます。",
       "tagline_strong": "作業はクルーが行います。",

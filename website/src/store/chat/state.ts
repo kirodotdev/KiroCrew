@@ -804,6 +804,7 @@ export interface ChatState {
   // gated on the active slot's own key, so a retained card can never surface
   // under the wrong session.
   followups: Record<string, { items: FollowupItem[]; ts: number }>
+  crewModeSuggestions: Record<string, { ts: number }>
   // Post-titling "file this in <folder>?" offer, keyed by slot for the same
   // reason `followups` is: a card must never be evicted by, or surface under,
   // another session.
@@ -935,6 +936,7 @@ export const initialState: ChatState = {
   questionsSettled: {},
   restoredQuestionNotices: {},
   followups: {},
+  crewModeSuggestions: {},
   folderSuggestions: {},
   stopPressedAt: {},
   runEpoch: {},

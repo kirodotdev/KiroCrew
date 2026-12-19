@@ -4040,6 +4040,8 @@
       "midchat_confirm_action": "Conductor mode'u aç",
       "midchat_confirm_body": "Conductor mode bu sohbet için kapatılamaz.",
       "midchat_confirm_dont_show": "Bu uyarıyı bir daha gösterme",
+      "suggestion_body": "Bu iş birkaç ayrı göreve bölünüyor gibi görünüyor. Bir kez açıldığında Conductor mode bu sohbet için açık kalır.",
+      "suggestion_dismiss": "Kapat",
       "midchat_confirm_title": "Bu sohbet için Conductor mode açılsın mı?",
       "parent_row_hint": "Ekip üyelerinden biri gösteriliyor",
       "reopen_main_chat": "Ana sohbeti aç",

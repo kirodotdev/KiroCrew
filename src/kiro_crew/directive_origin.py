@@ -20,10 +20,12 @@ USER_SURFACE_DIRECTIVES = frozenset(
     {"set_project", "reset_conversation", "chat_tag", "chat_rename"}
 )
 
-#: The provenance gate's set: the user-surface directives plus ``suggest_followup``
-#: and ``section_marker``, whose surface gate alone only asks whether a tab exists
-#: -- which a cron or sub-agent turn riding a user's slot satisfies.
-USER_ORIGIN_DIRECTIVES = USER_SURFACE_DIRECTIVES | frozenset({"suggest_followup", "section_marker"})
+#: The provenance gate's set: the user-surface directives plus ``suggest_followup``,
+#: ``suggest_crew_mode`` and ``section_marker``, whose surface gate alone only asks
+#: whether a tab exists -- which a cron or sub-agent turn riding a user's slot satisfies.
+USER_ORIGIN_DIRECTIVES = USER_SURFACE_DIRECTIVES | frozenset(
+    {"suggest_followup", "suggest_crew_mode", "section_marker"}
+)
 
 
 def has_user_surface(session_key: str) -> bool:

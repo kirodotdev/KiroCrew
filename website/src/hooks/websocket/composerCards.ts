@@ -5,7 +5,7 @@
 import { useCallback, useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
-import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
+import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setCrewModeSuggestion, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
 import { handBackQuestionDraft, questionDraftText } from '../../lib/questionDraftHandBack'
 import type { ChatState } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND } from '../notificationEvent'
@@ -126,6 +126,7 @@ export interface ComposerCards {
   onQuestionCard(data: FrameData, reconnecting: boolean): void
   onQuestionCardResolved(data: FrameData): void
   onFollowupCard(data: FrameData): void
+  onCrewModeSuggestion(data: FrameData): void
   onFolderSuggestion(data: FrameData): void
 }
 
@@ -340,6 +341,12 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
           items,
           ...(typeof raw.ts === 'number' ? { ts: raw.ts } : {}),
         }))
+      }
+    },
+    onCrewModeSuggestion(data) {
+      const raw = data as { slot?: unknown; ts?: unknown }
+      if (typeof raw.slot === 'string' && raw.slot) {
+        dispatch(setCrewModeSuggestion({ slot: raw.slot, ...(typeof raw.ts === 'number' ? { ts: raw.ts } : {}) }))
       }
     },
     onFolderSuggestion(data) {

@@ -7157,6 +7157,8 @@
       "midchat_confirm_body": "这个聊天的 Conductor mode 无法关闭。",
       "midchat_confirm_action": "打开 Conductor mode",
       "midchat_confirm_dont_show": "不再显示此提示",
+      "suggestion_body": "这项工作看起来可以拆成几个独立的任务。一旦开启，这个聊天的 Conductor mode 就会一直保持开启。",
+      "suggestion_dismiss": "忽略",
       "title": "Conductor mode",
       "tagline_lead": "你定目标。",
       "tagline_strong": "你的团队来干活。",

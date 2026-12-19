@@ -1243,6 +1243,15 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+SUGGEST_CREW_MODE_GUIDANCE = (
+    "\n\n(The suggest_crew_mode tool offers this chat a switch to conductor mode. "
+    "Use it once, only on a turn a person sent and only when your plan has three "
+    "or more independent tasks with separate done conditions. Never switch the "
+    "chat yourself.)"
+)
+
+PERSON_TURN_GUIDANCE = (SUGGEST_CREW_MODE_GUIDANCE, SUGGEST_FOLLOWUP_GUIDANCE)
+
 #: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
 #: on (``notifications.inbox``), after its last sentence and before its closing ")".
 OPTIONS_BRIEF_SENTENCE = (
@@ -1358,13 +1367,14 @@ def interactive_guidance(
             # The applier also asks WHO sent the turn: a cron, a loop's wake, a
             # sub-agent or a peer send riding this tab is refused. Offer the
             # tool only when that same gate would let the card through. It
-            # stays the last paragraph: ``build_message`` binds it on its own.
+            # stays the last paragraph, after the conductor mode line that rides
+            # the same gate: ``build_message`` binds the two on their own.
             if user_origin_gate_admits(
                 "suggest_followup",
                 session_key or "",
                 producer_is_user_facing=producer_is_user_facing,
             ):
-                _interactive_guidance.append(SUGGEST_FOLLOWUP_GUIDANCE)
+                _interactive_guidance.extend(PERSON_TURN_GUIDANCE)
     return _interactive_guidance
 
 

@@ -3937,6 +3937,8 @@
       "midchat_confirm_body": "Conductor mode can't be turned off for this chat.",
       "midchat_confirm_action": "Turn on conductor mode",
       "midchat_confirm_dont_show": "Don't show this notice again",
+      "suggestion_body": "This work looks like several separate tasks. Once turned on, conductor mode stays on for this chat.",
+      "suggestion_dismiss": "Dismiss",
       "title": "Conductor mode",
       "tagline_lead": "You set the goal.",
       "tagline_strong": "Your crew does the work.",

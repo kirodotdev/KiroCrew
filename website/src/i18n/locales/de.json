@@ -7280,6 +7280,8 @@
       "midchat_confirm_body": "Der Conductor mode lässt sich für diesen Chat nicht ausschalten.",
       "midchat_confirm_action": "Conductor mode einschalten",
       "midchat_confirm_dont_show": "Diesen Hinweis nicht mehr anzeigen",
+      "suggestion_body": "Diese Arbeit sieht nach mehreren getrennten Aufgaben aus. Einmal eingeschaltet, bleibt der Conductor mode für diesen Chat an.",
+      "suggestion_dismiss": "Schließen",
       "title": "Conductor mode",
       "tagline_lead": "Du setzt das Ziel.",
       "tagline_strong": "Deine Crew macht die Arbeit.",
