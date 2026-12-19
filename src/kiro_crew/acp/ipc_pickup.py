@@ -34,11 +34,18 @@ logger = logging.getLogger(__name__)
 #: The Kiro Crew servers that redeem a pickup at startup (``agent_ipc_client``): every
 #: one an enforced harness's array starts directly. That is the control plane each
 #: session mounts, plus the session-control and crew-panel servers a member session
-#: appends, and the work ledger the codex mirror rebuilds from its managed launch.
+#: appends, the mate goal server a coordinator's plan resolves, and the work ledger
+#: the codex mirror rebuilds from its managed launch.
 #: Each calls the gateway's internal routes, so a server missing here gets
 #: ``internal_secret_missing`` on every call.
 PICKUP_SERVERS: frozenset[str] = frozenset(
-    {*CONTROL_PLANE_SERVERS, "kirocrew-dashboard", "kirocrew-panel", "kirocrew-work"}
+    {
+        *CONTROL_PLANE_SERVERS,
+        "kirocrew-dashboard",
+        "kirocrew-mate",
+        "kirocrew-panel",
+        "kirocrew-work",
+    }
 )
 
 

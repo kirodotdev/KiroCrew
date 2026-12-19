@@ -66,6 +66,7 @@ from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_stri
 from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     _CARD_NOTE,
     _ONLY_WHEN_ASKED,
+    _redeem_pickup,
     GHOST_TRAIT_VOCABULARY,
     SERVER,
     SERVER_NAME,
@@ -409,6 +410,8 @@ ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    # Redundant when the early-answer layer ran it; required on the direct path.
+    _redeem_pickup()
     run_mcp_stdio_loop(
         SERVER_NAME, SERVER_VERSION, _list_tools, _call_tool, **SERVER.loop_options()
     )

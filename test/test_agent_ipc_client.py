@@ -122,6 +122,7 @@ def test_every_crew_server_an_enforced_array_starts_is_a_pickup_server():
         *CONTROL_PLANE_SERVERS,
         MEMBER_DISPATCH_SERVER,
         MEMBER_PANEL_SERVER,
+        "kirocrew-mate",
         mcp_work.SERVER_NAME,
     }
     assert ipc_pickup.PICKUP_SERVERS == started
