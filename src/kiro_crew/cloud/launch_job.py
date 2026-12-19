@@ -189,6 +189,9 @@ class LaunchJob:
     # The failure's raw provider text (AWS's own words, ARNs included), whole,
     # when ``error`` is its plain sentence; the dashboard folds it under that.
     error_detail: str = ""
+    # The IAM action AWS denied the failure on (``aws.AWSError.missing_action``),
+    # empty for any other failure; the dashboard offers the launcher policy for it.
+    missing_action: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # Which remote-instance provisioner drives this job (the CPP
@@ -278,6 +281,7 @@ class LaunchJob:
             "signin_detected": self.signin_detected,
             "error": self.error,
             "error_detail": self.error_detail,
+            "missing_action": self.missing_action,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "login_target": self.login_target.to_dict(),
@@ -329,6 +333,7 @@ class LaunchJob:
             signin_detected=bool(d.get("signin_detected", False)),
             error=error,
             error_detail=str(d.get("error_detail") or ""),
+            missing_action=str(d.get("missing_action") or ""),
             created_at=float(d.get("created_at", time.time())),
             updated_at=float(d.get("updated_at", time.time())),
             provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),
@@ -1072,6 +1077,7 @@ def mark_signed_in(job: "LaunchJob", detail: str = "Signed in.") -> None:
     # readable.
     if not target_is_unreadable(job):
         job.error = ""
+        job.missing_action = ""
     s = job.step(STEP_SIGNIN)
     s.state = STEP_DONE
     s.detail = detail
@@ -1579,6 +1585,7 @@ def run_launch(
         # The card shows these beside the kept log, so they get the same home-path scrub.
         job.error = scrub_home(f"{summary}." if summary else str(exc)[:400])
         job.error_detail = scrub_home(str(getattr(exc, "detail", "") or "")) if summary else ""
+        job.missing_action = str(getattr(exc, "missing_action", "") or "")
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error
@@ -1646,6 +1653,7 @@ def run_signin_retry(
         return job
     s.detail = ""
     job.error = ""
+    job.missing_action = ""
     # The previous code is KEPT until the box has replaced the login. Only
     # `begin_signin` (`start_device_login(replace_existing=True)`) kills the old
     # poller; until that call lands, the old code is still live on the instance.
