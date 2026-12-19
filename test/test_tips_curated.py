@@ -513,7 +513,15 @@ class TestCuratedTips:
             refreshes.append(1)
 
         (tmp_path / "config.json").write_text(
-            json.dumps({"dashboard": {"tips_generated": generated, "tips_cadence_hours": 0}}),
+            json.dumps(
+                {
+                    "dashboard": {
+                        "tips_generated": generated,
+                        "tips_cadence_hours": 0,
+                        "tips_explore_ratio": 0,
+                    }
+                }
+            ),
             encoding="utf-8",
         )
         gen = {
