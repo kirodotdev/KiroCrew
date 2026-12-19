@@ -1706,6 +1706,7 @@ async def test_the_settle_switches_only_when_asked(tmp_path, monkeypatch, switch
         crew_alias="",
         agent_model="",
         is_slash=False,
+        observes_a_run=False,
         person_projection=False,
         require_binding=lambda: None,
         switch_background=switch_background,
