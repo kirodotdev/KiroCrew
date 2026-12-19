@@ -1,6 +1,7 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
 import { openingHidesSessionList } from '../../../lib/crewMode'
-import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
+import { registerSessionsListClose, setSessionsListOnScreen } from '../../../hooks/useSessionsListOnScreen'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { useStore } from 'react-redux'
 import type { AppDispatch, RootState } from '../../../store'
@@ -711,6 +712,22 @@ export function useSessionsDrawer({
     : embedMode === 'sessions'
       ? true
       : (isMobile ? drawerMounted : sidebarOpen)
+  // The shell holds the rail compact beside a fold only while this list is on
+  // screen; published before paint, and cleared when the page goes.
+  // Only the dashboard's own chat page publishes (one writer): an embedded list lives in an app's layout, which the shell does not place against the fold.
+  useLayoutEffect(() => { if (!embedded) setSessionsListOnScreen(sidebarOnScreen) }, [embedded, sidebarOnScreen])
+  useLayoutEffect(() => () => { if (!embedded) setSessionsListOnScreen(false) }, [embedded])
+  // The shell's locked rail toggle closes the list through this (closing it
+  // frees the rail); same one writer, unregistered when the page goes.
+  // It closes through the person's own toggle (`toggle-pin-chat-sidebar`,
+  // messageActions.ts), so the choice is saved. A list the no-sessions
+  // force-open holds cannot be closed, so none is registered then; the gate is
+  // that toggle's own guard (an empty list, loaded or not), so a registered close always closes.
+  const listUnclosable = filteredSlots.length === 0
+  useEffect(() => (embedded || listUnclosable ? undefined : registerSessionsListClose(() => {
+    if (sidebarPinnedRef.current) window.dispatchEvent(new Event('toggle-pin-chat-sidebar'))
+    return true
+  })), [embedded, listUnclosable, sidebarPinnedRef])
 
   // ── Collapsed-sidebar hover flyout ──────────────────────────────────────
   // Hovering the toggle while collapsed opens a recents list over the chat, so
