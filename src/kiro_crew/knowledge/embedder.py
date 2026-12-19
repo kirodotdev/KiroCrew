@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import struct
 import time
 from typing import TYPE_CHECKING
@@ -58,6 +59,9 @@ class InProcessEmbedder:
         self.content_budget = content_budget
         self._available: bool | None = None
         self._last_check: float = 0.0
+        # Set by the first vector with no usable direction, which is the one warned
+        # about: a model that answers nothing else must not fill the log.
+        self._unusable_vector_warned = False
 
     @property
     def model(self) -> str:
@@ -201,6 +205,14 @@ class InProcessEmbedder:
         model and sizes its thread pool per class — corpus loops pass
         ``PRIORITY_BULK`` so they run on the reduced bulk pool and an
         interactive embed is served ahead of them.
+
+        A vector with no usable direction once stored as 32-bit floats (a NaN,
+        an infinity, a value too large for 32 bits, or no value that is not
+        zero there) is answered as None too. The vector leg of search gives
+        such a vector no rank, and a chunk stamped with it would read as
+        embedded for good; answered as None, the chunk stays to be embedded and
+        the sweep takes it again. The first such vector is logged as a warning,
+        later ones at debug level.
         """
         if not text.strip():
             return None
@@ -212,6 +224,18 @@ class InProcessEmbedder:
             # invalidate the cached availability so the next call re-probes
             # instead of reporting available-but-embedding-nothing forever.
             self._available = None
+        elif not _has_direction(vec):
+            # The model answered, so it stays available.
+            if self._unusable_vector_warned:
+                logger.debug("An embedding vector with no usable direction is treated as no vector")
+            else:
+                self._unusable_vector_warned = True
+                logger.warning(
+                    "The embedding model returned a vector that would be stored with a NaN, "
+                    "an infinity or only zeros; it is treated as no vector. Later ones are "
+                    "logged at debug level"
+                )
+            return None
         return vec
 
     def embed_for_item(
@@ -247,6 +271,16 @@ class InProcessEmbedder:
 # Keep the old name as an alias so references to OllamaEmbedder in type
 # annotations and isinstance checks continue to work during the transition.
 OllamaEmbedder = InProcessEmbedder
+
+
+def _has_direction(vec: list[float]) -> bool:
+    """Whether *vec* can be ranked as stored: in 32 bits, all finite and one not zero.
+
+    Read back from the stored form: a value too large for 32 bits is an infinity
+    there, and one too small is zero.
+    """
+    stored = struct.unpack(f"{len(vec)}f", floats_to_bytes(vec))
+    return all(math.isfinite(value) for value in stored) and any(stored)
 
 
 def floats_to_bytes(vec: list[float]) -> bytes:
