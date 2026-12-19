@@ -420,14 +420,14 @@ def _with_post_scrub_markers(argv: list[str], managed_env: Mapping[str, str]) ->
     return [*env_argv, *assignments, server, *argv[1:]]
 
 
-async def _reap_windows_tree(probe_pid: Any, name: str) -> bool:
-    """``taskkill /T /F`` the probe's tree rooted at *probe_pid*; True when it ran.
+async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
+    """``taskkill /T /F`` the probe's tree rooted at *probe_pid*.
 
-    Never raises. False when *probe_pid* is not a real pid (a mock stand-in must never
-    reach taskkill), when the root was already gone, or when the reap failed.
+    Never raises. Skipped when *probe_pid* is not a real pid (a mock stand-in must
+    never reach taskkill); a root already gone or a failed reap is logged at debug.
     """
     if not (isinstance(probe_pid, int) and probe_pid > 1):
-        return False
+        return
     try:
         # OFF the event loop: on Windows kill_process_tree shells out to
         # ``taskkill /T /F`` via a blocking ``subprocess.run``. Awaited inline it
@@ -439,7 +439,6 @@ async def _reap_windows_tree(probe_pid: Any, name: str) -> bool:
         await asyncio.to_thread(
             platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
         )
-        return True
     except ProcessLookupError:
         # ``taskkill /T /F`` returned rc=128 and kill_process_tree mapped it to
         # ProcessLookupError (the Windows analog of POSIX ESRCH): the root had
@@ -451,7 +450,6 @@ async def _reap_windows_tree(probe_pid: Any, name: str) -> bool:
         # A genuine cleanup failure (taskkill access-denied, spawn error, etc.)
         # keeps its traceback-bearing diagnostic.
         logger.debug("Probe tree reap failed for %s (pid %s)", name, probe_pid, exc_info=True)
-    return False
 
 
 async def probe_server(
@@ -1299,9 +1297,9 @@ async def probe_server(
                     redacted_stderr = clean
             except (asyncio.TimeoutError, Exception):
                 pass
-        # Set once the Windows tree was walked while its root was still alive, so the
-        # reap below does not run a second ``taskkill`` against a root that is gone.
-        tree_reaped = False
+        # Set once the Windows tree walk ran while its root was still alive, whatever
+        # it found, so the reap below does not walk again from a root that is gone.
+        tree_walked = False
         if proc is not None and proc.returncode is None:
             try:
                 if proc.stdin:
@@ -1315,7 +1313,8 @@ async def probe_server(
                     # cannot be found. So walk the tree first, while the root
                     # lives. shortcut: a child whose launcher already exited on its
                     # own is still missed; a job object around the spawn would catch it.
-                    tree_reaped = await _reap_windows_tree(proc.pid, server.name)
+                    await _reap_windows_tree(proc.pid, server.name)
+                    tree_walked = True
                 try:
                     proc.kill()
                     await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
@@ -1347,7 +1346,7 @@ async def probe_server(
                         probe_pid,
                         exc_info=True,
                     )
-        elif proc is not None and platform_compat.IS_WINDOWS and not tree_reaped:
+        elif proc is not None and platform_compat.IS_WINDOWS and not tree_walked:
             # Windows has no process groups; reap the probe's whole tree via
             # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
             # server) don't leak one tree per failed probe per discovery cycle.

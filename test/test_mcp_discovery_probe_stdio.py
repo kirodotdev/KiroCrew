@@ -1465,7 +1465,9 @@ class TestWindowsProbeReapOrder:
     ``IS_WINDOWS``/``IS_POSIX`` and recording the calls; no process is signaled.
     """
 
-    async def _run(self, monkeypatch, *, stops_on_stdin_close: bool) -> list[str]:
+    async def _run(
+        self, monkeypatch, *, stops_on_stdin_close: bool, walk_fails: bool = False
+    ) -> list[str]:
         from kiro_crew import mcp_discovery
 
         for mod in (platform_compat, mcp_discovery.platform_compat):
@@ -1476,6 +1478,8 @@ class TestWindowsProbeReapOrder:
 
         def _reap(pid: int, _sig: int) -> None:
             calls.append(f"tree:{pid}" if proc.returncode is None else "tree:root-gone")
+            if walk_fails:
+                raise OSError("[taskkill rc=1] access denied")
 
         def _kill() -> None:
             calls.append("kill")
@@ -1510,10 +1514,19 @@ class TestWindowsProbeReapOrder:
     ) -> None:
         assert await self._run(monkeypatch, stops_on_stdin_close=True) == ["tree:4242"]
 
+    @pytest.mark.asyncio
+    async def test_a_failed_walk_before_the_kill_is_not_repeated_after_it(
+        self, monkeypatch
+    ) -> None:
+        # A second walk would start from a dead root and could reach nothing.
+        calls = await self._run(monkeypatch, stops_on_stdin_close=False, walk_fails=True)
+        assert calls == ["tree:4242", "kill"]
+
 
 _WIN_SERVER_SRC = """\
 import os, pathlib, sys, time
-pidfile, stop = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+here = pathlib.Path(__file__).resolve().parent
+pidfile, stop = here / "server.pid", here / "server.stop"
 # Written whole, then renamed, so a reader never sees a partial pid.
 partial = pidfile.with_suffix(".tmp")
 partial.write_text(str(os.getpid()), encoding="utf-8")
@@ -1521,7 +1534,7 @@ os.replace(partial, pidfile)
 # Never reads stdin, so closing it does not end this process. The lifetime cap
 # sits under the 180 s pytest timeout, so a worker the timeout kills before the
 # finalizer runs leaves nothing behind for long.
-deadline = time.monotonic() + float(sys.argv[3])
+deadline = time.monotonic() + float(sys.argv[1])
 while not stop.exists():
     if time.monotonic() >= deadline:
         # Ended by its own cap, not by the reap: the test reads this as a failure.
@@ -1558,17 +1571,15 @@ class TestWindowsProbeReapsTheLaunchedServer:
         # launcher started, not a venv redirector's extra child.
         python = getattr(sys, "_base_executable", sys.executable)
         # cmd.exe decodes a batch file in the console code page, so the file holds
-        # only ASCII and every path arrives as a launch argument, which cmd.exe
-        # reads as Unicode. A non-ASCII temp path then reaches the server intact.
+        # only ASCII. No temp path crosses the launch line either: the launcher
+        # finds server.py from its own directory (``%~dp0``, inside quotes) and the
+        # server finds its pid and stop files beside itself, so a temp path holding
+        # non-ASCII text or a batch metacharacter such as ``&`` reaches the server
+        # intact. The interpreter is the one argument a path rides in, as an
+        # ``npx.cmd`` server's own arguments do in the probe's spawn.
         launcher = tmp_path / "launch.cmd"
-        launcher.write_text('@"%~1" "%~2" "%~3" "%~4" %5\r\n', encoding="ascii")
-        launch_args = [
-            python,
-            str(server_py),
-            str(pidfile),
-            str(stop),
-            str(self._SERVER_LIFETIME_SECS),
-        ]
+        launcher.write_text('@"%~1" "%~dp0server.py" %2\r\n', encoding="ascii")
+        launch_args = [python, str(self._SERVER_LIFETIME_SECS)]
         monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 0.25)
         monkeypatch.setattr("kiro_crew.mcp_discovery._PROBE_TEARDOWN_WAIT_SECS", 0.5)
 
