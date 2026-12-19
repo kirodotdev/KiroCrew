@@ -80,7 +80,7 @@ def _corpus(user: dict, monkeypatch: pytest.MonkeyPatch) -> ItemCorpus:
 
 
 def _report(
-    user: dict, monkeypatch: pytest.MonkeyPatch, mode: str = "answer"
+    user: dict, monkeypatch: pytest.MonkeyPatch, mode: str = "answer", out: dict | None = None
 ) -> tuple[dict, list[dict], list[str]]:
     calls: list[str] = []
 
@@ -101,7 +101,8 @@ def _report(
     )
     assert done.state == "done", done.error
     rows = provider_run.read_results(run.id)
-    built = report.build(done, rows, suite={**suite.to_dict(), "variant": "medium"})
+    built = report.build(done, rows, suite={**suite.to_dict("medium"), "variant": "medium"})
+    (out if out is not None else {}).update(built)
     return built["providers"][0]["dims"], rows, calls
 
 
@@ -177,13 +178,21 @@ def test_a_question_type_with_no_dimension_is_named_in_the_run_notes(
     if kind is None:
         for question in user["sessions"][0]["questions"][len(TYPES) :]:
             del question["question_type"]
-    dims, rows, calls = _report(user, monkeypatch)
+    built: dict = {}
+    dims, rows, calls = _report(user, monkeypatch, out=built)
     # Still read and judged: no call is skipped for an unplaced type.
     assert len(calls) == 2 * (len(TYPES) + 2)
     assert _answers_counted(dims) == len(TYPES) and "M5" not in dims, dims
     shown = kind or "qa"
     [note] = _corpus(user, monkeypatch).notes
     assert repr(shown) in note and "its 2 question(s)" in note, note
+    # The verdict stays in its row under no dimension, so no cell or pair scores it...
+    unplaced = [r for r in rows if r.get("correct") is not None and not r["dims"]]
+    assert len(unplaced) == 2, rows
+    assert dims["M9"]["metric"] == "extraction_recall" and dims["M9"]["n"] == 1, dims
+    # ...and the saved report and its Markdown say why.
+    assert built["notes"] == [note]
+    assert f"- Note: {note}" in report.markdown(built)
 
 
 def test_a_retrieval_run_still_scores_only_write_fidelity(

@@ -56,7 +56,9 @@ def _report(
     done = asyncio.run(provider_run.run_bench(run, corpus, suite, targets, reader=reader))
     assert done.state == "done", done.error
     rows = provider_run.read_results(run.id)
-    built = report.build(done, rows, suite={**suite.to_dict(), "variant": variant})
+    built = report.build(done, rows, suite={**suite.to_dict(variant), "variant": variant})
+    # The plan and the report list the dimensions this variant measures, as its cells do.
+    assert run.plan["suite"]["dims"] == built["suite"]["dims"] == list(suite.dims_of(variant))
     return built["providers"][0]["dims"], rows
 
 

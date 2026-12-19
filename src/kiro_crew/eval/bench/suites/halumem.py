@@ -101,8 +101,8 @@ def load(
 def unplaced_notes(units: list[ItemUnit]) -> tuple[str, ...]:
     """One note per question type with no report dimension, with its answerable count.
 
-    Such a question keeps the suite's first dimension, whose score does not read
-    verdicts, so the run names it instead of dropping it unseen.
+    Such a question's row keeps its verdict under no dimension, so no score or paired
+    delta counts it, and the run's plan and saved report name it instead.
     """
     placed = set(QUESTION_CATEGORIES.values()) | {"extraction"}
     counts: dict[str, int] = {}
