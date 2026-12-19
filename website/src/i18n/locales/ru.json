@@ -11191,13 +11191,19 @@
         "state_queued": "В очереди"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "Готово MCP-серверов: {{ready}} из {{total}}",
-        "still_connecting": "MCP-серверы ещё подключаются. Инструменты каждого появляются после его подключения.",
-        "state_connecting": "Подключается",
+        "ready_of_total": "{{ready}} / {{total}} MCP, готово MCP-серверов: {{ready}} из {{total}}",
+        "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "подключается: {{n}}",
+        "connecting_count_few": "подключается: {{n}}",
+        "connecting_count_many": "подключается: {{n}}",
+        "connecting_count_other": "подключается: {{n}}",
+        "connected_count_one": "только что подключено: {{n}}",
+        "connected_count_few": "только что подключено: {{n}}",
+        "connected_count_many": "только что подключено: {{n}}",
+        "connected_count_other": "только что подключено: {{n}}",
         "state_disabled": "Отключён",
         "state_registry_dropped": "Исключён политикой",
-        "not_counted": "Не учитываются: {{n}}",
-        "untracked": "Некоторые серверы не отслеживаются",
+        "still_connecting": "MCP-серверы ещё подключаются. Инструменты каждого появляются после его подключения.",
         "list_label": "MCP-серверы этого сеанса"
       },
       "taskProgressBar": {

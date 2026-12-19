@@ -10959,13 +10959,17 @@
         "state_queued": "In coda"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{ready}} di {{total}} server MCP pronti",
-        "still_connecting": "I server MCP si stanno ancora connettendo. Gli strumenti di ciascuno compaiono quando si connette.",
-        "state_connecting": "Connessione in corso",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} di {{total}} server MCP pronti",
+        "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}} in connessione",
+        "connecting_count_many": "{{n}} in connessione",
+        "connecting_count_other": "{{n}} in connessione",
+        "connected_count_one": "{{n}} appena connesso",
+        "connected_count_many": "{{n}} appena connessi",
+        "connected_count_other": "{{n}} appena connessi",
         "state_disabled": "Disattivato",
         "state_registry_dropped": "Escluso dai criteri",
-        "not_counted": "Non conteggiati: {{n}}",
-        "untracked": "Alcuni server non sono monitorati",
+        "still_connecting": "I server MCP si stanno ancora connettendo. Gli strumenti di ciascuno compaiono quando si connette.",
         "list_label": "Server MCP di questa sessione"
       },
       "taskProgressBar": {
